@@ -842,10 +842,12 @@ async function ovSharedGet(sel,page,hasLocal){if(!vam.url||!sel)return;try{const
 async function ovSharedPost(body){const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/ovgeo",{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({...body,user:vam.user})});
   let j=null;try{j=await r.json()}catch(e){}if(!r.ok)throw new Error((j&&j.error)||"The EFB server answered HTTP "+r.status);return j}
 async function ovSharedPut(sel,page,geo){if(!vamOn()||!sel||!geo)return;try{const fp=await agFpFor(sel,page),j=await ovSharedPost({icao:sel.icao,name:sel.name,page,geo,cy:sel.cycle||"",fp});const g=j&&j.geo;
-    if(OV.sel===sel){OV.shared={...geo};if(g)OV.shInfo={by:g.by||vam.user,t:g.t||Date.now(),undo:g.undo||0};if(!OV.sharedToast){OV.sharedToast=1;toast("Alignment shared with Polaris pilots")}ovUi()}}
+    if(OV.sel===sel&&OV.page===page){OV.shared={...geo};if(g)OV.shInfo={by:g.by||vam.user,t:g.t||Date.now(),undo:g.undo||0};if(!OV.sharedToast){OV.sharedToast=1;toast("Alignment shared with Polaris pilots")}ovUi()}}
   catch(e){if(!OV.shareErrToast){OV.shareErrToast=1;toast(e.message||"Couldn’t share the alignment")}}}
-async function ovSharedUndo(){const sel=OV.sel,page=OV.page;if(!vamOn()||!sel)return;try{const j=await ovSharedPost({icao:sel.icao,name:sel.name,page,revert:true});const g=j&&j.geo;if(!g||OV.sel!==sel)return;
-    OV.shared={lat:g.lat,lon:g.lon,h:g.h,rot:g.rot};OV.shInfo={by:g.by||"",t:g.t||0,undo:g.undo||0};store.set(ovKey(),null);OV.geo={...OV.shared};OV.src="shared";toast("Back to the alignment before the last change");ovUi();ovSched()}
+async function ovSharedUndo(){const sel=OV.sel,page=OV.page,key=ovKey();if(!vamOn()||!sel)return;try{const j=await ovSharedPost({icao:sel.icao,name:sel.name,page,revert:true});const g=j&&j.geo;if(!g)return;
+    /* the server went back for that page: its copy kept on this device goes too, even if another page is open now */
+    store.set(key,null);if(OV.sel!==sel||OV.page!==page)return;
+    OV.shared={lat:g.lat,lon:g.lon,h:g.h,rot:g.rot};OV.shInfo={by:g.by||"",t:g.t||0,undo:g.undo||0};OV.geo={...OV.shared};OV.src="shared";toast("Back to the alignment before the last change");ovUi();ovSched()}
   catch(e){toast(e.message||"Couldn’t undo")}}
 
 /* ---------- Vector base map ----------
@@ -6953,15 +6955,20 @@ function authApply(){if(!authOn())return;vam.user=AUTH.tok.u;if(!vam.url&&EFB_HO
 /* back from vAMSYS: the server put the token after #auth= */
 {const m=location.hash.match(/^#auth=([\w.-]+)/);if(m){const p=authParse(m[1]);
   try{history.replaceState(null,"",location.pathname+location.search)}catch(e){location.hash=""}
-  if(p&&p.exp>Date.now()){AUTH.tok=p;store.set("auth",p);AUTH.fresh=true}else AUTH.msg="That sign-in didn’t work. Please try again."}}
+  if(p&&p.exp>Date.now())setTimeout(()=>authTry(p),0);else AUTH.msg="That sign-in didn’t work. Please try again."}}
+function authTry(p){const srv=authSrv();if(!srv){AUTH.msg="That sign-in didn’t work. Please try again.";authShow();return}
+  fetch(srv+"/auth/me",{headers:{Authorization:"Bearer "+p.t},cache:"no-store"}).then(r=>{
+    if(!r.ok){AUTH.msg="That sign-in didn’t work. Please try again.";authShow();return}
+    AUTH.tok=p;store.set("auth",p);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);if(cur==="prefs")render()})
+  .catch(()=>{AUTH.msg="Couldn’t reach the EFB server to finish signing in. Check the connection and try again.";authShow()})}
 
 /* the server's sign-in only rides on the requests that need it */
 const AUTH_PATHS=/^\/(api\/efb\/(mail|pilot|bookings|ovgeo|pm|pm\/online|pm\/state|push\/(sub|unsub|state|test|dnd)|crew|crew\/(checkin|checkout|alarms|ofp|sync|sync\/ofp)|kb|apps|pirep|docs|docs\/ack|aoc|aoc\/ack|hoppie|cal|gsx|wx|pfd\/ticket|nav\/(pair|pairs|unpair|want)|navproc|chartnotes|mapnotes|share|cn\/(ifr|asp|apt)|jp\/asp|aip\/ifr|charts(?=\?icao=([Rr][JjOo]|[Zz]|[Vv][HhMm]|[Ww][SsMmBb]|[Ee][GgNnSsFfHhKk]|[Bb][Gg]))|chart-pdf(?=\?cycle=(JP|CN|HK|SG|UK|NO|MY|SE|FI|NL|DK))|chart-fixes)|auth\/(me|logout))(\?|$)/;
 {const _f=window.fetch.bind(window);window.fetch=function(input,init){
   const url=typeof input==="string"?input:input&&input.url,srv=authSrv();
   if(!url||!srv||!authOn()||url.indexOf(srv+"/")!==0||!AUTH_PATHS.test(url.slice(srv.length)))return _f(input,init);
-  const o={...(init||{})},h=new Headers(o.headers||(typeof input!=="string"&&input.headers)||{});h.set("Authorization","Bearer "+AUTH.tok.t);o.headers=h;
-  return _f(input,o).then(r=>{if(r.status===401&&!/\/auth\/logout/.test(url))authLost("Your sign-in has ended. Please sign in again with vAMSYS.");return r})}}
+  const o={...(init||{})},h=new Headers(o.headers||(typeof input!=="string"&&input.headers)||{}),own=h.has("Authorization");if(!own)h.set("Authorization","Bearer "+AUTH.tok.t);o.headers=h;
+  return _f(input,o).then(r=>{if(r.status===401&&!own&&!/\/auth\/logout/.test(url))authLost("Your sign-in has ended. Please sign in again with vAMSYS.");return r})}}
 
 /* nothing personal is asked for before sign-in */
 {const _ml=mailLoad;mailLoad=function(){if(!authOn())return;return _ml.apply(this,arguments)}}
@@ -6972,6 +6979,16 @@ function authLost(msg){if(!AUTH.tok)return;authForget();AUTH.msg=msg||"";AUTH.lo
 function authSignOut(){const srv=authSrv(),t=AUTH.tok&&AUTH.tok.t;
   if(srv&&t)fetch(srv+"/auth/logout",{method:"POST"}).catch(()=>{});
   setTimeout(()=>{authForget();AUTH.msg="You’re signed out.";authShow();if(cur==="prefs")render()},30)}
+/* SHA-256 (hex) of a short ASCII text, without waiting: the sign-in page has to open within the tap that asks for it */
+function authSha(m){const K=[1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];
+  const H=[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225],b=[];for(let i=0;i<m.length;i++)b.push(m.charCodeAt(i)&255);const l=b.length*8;b.push(128);while(b.length%64!==56)b.push(0);
+  for(let i=7;i>=0;i--)b.push(i>3?0:(l>>>(i*8))&255);const r=(x,n)=>(x>>>n)|(x<<(32-n)),w=new Array(64);
+  for(let o=0;o<b.length;o+=64){for(let i=0;i<16;i++)w[i]=(b[o+i*4]<<24)|(b[o+i*4+1]<<16)|(b[o+i*4+2]<<8)|b[o+i*4+3];
+    for(let i=16;i<64;i++){const s0=r(w[i-15],7)^r(w[i-15],18)^(w[i-15]>>>3),s1=r(w[i-2],17)^r(w[i-2],19)^(w[i-2]>>>10);w[i]=(w[i-16]+s0+w[i-7]+s1)|0}
+    let [a,c,d,e,g,h,k,n]=H;
+    for(let i=0;i<64;i++){const S1=r(g,6)^r(g,11)^r(g,25),ch=(g&h)^(~g&k),t1=(n+S1+ch+K[i]+w[i])|0,S0=r(a,2)^r(a,13)^r(a,22),mj=(a&c)^(a&d)^(c&d),t2=(S0+mj)|0;n=k;k=h;h=g;g=(e+t1)|0;e=d;d=c;c=a;a=(t1+t2)|0}
+    H[0]=(H[0]+a)|0;H[1]=(H[1]+c)|0;H[2]=(H[2]+d)|0;H[3]=(H[3]+e)|0;H[4]=(H[4]+g)|0;H[5]=(H[5]+h)|0;H[6]=(H[6]+k)|0;H[7]=(H[7]+n)|0}
+  return H.map(x=>(x>>>0).toString(16).padStart(8,"0")).join("")}
 function authStart(){const srv=authSrv();if(!srv){AUTH.msg="Set the EFB server below first.";authShow();return}
   if(!navigator.onLine){AUTH.msg="You’re offline. Connect to the internet to sign in.";authShow();return}
   const ret=encodeURIComponent(location.origin+location.pathname);
@@ -6979,8 +6996,9 @@ function authStart(){const srv=authSrv();if(!srv){AUTH.msg="Set the EFB server b
   const standalone=navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
   if(!standalone){location.href=srv+"/auth/start?return="+ret;return}
   const id=[...crypto.getRandomValues(new Uint8Array(24))].map(b=>b.toString(36).padStart(2,"0")).join("");
-  AUTH.pair={id,t:Date.now()};AUTH.msg="";authShow();
-  window.open(srv+"/auth/start?return="+ret+"&pair="+id,"_blank");
+  const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%1000000).padStart(6,"0");
+  AUTH.pair={id,code,t:Date.now()};AUTH.msg="";authShow();
+  window.open(srv+"/auth/start?return="+ret+"&pair="+id+"&pc="+authSha(id+":"+code),"_blank");
   const poll=()=>{if(!AUTH.pair||AUTH.pair.id!==id)return;if(Date.now()-AUTH.pair.t>300000){AUTH.pair=null;AUTH.msg="Sign-in timed out. Please try again.";authShow();return}
     fetch(srv+"/auth/pair?id="+id,{cache:"no-store"}).then(r=>r.status===200?r.json():null).then(j=>{
       if(j&&j.token){const p=authParse(j.token);AUTH.pair=null;if(p){AUTH.tok=p;store.set("auth",p);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);if(cur==="prefs")render()}else{AUTH.msg="That sign-in didn’t work. Please try again.";authShow()}}
@@ -7008,7 +7026,7 @@ function authPanel(){const pilot=AUTH.tok;
       <div class="au-star" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1.5l1.6 8.9L22.5 12l-8.9 1.6L12 22.5l-1.6-8.9L1.5 12l8.9-1.6z"/></svg></div>
       <h1 id="auT">Polaris EFB</h1><p class="au-sub">Electronic flight bag for Polaris Airways pilots</p>
       ${AUTH.msg?`<p class="au-msg" role="status">${esc(AUTH.msg)}</p>`:""}
-      ${AUTH.pair?`<p class="au-msg" role="status"><span class="au-spin"></span>Finish signing in on vAMSYS, then come back here.</p><button class="au-go" data-auth="cancel">Cancel</button>`:""}
+      ${AUTH.pair?`<p class="au-msg" role="status"><span class="au-spin"></span>Finish signing in on vAMSYS. When it asks for the code from your EFB, enter:</p><p class="au-code" style="font:700 34px/1.2 var(--f-mono,monospace);letter-spacing:.14em;text-align:center;margin:6px 0 14px" aria-label="Code ${esc(String(AUTH.pair.code||"").split("").join(" "))}">${esc(String(AUTH.pair.code||"").replace(/^(\d{3})(\d{3})$/,"$1 $2"))}</p><button class="au-go" data-auth="cancel">Cancel</button>`:""}
       <button class="au-go" data-auth="start"${srv?"":" disabled"}${AUTH.pair?" hidden":""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4"/></svg>Continue with vAMSYS</button>
       <p class="au-note">You’ll sign in on vAMSYS and come straight back. The EFB never sees your vAMSYS password.</p>
       ${srv?`<a class="au-link" href="${esc(srv)}/privacy" target="_blank" rel="noopener">Privacy policy</a>`:`<label class="au-srv">EFB server<input type="url" id="auSrv" placeholder="https://efb-api.example.com"><button data-auth="srv">Save</button></label>`}
@@ -7073,7 +7091,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("#auth [data-auth
   if(a==="cover"){AUTH.entry="";lockDots();authStage("cover");return}
   if(a==="start")authStart();
   else if(a==="cancel"){AUTH.pair=null;authShow()}
-  else if(a==="forgot"){store.set("lock",{...lockGet(),h:"",len:0});AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
+  else if(a==="forgot"){{const srv=authSrv();if(srv&&authOn())fetch(srv+"/auth/logout",{method:"POST"}).catch(()=>{})}store.set("lock",{...lockGet(),h:"",len:0});AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
   else if(a==="srv"){const v=($("#auSrv").value||"").trim();if(!/^https:\/\//i.test(v)){toast("Enter the server address starting with https://");return}vam.url=v.replace(/\/+$/,"");store.set("vam",vam);AUTH.msg="";authShow()}});
 document.addEventListener("keydown",e=>{const el=document.getElementById("auth");if(el&&AUTH.stage!=="pad"&&/^(\d|Enter| |ArrowUp)$/.test(e.key)){authStage("pad");if(!/^\d$/.test(e.key)){e.preventDefault();return}}
   if(!AUTH.locked)return;if(/^\d$/.test(e.key)){lockKey(e.key);e.preventDefault()}else if(e.key==="Backspace"){lockKey("del");e.preventDefault()}},true);
@@ -7596,8 +7614,9 @@ function txTrim(){const keys=Object.keys(TX.data);if(keys.length<=TX_MAX)return;
 /* a layout that failed to draw: noted once (no flood of errors at every frame), its diagram left out */
 function txBad(ic,e){if(TX.bad[ic])return;TX.bad[ic]=1;try{console.warn("Airport diagram "+ic+" skipped:",e&&e.message||e)}catch(x){}}
 function txLoad(icao,force){if(!vam.url||!icao)return;if(!force&&(TX.data[icao]||TX.loading[icao]))return;if(!force&&TX.err[icao]&&Date.now()-TX.err[icao].at<60000)return;TX.loading[icao]=true;
-  vamGet("/api/efb/airport-layout?icao="+encodeURIComponent(icao),35000).then(j=>{if(!j||typeof j!=="object")j={notFound:true};TX.data[icao]=j;txTouch(icao);txTrim();delete TX.err[icao];if(TX.fly===icao){TX.fly=null;if(j.airport&&j.airport.lat!=null){MAP.c={lat:j.airport.lat,lon:j.airport.lon};MAP.z=14.2}else toast("No layout for "+icao)}})
-    .catch(e=>{TX.err[icao]={msg:e.message,at:Date.now()};clearTimeout(TX.rt);TX.rt=setTimeout(()=>{if(cur==="map")drawMap()},61000);if(TX.fly===icao){TX.fly=null;toast(icao+": "+e.message)}}).finally(()=>{TX.loading[icao]=false;if(cur==="map"){mapSched();updMapNote()}})}
+  const seq=TX.seq=TX.seq||{},sq=seq[icao]=(seq[icao]||0)+1,mine=()=>seq[icao]===sq;
+  vamGet("/api/efb/airport-layout?icao="+encodeURIComponent(icao),35000).then(j=>{if(!mine())return;if(!j||typeof j!=="object")j={notFound:true};TX.data[icao]=j;txTouch(icao);txTrim();delete TX.err[icao];if(TX.fly===icao){TX.fly=null;if(j.airport&&j.airport.lat!=null){MAP.c={lat:j.airport.lat,lon:j.airport.lon};MAP.z=14.2}else toast("No layout for "+icao)}})
+    .catch(e=>{if(!mine())return;TX.err[icao]={msg:e.message,at:Date.now()};clearTimeout(TX.rt);TX.rt=setTimeout(()=>{if(cur==="map")drawMap()},61000);if(TX.fly===icao){TX.fly=null;toast(icao+": "+e.message)}}).finally(()=>{if(!mine())return;TX.loading[icao]=false;if(cur==="map"){mapSched();updMapNote()}})}
 const rwNum=r=>{const m=String(r).match(/^(\d{1,2})/);return m?+m[1]:null};
 /** SVG for one airport layout. P(lat,lon)->[x,y]; k = pixels per metre at this zoom. */
 function aptLayerSvg(d,P,k,z,w,h,fits){const Q=q=>{let lo=q[0];while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;return P(q[1],lo)};const pl=pts=>pts.map(q=>Q(q).join(",")).join(" ");let s="";
@@ -7841,7 +7860,7 @@ function mapBind(){const el=$("#mapSvg"),wrap=el&&el.parentNode;if(!el||wrap._bo
     if(ids.length===1){if(st.after)return;const a=st.p.get(ids[0]);if(!a)return;const dx=e.clientX-a.x,dy=e.clientY-a.y;if(Math.abs(dx)+Math.abs(dy)>4)st.moved=true;if(!st.moved)return;if(MAP.follow)mapFollowSet(false);const c=mpx(st.c.lat,st.c.lon,st.z);const n=munpx(c[0]-dx,c[1]-dy,st.z);MAP.c={lat:Math.max(-85,Math.min(85,n[0])),lon:n[1]};{const lo=MAP.c.lon;mapClampLon(mapSize().w);if(MAP.c.lon!==lo){st.c={...MAP.c};st.p.set(ids[0],{x:e.clientX,y:e.clientY})}}}
     else{const [i,j]=ids,a=st.p.get(i),b=st.p.get(j),p=pts.get(i),q=pts.get(j);if(!a||!b)return;const d0=Math.hypot(a.x-b.x,a.y-b.y),d1=Math.hypot(p.x-q.x,p.y-q.y);if(d0<10)return;st.moved=true;
       const z=Math.max(mapMinZ(),Math.min(ZMAX,st.z+Math.log2(Math.max(d1,1)/d0))),r=wrap.getBoundingClientRect(),{w,h}=mapSize(),k=Math.pow(2,z-st.z),c0=mpx(st.c.lat,st.c.lon,st.z);
-      const m0x=(a.x+b.x)/2-r.left,m0y=(a.y+b.y)/2-r.top,m1x=m0x,m1y=m0y;
+      const m0x=(a.x+b.x)/2-r.left,m0y=(a.y+b.y)/2-r.top,m1x=(p.x+q.x)/2-r.left,m1y=(p.y+q.y)/2-r.top;
       if(MAP.follow){MAP.z=z}else{const n=munpx((c0[0]-w/2+m0x)*k-m1x+w/2,(c0[1]-h/2+m0y)*k-m1y+h/2,z);MAP.z=z;MAP.c={lat:Math.max(-85,Math.min(85,n[0])),lon:n[1]}}}
     mapSched()});
   const end=e=>{if(!pts.has(e.pointerId))return;const was=st;pts.delete(e.pointerId);if(OV.edit&&OV.img)ovSave();if(!pts.size){if(was&&!was.moved&&typeof AN!=="undefined"&&AN.on){anTap(e.clientX,e.clientY)}else if(was&&!was.moved&&MS.on){msTap(e.clientX,e.clientY)}else if(was&&!was.moved&&RE.on){reTapEmpty(e.clientX,e.clientY)}else if(was&&!was.moved&&!(OV.edit&&OV.img)){const hit=document.elementFromPoint(e.clientX,e.clientY);const ap=hit&&hit.closest&&hit.closest("[data-apt]");if(ap){asOpen(ap.dataset.apt,ap.dataset.aptab||"info")}else{let g=hit&&hit.closest&&hit.closest("[data-ac],[data-sig],[data-pr]");if(!g&&ML.sig){const si=sigPick(e.clientX,e.clientY);if(si>=0)g={dataset:{sig:String(si)}}}const atm=(!g||g.dataset.sig!=null)&&typeof atcPick==="function"?atcPick(e.clientX,e.clientY,-1,1):null;const vsk=!atm&&(!g||g.dataset.sig!=null)&&typeof vsPick==="function"&&vsPick(e.clientX,e.clientY);if(vsk)g=null;const apk=!atm&&!vsk&&(!g||g.dataset.sig!=null)&&typeof aptPick==="function"&&aptPick(e.clientX,e.clientY);if(apk){g=null;asOpen(apk,"info")}const atk=atm||(!vsk&&!apk&&!MAP.sel&&(!g||g.dataset.sig!=null)&&typeof atcPick==="function"?atcPick(e.clientX,e.clientY,g&&g.dataset.sig!=null?+g.dataset.sig:-1,0):null);if(atk)g=null;MAP.sel=vsk?{t:"vs",id:vsk}:atk?{t:"atc",id:atk}:g?(g.dataset.ac!=null?{t:"ac",i:+g.dataset.ac,id:acId((MAP.live||[])[+g.dataset.ac])}:g.dataset.pr!=null?{t:"pr",i:+g.dataset.pr,id:PR.list[+g.dataset.pr]?prId(PR.list[+g.dataset.pr]):null}:{t:"sig",i:+g.dataset.sig,id:sigId((SIG.list||[])[+g.dataset.sig])}):null;mapInfo();drawMap()}}st=null}else{const af=!!(was&&(was.after||was.p.size>=2));st=snap();st.moved=true;if(af)st.after=1}};
@@ -14085,7 +14104,7 @@ function nrPos(){try{if(typeof bpFresh==="function"&&bpFresh()){const f=BP.buf[B
   try{const me=mapMine();if(me&&me.lat!=null)return{la:me.lat,lo:me.lon,gs:me.groundspeed||0,mv:0,src:"vamsys"}}catch(e){}
   if(typeof MAP!=="undefined"&&MAP.c)return{la:MAP.c.lat,lo:MAP.c.lon,gs:0,mv:0,src:"map"};return null}
 function nrCompute(){const p=nrPos();NR.pos=p;if(!p)return[];if(typeof APTS==="undefined")return[];if(!APTS.a){try{aptsLoad("a")}catch(e){}return[]}
-  const L=[];for(const r of APTS.a){if(r[5]>2||Math.abs(r[3]-p.la)>9)continue;const q={la:r[3],lo:r[4]},d=bpGd(p,q)*BP_NM;if(d>900)continue;
+  const L=[];for(const r of APTS.a){if(r[5]>2||Math.abs(r[3]-p.la)>15.1)continue;const q={la:r[3],lo:r[4]},d=bpGd(p,q)*BP_NM;if(d>900)continue;
     L.push({icao:r[0],iata:r[1],name:r[2],la:r[3],lo:r[4],d,brg:bpWrap(bpBrg(p,q)-(p.mv||0))})}
   L.sort((a,b)=>a.d-b.d);NR.list=L.slice(0,12);NR.at=Date.now();return NR.list}
 /* longest runway and flight category, from the airport info (shared with the airport sheet) */
@@ -16057,7 +16076,7 @@ function mwList(){const out=[];const add=c=>{c=S(c).toUpperCase();if(/^[A-Z0-9]{
 function mwTick(){if(MW.busy||!vam.url||document.hidden||(navigator.onLine===false))return;const seen=store.get("layoutWarm",{})||{},now=Date.now();
   const icao=mwList().find(c=>!(typeof TX!=="undefined"&&TX.data[c])&&!(seen[c]&&now-seen[c]<21*864e5));if(!icao)return;
   MW.busy=true;const ctrl=new AbortController();setTimeout(()=>ctrl.abort(),2500);
-  fetch(vam.url.replace(/\/+$/,"")+"/api/efb/airport-layout?icao="+icao+"&warm=1",{signal:ctrl.signal,cache:"no-store"}).catch(()=>{}).finally(()=>{seen[icao]=Date.now();try{store.set("layoutWarm",seen)}catch(e){}
+  fetch(vam.url.replace(/\/+$/,"")+"/api/efb/airport-layout?icao="+icao+"&warm=1",{signal:ctrl.signal,cache:"no-store"}).then(r=>{seen[icao]=r.ok?Date.now():Date.now()-21*864e5+36e5}).catch(()=>{seen[icao]=Date.now()-21*864e5+36e5}).finally(()=>{try{store.set("layoutWarm",seen)}catch(e){}
     setTimeout(()=>{MW.busy=false;mwTick()},4000)})}
 setTimeout(mwTick,8000);setInterval(mwTick,60000);
 /* a plan just loaded: its airports first, straight away */

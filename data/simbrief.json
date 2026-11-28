@@ -151,6 +151,25 @@
     141.6925,
     "New Chitose"
    ]
+  },
+  {
+   "gen": 1795883096,
+   "callsign": "OVO3AC",
+   "from": "RJCC",
+   "to": "KSFO",
+   "type": "A35K",
+   "reg": "B-50AH",
+   "out": 1795885200,
+   "fromPos": [
+    42.775278,
+    141.6925,
+    "New Chitose"
+   ],
+   "toPos": [
+    37.618806,
+    -122.375417,
+    "San Francisco Intl"
+   ]
   }
  ]
 }

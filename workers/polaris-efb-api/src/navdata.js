@@ -10,7 +10,8 @@
    openAIP tile) and a look through what the EFB server keeps (airport maps, pilots' simulator procedures). They run
    about every 6 hours from the hourly cron (a few each run), or when staff press Check, and are kept in KV nav:v1:chk. Nothing here
    changes the data itself: each source keeps updating itself as before.
-   deps (from index.js): { airac(t), twEdition(), major() -> { airports: [{ icao, layoutAt }] }, majorCount, ea (eaip.js deps) }
+   deps (from index.js): { airac(t), twEdition(), major() -> { airports: [{ icao, layoutAt }] }, layouts() -> the same for
+   every airport whose map the hourly cron keeps, majorCount, ea (eaip.js deps) }
    The eAIP charts (eaip.js: Hong Kong, Singapore, the UK, Norway, Malaysia, Sweden, Finland, the Netherlands, Denmark)
    each have a card "ea-<region>": the edition in force on the State's own site and the next one, and one aerodrome's
    chart list read the way pilots get it (ESSA, EHAM…), so a site that changes its layout or turns the server away shows. */
@@ -42,7 +43,7 @@ const SRC = [
   { id: 'openaip', area: 'Worldwide', region: 'Worldwide', name: 'Airspace and navaids', by: 'openAIP', link: 'https://www.openaip.net/', what: 'Airspace, navaids and reporting points on the Map, FIR outlines', how: 'Automatic: openAIP updates continuously' },
   { id: 'fir', area: 'Worldwide', region: 'Worldwide', name: 'FIR boundaries', by: 'openAIP, VATSpy Data Project', link: 'https://github.com/vatsimnetwork/vatspy-data-project', what: 'FIR outlines and codes on the Map', how: 'Automatic: rebuilt weekly' },
   { id: 'apts', area: 'Worldwide', region: 'Worldwide', name: 'Airports', by: 'OurAirports', link: 'https://ourairports.com/data/', what: 'Airport names, positions and runways (search, Map)', how: 'Automatic: rebuilt every 14 days' },
-  { id: 'layouts', area: 'Worldwide', region: 'Worldwide', name: 'Airport maps', by: 'OpenStreetMap', link: 'https://www.openstreetmap.org/', what: 'Taxiways, stands and holding points of the major airports', how: 'Automatic: kept for the major airports, others when asked' },
+  { id: 'layouts', area: 'Worldwide', region: 'Worldwide', name: 'Airport maps', by: 'OpenStreetMap', link: 'https://www.openstreetmap.org/', what: 'Taxiways, stands and holding points of the airports Polaris flies to', how: 'Automatic: kept for every Polaris airport (a few each hour), others when asked' },
   { id: 'navproc', area: 'Worldwide', region: 'Pilots’ simulators', name: 'Procedures', by: 'Polaris Navdata', link: '', what: 'SIDs, STARs and approaches read from each pilot’s own MSFS (Set departure / arrival / approach)', how: 'From each pilot’s simulator, kept 90 days, for that pilot only' },
 ];
 
@@ -76,7 +77,7 @@ const CHECKS = {
     return { bytes: n };
   },
   async layouts(env, d) {
-    const L = ((await d.major()) || {}).airports || [], have = L.filter((a) => a.layoutAt);
+    const L = ((await (d.layouts || d.major)()) || {}).airports || [], have = L.filter((a) => a.layoutAt);
     return { n: have.length, of: L.length, oldest: have.length ? Math.min(...have.map((a) => a.layoutAt)) : 0, missing: L.filter((a) => !a.layoutAt).map((a) => a.icao).slice(0, 12) };
   },
   async navproc(env) {
@@ -224,7 +225,7 @@ async function navStatus(env, d) {
       case 'layouts':
         if (!r) { o.state = 'off'; o.line = 'Not checked yet'; break; }
         if (r.err) { fail(r.err); break; }
-        o.line = r.n + ' of ' + r.of + ' major airports ready';
+        o.line = r.n + ' of ' + r.of + ' Polaris airports ready';
         o.rows.push(['Ready', r.n + ' of ' + r.of + (r.oldest ? ' · the oldest built ' + ago(r.oldest, now) : '')]);
         if (r.missing && r.missing.length) o.rows.push(['Still to build', r.missing.join(', ') + ' (a few every hour)']);
         if (r.n < r.of / 2) o.state = 'warn';

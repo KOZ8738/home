@@ -74,18 +74,18 @@ function wxFor0(x){const w=x.w;const pick=(...k)=>{for(const v of k){if(S(v))ret
 /* METAR */
 function decodeMetar(raw){
   raw=S(raw);if(!raw)return null;
-  const t=raw.split(/\s+/);const r={raw,wind:null,visSM:null,clouds:[],temp:null,dew:null,alt:null,wx:[]};
+  const t=raw.replace(/^(?:(?:METAR|SPECI)\s+)?(?:COR\s+)?/,"").split(/\s+/);const r={raw,wind:null,visSM:null,clouds:[],temp:null,dew:null,alt:null,wx:[]};
   for(let i=1;i<t.length;i++){const s=t[i];if(s==="RMK"||s==="TEMPO"||s==="BECMG")break;let m;
     if((m=s.match(/^(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)$/))){const k=m[4]==="MPS"?1.944:1;r.wind={dir:m[1]==="VRB"?null:+m[1],spd:Math.round(+m[2]*k),gust:m[3]?Math.round(+m[3]*k):null}}
-    else if(s==="CAVOK"){r.visSM=10}
+    else if(s==="CAVOK"){r.visSM=10;r.vis10k=true}
     else if((m=s.match(/^P?(\d+)SM$/)))r.visSM=+m[1];
     else if((m=s.match(/^M?(\d+)\/(\d+)SM$/))){let v=+m[1]/+m[2];if(/^\d$/.test(t[i-1]))v+=+t[i-1];r.visSM=v}
-    else if((m=s.match(/^(\d{4})$/))&&r.visSM==null&&i<5)r.visSM=+m[1]/1609;
+    else if((m=s.match(/^(\d{4})$/))&&r.visSM==null&&!r.clouds.length&&r.temp==null){r.visSM=+m[1]/1609;if(m[1]==="9999")r.vis10k=true}
     else if((m=s.match(/^(FEW|SCT|BKN|OVC|VV)(\d{3})/)))r.clouds.push({c:m[1],h:+m[2]*100});
     else if((m=s.match(/^(M?\d{2})\/(M?\d{2})?$/))){r.temp=+m[1].replace("M","-");r.dew=m[2]?+m[2].replace("M","-"):null}
     else if((m=s.match(/^A(\d{4})$/)))r.alt={inhg:+m[1]/100,hpa:Math.round(+m[1]/100*33.8639)};
     else if((m=s.match(/^Q(\d{4})$/)))r.alt={hpa:+m[1],inhg:+(+m[1]/33.8639).toFixed(2)};
-    else if(/^(-|\+|VC)?(TS|SH|FZ|MI|BC|DR|BL)?(RA|SN|DZ|GR|GS|PL|SG|IC|BR|FG|HZ|FU|SA|DU|SQ|FC|UP)+$/.test(s))r.wx.push(s);}
+    else if(/^(-|\+|VC)?(?:(TS|SH|FZ|MI|BC|DR|BL|PR)(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)*|(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)+)$/.test(s))r.wx.push(s);}
   const ceil=r.clouds.filter(c=>/BKN|OVC|VV/.test(c.c)).map(c=>c.h);r.ceiling=ceil.length?Math.min(...ceil):null;
   const v=r.visSM==null?10:r.visSM,c=r.ceiling==null?99999:r.ceiling;
   r.cat=(c<500||v<1)?"LIFR":(c<1000||v<3)?"IFR":(c<=3000||v<=5)?"MVFR":"VFR";
@@ -93,7 +93,7 @@ function decodeMetar(raw){
 }
 function rwyHdg(rwy){const m=S(rwy).match(/^(\d{1,2})/);return m?(+m[1]*10||360):null}
 function components(wdir,wspd,hdg){const a=(wdir-hdg)*Math.PI/180;return{hw:Math.round(wspd*Math.cos(a)),xw:Math.round(wspd*Math.sin(a))}}
-const WX_WORDS={RA:"rain",SN:"snow",DZ:"drizzle",BR:"mist",FG:"fog",HZ:"haze",TS:"thunderstorm",SH:"showers",FZ:"freezing",GR:"hail"};
+const WX_WORDS={RA:"rain",SN:"snow",DZ:"drizzle",BR:"mist",FG:"fog",HZ:"haze",TS:"thunderstorm",SH:"showers",FZ:"freezing",GR:"hail",VC:"nearby",PR:"partial",MI:"shallow",BC:"patches of",BL:"blowing",DR:"drifting",GS:"small hail",PL:"ice pellets",SG:"snow grains",IC:"ice crystals",UP:"unknown precipitation",FU:"smoke",SA:"sand",DU:"dust",SQ:"squalls",FC:"funnel cloud",PO:"dust whirls",SS:"sandstorm",DS:"duststorm",VA:"volcanic ash"};
 function wxWords(list){return list.map(s=>{let p=s.startsWith("-")?"light ":s.startsWith("+")?"heavy ":"";s=s.replace(/^[-+]/,"");const out=[];for(let i=0;i<s.length;i+=2)out.push(WX_WORDS[s.substr(i,2)]||s.substr(i,2));return p+out.join(" ")}).join(", ")}
 function condText(m){if(!m)return"—";if(m.wx.length){const w=wxWords(m.wx);return w.charAt(0).toUpperCase()+w.slice(1)}
   if(m.ceiling!=null)return m.ceiling<1000?"Low cloud":"Cloudy";if(m.clouds.length)return "Partly cloudy";return "Clear"}
@@ -412,7 +412,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)clLivePoll
 
 /* ===== Radar timeline: last ~80 minutes of RainViewer frames, play / step, intensity legend ===== */
 function radarSet(i){if(!RADAR.frames.length)return;RADAR.i=(i+RADAR.frames.length)%RADAR.frames.length;const f=RADAR.frames[RADAR.i];RADAR.path=f.path;RADAR.time=f.time;mapSched();radarBar()}
-function radarPlay(on){RADAR.play=on;clearInterval(RADAR.tm);if(on)RADAR.tm=setInterval(()=>{if(cur!=="map"){radarPlay(false);return}radarSet(RADAR.i+1)},750);radarBar()}
+function radarPlay(on){RADAR.play=on;clearInterval(RADAR.tm);if(on)RADAR.tm=setInterval(()=>{if(cur!=="map"){radarPlay(false);return}if(document.hidden)return;radarSet(RADAR.i+1)},750);radarBar()}
 function radarIdle(ms){clearTimeout(RADAR.ct);RADAR.ct=setTimeout(()=>{if(!RADAR.play&&RADAR.open){RADAR.open=false;radarBar()}},ms||5000)}
 function radarBar(){const el=$("#radarBar");if(!el)return;if(!ML.radar||!RADAR.frames.length||RADAR.err){el.hidden=true;return}el.hidden=false;const rc=!RADAR.open&&!RADAR.play;el.classList.toggle("rb-c",rc);
   const n=RADAR.frames.length,f=RADAR.frames[RADAR.i],d=new Date(f.time*1000),ago=Math.max(0,Math.round((Date.now()/1000-f.time)/60)),live=RADAR.i===n-1;
@@ -2355,11 +2355,11 @@ function cvUi(){const el=cvEl();el.hidden=!CV.open;document.body.classList.toggl
   el.querySelector("#cvPg").textContent=CV.pages>1?CV.page+" / "+CV.pages:"";el.querySelectorAll('[data-cv="prev"],[data-cv="next"]').forEach(b=>b.hidden=CV.pages<2);
   el.querySelector('[data-cv="inv"]').setAttribute("aria-pressed",String(cvDark()));el.classList.toggle("inv",cvDark());
   const m=el.querySelector("#cvMsg");m.textContent=CV.loading?"Opening chart…":CV.err||"";m.hidden=!CV.loading&&!CV.err}
-async function cvOpen(c,icao,cycle){CV.open=true;CV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};CV.doc=null;CV.page=1;CV.pages=1;CV.rot=0;CV.err=null;CV.loading=true;cvUi();
+async function cvOpen(c,icao,cycle){if(CV.task)try{CV.task.cancel()}catch(e){}CV.open=true;CV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.page=1;CV.pages=1;CV.rot=0;CV.err=null;CV.loading=true;cvUi();
   const mine=CV.sel;try{const lib=await loadPdfJs();const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf));if(!r.ok)throw new Error("Chart server answered HTTP "+r.status);
-    const buf=await r.arrayBuffer();if(CV.sel!==mine)return;const doc=await lib.getDocument({data:buf,isEvalSupported:false}).promise;if(CV.sel!==mine)return;CV.doc=doc;CV.pages=doc.numPages;CV.loading=false;cvUi();await cvPage(1)}
+    const buf=await r.arrayBuffer();if(CV.sel!==mine)return;const doc=await lib.getDocument({data:buf,isEvalSupported:false}).promise;if(CV.sel!==mine){ovDocFree(doc);return}CV.doc=doc;CV.pages=doc.numPages;CV.loading=false;cvUi();await cvPage(1)}
   catch(e){if(CV.sel!==mine)return;CV.loading=false;CV.err=e.message||"Chart couldn’t load";cvUi()}}
-function cvClose(){CV.open=false;CV.doc=null;CV.sel=null;if(CV.task)try{CV.task.cancel()}catch(e){}cvUi()}
+function cvClose(){CV.open=false;if(CV.task)try{CV.task.cancel()}catch(e){}ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.sel=null;cvUi()}
 /* the page sits on screen through one matrix: screen = T + R(rot)·s·p, with p in page points (y down) */
 const cvM=(st)=>{const r=st.rot*Math.PI/180,c=Math.cos(r)*st.s,n=Math.sin(r)*st.s;return[c,n,-n,c,st.tx,st.ty]};
 const cvInv=m=>{const det=m[0]*m[3]-m[1]*m[2];return[m[3]/det,-m[1]/det,-m[2]/det,m[0]/det,(m[2]*m[5]-m[3]*m[4])/det,(m[1]*m[4]-m[0]*m[5])/det]};
@@ -2369,25 +2369,28 @@ const cvApply=(m,p)=>[m[0]*p[0]+m[2]*p[1]+m[4],m[1]*p[0]+m[3]*p[1]+m[5]];
 function cvFit(){const st=document.getElementById("cvStage"),W=st.clientWidth,H=st.clientHeight,v=CV.pg.getViewport({scale:1}),r=CV.rot*Math.PI/180,c=Math.abs(Math.cos(r)),n=Math.abs(Math.sin(r));
   const bw=v.width*c+v.height*n,bh=v.width*n+v.height*c;CV.fit=Math.min(W/bw,H/bh)*.98;CV.fitW=W/bw*.98;CV.s=CV.fit;
   const m=cvM({s:CV.s,rot:CV.rot,tx:0,ty:0}),ctr=cvApply(m,[v.width/2,v.height/2]);CV.tx=W/2-ctr[0];CV.ty=H/2-ctr[1]}
-async function cvPage(n){if(!CV.doc)return;CV.page=n;CV.sharpAt=null;const shc=document.getElementById("cvSharp");if(shc)shc.style.opacity=0;CV.pg=await CV.doc.getPage(n);
+async function cvPage(n){if(!CV.doc||!(n>=1&&n<=(CV.pages||1)))return false;const doc=CV.doc,sel=CV.sel;ovDocHold(doc);try{return await cvPage1(n,doc,sel)}finally{ovDocDone(doc)}}
+async function cvPage1(n,doc,sel){const gone=()=>CV.doc!==doc||CV.sel!==sel;CV.page=n;CV.sharpAt=null;const shc=document.getElementById("cvSharp");if(shc)shc.style.opacity=0;
+  let pg;try{pg=await doc.getPage(n)}catch(e){if(gone())return false;throw e}if(gone())return false;CV.pg=pg;
   if(CV.rot==null)CV.rot=0;cvFit();
   /* a whole-page picture to move around while gestures run (and to show while the sharp one draws) */
   const v=CV.pg.getViewport({scale:1}),bs=Math.min(2.5,4096/Math.max(v.width,v.height)),b=document.getElementById("cvBase");
   const vp=CV.pg.getViewport({scale:bs});b.width=Math.floor(vp.width);b.height=Math.floor(vp.height);const g=b.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,b.width,b.height);
-  await CV.pg.render({canvasContext:g,viewport:vp}).promise;CV.bs=bs;cvUi();cvPlace();cvSharp()}
+  try{await pg.render({canvasContext:g,viewport:vp}).promise}catch(e){if(gone())return false;throw e}if(gone())return false;CV.bs=bs;cvUi();cvPlace();cvSharp();return true}
 function cvPlace(){const b=document.getElementById("cvBase"),sh=document.getElementById("cvSharp");if(!b||!CV.bs)return;const m=cvM(CV);
   b.style.transform=`matrix(${m[0]/CV.bs},${m[1]/CV.bs},${m[2]/CV.bs},${m[3]/CV.bs},${m[4]},${m[5]})`;
   if(CV.sharpAt){const r=cvMul(m,cvInv(cvM(CV.sharpAt)));sh.style.transform=`matrix(${r.join(",")})`}
   const a=document.getElementById("cvRot");if(a){const d=Math.round(((CV.rot%360)+360)%360);a.hidden=!d;a.textContent=d+"°";a.style.setProperty("--r",(-CV.rot)+"deg")}}
 /* draw exactly what is on screen, at the screen's own pixel density */
-function cvSharp(){clearTimeout(CV.tm);CV.tm=setTimeout(async()=>{if(!CV.pg)return;const st=document.getElementById("cvStage"),sh=document.getElementById("cvSharp"),W=st.clientWidth,H=st.clientHeight,dpr=Math.min(3,window.devicePixelRatio||1);
+function cvSharp(){clearTimeout(CV.tm);CV.tm=setTimeout(async()=>{if(!CV.pg||!CV.doc)return;const doc=CV.doc,pg=CV.pg;ovDocHold(doc);try{await cvSharp1(doc,pg)}finally{ovDocDone(doc)}},140)}
+async function cvSharp1(doc,pg){{const st=document.getElementById("cvStage"),sh=document.getElementById("cvSharp"),W=st.clientWidth,H=st.clientHeight,dpr=Math.min(3,window.devicePixelRatio||1);
     if(CV.task)try{CV.task.cancel()}catch(e){}
     const off=document.createElement("canvas");off.width=Math.round(W*dpr);off.height=Math.round(H*dpr);const g=off.getContext("2d");
-    const at={s:CV.s,tx:CV.tx,ty:CV.ty,rot:CV.rot},m=cvM(at),vp=CV.pg.getViewport({scale:1});
+    const at={s:CV.s,tx:CV.tx,ty:CV.ty,rot:CV.rot},m=cvM(at),vp=pg.getViewport({scale:1});
     /* white page behind the drawing, in the same place */
     g.setTransform(m[0]*dpr,m[1]*dpr,m[2]*dpr,m[3]*dpr,m[4]*dpr,m[5]*dpr);g.fillStyle="#fff";g.fillRect(0,0,vp.width,vp.height);g.setTransform(1,0,0,1,0,0);
-    const task=CV.pg.render({canvasContext:g,viewport:vp,transform:[m[0]*dpr,m[1]*dpr,m[2]*dpr,m[3]*dpr,m[4]*dpr,m[5]*dpr],background:"rgba(0,0,0,0)"});CV.task=task;try{await task.promise}catch(e){return}if(CV.task!==task)return;
-    sh.width=off.width;sh.height=off.height;sh.style.width=W+"px";sh.style.height=H+"px";const sg=sh.getContext("2d");sg.clearRect(0,0,sh.width,sh.height);sg.drawImage(off,0,0);CV.sharpAt=at;sh.style.opacity=1;cvPlace()},140)}
+    const task=pg.render({canvasContext:g,viewport:vp,transform:[m[0]*dpr,m[1]*dpr,m[2]*dpr,m[3]*dpr,m[4]*dpr,m[5]*dpr],background:"rgba(0,0,0,0)"});CV.task=task;try{await task.promise}catch(e){return}if(CV.task!==task||CV.doc!==doc||CV.pg!==pg)return;
+    sh.width=off.width;sh.height=off.height;sh.style.width=W+"px";sh.style.height=H+"px";const sg=sh.getContext("2d");sg.clearRect(0,0,sh.width,sh.height);sg.drawImage(off,0,0);CV.sharpAt=at;sh.style.opacity=1;cvPlace();off.width=off.height=0}}
 /* zoom and turn about a screen point: the page point under it stays put */
 function cvAbout(cx,cy,ns,nrot){const p=cvApply(cvInv(cvM(CV)),[cx,cy]);CV.s=ns;CV.rot=nrot;const m=cvM({s:ns,rot:nrot,tx:0,ty:0}),q=cvApply(m,p);CV.tx=cx-q[0];CV.ty=cy-q[1]}
 const cvClampS=v=>Math.max(CV.fit,Math.min((CV.fitW||CV.fit)*4,v));
@@ -2611,26 +2614,26 @@ function tafFields(s){const t=s.split(/\s+/),r={};
     else if(w==="CAVOK"){r.vis=10;r.clouds=[]}
     else if((m=w.match(/^(P)?(\d+)SM$/)))r.vis=m[1]?7:+m[2];
     else if((m=w.match(/^(\d)\/(\d)SM$/))){let v=+m[1]/+m[2];if(/^\d$/.test(t[i-1]||""))v+=+t[i-1];r.vis=v}
-    else if((m=w.match(/^(\d{4})$/))&&!/^\d{4}\/\d{4}$/.test(w))r.vis=+m[1]>=9999?7:+m[1]/1609.34;
+    else if((m=w.match(/^(\d{4})$/))&&r.vis==null&&!/^\d{4}\/\d{4}$/.test(w))r.vis=+m[1]>=9999?7:+m[1]/1609.34;
     else if(/^(SKC|NSC|CLR|NCD)$/.test(w))r.clouds=[];
     else if((m=w.match(/^(FEW|SCT|BKN|OVC|VV)(\d{3})/))){(r.clouds=r.clouds||[]).push({c:m[1],h:+m[2]*100})}
-    else if(/^(-|\+|VC)?(TS|SH|FZ|MI|BC|DR|BL)?(RA|SN|DZ|GR|GS|PL|SG|IC|BR|FG|HZ|FU|SA|DU|SQ|FC|UP)+$/.test(w))(r.wx=r.wx||[]).push(w);
+    else if(/^(-|\+|VC)?(?:(TS|SH|FZ|MI|BC|DR|BL|PR)(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)*|(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)+)$/.test(w))(r.wx=r.wx||[]).push(w);
     else if(w==="NSW")r.wx=[]}
   return r}
 const tafCeil=c=>{const x=(c||[]).filter(q=>/BKN|OVC|VV/.test(q.c)).map(q=>q.h);return x.length?Math.min(...x):null};
 const tafCat=(vis,ceil)=>{const v=vis==null?10:vis,c=ceil==null?99999:ceil;return(c<500||v<1)?"LIFR":(c<1000||v<3)?"IFR":(c<=3000||v<=5)?"MVFR":"VFR"};
 const CAT_RANK={VFR:0,MVFR:1,IFR:2,LIFR:3};
-function tafParse(raw){raw=S(raw).replace(/\s+/g," ").replace(/=$/,"").trim();if(!raw)return null;
+function tafParse(raw){raw=S(raw).replace(/\s+/g," ").replace(/=$/,"").replace(/\sRMK\s.*$/,"").trim();if(!raw)return null;
   const now=new Date(),Y=now.getUTCFullYear(),Mo=now.getUTCMonth(),D=now.getUTCDate();
   const iss=raw.match(/\b(\d{2})(\d{2})(\d{2})Z\b/);let base=Date.UTC(Y,Mo,iss?+iss[1]:D);if(iss){if(+iss[1]>D+15)base=Date.UTC(Y,Mo-1,+iss[1]);else if(+iss[1]<D-15)base=Date.UTC(Y,Mo+1,+iss[1])}
   const bd=new Date(base),bD=bd.getUTCDate(),bY=bd.getUTCFullYear(),bM=bd.getUTCMonth();
   const at=(dd,hh,mm)=>Date.UTC(bY,bM+(dd<bD-15?1:0),dd,hh,mm||0);
   const vp=raw.match(/\b(\d{2})(\d{2})\/(\d{2})(\d{2})\b/);if(!vp)return null;const from=at(+vp[1],+vp[2]),to=at(+vp[3],+vp[4]);
-  const parts=raw.slice(raw.indexOf(vp[0])+vp[0].length).split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|PROB\d{2}\s)/);
+  const parts=raw.slice(raw.indexOf(vp[0])+vp[0].length).split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|INTER\s|PROB\d{2}\s)/);
   const groups=[{k:"BASE",s:from,e:to,f:tafFields(parts[0]||"")}];
   parts.slice(1).forEach(p=>{let m;
     if((m=p.match(/^FM(\d{2})(\d{2})(\d{2})/)))groups.push({k:"FM",s:at(+m[1],+m[2],+m[3]),e:to,f:tafFields(p.slice(m[0].length))});
-    else if((m=p.match(/^(BECMG|TEMPO|PROB\d{2}(?:\sTEMPO)?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/)))groups.push({k:/^BECMG/.test(m[1])?"BECMG":"TEMPO",s:at(+m[2],+m[3]),e:at(+m[4],+m[5]),f:tafFields(p.slice(m[0].length))})});
+    else if((m=p.match(/^(BECMG|TEMPO|INTER|PROB\d{2}(?:\s(?:TEMPO|INTER))?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/)))groups.push({k:/^BECMG/.test(m[1])?"BECMG":"TEMPO",s:at(+m[2],+m[3]),e:at(+m[4],+m[5]),f:tafFields(p.slice(m[0].length))})});
   return{from,to,groups}}
 /* prevailing conditions at time t (ms), plus the worst TEMPO/PROB category that covers it */
 function tafAt(T,t){if(!T||t<T.from||t>=T.to)return null;let st={};
@@ -2707,8 +2710,9 @@ function wrSvg(m,e,other){let s=windSvg(m,"");
   const k=s.indexOf('<line class="w-arrow"');return k>=0?s.slice(0,k)+g+s.slice(k):s.replace("</svg>",g+"</svg>")}
 const wrChips=(icao,D,e)=>`<div class="wr-chips" role="group" aria-label="Runway shown">${D.rw.map((x,i)=>{const on=x.es.some(z=>z.id===e.id),a=on?e:x.es[0],b=x.es.find(z=>z.id!==a.id);
       return `<button class="wr-chip" data-wrrw="${esc(icao)}|${i}" aria-pressed="${on}"><b>${esc(a.id)}</b>${b?"/"+esc(b.id):""}</button>`}).join("")}</div>`;
-function wrComp(e,m){const w=m&&m.wind;if(w&&w.spd===0&&!w.gust)return"Calm";if(!w||w.dir==null)return"—";const c=rwComp(e.hdg,w),hs=Math.round(Math.abs(c.h*(w.gust||w.spd))),xs=Math.round(Math.abs(c.x*(w.gust||w.spd)));
-  return(c.h>=0?"H"+hs:"<span class='c-amber'>T"+hs+"</span>")+" / X"+xs+(xs?(c.x>0?"R":"L"):"")}
+function wrComp(e,m){const w=m&&m.wind;if(w&&w.spd===0&&!w.gust)return"Calm";if(!w||w.dir==null)return"—";const c=rwComp(e.hdg,w),hs=Math.round(Math.abs(c.h*w.spd)),xs=Math.round(Math.abs(c.x*w.spd));
+  const G=v=>{const n=Math.round(Math.abs(v*w.gust));return w.gust&&n?"G"+n:""},hg=G(c.h),xg=G(c.x),xd=Math.round(Math.abs(c.x*(w.gust||w.spd)))?(c.x>0?"R":"L"):"";
+  return(c.h>=-1e-9?"H"+hs+hg:"<span class='c-amber'>T"+hs+hg+"</span>")+" / X"+xs+xg+xd}
 {const _wd=wxDetail;wxDetail=function(role,label,apt,metar,taf){let s=_wd(role,label,apt,metar,taf);const icao=S(apt.icao_code);if(!icao||!vam.url)return s;
   if(!AS.data[icao]){if(typeof asLoad==="function")asLoad(icao);
     /* redraw once the runways are in */
@@ -2843,16 +2847,19 @@ function windSvg(m,rwy){const hdg=rwyHdg(rwy);const w=m&&m.wind;let s=`<circle c
   for(let a=0;a<360;a+=10){const r=a%90===0?72:a%30===0?76:79,t=a*Math.PI/180;s+=`<line class="w-tick" x1="${100+Math.sin(t)*r}" y1="${100-Math.cos(t)*r}" x2="${100+Math.sin(t)*82}" y2="${100-Math.cos(t)*82}" stroke-width="${a%30?.6:1.2}"/>`}
   [["N",0],["E",90],["S",180],["W",270]].forEach(([l,a])=>{const t=a*Math.PI/180;s+=`<text class="w-card" x="${100+Math.sin(t)*94}" y="${100-Math.cos(t)*94+4}" text-anchor="middle">${l}</text>`});
   if(hdg!=null)s+=`<g transform="rotate(${hdg} 100 100)"><rect class="w-rwy" x="91" y="44" width="18" height="112" rx="1.5"/><path d="M100 52v96" stroke="#fff" stroke-width="1.2" stroke-dasharray="6 6"/><text class="w-rwyl" x="100" y="152" text-anchor="middle">${esc(rwy)}</text></g>`;
-  if(w&&w.dir!=null){const t=w.dir*Math.PI/180,x0=100+Math.sin(t)*86,y0=100-Math.cos(t)*86,x1=100+Math.sin(t)*30,y1=100-Math.cos(t)*30;s+=`<line class="w-arrow" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}"/><path class="w-arrow" d="M0 0l-6 -12h12z" transform="translate(${x1} ${y1}) rotate(${w.dir+180})"/>`}
+  if(w&&w.dir!=null&&(w.spd||w.gust)){const t=w.dir*Math.PI/180,x0=100+Math.sin(t)*86,y0=100-Math.cos(t)*86,x1=100+Math.sin(t)*30,y1=100-Math.cos(t)*30;s+=`<line class="w-arrow" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}"/><path class="w-arrow" d="M0 0l-6 -12h12z" transform="translate(${x1} ${y1}) rotate(${w.dir+180})"/>`}
   return `<svg class="wind" viewBox="0 0 200 200" role="img" aria-label="Wind relative to the runway">${s}</svg>`}
 function cloudsHtml(m){if(!m||!m.clouds.length)return `<div class="empty">No cloud reported${m&&m.visSM>=10?" · visibility 10 SM or more":""}.</div>`;
   const top=Math.max(5000,...m.clouds.map(c=>c.h))*1.15;const pos=h=>100-h/top*100;
   return `<div class="clouds">${[0,.5,1].map(f=>`<span class="ax" style="top:${pos(top*f*.87)}%">${fmt(Math.round(top*f*.87/100)*100)}</span>`).join("")}${m.clouds.map(c=>`<div class="cl${m.ceiling===c.h&&/BKN|OVC|VV/.test(c.c)?" ceil":""}" style="top:${pos(c.h)}%"><span>${c.c} ${fmt(c.h)} FT</span></div>`).join("")}</div>`}
-function tafHtml(taf){if(!taf)return "";const parts=S(taf).replace(/\s+/g," ").split(/\s(?=FM\d{6}|TEMPO\s|BECMG\s|PROB\d{2}\s)/);
-  return `<section class="card">${cardH("Terminal forecast","TAF")}<div class="taf">${parts.map((p,i)=>{const k=i===0?"Initial":(p.match(/^(FM|TEMPO|BECMG|PROB\d{2})/)||["Change"])[0];let label=k;const fm=p.match(/^FM(\d{2})(\d{2})(\d{2})/);if(fm)label="From "+fm[2]+fm[3]+"Z";
+function tafHtml(taf){if(!taf)return "";const parts=S(taf).replace(/\s+/g," ").split(/\s(?=FM\d{6}|TEMPO\s|INTER\s|BECMG\s|PROB\d{2}\s)/);
+  return `<section class="card">${cardH("Terminal forecast","TAF")}<div class="taf">${parts.map((p,i)=>{const k=i===0?"Initial":(p.match(/^(FM|TEMPO|INTER|BECMG|PROB\d{2})/)||["Change"])[0];let label=k;const fm=p.match(/^FM(\d{2})(\d{2})(\d{2})/);if(fm)label="From "+fm[2]+fm[3]+"Z";
     return `<div><b>${esc(label)}</b><span>${esc(fm?p.replace(/^FM\d{6}\s*/,""):p)}</span></div>`}).join("")}</div></section>`}
 function wxDetail(role,label,apt,metar,taf){const m=decodeMetar(metar);const rwy=S(apt.plan_rwy);let comp="—";
-  if(m&&m.wind&&m.wind.dir!=null&&rwyHdg(rwy)!=null){const c=components(m.wind.dir,m.wind.gust||m.wind.spd,rwyHdg(rwy));comp=(c.hw>=0?"H"+c.hw:"<span class='c-amber'>T"+(-c.hw)+"</span>")+" / X"+Math.abs(c.xw)+(c.xw>0?"R":c.xw<0?"L":"")}
+  if(m&&m.wind&&m.wind.spd===0&&!m.wind.gust)comp="Calm";
+  else if(m&&m.wind&&m.wind.dir!=null&&rwyHdg(rwy)!=null){const c=components(m.wind.dir,m.wind.spd,rwyHdg(rwy)),g=m.wind.gust?components(m.wind.dir,m.wind.gust,rwyHdg(rwy)):null,xr=(g||c).xw,head=Math.cos((m.wind.dir-rwyHdg(rwy))*Math.PI/180)>=-1e-9;
+    const G=v=>g&&v?"G"+Math.abs(v):"";
+    comp=(head?"H"+Math.abs(c.hw)+G(g&&g.hw):"<span class='c-amber'>T"+Math.abs(c.hw)+G(g&&g.hw)+"</span>")+" / X"+Math.abs(c.xw)+G(g&&g.xw)+(xr>0?"R":xr<0?"L":"")}
   const st=(k,v)=>`<div><dt>${k}</dt><dd>${v}</dd></div>`;
   return `<section class="hero"><div class="wxhero"><div><span class="eyebrow">${esc(label)} · ${esc(S(apt.icao_code))}</span><h2>${esc(S(apt.name)||S(apt.icao_code))}</h2>
      <div class="row" style="margin-top:12px">${m?`<span class="pill ${m.cat}"><i></i>${m.cat}</span>`:""}<span class="pill" style="color:var(--label)">RWY ${esc(rwy||"—")}</span></div>
@@ -2885,9 +2892,10 @@ function chLoad(icao,force){if(!vam.url||!icao)return;if(!force&&(CH.data[icao]|
   vamGet("/api/efb/charts?icao="+encodeURIComponent(icao)).then(j=>{CH.data[icao]=j}).catch(e=>{CH.err[icao]=e.message}).finally(()=>{CH.loading[icao]=false;if(cur==="charts")render()})}
 let pdfLib=null;function loadPdfJs(){if(pdfLib)return pdfLib;const add=src=>new Promise((res,rej)=>{const sc=document.createElement("script");sc.src=src;sc.onload=res;sc.onerror=()=>rej(new Error("Chart viewer couldn’t load"));document.head.appendChild(sc)});
   pdfLib=add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js").then(()=>add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js")).then(()=>window.pdfjsLib).catch(e=>{pdfLib=null;throw e});return pdfLib}
-async function chOpen(c,cycle){CH.sel={...c,cycle};CH.doc=null;CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
+function chDrop(){if(typeof CHZ!=="undefined")CHZ.gen++;if(CH.task){try{CH.task.cancel()}catch(e){}CH.task=null}ovDocFree(CH.doc);CH.doc=null}
+async function chOpen(c,cycle){const sel=CH.sel={...c,cycle};chDrop();CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
   try{const lib=await loadPdfJs();const url=vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf);
-    const doc=await lib.getDocument({url,isEvalSupported:false}).promise;if(!CH.sel||CH.sel.pdf!==c.pdf)return;CH.doc=doc;CH.pages=doc.numPages}
+    const doc=await lib.getDocument({url,isEvalSupported:false}).promise;if(CH.sel!==sel){ovDocFree(doc);return}CH.doc=doc;CH.pages=doc.numPages}
   catch(e){CH.pdfErr=/fetch|network|load/i.test(e.message||"")?"Couldn’t download this chart. Check the connection and try again, or open the PDF.":(e.message||"Chart couldn’t load")}
   CH.pdfLoading=false;if(cur==="charts"){render()}}
 async function chRender(){const cv=$("#chCanvas"),box=$("#chView");if(!cv||!box||!CH.doc)return;try{if(CH.task){CH.task.cancel();CH.task=null}
@@ -2914,9 +2922,10 @@ function chzBy(f,x,y){if(!CHZ.W)return;const z=CHZ.rz*CHZ.ls,nz=Math.max(CHZ_MIN
 /* the hand has stopped: the chart at its new size, drawn sharp */
 function chzCommit(){clearTimeout(CHZ.t);if(Math.abs(CHZ.ls-1)<.005){CHZ.ls=1;chzPlace();return}
   CHZ.W*=CHZ.ls;CHZ.H*=CHZ.ls;CH.zoom=CHZ.rz*CHZ.ls;CHZ.rz=CH.zoom;CHZ.ls=1;chRender()}
-chRender=async function(){const box=$("#chView"),cv=$("#chCanvas");if(!box||!cv||!CH.doc)return;box.classList.add("chz");
+chRender=async function(){const doc=CH.doc;if(!doc)return;ovDocHold(doc);try{return await chRender1(doc)}finally{ovDocDone(doc)}};
+const chRender1=async function(doc){const box=$("#chView"),cv=$("#chCanvas");if(!box||!cv||CH.doc!==doc)return;box.classList.add("chz");
   const gen=++CHZ.gen;if(CH.task){try{CH.task.cancel()}catch(e){}CH.task=null}
-  try{const pg=await CH.doc.getPage(CH.page);if(gen!==CHZ.gen)return;
+  try{const pg=await doc.getPage(CH.page);if(gen!==CHZ.gen)return;
     const rot=((pg.rotate||0)+(CH.rot||0))%360,v1=pg.getViewport({scale:1,rotation:rot}),vw=box.clientWidth,vh=box.clientHeight;if(!vw||!vh)return;
     const fit=Math.min((vw-32)/v1.width,(vh-32)/v1.height),key=(CH.sel&&CH.sel.pdf)+"|"+CH.page+"|"+(CH.rot||0),W=v1.width*fit*CH.zoom,H=v1.height*fit*CH.zoom;
     if(CHZ.key!==key||!CHZ.W||(CH.zoom===1&&CHZ.rz!==1)){CHZ.key=key;CHZ.tx=(vw-W)/2;CHZ.ty=(vh-H)/2}
@@ -2926,7 +2935,7 @@ chRender=async function(){const box=$("#chView"),cv=$("#chCanvas");if(!box||!cv|
     /* drawn off screen, then swapped in: the picture on screen stays until the sharp one is ready */
     const dpr=Math.min(3,window.devicePixelRatio||1),k=Math.min(dpr,Math.sqrt(14e6/Math.max(1,W*H))),vp=pg.getViewport({scale:fit*CH.zoom*k,rotation:rot});
     const nc=document.createElement("canvas");nc.width=Math.floor(vp.width);nc.height=Math.floor(vp.height);nc.style.width=W+"px";nc.style.height=H+"px";nc._w=W;
-    const task=pg.render({canvasContext:nc.getContext("2d"),viewport:vp});CH.task=task;await task.promise;if(CH.task===task)CH.task=null;if(gen!==CHZ.gen)return;
+    const task=pg.render({canvasContext:nc.getContext("2d"),viewport:vp});CH.task=task;await task.promise;if(CH.task===task)CH.task=null;if(gen!==CHZ.gen){nc.width=nc.height=0;return}
     const old=$("#chCanvas");if(!old)return;nc.id="chCanvas";old.replaceWith(nc);chzPlace(nc)}
   catch(e){if(!/cancel/i.test(String(e&&e.name||e)))console.warn(e)}};
 function chzBind(v){if(!v||v._chz)return;v._chz=1;
@@ -3675,7 +3684,7 @@ function wxIsDay(apt){const ll=wxLL(apt);if(ll)return wxSunAA(ll[0],ll[1],Date.n
 function wxSkyOf(apt,m){const ll=wxLL(apt),sun=ll?wxSunAA(ll[0],ll[1],Date.now()):null,day=sun?sun.alt>-.833:wxIsDay(apt),k=wxSky(m,day);
   const g=sun?wxGrad(wxFam(k),sun.alt):{bg:WXS[k],th:WXTH[k]};return{k,day,sun,ll,bg:g.bg,th:g.th}}
 /* the sky keeps following the Sun while the app is open */
-function wxSkyTick(){if(cur!=="wx"||WXA.lat==null||wxSel==="dec")return;const s=wxSunAA(WXA.lat,WXA.lon,Date.now()),was=WXA.sun;WXA.sun=s;
+function wxSkyTick(){if(document.hidden||cur!=="wx"||WXA.lat==null||wxSel==="dec")return;const s=wxSunAA(WXA.lat,WXA.lon,Date.now()),was=WXA.sun;WXA.sun=s;
   const g=wxGrad(wxFam(WXA.sky),s.alt);screenEl.style.setProperty("--wxsky",g.bg);screenEl.style.setProperty("--wxth",g.th);
   if(!was||(was.alt>-.833)!==(s.alt>-.833))render()}
 setInterval(wxSkyTick,30000);
@@ -3828,7 +3837,7 @@ function wxIos(html,role,label,apt,metar){const T=document.createElement("templa
   /* a tile with nothing to show is left out */
   const tile=(ic,lab,val,foot,cls)=>val==null||/^\s*—\s*$/.test(String(val).replace(/<[^>]+>/g,""))?"":`<section class="wi-card wi-tile ${cls||""}"><header class="wi-ch">${wxIc(ic)}<span>${lab}</span></header><div class="wi-tv">${val}</div>${foot?`<p>${foot}</p>`:""}</section>`;
   const tiles=[
-    tile("vis","Visibility",m.visSM==null?"—":wxVis(m.visSM),m.visSM==null?"":m.visSM>=10?(WXU.v==="km"?"Clear view, 16 km or more.":"Clear view, 10 statute miles or more."):m.visSM<3?"Below VFR minimums.":"Reduced by "+esc(m.wx.length?wxWords(m.wx):"haze")+"."),
+    tile("vis","Visibility",m.visSM==null?"—":wxVis(m.visSM),m.visSM==null?"":m.vis10k?"Clear view, 10 km or more.":m.visSM>=10?(WXU.v==="km"?"Clear view, 16 km or more.":"Clear view, 10 statute miles or more."):m.visSM<3?"Below VFR minimums.":m.wx.length?"Reduced by "+esc(wxWords(m.wx))+".":"Reduced visibility."),
     tile("ceil","Ceiling",m.ceiling==null?"None":wxHt(m.ceiling,1),esc(wxCeilFoot(m))),
     tile("dew","Temp / Dew point",`${m.temp!=null?wxT(m.temp):"—"} / ${m.dew!=null?wxT(m.dew):"—"} <small>°${WXU.t}</small>`,spread!=null?`Spread ${Math.round(spread*(WXU.t==="F"?1.8:1))}°${spread<=3?": fog or low cloud likely.":"."}`:""),
     tile("press","Altimeter",!m.alt?"—":WXU.p==="hPa"?`${m.alt.hpa} <small>hPa</small>`:`${m.alt.inhg.toFixed(2)} <small>inHg</small>`,m.alt?(WXU.p==="hPa"?`A${m.alt.inhg.toFixed(2)} · QNH ${m.alt.hpa} hPa`:`QNH ${m.alt.hpa} hPa · ${m.alt.inhg.toFixed(2)} inHg`):""),
@@ -8138,7 +8147,7 @@ function ld321(c,brake,conf,wT,spd5,altK,tw5,tmp10,slope,nRev,auto){const f=LD32
   const ref=f.ref[bi]*(ci?f.c3:1);let d=ref+(wT>78?f.wgt*ref*(wT-78):-f.wb[ci]*(78-wT));
   d+=ref*(f.spd*Math.max(0,spd5)+f.alt*Math.max(0,altK)+f.tw*Math.max(0,tw5)+f.tmp*Math.max(0,tmp10)+f.slp*Math.max(0,slope)+f.rev[bi*2+ci]*nRev);if(auto)d+=f.al;return d*1.03}
 const RCC=[[6,"DRY"],[5,"GOOD"],[4,"GOOD/MED"],[3,"MED"],[2,"MED/POOR"],[1,"POOR"]];
-function metarCC(m){if(!m)return 6;const w=m.wx.join(" ");if(/FZ/.test(w))return 2;if(/SN|PL|GS|GR/.test(w))return 3;if(/RA|DZ|TS|SH/.test(w))return 5;return 6}
+function metarCC(m){if(!m)return 6;const w=m.wx.filter(x=>!/^VC/.test(x)).join(" ");if(/FZ/.test(w))return 2;if(/SN|PL|GS|GR/.test(w))return 3;if(/RA|DZ|TS|SH/.test(w))return 5;return 6}
 function pfApt(k){const x=O();return k==="DEP"?x.o:k==="ALTN"?x.a:x.d}
 function pfMetar(k){const a=wxFor(O()).find(a=>a[1]===k);return a?decodeMetar(a[3]):null}
 function pfApply(st,k){const m=pfMetar(k);if(!m)return false;if(m.wind){st.wd=m.wind.dir==null?0:m.wind.dir;st.ws=m.wind.spd;st.gust=m.wind.gust||0}if(m.temp!=null)st.oat=m.temp;if(m.alt)st.qnh=m.alt.hpa;st.cc=metarCC(m);return true}
@@ -8298,13 +8307,13 @@ document.addEventListener("click",async e=>{
   if(t.dataset.delYes){store.set("log",store.get("log",[]).filter(e=>e.id!==+t.dataset.delYes));pendingDel=null;toast("Entry deleted");render();return}
   if(t.id==="lgCsv"){const log=store.get("log",[]);const rows=[["date","flight","dep","arr","aircraft","block_min","air_min","touchdown_fpm","remarks"]].concat(log.map(e=>[e.date,e.flight,e.dep,e.arr,e.ac,e.block??"",e.air??"",e.fpm??"",'"'+String(e.notes||"").replace(/"/g,'""')+'"']));
     try{await navigator.clipboard.writeText(rows.map(r=>r.join(",")).join("\n"));toast("Logbook copied as CSV")}catch(err){toast("The browser blocked copying")}return}
-  if(t.dataset.chapt){CH.icao=t.dataset.chapt;CH.sel=null;CH.doc=null;CH.q="";render();return}
+  if(t.dataset.chapt){CH.icao=t.dataset.chapt;CH.sel=null;chDrop();CH.q="";render();return}
   if(t.dataset.chpdf){const d=CH.data[CH.icao];const c=d&&d.charts.find(c=>c.pdf===t.dataset.chpdf&&c.name===t.dataset.chname);if(c)chOpen(c,d.cycle);return}
   if(t.id==="chIn"||t.id==="chOut"){CH.zoom=Math.max(1,Math.min(6,CH.zoom*(t.id==="chIn"?1.4:1/1.4)));chRender();return}
   if(t.id==="chFit"){CH.zoom=1;chRender();return}   if(t.id==="chRot"){CH.rot=((CH.rot||0)+90)%360;CH.zoom=1;if(CH.sel){const R=store.get("chRot",{})||{};if(CH.rot)R[CH.sel.pdf]=CH.rot;else delete R[CH.sel.pdf];const k=Object.keys(R);if(k.length>200)delete R[k[0]];store.set("chRot",R)}chRender();return}
   if(t.id==="chPrev"||t.id==="chNext"){CH.page=Math.max(1,Math.min(CH.pages,CH.page+(t.id==="chNext"?1:-1)));render();return}
   if(t.id==="chInv"){CH.invert=!CH.invert;store.set("chInvert",CH.invert);render();return}
-  if(t.id==="chBack"){CH.sel=null;CH.doc=null;render();return}
+  if(t.id==="chBack"){CH.sel=null;chDrop();render();return}
   if(t.id==="mapIn"||t.id==="mapOut"){mapZoomSmooth(t.id==="mapIn"?1:-1);return}
   if(t.id==="mapFit"){MAP.c=null;MAP.follow=false;mapFit();drawMap();const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","false");return}
   if(t.id==="mapMe"){const me=mapMine();if(!me)return;mapFollowSet(!MAP.follow);if(MAP.follow){MAP.z=Math.max(MAP.z,me.groundspeed<60?15:9);mapFollow()}drawMap();updMapNote();return}
@@ -8326,7 +8335,7 @@ document.addEventListener("click",async e=>{
     pendingReset=null;render();return}
 });
 document.addEventListener("submit",async e=>{const f=e.target;if(f.id!=="chForm")return;e.preventDefault();const inp=f.querySelector("input");const v=inp.value.trim().toUpperCase();if(!/^[A-Z0-9]{3,4}$/.test(v)){toast("Enter an airport code like KLAX");return}
-  const ic=await aptResolve(v);if(!ic)return;CH.icao=ic;CH.sel=null;CH.doc=null;render()});
+  const ic=await aptResolve(v);if(!ic)return;CH.icao=ic;CH.sel=null;chDrop();render()});
 document.addEventListener("input",e=>{const t=e.target;
   if(t.id==="chQ"){CH.q=t.value;const q=t.value.trim().toUpperCase();document.querySelectorAll(".chitem").forEach(b=>{b.hidden=!!q&&!b.dataset.chname.toUpperCase().includes(q)});return}
   if(t.dataset.fl!==undefined){const x=O(),key="fuel:"+x.id,l=store.get(key,{});const i=+t.dataset.fl;const val=parseFloat(t.value);if(isFinite(val))l[i]=val;else delete l[i];store.set(key,l);
@@ -9321,7 +9330,8 @@ async function docCovLoad(d){const k=d.id+":"+d.v;DOC.covBusy.add(k);let ok=fals
     if(docCaches()){try{const c=await caches.open(DOC_CACHE),r=await c.match(key);if(r)blob=await r.blob()}catch(e){}}
     if(!blob){const url=docLink(d,"cover");if(!url)return;const r=await fetch(url);if(!r.ok)return;blob=await r.blob();
       if(docCaches())try{const c=await caches.open(DOC_CACHE);await c.put(key,new Response(blob,{headers:{"Content-Type":"image/jpeg"}}))}catch(e){}}
-    const u=URL.createObjectURL(blob);DOC.cov.set(k,u);ok=true;
+    {const now=(docList().find(x=>x.id===d.id)||{}).v;if(now!=null&&String(now)!==String(d.v)){ok=true;return}}
+    const u=URL.createObjectURL(blob);for(const [kk,uu] of [...DOC.cov])if(kk.startsWith(d.id+":")&&kk!==k){try{URL.revokeObjectURL(uu)}catch(e){}DOC.cov.delete(kk)}DOC.cov.set(k,u);ok=true;
     document.querySelectorAll(`img[data-dkcov="${CSS.escape(k)}"]`).forEach(i=>{i.src=u;i.classList.add("on")})}
   catch(e){}finally{DOC.covBusy.delete(k);if(!ok)DOC.covFail.set(k,Date.now())}}
 
@@ -10683,11 +10693,11 @@ const OP={id:null,doc:null,pages:[],base:[],load:null,err:null,mode:"pdf",rot:0,
 const opDims=()=>OP.base.map(p=>OP.rot%180?{w:p.h,h:p.w}:{w:p.w,h:p.h});
 const opWant=()=>OP.mode!=="text"&&!!odPdf()&&!!vam.url;
 const opUrl=()=>vam.url.replace(/\/+$/,"")+"/api/efb/ofp-pdf?u="+encodeURIComponent(odPdf());
-function opLoad(){const id=O().id+"|"+odPdf();if(OP.id===id&&(OP.doc||OP.load||OP.err))return;OP.id=id;OP.doc=null;OP.err=null;OP.pages=[];OP.base=[];OP.cv={};OP.tl={};OP.mode="pdf";OP.rot=+((store.get("odRot",{})||{})[O().id]||0);
-  OP.load=(async()=>{try{const lib=await loadPdfJs();const doc=await lib.getDocument({url:opUrl(),isEvalSupported:false}).promise;if(OP.id!==id)return;
-      const P=[];for(let i=1;i<=doc.numPages;i++){const v=(await doc.getPage(i)).getViewport({scale:1});P.push({w:v.width,h:v.height})}OP.doc=doc;OP.base=P;OP.pages=opDims()}
+function opLoad(){const id=O().id+"|"+odPdf();if(OP.id===id&&(OP.doc||OP.load||OP.err))return;OP.id=id;OP.gen++;ovDocFree(OP.doc);Object.values(OP.cv||{}).forEach(x=>{try{const c=x&&x.el;if(c&&c.width!=null){c.width=c.height=0}}catch(e){}});OP.doc=null;OP.err=null;OP.pages=[];OP.base=[];OP.cv={};OP.tl={};OP.mode="pdf";OP.rot=+((store.get("odRot",{})||{})[O().id]||0);
+  OP.load=(async()=>{let doc=null;try{const lib=await loadPdfJs();doc=await lib.getDocument({url:opUrl(),isEvalSupported:false}).promise;if(OP.id!==id){ovDocFree(doc);return}
+      const P=[];for(let i=1;i<=doc.numPages;i++){const v=(await doc.getPage(i)).getViewport({scale:1});P.push({w:v.width,h:v.height})}if(OP.id!==id){ovDocFree(doc);return}OP.doc=doc;OP.base=P;OP.pages=opDims()}
     catch(e){if(OP.id===id)OP.err=/fetch|network|load/i.test(e&&e.message||"")?"Couldn’t download the PDF from SimBrief.":(e&&e.message)||"The PDF couldn’t load"}
-    finally{if(OP.id===id){OP.load=null;if(cur==="ofpdoc")render()}}})()}
+    finally{if(doc&&OP.doc!==doc)ovDocFree(doc);if(OP.id===id){OP.load=null;if(cur==="ofpdoc")render()}}})()}
 function opPagesHtml(){if(OP.err)return `<p class="od-none">${esc(OP.err)} <button class="btn sm" data-op="text">Show it as text</button></p>`;
   if(!OP.doc)return `<p class="od-none">Opening the PDF…</p>`;
   return OP.pages.map((p,i)=>`<section class="odp opd" data-odp="${i+1}" style="--pw:${(p.w*.1).toFixed(2)};--ph:${(p.h*.1).toFixed(2)};--sw:${p.w.toFixed(2)};--sh:${p.h.toFixed(2)}"><div class="opd-c"></div><div class="opd-t textLayer"></div></section>`).join("")}
@@ -10706,9 +10716,9 @@ async function opPaint(){if(cur!=="ofpdoc"||!OP.on||!OP.doc)return;const sc=docu
     if(OP.tl[n]&&OP.tl[n].parentNode!==tl.parentNode){tl.replaceWith(OP.tl[n])}
     if(r.bottom<vr.top-vr.height||r.top>vr.bottom+vr.height)continue;
     const k=Math.min(r.width*dpr/OP.pages[n-1].w,Math.sqrt(16e6/(OP.pages[n-1].w*OP.pages[n-1].h)));
-    try{const pg=await OP.doc.getPage(n);if(gen!==OP.gen)return;
+    const doc=OP.doc;ovDocHold(doc);try{const pg=await doc.getPage(n);if(gen!==OP.gen)return;
       if(!OP.cv[n]||Math.abs(OP.cv[n].k-k)/k>.12){const rot=((pg.rotate||0)+OP.rot)%360,vp=pg.getViewport({scale:k,rotation:rot}),c=document.createElement("canvas");c.width=Math.floor(vp.width);c.height=Math.floor(vp.height);
-        await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;if(gen!==OP.gen)return;const b2=sec.querySelector(".opd-c");if(b2){b2.innerHTML="";b2.appendChild(c)}OP.cv[n]={el:c,k}}
+        await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;if(gen!==OP.gen){c.width=c.height=0;return}const b2=sec.querySelector(".opd-c");if(b2){b2.innerHTML="";b2.appendChild(c)}OP.cv[n]={el:c,k}}
       if(!OP.tl[n]){const tl2=sec.querySelector(".opd-t"),tc=await pg.getTextContent(),vp=pg.getViewport({scale:1,rotation:((pg.rotate||0)+OP.rot)%360});
         if(lib.TextLayer)await new lib.TextLayer({textContentSource:tc,container:tl2,viewport:vp}).render();
         else if(lib.renderTextLayer)await lib.renderTextLayer({textContentSource:tc,textContent:tc,container:tl2,viewport:vp,textDivs:[]}).promise;
@@ -10716,7 +10726,7 @@ async function opPaint(){if(cur!=="ofpdoc"||!OP.on||!OP.doc)return;const sc=docu
            fits each run's width for its own font: in another font the run, and a Find mark in it, sits off the print) */
         tl2.querySelectorAll("span").forEach(sp=>{const fs=sp.style.fontSize||(sp.style.getPropertyValue("--font-height")?"calc(var(--text-scale-factor) * "+sp.style.getPropertyValue("--font-height")+")":"");if(fs)sp.style.setProperty("font-size",fs,"important");const ff=sp.style.fontFamily;if(ff)sp.style.setProperty("font-family",ff,"important")});
         OP.tl[n]=tl2;if(OD.q)try{odFind(OD.q)}catch(e){}}}
-    catch(e){}}}
+    catch(e){}finally{ovDocDone(doc)}}}
 const opSoon=ms=>{clearTimeout(OP.t);OP.t=setTimeout(opPaint,ms==null?120:ms)};
 {const _r=render;render=function(){const x=_r.apply(this,arguments);if(cur==="ofpdoc"&&OP.on)opSoon(0);return x}}
 /* zoom limits for the PDF: no smaller than the whole page on screen, no larger than four times the width of the
@@ -10793,12 +10803,13 @@ async function chMoreOf(icao,c){if(c&&c.more)return c.more.map(x=>x.pdf);if(!ica
 async function chMulti(first,more,cycle){if(!first||!more.length)return first;const lib=await loadPdfJs(),base=vam.url.replace(/\/+$/,""),docs=[first];
   for(const p of more){try{docs.push(await lib.getDocument({url:base+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(p),isEvalSupported:false}).promise)}catch(e){break}}
   if(docs.length<2)return first;const n=docs.map(d=>d.numPages);
-  return{_multi:1,numPages:n.reduce((a,b)=>a+b,0),getPage(p){let k=0;while(k<docs.length-1&&p>n[k]){p-=n[k];k++}return docs[k].getPage(p)},getData:()=>first.getData(),destroy(){docs.forEach(d=>{try{d.destroy()}catch(e){}})}}}
+  return{_multi:1,numPages:n.reduce((a,b)=>a+b,0),getPage(p){let k=0;while(k<docs.length-1&&p>n[k]){p-=n[k];k++}return docs[k].getPage(p)},getData:()=>first.getData(),_docs:docs,destroy(){docs.forEach(d=>ovDocFree(d))}}}
 /* In Charts and the full-screen viewer the sheets are shown together as one page, so nothing is hidden behind a page
    button: side by side on a wide window, one under the other on a tall one. (On the Map the chart stays a page at a
    time: a sheet is laid over the ground by itself.) The joined page answers what the viewers ask of a PDF page. */
-async function chJoin(first,more,cycle){const multi=await chMulti(first,more,cycle);if(!multi||!multi._multi)return first;
-  const pages=[];for(let n=1;n<=multi.numPages;n++)pages.push(await multi.getPage(n));
+async function chJoin(first,more,cycle){ovDocHold(first);try{return await chJoin1(first,more,cycle)}finally{ovDocDone(first)}}
+async function chJoin1(first,more,cycle){const multi=await chMulti(first,more,cycle);if(!multi||!multi._multi)return first;
+  const pages=[];try{for(let n=1;n<=multi.numPages;n++)pages.push(await multi.getPage(n))}catch(e){(multi._docs||[]).slice(1).forEach(d=>ovDocFree(d));throw e}
   const B=pages.map(p=>{const v=p.getViewport({scale:1});return{w:v.width,h:v.height}}),GAP=10,wide=window.innerWidth>window.innerHeight*1.15;
   let Wc=0,Hc=0;const at=[];if(wide){Hc=Math.max(...B.map(b=>b.h));for(const b of B){at.push([Wc,(Hc-b.h)/2]);Wc+=b.w+GAP}Wc-=GAP}else{Wc=Math.max(...B.map(b=>b.w));for(const b of B){at.push([(Wc-b.w)/2,Hc]);Hc+=b.h+GAP}Hc-=GAP}
   const page={_multi:1,rotate:0,view:[0,0,Wc,Hc],userUnit:1,pageNumber:1,cleanup(){},getTextContent:async()=>({items:[],styles:{}}),getAnnotations:async()=>[],
@@ -10812,9 +10823,9 @@ async function chJoin(first,more,cycle){const multi=await chMulti(first,more,cyc
       return{promise,cancel(){dead=true;try{if(task)task.cancel()}catch(e){}}}}};
   return{_multi:1,numPages:1,getPage:async()=>page,getData:()=>first.getData(),destroy(){multi.destroy()}}}
 {const _o=chOpen;chOpen=async function(c,cycle){const r=await _o.apply(this,arguments);try{const icao=CH.icao;if(CH.sel&&CH.sel.pdf===c.pdf&&CH.doc&&!CH.doc._multi){const more=await chMoreOf(icao,c);
-  if(more.length&&CH.sel&&CH.sel.pdf===c.pdf){const d=await chJoin(CH.doc,more,cycle);if(d._multi&&CH.sel&&CH.sel.pdf===c.pdf){CH.doc=d;CH.page=1;CH.pages=1;if(cur==="charts")render()}}}}catch(e){}return r}}
+  if(more.length&&CH.sel&&CH.sel.pdf===c.pdf){const first=CH.doc,d=await chJoin(first,more,cycle);if(d._multi&&CH.sel&&CH.sel.pdf===c.pdf&&CH.doc===first){CH.doc=d;CH.page=1;CH.pages=1;if(cur==="charts")render()}else if(d._multi)ovDocFree(d)}}}catch(e){}return r}}
 {const _o=cvOpen;cvOpen=async function(c,icao,cycle){const r=await _o.apply(this,arguments);try{const sel=CV.sel;if(sel&&sel.pdf===c.pdf&&CV.doc&&!CV.doc._multi){const more=await chMoreOf(icao,c);
-  if(more.length&&CV.sel===sel){const d=await chJoin(CV.doc,more,cycle);if(d._multi&&CV.sel===sel){CV.doc=d;CV.pages=1;cvUi();await cvPage(1)}}}}catch(e){}return r}}
+  if(more.length&&CV.sel===sel){const first=CV.doc,d=await chJoin(first,more,cycle);if(d._multi&&CV.sel===sel&&CV.doc===first){CV.doc=d;CV.pages=1;cvUi();await cvPage(1)}else if(d._multi)ovDocFree(d)}}}catch(e){}return r}}
 {const _o=ovOpen;ovOpen=async function(c,icao,cycle){const r=await _o.apply(this,arguments);try{const sel=OV.sel;if(sel&&sel.pdf===c.pdf&&OV.doc&&!OV.doc._multi){const more=await chMoreOf(icao,c);
   if(more.length&&OV.sel===sel){const first=OV.doc,d=await chMulti(first,more,cycle);if(d._multi&&OV.sel===sel&&OV.doc===first){OV.doc=d;OV.pages=d.numPages;ovUi()}else if(d._multi&&d!==OV.doc)ovDocFree(d)}}}catch(e){}return r}}
 document.head.insertAdjacentHTML("beforeend",`<style>
@@ -16022,7 +16033,7 @@ function wwFrame(now){WW.raf=0;const inWx=cur==="wx";if(document.hidden||(cur&&!
 function wwStart(){if(WW.raf||(cur&&cur!=="wx")||(!cur&&!WW.info))return;WW.drawn=0;WW.raf=requestAnimationFrame(wwFrame)}
 {const _rh=renderHome;renderHome=function(){const v=_rh.apply(this,arguments);try{wwApply()}catch(e){console.warn("[ww]",e)}return v}}
 window.addEventListener("hashchange",()=>setTimeout(()=>{if(!cur||cur==="wx")wwStart()},60));
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!cur)wwStart()});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!cur||cur==="wx"))wwStart()});
 document.head.insertAdjacentHTML("beforeend",`<style>
 .w-wx{position:relative;transition:background .6s}
 .w-wx>canvas.ww-cv{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;border-radius:inherit}
@@ -16389,10 +16400,10 @@ function cxOwnDraw(){const L=cxLayersEl();if(!L)return;const {g,W,H}=cxCtx(L.own
 function cxLoop(){if(CX.raf)return;const t=()=>{if(!CV.open){CX.raf=0;return}CX.raf=requestAnimationFrame(t);let s=null;try{s=CX.geo&&typeof owPos==="function"?owPos():null}catch(e){}if(s||CX.ownWas||CX.tf||CX.verUntil)try{cxOwnDraw();if(CX.verUntil&&Date.now()>CX.verUntil){CX.verUntil=0;cxOwnDraw()}}catch(e){}};CX.raf=requestAnimationFrame(t)}
 try{(BP.wantX=BP.wantX||[]).push(()=>CV.open&&!!CX.geo)}catch(e){}
 /* after each page opens: the georeference, the marks, a line-up asked for from the Map */
-{const _pg=cvPage;cvPage=async function(n){const run=()=>_pg.call(this,n),q=(CX.pgQ||Promise.resolve()).then(run,run);CX.pgQ=q.catch(()=>{});const v=await q;try{const key=cxCurKey();if(key!==CX.pgKey){CX.pgKey=key;CX.cur=null;CX.undo=[];await cxGeoLoad();cxNotesPull()}cxLayers();cxLoop();
-    if(CX.tfWant){const w=CX.tfWant;CX.tfWant=null;if(w.page&&w.page!==CV.page&&w.page<=CV.pages)await cvPage(w.page);cxTfStart()}}catch(e){}return v}}
+{const _pg=cvPage;cvPage=async function(n){const sel0=CV.sel,run=()=>CV.sel!==sel0?false:_pg.call(this,n),q=(CX.pgQ||Promise.resolve()).then(run,run);CX.pgQ=q.catch(()=>{});const v=await q;if(v===false)return v;try{const key=cxCurKey();if(key!==CX.pgKey){CX.pgKey=key;{const st=CX.cur;if(st&&st._k&&st.p.length>=2){/* a stroke still being drawn when the page changed: kept on the page it was drawn on */let nn=cxNotes(st._k);if(!nn)nn={pw:st._pw,ph:st._ph,t:0,s:[]};const k0=st._k;["_x","_y","_pt","_k","_pw","_ph"].forEach(x=>delete st[x]);if(nn.s.length>=500)nn.s.shift();nn.s.push(st);cxNotesSave(k0,nn)}}CX.cur=null;CX.undo=[];await cxGeoLoad();cxNotesPull()}cxLayers();cxLoop();
+    if(CX.tfWant){const w=CX.tfWant;CX.tfWant=null;if(w.page&&w.page!==CV.page&&w.page<=CV.pages&&await cvPage(w.page)===false)return v;cxTfStart()}}catch(e){}return v}}
 {const _o=cvOpen;cvOpen=function(){CX.pgKey="";CX.geo=null;CX.geoSrc="";CX.tf=null;CX.tfDone=null;CX.verUntil=0;cxPickClose();return _o.apply(this,arguments)}}
-{const _c=cvClose;cvClose=function(){const v=_c.apply(this,arguments);CX.tf=null;CX.pen=false;CX.pick=null;cxPickClose();CX.geo=null;cxSplitApply();return v}}
+{const _c=cvClose;cvClose=function(){const v=_c.apply(this,arguments);CX.tfWant=null;CX.tf=null;CX.pen=false;CX.pick=null;cxPickClose();CX.geo=null;cxSplitApply();return v}}
 /* the viewer's buttons: Draw, Line up, Split; the note under the chart's name; the pen and line-up bars */
 {const _el=cvEl;cvEl=function(){const had=!!document.getElementById("cvWrap"),el=_el();if(!had){const c=el.querySelector('[data-cv="close"]');if(c)c.insertAdjacentHTML("beforebegin",'<button class="btn sm" data-cx="pen" aria-pressed="false">Draw</button><button class="btn sm" data-cx="tf" aria-pressed="false" hidden>Line up</button><button class="btn sm" data-cx="split" aria-pressed="false" hidden>Split</button>');
     const t=el.querySelector(".cv-t");if(t)t.insertAdjacentHTML("beforeend",'<small class="cx-geo" id="cxGeoNote"></small>');
@@ -16436,7 +16447,7 @@ function cxStageBind(st){if(st._cx)return;st._cx=1;const P=new Map();let pin=nul
   const pinSnap=()=>{const a=[...P.values()];const cx=(a[0].x+a[1].x)/2,cy=(a[0].y+a[1].y)/2;return{s:CV.s,cx,cy,d:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),p:toPage(cx,cy)}};
   st.addEventListener("pointerdown",e=>{if(!CV.pg)return;const drawing=CX.pen||e.pointerType==="pen";if(e.pointerType==="pen")CX.pencil=1;
     if(drawing){e.stopImmediatePropagation();try{st.setPointerCapture(e.pointerId)}catch(_){}const p=loc(e);P.set(e.pointerId,p);
-      if(P.size===1){CX.clearAsk=0;if(CX.tool==="erase"){erasing=true;erase(p.x,p.y)}else{const q=toPage(p.x,p.y),hl=CX.tool==="hl";CX.cur={c:CX.col,w:Math.max(.02,Math.round((hl?16:2.6)/CV.s*100)/100),h:hl?1:0,p:[cxR1(q[0]),cxR1(q[1])],_x:p.x,_y:p.y,_pt:e.pointerType};cxInkDraw()}}
+      if(P.size===1){CX.clearAsk=0;if(CX.tool==="erase"){erasing=true;erase(p.x,p.y)}else{const q=toPage(p.x,p.y),hl=CX.tool==="hl";CX.cur={c:CX.col,w:Math.max(.02,Math.round((hl?16:2.6)/CV.s*100)/100),h:hl?1:0,p:[cxR1(q[0]),cxR1(q[1])],_x:p.x,_y:p.y,_pt:e.pointerType,_k:cxCurKey(),_pw:CX.pw,_ph:CX.ph};cxInkDraw()}}
       else if(P.size===2&&e.pointerType!=="pen"){if(CX.cur&&CX.cur._pt!=="pen")CX.cur=null;erasing=false;pin=pinSnap();cxInkDraw()}
       return}
     if(CX.tf){clearTimeout(CX.tapT);const p=loc(e);tap=P.size||tap?null:{id:e.pointerId,x:p.x,y:p.y,t:Date.now()};if(document.getElementById("cxPick")){CX.pick=null;cxPickClose();tap=null}}},true);
@@ -16446,7 +16457,7 @@ function cxStageBind(st){if(st._cx)return;st._cx=1;const P=new Map();let pin=nul
       return}
     if(tap&&tap.id===e.pointerId){const p=loc(e);if(Math.hypot(p.x-tap.x,p.y-tap.y)>8)tap=null}},true);
   const end=e=>{if(P.has(e.pointerId)){e.stopImmediatePropagation();P.delete(e.pointerId);
-      if(!P.size){erasing=false;pin=null;const s=CX.cur;CX.cur=null;if(s&&s.p.length>=2&&e.type==="pointerup"){const key=cxCurKey();let n=cxNotes(key);if(!n)n={pw:CX.pw,ph:CX.ph,t:0,s:[]};delete s._x;delete s._y;delete s._pt;if(n.s.length>=500)n.s.shift();n.s.push(s);CX.undo.push({add:s});if(CX.undo.length>60)CX.undo.shift();cxNotesSave(key,n);cxViewUi()}cxInkDraw()}
+      if(!P.size){erasing=false;pin=null;const s=CX.cur;CX.cur=null;if(s&&s.p.length>=2&&e.type==="pointerup"&&s._k){const key=s._k,here=key===cxCurKey();let n=cxNotes(key);if(!n)n={pw:s._pw,ph:s._ph,t:0,s:[]};delete s._x;delete s._y;delete s._pt;delete s._k;delete s._pw;delete s._ph;if(n.s.length>=500)n.s.shift();n.s.push(s);if(here)CX.undo.push({add:s});if(CX.undo.length>60)CX.undo.shift();cxNotesSave(key,n);cxViewUi()}cxInkDraw()}
       else if(P.size===1){pin=null}
       return}
     if(tap&&tap.id===e.pointerId){const t0=tap;tap=null;if(e.type==="pointerup"&&Date.now()-t0.t<500&&CX.tf)CX.tapT=setTimeout(()=>cxTfTap(t0.x,t0.y),300)}};

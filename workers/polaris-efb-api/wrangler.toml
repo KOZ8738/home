@@ -97,6 +97,12 @@ new_sqlite_classes = ["LiveDesk"]
 tag = "cam-v1"
 new_sqlite_classes = ["CamRelay"]
 
+# Workers Logs: every request's and cron run's console output and errors, searchable in the dashboard
+# (Workers & Pages > polaris-efb-api > Observability). On Workers Paid: 20 million log lines a month, kept 7 days.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
 [triggers]
 crons = ["*/20 * * * *", "*/2 * * * *"]   # */2: automatic stand assignment (src/stands.js)
 

@@ -105,7 +105,9 @@ async function vatsimAt(icao, deps) {
   try {
     const lay = deps && deps.layout ? await deps.layout(icao) : null, vs = deps && deps.vatsim ? await deps.vatsim() : null;
     if (lay && Array.isArray(lay.stands) && vs && Array.isArray(vs.rows)) {
-      const ground = vs.rows.filter((r) => r[6] <= 5 && isFinite(r[3]) && isFinite(r[4]));
+      let y0 = 90, y1 = -90, x0 = 540, x1 = -540;
+      for (const s of lay.stands) if (s.pt) { const [lo, la] = s.pt; if (la < y0) y0 = la; if (la > y1) y1 = la; if (lo < x0) x0 = lo; if (lo > x1) x1 = lo; }
+      const ground = vs.rows.filter((r) => r[6] <= 5 && isFinite(r[3]) && isFinite(r[4]) && r[3] >= y0 - 0.02 && r[3] <= y1 + 0.02 && r[4] >= x0 - 0.03 && r[4] <= x1 + 0.03);
       for (const s of lay.stands) {
         if (!s.pt || !s.ref) continue;
         const [lon, lat] = s.pt;

@@ -15,6 +15,7 @@
    verified under Email Routing › Destination addresses; a person whose address is not verified is shown on the page. */
 import { navRecipients } from './mail.js';
 import { AIPCH } from './jpcharts.js';
+import { kvJson } from './kvread.js';
 
 const KEY = 'nav:v1:remind', DAY = 86400_000, BEFORE = 7 * DAY, LATE = 3 * DAY;
 const ADMIN_URL = 'https://efb-api.koz8738.com/admin#navdata';
@@ -75,6 +76,8 @@ async function send(env, to, m) {
   } catch (e) { return { to, ok: false, err: String((e && (e.code || e.message)) || e).slice(0, 160) }; }
 }
 async function readRec(kv) { const v = await kv.get(KEY, 'json').catch(() => null); return v && typeof v === 'object' && v.c ? v : { c: {} }; }
+/* for a change that is written back */
+async function readRecW(kv) { const v = await kvJson(kv, KEY); if (!v) return { c: {} }; if (!v.c || typeof v.c !== 'object') v.c = {}; return v; }
 
 /* from the 20-minute cron (navCron): sends what is due, once */
 export async function airacRemind(env, d, now = Date.now()) {
@@ -85,7 +88,7 @@ export async function airacRemind(env, d, now = Date.now()) {
   else if (now < curFrom + LATE) job = { kind: 'due', cy: cur };
   else if (now < curFrom + LATE + DAY) job = { kind: 'late', cy: cur };
   if (!job) return { idle: true };
-  const rec = await readRec(kv), c = rec.c[job.cy.cycle] || {}, tried = c[job.kind + 'Try'] || 0;
+  const rec = await readRecW(kv), c = rec.c[job.cy.cycle] || {}, tried = c[job.kind + 'Try'] || 0;
   /* done once someone has it; with nobody reached (email not set up yet, no one to send to) try again every 2 hours */
   if (c[job.kind]) return { sent: false, already: true };
   if (now - tried < 2 * 3600_000) return { sent: false, waiting: true };
@@ -112,6 +115,6 @@ export async function remindStatus(env) {
 export async function remindTest(env, d, email, now = Date.now()) {
   const kv = env.STORE, cur = d.airac(now), next = d.airac(Date.parse(cur.to) + 60_000);
   const r = await send(env, email, remindMail('test', next, await remindNeeds(env, next), now));
-  const rec = await readRec(kv); rec.test = { t: now, ...r }; await kv.put(KEY, JSON.stringify(rec));
+  const rec = await readRecW(kv).catch(() => null); if (rec) { rec.test = { t: now, ...r }; await kv.put(KEY, JSON.stringify(rec)); }
   return r;
 }

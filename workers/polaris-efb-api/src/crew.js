@@ -19,6 +19,8 @@
    "N messages arrived during your flight". Flight briefings are not held, like checklist alerts in the EFB. */
 
 import { aocSend } from './aoc.js';
+/* the push services of Chrome / Edge / Samsung (FCM), Firefox, Safari and Windows */
+const PUSH_HOSTS = /(^|\.)(fcm\.googleapis\.com|android\.googleapis\.com|push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com)$/;
 import { loadsheetMsg, cleanWeights } from './loadsheet.js';
 import { aocTpl } from './aoctpl.js';
 
@@ -170,6 +172,8 @@ export class Crew {
   sub(a) {
     const s = a.sub || {}, ep = String(s.endpoint || ''), k = s.keys || {};
     if (!/^https:\/\/[^\s]+$/.test(ep) || ep.length > 1000) throw new CrewError(400, 'Not a push subscription');
+    let host = ''; try { host = new URL(ep).hostname.toLowerCase(); } catch (e) { /* not a URL */ }
+    if (!PUSH_HOSTS.test(host)) throw new CrewError(400, 'That push service isn’t supported');
     if (!k.p256dh || !k.auth) throw new CrewError(400, 'The subscription has no keys');
     const cats = (Array.isArray(a.cats) ? a.cats : ['mail', 'brief']).filter((c) => c === 'mail' || c === 'brief').join(',');
     const old = this.one('SELECT dnd, dndf FROM subs WHERE ep = ?', ep) || { dnd: 0, dndf: 1 };
@@ -459,8 +463,8 @@ export class Crew {
       this.enqueue({ u: j.u }, 'brief', { title: (dep ? 'Departure briefing · ' : 'Arrival briefing · ') + d.icao, body: (raw || 'No current METAR for ' + d.icao + '.') + (dep ? ' · ' + d.fl + ' off-block in 45 min' : ' · ' + d.fl + ' lands in about 40 min'), url: '#roster', tag: 'brief-' + d.phase + '-' + d.bid, ttl: 3600 });
     } else if (j.kind === 'mail') {
       /* a scheduled notice: push when it goes out (it may have been moved or deleted since) */
-      const list = (await this.env.STORE.get('mail:v1:index', 'json').catch(() => null)) || [], m = list.find((x) => x.id === d.id);
-      if (!m) return;
+      const got = await this.env.STORE.get('mail:v1:index', 'json').catch(() => undefined), list = Array.isArray(got) ? got : [], m = list.find((x) => x.id === d.id);
+      if (!m) { const err = got === undefined, k = err ? 'ne' : 'nm', n = (d[k] || 0) + 1; if (n <= (err ? 3 : 2)) this.job(j.id, Date.now() + (err ? 300_000 : 90_000), 'mail', '', { ...d, [k]: n }); return; }
       const at = m.sendAt || m.t; if (at > Date.now() + 1000) { this.job(j.id, at, 'mail', '', d); return; }
       this.enqueue(mailTo(m), 'mail', mailPayload(m));
     } else if (j.kind === 'cal') {
@@ -596,7 +600,24 @@ export function calFor(v, sess, cs, now) {
   if (to.crew && cs && cs === to.cs) { const t = calOccNear(v, now), dur = Math.max(0, (+v.e || +v.s) - +v.s); return now >= t - 86400_000 && now <= t + dur + 6 * 3600_000; }
   return false;
 }
-/* is a message to "to", sent at "at", for the signed-in pilot (sess) whose EFB flies callsign cs? */
+/* Is callsign cs this pilot's? Only then does a crew's mail, AOC or calendar entry for that callsign reach them (the
+   EFB names its callsign in ?cs=, and anyone could name another flight's). Theirs: the flight they checked in for, or
+   their own flight on vAMSYS's live map (vaLive() -> { flights: [{ callsign, pilot }] }). Kept a minute per isolate
+   (20 s when not theirs, so a check-in counts soon). */
+const CS_MINE = new Map();
+const csNorm = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+export async function csMine(env, sess, cs, vaLive) {
+  cs = csNorm(cs); if (!cs || !sess || !sess.u) return false;
+  const k = sess.u + ':' + cs, now = Date.now(), c = CS_MINE.get(k);
+  if (c && now - c.at < (c.ok ? 60_000 : 20_000)) return c.ok;
+  let ok = false;
+  try { const ci = (await crew(env, { op: 'ciGet', u: sess.u })).checkin; ok = !!ci && [ci.callsign, ci.flight].some((x) => csNorm(x) === cs); } catch (e) { /* the crew object is away: try the live map */ }
+  if (!ok && vaLive) try { const va = await vaLive(); ok = ((va && va.flights) || []).some((f) => csNorm(f.callsign) === cs && f.pilot && String(f.pilot) === String(sess.u)); } catch (e) { /* vAMSYS slow */ }
+  if (CS_MINE.size > 2000) CS_MINE.clear();
+  CS_MINE.set(k, { ok, at: now });
+  return ok;
+}
+/* is a message to "to", sent at "at", for the signed-in pilot (sess) whose EFB flies callsign cs (cs: checked with csMine)? */
 export function toMatch(to, at, sess, cs, now) {
   if (!to) return true;
   const me = (p, c) => (p && p === sess.u) || (c && sess.c && String(c) === String(sess.c));
@@ -657,7 +678,10 @@ async function syncPost(env, me, b) {
     const at = syncAt(b.at), g = o.general || {}, p = o.params || {};
     meta = { at, key: ofpKey(o), id: String(p.request_id || '').slice(0, 40), gen: Number(p.time_generated) || 0, flight: (String(g.icao_airline || '') + String(g.flight_number || '')).slice(0, 12),
       from: String(o.origin.icao_code || '').slice(0, 4), to: String(o.destination.icao_code || '').slice(0, 4), blob: 'sync:ofp:' + u + ':' + at + ':' + crypto.randomUUID().slice(0, 8) };
-    await env.STORE.put(meta.blob, await gzip(text), { expirationTtl: 60 * 86400 });
+    const was = (await crew(env, { op: 'syncGet', u })).sync || {}, kept = was.ofp;
+    const fresh = kept && !kept.cleared && kept.blob && kept.key === meta.key && Date.now() - (+String(kept.blob).split(':').slice(-2)[0] || 0) < 30 * 86400_000;   // the copy was written at the time in its key
+    if (fresh) { if (!(at > (kept.at || 0))) return { ok: true, took: false, sync: syncOut(was) }; meta.blob = kept.blob; }
+    else await env.STORE.put(meta.blob, await gzip(text), { expirationTtl: 60 * 86400 });
   }
   const r = await crew(env, { op: 'syncSet', u, ofp: meta });
   if (r.drop) await env.STORE.delete(r.drop).catch(() => {});

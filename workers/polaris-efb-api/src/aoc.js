@@ -52,10 +52,11 @@ const pub = (m) => ({ id: m.id, t: m.t, title: m.title, body: m.body, to: m.to ?
 export const aocFor = (m, sess, cs, now) => toMatch(m.to, m.t, sess, cs, now);
 
 /* GET /api/efb/aoc: the AOC messages for the signed-in pilot (the last 30 days) */
-export async function aocPublic(req, env, h, sess) {
-  const cs = String(new URL(req.url).searchParams.get('cs') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+export async function aocPublic(req, env, h, sess, csOk) {
+  let cs = String(new URL(req.url).searchParams.get('cs') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503, h);
   if (!sess) return jsonRes({ error: 'Sign in to read AOC messages' }, 401, h);
+  if (cs && !(csOk && (await csOk(sess, cs)))) cs = '';   // only a callsign that is this pilot's
   try { if (!mem || Date.now() - mem.at > 20000) mem = { at: Date.now(), list: await readIndex(kv) }; }
   catch (e) { return jsonRes({ error: 'AOC messages are not available right now' }, 503, h); }
   const since = Date.now() - SHOW_DAYS * 86400_000;
@@ -73,13 +74,14 @@ export async function aocPublic(req, env, h, sess) {
 }
 
 /* POST /api/efb/aoc/ack { id, cs, at, rej }: the signed-in pilot pressed ACCEPT (or REJECT) on an AOC message meant for them */
-export async function aocAckPublic(req, env, h, sess) {
+export async function aocAckPublic(req, env, h, sess, csOk) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503, h);
   if (!sess) return jsonRes({ error: 'Sign in first' }, 401, h);
   try {
     if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new AocError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new AocError(400, 'Bad body'); }
-    const id = String(b.id || ''), cs = String(b.cs || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    const id = String(b.id || ''); let cs = String(b.cs || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    if (cs && !(csOk && (await csOk(sess, cs)))) cs = '';
     const m = (await readIndex(kv)).find((x) => x.id === id);
     if (!m) throw new AocError(404, 'That message no longer exists');
     if (!m.to || !aocFor(m, sess, cs, Date.now())) throw new AocError(403, 'That message is not for you');

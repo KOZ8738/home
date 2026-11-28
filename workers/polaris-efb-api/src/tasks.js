@@ -59,6 +59,7 @@ export class Taskboard {
       case 'who': return this.setWho(a);
       case 'note': return this.note(a);
       case 'due': return this.dueSoon(a);
+      case 'undue': return this.undue(a);
       case 'mine': return this.mine(a);
       default: throw new TaskError(400, 'Unknown call');
     }
@@ -169,6 +170,11 @@ export class Taskboard {
     const L = this.rows(`SELECT * FROM task WHERE state != 'done' AND due > ? AND due <= ? AND rem = 0 ORDER BY due LIMIT 50`, now - 3600_000, now + soon);
     for (const r of L) this.sql.exec('UPDATE task SET rem = 1 WHERE id = ?', r.id);
     return { tasks: L.map((r) => this.view(r)) };
+  }
+  /* reminders the cron could not send: due-soon again on its next run */
+  undue(a) {
+    for (const id of (Array.isArray(a.ids) ? a.ids : []).slice(0, 50)) this.sql.exec('UPDATE task SET rem = 0 WHERE id = ?', id);
+    return { ok: true };
   }
   note(a) {
     const r = this.task(a.id, a.only), text = clean(a.text, NOTE_MAX).trim();

@@ -221,13 +221,13 @@ function acFam(code){code=String(code||"").toUpperCase().replace(/[^A-Z0-9]/g,""
 function acCode(raw){raw=String(raw||"").toUpperCase();const m=raw.match(/A35K|A359|A350-?1000|A350-?900|A350|A21N|A20N|A19N|A321-?NEO|A320-?NEO|A319-?NEO|A321|A320|A319|[A-Z]\d{2}[A-Z0-9]/);if(!m)return "";const k=m[0].replace(/-/g,"");return {A3501000:"A35K",A350900:"A359",A350:"A359",A321NEO:"A21N",A320NEO:"A20N",A319NEO:"A19N"}[k]||k}
 function clType(){const sel=store.get("clTypeSel","auto");let code="",src="OFP",ref="";
   try{const f=CLP.flight;if(f&&acCode(f.type)){code=acCode(f.type);src="vAMSYS live flight";ref=f.callsign||""}}catch(e){}
-  if(!code)try{const b=((vamState("bookings").data||{}).bookings||[])[0];if(b&&acCode(b.type)){code=acCode(b.type);src="vAMSYS booking";ref=b.flight||b.callsign||""}}catch(e){}
+  if(!code)try{const L=(vamState("bookings").data||{}).bookings||[],x=O(),b=ofp._sample?L[0]:L.filter(b=>String(b.from||"").toUpperCase()===S(x.o.icao_code)&&String(b.to||"").toUpperCase()===S(x.d.icao_code)).sort((a,b)=>(Date.parse(a.departureTime)||9e15)-(Date.parse(b.departureTime)||9e15))[0];if(b&&acCode(b.type)){code=acCode(b.type);src="vAMSYS booking";ref=b.flight||b.callsign||""}}catch(e){}
   if(!code){code=acCode(O().ac.icaocode)||acCode(O().ac.name);src="OFP";ref=O().flight}
   let fam=acFam(code);const known=!!fam;if(!fam)fam="A320";
   if(sel==="A320"||sel==="A350"){if(fam!==sel)code=sel==="A350"?"A359":"A21N";fam=sel;src="manual"}
   return{fam,code,known,src,ref,name:AC_NAMES[code]||code||"Unknown",neo:fam==="A350"||/N$/.test(code)}}
 const isNeo=()=>clType().neo;
-const clKey=()=>"cl2:"+O().id+":"+clType().fam;
+const clKey=()=>{const t=clType();return "cl2:"+O().id+":"+t.fam+(t.fam==="A320"&&t.neo?"n":"")};
 const clSafe=f=>{try{return f()}catch(e){return null}};
 const qnhOf=k=>clSafe(()=>{const a=wxFor(O()).find(a=>a[1]===k);const m=a&&decodeMetar(a[3]);if(!m||!m.alt)return null;return /^[KP]/.test(S(a[2].icao_code))?m.alt.inhg.toFixed(2):String(m.alt.hpa)});
 const pfTo=()=>clSafe(()=>{const s=pfState();const keep=s.mode;s.mode="to";const R=pfCalc();s.mode=keep;return R});
@@ -3205,7 +3205,7 @@ document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest
   if(cur!=="simbrief")return;
   if(d.dl3ci){rsCheckin(d.dl3ci);return}
   if(d.dl3msg!=null){if(typeof MSG!=="undefined"){MSG.dl=true;MSG.setup=false;MSG.sel="";MSG.det=true}goApp("messages");return}
-  if(d.dl3co!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}});
+  if(d.dl3co!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ciAt=Date.now();RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}});
 /* a phone: the sections as a row of buttons under the tabs */
 function dl3Chips(){return `<div class="dl3-chips" role="tablist" aria-label="Flight plan">${dl3Secs().map(([k,,t])=>`<button type="button" role="tab" data-dl3="plan" data-tab="${k}" aria-selected="${ofpTab===k}">${esc(t)}</button>`).join("")}</div>`}
 /* nothing loaded yet */
@@ -4801,7 +4801,7 @@ const HOT={
   rows:{"100/0":[[[75,135],[20,40],[110,135],[55,110],[25,55],[35,70],[15,30],[6,6],[8,65]],[[15,35],[20,35],[95,120],[45,95],[25,45],[25,60],[20,25],null,null],[[15,35],[15,30],[85,110],[45,85],[20,45],[25,60],[15,25],null,null],[[15,25],[1,6],[30,45],[9,30],[2,9],null,null,null,null],[[15,25],[0,2],[10,20],[3,10],[1,3],null,null,null,null],[[15,25],[0,1],[7,10],[2,7],[0,2],null,null,null,null]],
         "75/25":[[[85,160],[30,55],[125,145],[75,125],[40,75],[60,80],[30,50],[7,7],[9,80]],[[40,80],[25,50],[110,130],[65,110],[30,65],[20,65],[15,25],null,null],[[40,80],[20,45],[105,120],[55,105],[25,55],[20,65],[15,25],null,null]],
         "50/50":[[[30,55],[7,20],[60,70],[25,60],[10,25],[15,40],[9,20],null,null]]}}};
-function hotBand(t,oat){return t.bands.findIndex(b=>oat>=b[0])}
+function hotBand(t,oat){const i=t.bands.findIndex(b=>oat>=b[0]);return i<0?t.bands.length-1:i}
 function hotLook(){const t=HOT[WI.fl||"t1a"],oat=WI.oat,c=WI.cond||"sl";if(oat==null||!isFinite(oat))return{msg:"Enter the outside air temperature."};
   const bi=hotBand(t,oat),band=t.bands[bi];const conc=t.conc?(WI.conc||"100/0"):"";const rows=t.rows[conc]||[];
   if(c==="oth")return{none:true,band,why:"No holdover time guidelines exist for heavy snow, ice pellets, moderate or heavy freezing rain, small hail or hail."};
@@ -4820,9 +4820,11 @@ const wiHM=m=>Math.floor(m/60)+":"+String(m%60).padStart(2,"0");
 function hotFromMetar(raw){const r=" "+String(raw||"").split(/ RMK /)[0]+" ";
   if(/ (\+|)FZRA| PL| GR| GS|\+SN|\+SG/.test(r)&&!/ -FZRA/.test(r))return"oth";if(/ -FZRA/.test(r))return"lfzra";if(/FZDZ/.test(r))return"fzdz";
   if(/(SN|SG|PL)\S*RA|RA\S*SN/.test(r))return"smra";if(/ (-|)(SN|SG) /.test(r)&&/FZFG/.test(r))return"snfg";if(/ -SN| -SG/.test(r))return"sl";if(/ SN | SG /.test(r))return"sm";if(/FZFG|IC /.test(r))return"fzfg";return null}
-function wiPrefill(){const x=O();if(WI._for===x.id)return;WI._for=x.id;
-  const dep=wxFor(x).find(a=>a[1]==="DEP"),dst=wxFor(x).find(a=>a[1]==="DEST");
-  const md=dep&&decodeMetar(dep[3]);if(md&&md.temp!=null)WI.oat=md.temp;const sug=dep&&hotFromMetar(dep[3]);if(sug)WI.cond=sug;
+function wiPrefill(){const x=O(),W=wxFor(x),dep=W.find(a=>a[1]==="DEP"),dst=W.find(a=>a[1]==="DEST"),mr=dep?String(dep[3]||""):"";
+  if(WI._for===x.id){if(WI._mr===mr)return;WI._mr=mr;const md=dep&&decodeMetar(dep[3]),sug=dep&&hotFromMetar(dep[3]);
+    if(md&&md.temp!=null&&WI.oat===WI._ao)WI.oat=WI._ao=md.temp;if(sug&&WI.cond===WI._ac)WI.cond=WI._ac=sug;wiSave();return}
+  WI._for=x.id;WI._mr=mr;
+  const md=dep&&decodeMetar(dep[3]);if(md&&md.temp!=null)WI.oat=WI._ao=md.temp;const sug=dep&&hotFromMetar(dep[3]);if(sug)WI.cond=WI._ac=sug;
   const t=S(x.ac.icaocode);if(t&&!WI.fl)WI.fl=/^A35/.test(t)?"t1c":"t1a";
   const ma=dst&&decodeMetar(dst[3]);if(dst){WI.ad=S(dst[2].icao_code);const el=N(dst[2].elevation);if(el!=null)WI.elev=el;if(ma&&ma.temp!=null)WI.tad=ma.temp}wiSave()}
 function wiColdCalc(){const el=N(WI.elev),t=N(WI.tad);const ok=el!=null&&t!=null;let isa="Enter the aerodrome elevation and temperature.";if(ok){const dev=t-(15-1.98*el/1000);isa=`ISA ${dev>=0?"+":"−"}${Math.abs(dev).toFixed(0)} °C`+(t>0?" · no correction above 0 °C":"")}
@@ -4873,10 +4875,10 @@ setInterval(()=>{if(cur==="winter"&&wiTab==="hot"&&WI.hotStart)wiRefresh()},3000
 let ucT=store.get("ucT","alt");
 const ucR=(v,d)=>{const p=Math.pow(10,d||0);return(Math.round(v*p)/p).toLocaleString("en-US",{minimumFractionDigits:d||0,maximumFractionDigits:d||0})};
 const UCT={
- alt:{name:"Metric flight levels",head:["Metres","Feet","FL","Direction"],note:"Metric cruising levels (China and others), feet rounded to the nearest 100 ft. Eastbound: track 000°–179°; westbound: 180°–359°.",
+ alt:{name:"Metric flight levels",head:["Metres","Feet","FL","Direction"],note:"Metric cruising levels (China and others). Feet as published: the nearest 100 ft below 8,900 m, the RVSM levels FL291–FL491 from 8,900 m. Eastbound: track 000°–179°; westbound: 180°–359°.",
   rows:()=>{const m=[600,900,1200,1500,1800,2100,2400,2700,3000,3300,3600,3900,4200,4500,4800,5100,5400,5700,6000,6300,6600,6900,7200,7500,7800,8100,8400,8900,9200,9500,9800,10100,10400,10700,11000,11300,11600,11900,12200,12500,13100,13700,14300,14900];
    const east=new Set([900,1500,2100,2700,3300,3900,4500,5100,5700,6300,6900,7500,8100,8900,9500,10100,10700,11300,11900,12500,13700,14900]);
-   return m.map(v=>{const f=Math.round(v*3.28084/100)*100;return[ucR(v),ucR(f),"FL"+String(f/100).padStart(3,"0"),east.has(v)?"East":"West"]})}},
+   return m.map(v=>{const f=v>=8900?(291+(v-8900)/30)*100:Math.round(v*3.28084/100)*100;return[ucR(v),ucR(f),"FL"+String(f/100).padStart(3,"0"),east.has(v)?"East":"West"]})}},
  len:{name:"Length",head:["Metres","Feet","Metres","Feet"],note:"Runway and obstacle lengths. 1 m = 3.2808 ft.",
   rows:()=>[500,1000,1500,1800,2000,2200,2500,2800,3000,3200,3500,3800,4000,4500].map((v,i)=>{const f=[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,13000,15000][i];return[ucR(v),ucR(v*3.28084),ucR(f*.3048),ucR(f)]})},
  vis:{name:"Visibility · RVR",head:["Statute miles","Metres","RVR ft","RVR m"],note:"Visibility in statute miles and RVR in feet (US charts) against metres. 1 SM = 1,609 m; 1 ft = 0.3048 m.",
@@ -4918,8 +4920,8 @@ async function muLoad(force){if(MU.loading||(MU.loaded&&!force))return;MU.loadin
   try{const r=await fetch("music/tracks.json",{cache:"no-store"});if(r.ok){const j=await r.json();const arr=Array.isArray(j)?j:(j.tracks||[]);
       MU.list=arr.filter(t=>t&&S(t.src)).map((t,i)=>{const n=muName(t.src);return{id:"p"+i,title:S(t.title)||n.title,artist:S(t.artist)||n.artist||"Polaris Airways",album:S(t.album)||"Polaris Sound",src:S(t.src),cover:S(t.cover),from:"polaris"}});MU.manifest="ok"}
     else MU.manifest="missing"}catch(e){MU.manifest="missing"}
-  const recs=await muDbAll();MU.local.forEach(t=>{try{URL.revokeObjectURL(t.src)}catch(e){}});
-  MU.local=recs.sort((a,b)=>a.added-b.added).map(r=>({id:r.id,title:r.title,artist:r.artist||"On this device",album:"This device",src:URL.createObjectURL(r.blob),cover:"",from:"device"}));
+  const recs=await muDbAll(),was=new Map(MU.local.map(t=>[t.id,t.src])),keep=new Set(recs.map(r=>r.id));was.forEach((u,id)=>{if(!keep.has(id))try{URL.revokeObjectURL(u)}catch(e){}});
+  MU.local=recs.sort((a,b)=>a.added-b.added).map(r=>({id:r.id,title:r.title,artist:r.artist||"On this device",album:"This device",src:was.get(r.id)||URL.createObjectURL(r.blob),cover:"",from:"device"}));
   MU.loaded=true;MU.loading=false;if(MU.idx>=muTracks().length)MU.idx=0;if(cur==="music")render();muSession()}
 async function muAdd(files){let n=0;for(const f of files){if(!/^audio\//.test(f.type)&&!/\.(mp3|m4a|aac|wav|ogg|oga|flac|opus)$/i.test(f.name))continue;const nm=muName(f.name);
     try{await muDbPut({id:"d"+Date.now()+"-"+n,title:nm.title,artist:nm.artist,blob:f,added:Date.now()+n});n++}catch(e){toast("This browser couldn’t store "+f.name);}}
@@ -6092,7 +6094,7 @@ V.mail=()=>{if(Date.now()-MAIL.at>30000)setTimeout(()=>mailLoad(true),0);
       <article class="pm-mail"><div class="pm-from">${mlAv(sel.from)}<div><b>${esc(sel.from)}</b><span>To: ${sel.to?(sel.to.crew?"The "+esc(sel.to.cs)+" crew":"You"+(sel.to.cs?" · "+esc(sel.to.cs):"")):"All Polaris pilots"}</span></div><time title="${esc(mailFull(sel.t))}">${esc(mailWhen(sel.t))}${sel.edited?`<small>Updated ${esc(mailWhen(sel.edited))}</small>`:""}</time></div>
       <div class="pm-h" role="heading" aria-level="2">${esc(sel.subject)}</div><p class="pm-date">${esc(mailFull(sel.t))}</p>
       <div class="pm-body">${mailMd(sel.body)}</div>
-      ${sel.att&&sel.att.length?`<div class="pm-att"><h4>${sel.att.length} attachment${sel.att.length>1?"s":""}</h4><div>${sel.att.map(a=>`<a href="${esc(f)}/api/efb/mail-att?id=${encodeURIComponent(sel.id)}&n=${a.n}&e=${a.e||0}&k=${encodeURIComponent(a.k||"")}" target="_blank" rel="noopener">${mlIco("clip")}<span>${esc(a.name)}<small>${esc(mailKB(a.size))}</small></span></a>`).join("")}</div></div>`:""}</article>`}
+      ${sel.att&&sel.att.length?`<div class="pm-att"><h4>${sel.att.length} attachment${sel.att.length>1?"s":""}</h4><div>${sel.att.map(a=>`<a href="${esc(f)}/api/efb/mail-att?id=${encodeURIComponent(sel.id)}&n=${encodeURIComponent(a.n)}&e=${encodeURIComponent(a.e||0)}&k=${encodeURIComponent(a.k||"")}" target="_blank" rel="noopener">${mlIco("clip")}<span>${esc(a.name)}<small>${esc(mailKB(a.size))}</small></span></a>`).join("")}</div></div>`:""}</article>`}
   else rdr=`<div class="pm-empty">${mlIco("mail")}<p>No Message Selected</p><small>${L.length?inbox.length+" in Inbox"+(unread?" · "+unread+" unread":""):"Your Polaris mailbox"}</small></div>`;
   return `<div class="pm3${sel?" has-sel":""}">${nav}${col}<div class="pm-read">${rdr}</div>${MAIL.compose?pmComposeHtml():""}</div>`};
 document.addEventListener("click",e=>{const t=e.target.closest("[data-mailid],[data-mailbox],[data-mailact],[data-mailback],[data-mailref]");if(!t||cur!=="mail")return;
@@ -6606,7 +6608,7 @@ async function synPull(force){if(SYN.busy||!synOn()||(!force&&Date.now()-SYN.las
     if(sat>lat){
       if(so.cleared){if(lk){synQ("ofp",null);ofp=SAMPLE;CL=buildCL();MAP.c=null;ch=true;toast("Your plan was cleared on another device")}synQ("synOfpAt",sat)}
       else if(so.key!==lk){const j=await fetch(authSrv()+"/api/efb/crew/sync/ofp",{cache:"no-store"}).then(x=>x.ok?x.json():null).catch(()=>null);
-        if(j&&j.origin&&j.destination){synQ("ofp",j);ofp=j;CL=buildCL();MAP.c=null;synQ("synOfpAt",sat);ch=true;
+        if(j&&j.origin&&j.destination&&synKey(ofp)===lk){synQ("ofp",j);ofp=j;CL=buildCL();MAP.c=null;synQ("synOfpAt",sat);ch=true;
           toast("Loaded your plan from your other device: "+O().flight+" "+S(j.origin.icao_code)+"–"+S(j.destination.icao_code));
           if(typeof ciOfpSync==="function")setTimeout(()=>{try{ciOfpSync()}catch(e){}},500)}}
       else synQ("synOfpAt",sat)}
@@ -6635,7 +6637,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 html[data-ts="l"] .screen[data-zoomok="1"] #view{zoom:1.12}html[data-ts="xl"] .screen[data-zoomok="1"] #view{zoom:1.25}
 html.a11y-bold .screen #view,html.a11y-bold .screen .home{-webkit-text-stroke:.28px currentColor}
 html.a11y-hc .screen{--label:color-mix(in srgb,var(--ink) 82%,var(--bg));--line:color-mix(in srgb,var(--ink) 34%,var(--bg))}
-html.a11y-rm *,html.a11y-rm *::before,html.a11y-rm *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;animation-delay:0s!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
+html.a11y-rm *:not(.ck-h),html.a11y-rm *::before,html.a11y-rm *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;animation-delay:0s!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
 .st-range{display:flex;align-items:center;gap:12px;flex:1.3}.st-range svg{width:17px;height:17px;color:var(--label);flex:none}.st-range svg.big{width:23px;height:23px}
 .st-range input{flex:1;accent-color:var(--brand);height:28px}
 .st-range output{min-width:38px;text-align:right;color:var(--label);font:500 14px var(--f-ui)}
@@ -7355,10 +7357,10 @@ const rsZ=t=>t?new Date(t).toISOString().slice(11,16).replace(":","")+"Z":"—";
 const rsDay=t=>t?new Date(t).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",timeZone:"UTC"}):"Unscheduled";
 const rsDur=ms=>{if(ms==null)return "—";const m=Math.round(ms/60e3);return Math.floor(m/60)+":"+String(m%60).padStart(2,"0")};
 const rsT=v=>Date.parse(v||"")||0;
-function rsLoad(force){if(!vam.url||!authOn()||RS.loading)return;if(!force&&Date.now()-RS.at<60000)return;RS.loading=true;
+function rsLoad(force){if(!vam.url||!authOn()||RS.loading)return;if(!force&&Date.now()-RS.at<60000)return;RS.loading=true;const t0=Date.now();
   Promise.allSettled([vamGet("/api/efb/bookings",15000),vamGet("/api/efb/crew",15000)]).then(([b,c])=>{
     if(b.status==="fulfilled"){RS.list=(b.value&&b.value.bookings)||[];RS.err=null}else RS.err=b.reason&&b.reason.message||"Couldn’t load your bookings";
-    if(c.status==="fulfilled"){RS.ci=c.value&&c.value.checkin||null;store.set("checkin",RS.ci)}})
+    if(c.status==="fulfilled"&&!(RS.ciAt>=t0)){RS.ci=c.value&&c.value.checkin||null;store.set("checkin",RS.ci)}})
     .finally(()=>{RS.loading=false;RS.at=Date.now();if(cur==="simbrief")render();else renderHome()})}
 setTimeout(()=>rsLoad(true),2500);
 /* home screen calendar widget: the checked-in flight (until 2 h after its arrival), else, with no SimBrief plan
@@ -7471,7 +7473,7 @@ V.roster=()=>{rsLoad();const ci=RS.ci,L=RS.list||[],D=rsDuties(L),now=Date.now()
 async function rsCheckin(id){if(RS.busy)return;RS.busy=id;render();
   try{/* the plan's alternate goes along when the loaded plan is this flight, so the server can watch its weather too */
     const bk=(RS.list||[]).find(x=>String(x.id)===String(id)),px=O(),altn=bk&&!ofp._sample&&S(px.d.icao_code)===bk.to&&S(px.o.icao_code)===bk.from?S(px.a.icao_code):"";
-    const j=await pmPost("/api/efb/crew/checkin",{bookingId:id,altn});RS.ci=j.checkin;store.set("checkin",RS.ci);setTimeout(()=>ciOfpSync(true),400);
+    const j=await pmPost("/api/efb/crew/checkin",{bookingId:id,altn});RS.ciAt=Date.now();RS.ci=j.checkin;store.set("checkin",RS.ci);setTimeout(()=>ciOfpSync(true),400);
     const fl=RS.ci.callsign||RS.ci.flight;if(window.islAlert&&window.__islOn&&window.__islOn())islAlert({app:"Flight",short:"Checked in",icon:`<span class="rs-ic" style="background:${APPS.flight.bg}"><svg viewBox="0 0 24 24">${APPS.flight.g}</svg></span>`,title:"Checked in · "+fl,sub:RS.ci.from+" → "+RS.ci.to+(RS.ci.std?" · STD "+rsZ(RS.ci.std):""),ms:5000});else toast("Checked in · "+fl);
     /* the plan for this flight: fetch it if SimBrief has a newer one */
     const x=O();if(store.get("sbUser","")&&(ofp._sample||S(x.o.icao_code)!==RS.ci.from||S(x.d.icao_code)!==RS.ci.to))sbFetchQuiet(false);
@@ -7481,7 +7483,7 @@ async function rsCheckin(id){if(RS.busy)return;RS.busy=id;render();
 document.addEventListener("click",e=>{const t=e.target.closest("[data-rssel],[data-rsci],[data-rsco],[data-rssb],[data-rsref]");if(!t||cur!=="roster")return;const d=t.dataset;
   if(d.rssel){RS.sel=d.rssel;render();const v=$("#view .detail");if(v)v.scrollTop=0}
   else if(d.rsci)rsCheckin(d.rsci);
-  else if(d.rsco!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}
+  else if(d.rsco!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ciAt=Date.now();RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}
   else if(d.rssb!=null)sbFetchQuiet(true).then(()=>{if(cur==="roster")render()});
   else if(d.rsref!=null){rsLoad(true);RS.wx={};DL.at=0;render()}});
 document.head.insertAdjacentHTML("beforeend",`<style>
@@ -8636,7 +8638,7 @@ const kbId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 let kbDbP=null;
 function kbDb(){if(kbDbP)return kbDbP;kbDbP=new Promise(res=>{try{const r=indexedDB.open("pefb-kb",1);
   r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains("pages"))d.createObjectStore("pages",{keyPath:"id"});if(!d.objectStoreNames.contains("meta"))d.createObjectStore("meta")};
-  r.onsuccess=()=>res(r.result);r.onerror=()=>res(null);r.onblocked=()=>res(null)}catch(e){res(null)}});return kbDbP}
+  r.onsuccess=()=>res(r.result);r.onerror=()=>res(null);r.onblocked=()=>res(null)}catch(e){res(null)}});const p=kbDbP;p.then(d=>{if(!d&&kbDbP===p)kbDbP=null});return p}
 async function kbTx(st,mode,fn){const d=await kbDb();if(!d)return null;return new Promise(res=>{try{const t=d.transaction(st,mode),s=t.objectStore(st),r=fn(s);
   t.oncomplete=()=>res(r&&"result" in r?r.result:true);t.onerror=t.onabort=()=>res(null)}catch(e){res(null)}})}
 const kbIdbPut=p=>{const c={...p};delete c._t;return kbTx("pages","readwrite",s=>s.put(c))};
@@ -8786,7 +8788,7 @@ function kbFill(p,quiet,noWait){const say=m=>{if(!quiet)toast(m)};const x=O(),f=
       if(T){set("tthr",T.flex!=null?"FLEX "+T.flex+"°":"TOGA");set("v1",T.v1);set("vr",T.vr);set("v2",T.v2);set("ttow",T.w?fmt(T.w):"");set("tdist",T.todr?fmt(T.todr)+" / "+(T.len?fmt(T.len):"—"):"")}
       set("lrwy",ld.rwy);set("lfl",ld.flaps);set("lab",ld.abk);set("lqnh",ld.qnh);set("lwind",w(ld));
       if(L){set("vls",L.vls);set("vapp",L.vapp);set("ldr",L.ldr?fmt(L.ldr):"");set("lda",L.len?fmt(L.len):"");set("llw",L.w?fmt(L.w):"")}}catch(e){}}
-  else if(p.tpl==="pirep"){set("ua","UA");set("tm",kbNow());set("tp",S(x.ac.icaocode||x.ac.icao_code));const ia=N(x.g.initial_altitude);set("fl",ia?"FL"+Math.round(ia/100):"")}
+  else if(p.tpl==="pirep"){set("ua","UA");set("tm",kbNow());set("tp",S(x.ac.icaocode||x.ac.icao_code))}
   else if(p.tpl==="atis"){const ap=String(f.apt||"").trim().toUpperCase()||S(x.o.icao_code)||"";if(!ap){toast("Type the airport first");return false}set("apt",ap);
     const d=AT.data[ap];if(!d&&!noWait&&vam.url&&!AT.err[ap]){atLoad(ap);say("Loading the ATIS for "+ap+"…");
       clearTimeout(kbFill._t);kbFill._t=setTimeout(()=>{if(KB.sel===p.id&&kbFill(p,false,true)){kbTouch(p);if(cur==="kneeboard")render()}},2600);return false}
@@ -12338,13 +12340,15 @@ function ckRingDraw(){let el=document.getElementById("ckRing");const r=CK.ring;i
   el.innerHTML=`<div class="ck-rin"><p class="k">${r.kind==="timer"?"Timer":"Alarm"}</p><p class="t">${esc(r.hm||"")}</p><p class="l">${esc(r.label||(r.kind==="timer"?"Your timer is done":""))}</p>
     ${r.snooze?`<button class="ck-snz" data-cksnooze>Snooze</button>`:""}<button class="ck-stop" data-ckstop>Stop</button></div>`}
 function ckRingStop(missed){const r=CK.ring;clearInterval(CK.ringT);CK.ring=null;ckRingDraw();if(missed&&r)toast((r.kind==="timer"?"Timer":"Alarm "+r.hm)+" stopped ringing")}
-setInterval(()=>{const n=new Date(),key=n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes()),hm=pad(n.getHours())+":"+pad(n.getMinutes());
-  let L=alGet(),ch=false;
-  for(const a of L){if(!a.on||a.hm!==hm||CK.fired[a.id]===key)continue;if(a.rep&&a.rep.length&&!a.rep.includes(n.getDay()))continue;
-    CK.fired[a.id]=key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:a.hm,label:a.label,snooze:a.snooze!==false})}
+setInterval(()=>{if(document.hidden||CK.ring)return;const cm=Math.floor(Date.now()/60000),from=CK.alMin==null?cm:Math.max(CK.alMin+1,cm-240);
+  /* one alarm at a time: the minute that rang is where the next look starts, so a second alarm missed in the same sleep rings after it */
+  let L=alGet(),ch=false,rang=false;CK.alMin=cm;
+  scan:for(let mm=from;mm<=cm;mm++){const n=new Date(mm*60000),key=n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes()),hm=pad(n.getHours())+":"+pad(n.getMinutes());
+    for(const a of L){if(!a.on||a.hm!==hm||CK.fired[a.id]===key)continue;if(a.rep&&a.rep.length&&!a.rep.includes(n.getDay()))continue;
+      CK.fired[a.id]=key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:a.hm,label:a.label,snooze:a.snooze!==false});rang=true;CK.alMin=mm-1;break scan}}
   if(ch){alSet(L);if(cur==="timer"&&clockTab==="alarm"&&!CK.sheet)render()}
   const Z=store.get("alSnooze",[])||[],due=Z.filter(s=>s.at<=Date.now());
-  if(due.length){store.set("alSnooze",Z.filter(s=>s.at>Date.now()));ckRing({id:due[0].id,kind:"alarm",hm:due[0].hm,label:due[0].label,snooze:true})}},1000);
+  if(due.length&&!CK.ring&&!rang){store.set("alSnooze",Z.filter(s=>s!==due[0]));ckRing({id:due[0].id,kind:"alarm",hm:due[0].hm,label:due[0].label,snooze:true})}},1000);
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-ckstop],[data-cksnooze]");if(!t)return;const r=CK.ring;
   if(t.dataset.cksnooze!=null&&r){const at=Date.now()+9*60000,Z=(store.get("alSnooze",[])||[]).filter(s=>s.id!==r.id);Z.push({id:r.id,at,hm:r.hm,label:r.label});store.set("alSnooze",Z);ckSyncSoon();toast("Snoozed for 9 minutes")}
   ckRingStop()});
@@ -13446,7 +13450,7 @@ const gxPaxFor=()=>{const v=GX.v;return v&&v.board===6&&gxMine()&&(v.paxB||v.pax
 /* puts n passengers in the Loadsheet, keeping the business / economy split it has */
 function gxToLs(n,quiet){if(!APPS.load)return false;if(!gxPlan()||!n)return false;let s;try{s=ldState()}catch(e){return false}const seats=seatLayout(AC()),capJ=seats.filter(q=>q.c==="J").length,cap=seats.length;
   n=Math.min(cap,Math.round(n));const tot=(s.J||0)+(s.Y||0);if(tot===n)return false;
-  s.J=Math.min(capJ,Math.round(n*(tot?(s.J||0)/tot:capJ/cap)));s.Y=Math.min(cap-capJ,n-s.J);store.set("ld:"+O().id,s);
+  s.J=Math.min(capJ,Math.round(n*(tot?(s.J||0)/tot:capJ/cap)));s.Y=Math.min(cap-capJ,n-s.J);if(s.J+s.Y<n)s.J=Math.min(capJ,n-s.Y);store.set("ld:"+O().id,s);
   if(cur==="load")render();if(!quiet)gxNote({title:"Loadsheet: "+n+" passengers",sub:"From GSX · planned "+fmt(Math.round(N((ofp.weights||{}).pax_count)||0)),short:n+" pax to loadsheet"});return true}
 {const _p=ldPaxTxt;ldPaxTxt=function(L){const h=_p.apply(this,arguments),g=gxPaxFor();if(g==null)return h;
   return h+(g===L.pax?` · <span class="gx-lsok">GSX ${g} ✓</span>`:` · GSX <b>${g}</b> <button class="gx-lsb" data-gxld>Use GSX</button>`)}}
@@ -13656,7 +13660,7 @@ function bpState(now){const B=BP.buf;if(!B.length)return null;const hz=bpRate()|
 /* ---------- the flight: phase, V speeds, limits ---------- */
 /* takeoff speeds on the ground and for 4 minutes after lift-off, landing speeds below 3,000 ft RA or descending under 12,000 ft */
 function bpPhase(f){if(!f)return"";if(f.g)return BP.landAt&&Date.now()-BP.landAt<1200000?"":"to";
-  if(BP.liftAt&&Date.now()-BP.liftAt<240000&&f.vs>-300)return"to";if((f.ra>0&&f.ra<3000)||(f.alt<12000&&f.vs<-300))return"ld";return""}
+  if(BP.liftAt&&Date.now()-BP.liftAt<240000&&f.vs>-300)return"to";if((f.ra>0&&f.ra<3000&&f.vs<300)||(f.alt<12000&&f.vs<-300))return"ld";return""}
 /* V1, VR, V2 and VLS, VAPP as Performance has them for this plan (worked out at most every 5 s) */
 function bpPerf(){if(!bpPlan()||typeof pfCalc!=="function")return{};const id=O().id,now=Date.now();if(BP.pfC&&BP.pfC.id===id&&now-BP.pfC.at<5000)return BP.pfC;const r={id,at:now};
   const _ps=pfState;for(const m of ["to","ld"]){pfState=function(){return Object.assign(_ps.apply(this,arguments),{mode:m})};
@@ -14725,7 +14729,7 @@ function csTick(){const n=csNext();if(!n)return;const b=document.querySelector(`
 /* the microphone, between challenges */
 function csListen(){if(!csRecOK()||CS.listen)return;const R=window.SpeechRecognition||window.webkitSpeechRecognition;try{const r=new R();r.lang="en-US";r.continuous=false;r.interimResults=false;r.maxAlternatives=3;
   r.onresult=e=>{const t=[...e.results[0]].map(a=>a.transcript.toLowerCase()).join(" | ");CS.heard=t;csPaint();
-    if(/\b(stop|cancel)\b/.test(t)){csOff();return}if(/\b(repeat|say again|again)\b/.test(t)){csAsk();return}csTick()};
+    if(/\b(stop|cancel)\b/.test(t)){csOff();return}if(/\b(repeat|say again|again)\b/.test(t)){csAsk();return}if(/\b(no|not|don'?t|do not|negative|wait|stand ?by|hold on|unable)\b/.test(String(e.results[0][0].transcript||"").toLowerCase().replace(/\bno blue\b/g,"")))return;csTick()};
   r.onend=()=>{CS.listen=false;CS.rec=null;csPaint();/* nothing heard: listen again while it is still this challenge */setTimeout(()=>{if(CS.on&&CS.mode==="voice"&&!speechSynthesis.speaking&&csNext()&&csNext().k===CS.k)csListen()},300)};
   r.onerror=e=>{CS.listen=false;if(e.error==="not-allowed"||e.error==="service-not-allowed"){CS.mode="tap";store.set("csMode","tap");toast("Microphone not allowed · tap Checked instead")}};
   CS.rec=r;CS.listen=true;r.start();csPaint()}catch(e){CS.listen=false}}
@@ -14744,7 +14748,8 @@ document.addEventListener("click",e=>{const t=e.target.closest("[data-cs]");if(t
   /* an item ticked by hand while reading: carry on from the next one */
   if(CS.on&&e.isTrusted&&e.target.closest("[data-ck]"))setTimeout(()=>{if(CS.on&&csNext()&&csNext().k!==CS.k)csAsk()},450)});
 window.addEventListener("hashchange",()=>{if(CS.on&&location.hash!=="#checklist")csOff()});
-document.addEventListener("click",e=>{if(CS.on&&e.target.closest("[data-clidx],[data-clmode],#clNext"))csOff()},true);
+document.addEventListener("click",e=>{if(CS.on&&e.target.closest("[data-clidx],[data-cl],[data-clmode],#clNext"))csOff()},true);
+{const _p=clPush;clPush=function(i){const was=clIdx;const r=_p.apply(this,arguments);if(CS.on&&clIdx!==was)csOff();return r}}
 document.head.insertAdjacentHTML("beforeend",`<style>
 .cs-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 16px 16px;padding:10px;border-radius:14px;background:var(--bg);box-shadow:inset 0 0 0 .5px var(--line)}
 .cs-bar.on{background:rgba(10,132,255,.1);box-shadow:inset 0 0 0 1.5px var(--accent,#0A84FF);position:sticky;bottom:8px;z-index:2}
@@ -14832,7 +14837,7 @@ function brPage(){if(ofp._sample)return"";const x=O(),f=ofp.fuel||{},tm=ofp.time
   const sig=brSigHtml(sg);
   const mx=wi?Math.max(10,...wi.bars.map(b=>Math.abs(b.h||0))):1;
   const wind=!wi?`<p class="br-none">No winds in the nav log.</p>`:`<dl class="stats"><div><dt>Average</dt><dd class="${wi.avg!=null&&wi.avg<0?"c-red":"c-green"}">${wi.avg==null?"—":(wi.avg<0?"Head ":"Tail ")+Math.abs(Math.round(wi.avg))+" kt"}</dd></div><div><dt>Max crosswind</dt><dd>${Math.round(wi.xmax)} kt${wi.xmaxAt?` <small>${esc(wi.xmaxAt)}</small>`:""}</dd></div><div><dt>Coldest OAT</dt><dd>${wi.omin!=null?wi.omin+"°C":"—"}</dd></div><div><dt>ISA dev</dt><dd>${wi.isa>=0?"+":""}${Math.round(wi.isa)}°</dd></div></dl>
-    <div class="br-wb">${wi.bars.map(b=>`<div title="${esc(b.n)} · ${b.wd}°/${b.ws} kt"><span class="${b.h!=null&&b.h<0?"hd":"tl"}" style="height:${b.h==null?0:(Math.abs(b.h)/mx*100).toFixed(1)}%"></span></div>`).join("")}</div><p class="note">Bars: tailwind up (green), headwind down (red), along the cruise.</p>`;
+    <div class="br-wb">${wi.bars.map(b=>`<div title="${esc(b.n)} · ${b.wd}°/${b.ws} kt"><span class="${b.h!=null&&b.h<0?"hd":"tl"}" style="height:${b.h==null?0:(Math.abs(b.h)/mx*50).toFixed(1)}%"></span></div>`).join("")}</div><p class="note">Bars: tailwind up (green), headwind down (red), along the cruise.</p>`;
   const terr=brTerHtml(tr,x);
   const nt=nts.length?nts.map(n=>`<div class="br-nt"><b>${esc(n.icao)} ${esc(n.id)}</b> ${esc(String(n.text).split("\n")[0].slice(0,140))}</div>`).join("")+`<button class="btn sm" data-tab="notam">All NOTAMs ›</button>`:`<p class="br-ok">${typeof ntAll==="function"&&ntAll().length?"No important NOTAMs (runway or ILS) for these airports.":"No NOTAMs in this plan."}</p>`;
   const fl=(k,l)=>N(f[k])!=null?`<div><dt>${l}</dt><dd>${fmt(N(f[k]))}</dd></div>`:"";
@@ -15310,7 +15315,7 @@ const CB_WORD="WELCOME",CB_REEL=7200,CB_STAG=300,CB_HOLD=10600;
 function cbIntroDue(){if(!bpPlan()||cbRM()||CB.intro||cur!=="cabin")return false;const x=O(),s=cbLive(),ph=cbPhase(s);if(!CB_PRE.includes(ph)||store.get("cbWel","")===x.id)return false;
   if(s){const near=a=>{const la=N(a&&a.pos_lat),lo=N(a&&a.pos_long);return la!=null&&lo!=null&&bpGd({la:s.la,lo:s.lo},{la,lo})*BP_NM<6};if(near(x.d)&&!near(x.o))return false}
   const so=N((ofp.times||{}).sched_out);return !(ph==="plan"&&so&&Date.now()/1000>so+3600)}
-function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!bpPlan())return;store.set("cbWel",O().id);CB.intro={t:[]};CB.next=Date.now()+CB_HOLD+20000;
+function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!bpPlan())return;CB.intro={t:[]};CB.next=Date.now()+CB_HOLD+20000;
   cbSet("home",false);el.classList.add("cb-introon");box.classList.remove("show","out");box.hidden=false;
   const w=box.querySelector(".cb-iword"),A="ABCDEFGHIJKLMNOPQRSTUVWXYZ";w.classList.remove("go");w.setAttribute("aria-label",CB_WORD);
   w.innerHTML=[...CB_WORD].map((ch,i)=>{const n=26+i*3+Math.floor(Math.random()*6),r=Array.from({length:n},()=>`<i>${A[Math.floor(Math.random()*26)]}</i>`).join(""),up=i%2===0;
@@ -15321,7 +15326,7 @@ function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!
 function cbIntroCam(){const m=CB.map,I=CB.intro;if(!m||!CB.laid||!I||I.cam)return;I.cam=1;const cam=cbHeroCam(m),P=cbPlanD(),o=P&&P.L.length?P.L[0]:null;if(!o)return;
   m.jumpTo({center:[o[0]+40,o[1]-12],zoom:CB.globe?1.1:Math.max(.8,(cam.zoom||3)-2.4),pitch:0,bearing:0,padding:CB_Z0});
   m.easeTo(Object.assign({},cam,{duration:CB_HOLD-400,easing:t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2}))}
-function cbIntroEnd(){const I=CB.intro;if(!I||I.end)return;I.end=1;I.t.forEach(clearTimeout);const box=$("#cbIntro");if(box)box.classList.add("out");
+function cbIntroEnd(){const I=CB.intro;if(!I||I.end)return;I.end=1;store.set("cbWel",O().id);I.t.forEach(clearTimeout);const box=$("#cbIntro");if(box)box.classList.add("out");
   I.t=[setTimeout(()=>{if(box){box.hidden=true;box.classList.remove("show","out")}const el=$("#cb");if(el)el.classList.remove("cb-introon");CB.intro=null;CB.next=Date.now()+20000;if(cur==="cabin")cbSet("home",false)},450)]}
 /* the Polaris network (as on the website's Network page): from the home base at San Francisco to every airport.
    b = base (green, a disc), o = outstation (orange, a diamond), d = another destination (a small ring) */
@@ -15958,7 +15963,7 @@ function msgWatch(){try{const f=typeof CLP!=="undefined"&&CLP.flight;
       if(f&&f.to===ci.to)return;
       const key=ci.bookingId?"bk:"+ci.bookingId:"ci:"+(ci.flight||"")+":"+ci.to+":"+ci.sta;if((store.get("msgArr",{})||{})[key])return;
       if(msgFlown(ci))msgArrive(ci.to,key)}}catch(e){}}
-setInterval(msgWatch,30000);setTimeout(msgWatch,6000);
+setInterval(()=>{if(!document.hidden)msgWatch()},30000);setTimeout(()=>{if(!document.hidden)msgWatch()},6000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)setTimeout(msgWatch,1500)});
 
 /* in Mail: one notice per welcome, from Crew Mobile, to you; read and trash marks are Mail's own. Texts that were read
    in the old Messages app come over as read. */

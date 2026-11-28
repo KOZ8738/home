@@ -69,7 +69,7 @@ const CHECKS = {
   },
   async openaip(env) {
     if (!env.OPENAIP_API_KEY) return { err: 'No openAIP key on the server (OPENAIP_API_KEY)' };
-    const r = await fetchT('https://api.tiles.openaip.net/api/data/openaip/7/107/54.pbf?apiKey=' + encodeURIComponent(env.OPENAIP_API_KEY), 15000, { headers: UA });
+    const r = await fetchT('https://api.tiles.openaip.net/api/data/openaip/7/107/54.pbf', 15000, { headers: { ...UA, 'x-openaip-api-key': env.OPENAIP_API_KEY } });
     if (r.status === 401 || r.status === 403) return { err: 'openAIP refused the key (HTTP ' + r.status + ')' };
     if (!r.ok && r.status !== 204) return { err: 'HTTP ' + r.status };
     const n = r.status === 204 ? 0 : (await r.arrayBuffer()).byteLength;

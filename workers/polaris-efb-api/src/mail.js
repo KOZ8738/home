@@ -118,12 +118,13 @@ const pub = (m) => ({ id: m.id, t: m.sendAt || m.t, from: m.from, subject: m.sub
 const LINK_MS = 6 * 3600_000;
 
 /* GET /api/efb/mail: what the pilots' Mail app shows (sent, not scheduled for later) */
-export async function mailPublic(req, env, h, sess, linkSig) {
+export async function mailPublic(req, env, h, sess, linkSig, csOk) {
   const kv = env && env.STORE; if (!kv) throw new MailError(503, 'Storage is not set up');
   if (!sess) throw new MailError(401, 'Sign in to read Polaris Mail');
   if (!memIdx || Date.now() - memIdx.at > 20000) memIdx = { at: Date.now(), list: await readIndex(kv) };
   /* ?cs=: the callsign this EFB flies, for mail to a flight's crew */
-  const cs = String(new URL(req.url).searchParams.get('cs') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  let cs = String(new URL(req.url).searchParams.get('cs') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  if (cs && !(csOk && (await csOk(sess, cs)))) cs = '';   // only a callsign that is this pilot's
   const now = Date.now(), list = memIdx.list.filter((m) => (m.sendAt || m.t) <= now && toMatch(m.to, m.sendAt || m.t, sess, cs, now)).slice(0, 100).map(pub);
   /* attachment links: good until the end of the next 6-hour block, so they stay the same between checks */
   const e = (Math.floor(now / LINK_MS) + 2) * LINK_MS;

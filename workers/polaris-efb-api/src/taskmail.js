@@ -7,6 +7,8 @@
    Never to the one who made the change. Each person can turn them off for themselves on the Tasks page (KV
    tk:mailoff, a list of addresses). Nothing is sent while email is not set up on the server. */
 
+import { kvJson } from './kvread.js';
+
 const OFF_KEY = 'tk:mailoff', ADMIN_URL = 'https://efb-api.koz8738.com/admin#tasks', SOON = 24 * 3600_000;
 const PRI = ['', '[High] ', '[Urgent] '];
 const okEmail = (x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(x || ''));
@@ -18,7 +20,7 @@ export const taskMailReady = (env) => !!(env && env.EMAIL && typeof env.EMAIL.se
 export async function mailOffList(env) { const v = env && env.STORE ? await env.STORE.get(OFF_KEY, 'json').catch(() => null) : null; return Array.isArray(v) ? v : []; }
 export async function setMailOff(env, email, off) {
   email = String(email || '').toLowerCase(); if (!env.STORE || !okEmail(email)) return false;
-  const L = (await mailOffList(env)).filter((x) => x !== email); if (off) L.push(email);
+  const L = ((await kvJson(env.STORE, OFF_KEY, { shape: 'array', msg: 'Couldn’t save that just now; please try again' })) || []).filter((x) => x !== email); if (off) L.push(email);
   await env.STORE.put(OFF_KEY, JSON.stringify(L.slice(-500))); return true;
 }
 
@@ -75,10 +77,14 @@ export async function taskDueCron(env, board, staff) {
   if (!taskMailReady(env) || !env.TASKS) return { off: true };
   const now = Date.now(), j = await board(env, { op: 'due', now, soon: SOON }), L = (j && j.tasks) || [];
   if (!L.length) return { none: true };
-  const { ppl, names } = await staff(env), res = [];
+  let ppl, names; try { ({ ppl, names } = await staff(env)); } catch (e) { await board(env, { op: 'undue', ids: L.map((t) => t.id) }).catch((er) => console.warn('[task due] undue', er && er.message)); throw e; }
+  const res = [], again = [];
   for (const t of L) {
     const dept = names[t.dept] || (t.dept === 'admin' ? 'Administrator' : t.dept), to = t.who ? [t.who] : Object.keys(ppl).filter((e) => ppl[e] === t.dept);
-    res.push(...(await taskSend(env, to, taskMail('due', t, dept, '', now), '')));
+    const r = await taskSend(env, to, taskMail('due', t, dept, '', now), '');
+    if (r.length && !r.some((x) => x.ok)) again.push(t.id);
+    res.push(...r);
   }
-  return { sent: res.filter((r) => r.ok).length, res };
+  if (again.length) await board(env, { op: 'undue', ids: again }).catch((er) => console.warn('[task due] undue', er && er.message));
+  return { sent: res.filter((r) => r.ok).length, res, again: again.length };
 }

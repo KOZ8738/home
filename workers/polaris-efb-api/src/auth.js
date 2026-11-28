@@ -5,6 +5,10 @@
 
      GET  /auth/start?return=<EFB address>   -> redirect to vamsys.io/oauth/authorize
      GET  /auth/callback?code=&state=        -> back to the EFB with #auth=<token>, or an error page
+     GET  /auth/start?return=&pair=&pc=      -> the same, for an EFB opened from the home screen, which waits for the
+                                                sign-in (pair: its waiting id; pc: SHA-256 hex of "<pair>:<code>")
+     POST /auth/confirm  code=               -> the code the waiting EFB shows, typed in the browser that signed in
+     GET  /auth/pair?id=                     -> { token } once confirmed, else 202 { waiting }
      GET  /auth/me       (Bearer token)      -> { pilot: { username, name, rank, vatsim }, exp }
      POST /auth/logout   (Bearer token)      -> ends this device's sign-in
 
@@ -12,6 +16,11 @@
    record still lists its sid, so signing out (here or by staff on /admin) ends it at once.
    Signing key: the SESSION_KEY secret, or else derived from VAMSYS_CLIENT_SECRET.
    KV (STORE):  auth:p:<USERNAME>   -> { u, pid, name, rank, cid, first, last, s: [{ sid, t, exp }] }
+                auth:pend:<nonce>   -> { p, pc, token, tries } for 5 minutes, until the code is typed (the nonce is
+                                       a cookie in the browser that signed in, so only that browser can confirm)
+                auth:pair:<pair>    -> the token, for 5 minutes, until the waiting EFB takes it
+   Why the code: the pair id travels in the /auth/start link, so a link someone else made could carry their own id;
+   the token goes to a waiting EFB only after the code that EFB shows is typed in the browser that signed in.
    Vars:        VAMSYS_PILOT_CLIENT_ID (the Pilot API client in Orwell > API), EFB_URL (default place to return to) */
 
 const AUTHORIZE = 'https://vamsys.io/oauth/authorize', TOKEN = 'https://vamsys.io/oauth/token', PILOT_API = 'https://vamsys.io/api/v3/pilot';
@@ -136,11 +145,24 @@ a{display:inline-block;background:#1A6772;color:#fff;text-decoration:none;paddin
 function allowedReturn(env, ret) {
   const origins = String(env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter((s) => /^https:\/\//.test(s));
   const fallback = String(env.EFB_URL || '') || (origins[0] ? origins[0] + '/efb/' : '');
-  try { const u = new URL(ret); if (u.protocol === 'https:' && origins.includes(u.origin)) return u.origin + u.pathname; } catch (e) { /* use the default */ }
+  let efbPath = '/efb/'; try { if (env.EFB_URL) efbPath = new URL(String(env.EFB_URL)).pathname || '/efb/'; } catch (e) { /* the default */ }
+  try { const u = new URL(ret); if (u.protocol === 'https:' && origins.includes(u.origin) && (u.pathname === efbPath || u.pathname.startsWith(efbPath))) return u.origin + u.pathname; } catch (e) { /* use the default */ }
   return fallback;
 }
 const cookieOf = (req, name) => { const m = (req.headers.get('Cookie') || '').match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)')); return m ? m[1] : ''; };
-const FLOW = '__Host-pefb_login';
+const FLOW = '__Host-pefb_login', PEND = '__Host-pefb_pend';
+const sha256hex = async (t) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+/* the page that asks for the waiting EFB's code */
+function codePage(msg, status) {
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Enter the code from your EFB</title>
+<style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#121213;color:#E8E8E9;font:16px/1.6 "Avenir Next","Segoe UI",system-ui,sans-serif}
+main{max-width:440px;margin:24px;padding:28px;background:#1A1A1C;border:1px solid #2E2E32;border-radius:10px}h1{font:400 24px Georgia,serif;margin:0 0 10px;color:#7CC2C9}p{margin:0 0 18px;color:#C9C9CD}
+input{width:100%;box-sizing:border-box;font:600 28px/1.2 ui-monospace,Menlo,monospace;letter-spacing:.3em;text-align:center;padding:12px;border-radius:8px;border:1px solid #3A3A40;background:#0E0E10;color:#fff;margin:0 0 14px}
+button{background:#1A6772;color:#fff;border:0;padding:12px 18px;border-radius:6px;font:500 16px inherit;width:100%}.err{color:#F06A6A}</style></head>
+<body><main><h1>Enter the code from your EFB</h1><p>Your Polaris EFB is waiting for this sign-in and shows a 6-digit code. Type it here to finish. If you didn’t start a sign-in on your EFB, close this page: nothing is shared.</p>
+${msg ? `<p class="err">${esc(msg)}</p>` : ''}<form method="post" action="/auth/confirm"><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="9" required autofocus aria-label="Code"><button type="submit">Finish signing in</button></form></main></body></html>`,
+  { status: status || 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" } });
+}
 
 /** deps: { cors(req, env), json(body, status, headers), display(env, username) -> { name, rank } } */
 export async function authRoute(req, url, env, deps) {
@@ -152,11 +174,14 @@ export async function authRoute(req, url, env, deps) {
     const ret = allowedReturn(env, url.searchParams.get('return') || '');
     /* a home-screen EFB signs in through the browser and waits: the token is left for it under this pairing id */
     const pair = /^[\w-]{24,64}$/.test(url.searchParams.get('pair') || '') ? url.searchParams.get('pair') : '';
+    const pc = /^[0-9a-f]{64}$/.test(url.searchParams.get('pc') || '') ? url.searchParams.get('pc') : '';
+    /* a waiting EFB from before the code: it is updated before it signs in this way */
+    if (pair && !pc) return page('Update the EFB first', 'This copy of the Polaris EFB is out of date. Close it completely and open it again to update, then sign in.', ret, 400);
     if (!clientId) return page('Sign-in is not set up yet', 'The vAMSYS Pilot API client is missing on the EFB server (VAMSYS_PILOT_CLIENT_ID).', ret, 503);
     const verifier = rand(48), state = rand(18);
     const challenge = b64u(await crypto.subtle.digest('SHA-256', enc.encode(verifier)));
     /* the verifier stays in this browser (signed, HTTP-only), so the answer only works where the sign-in started */
-    const flow = await sign(env, 'f1', { v: verifier, s: state, r: ret, p: pair, exp: Date.now() + 600_000 });
+    const flow = await sign(env, 'f1', { v: verifier, s: state, r: ret, p: pair, pc, exp: Date.now() + 600_000 });
     const to = new URL(AUTHORIZE);
     to.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: SCOPES, state, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
     return new Response(null, { status: 302, headers: { Location: to.toString(), 'Set-Cookie': `${FLOW}=${flow}; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax`, 'Cache-Control': 'no-store' } });
@@ -198,12 +223,38 @@ export async function authRoute(req, url, env, deps) {
     await writeRec(env, rec);
     const token = await sign(env, 'v1', { u, pid: p.id, n: rec.name, r: rec.rank, c: cid, sid, iat: now, exp });
     if (flow.p) {
-      await env.STORE.put('auth:pair:' + flow.p, token, { expirationTtl: 300 });
-      const ok = page('You’re signed in', 'Welcome, ' + (rec.name || u) + '. Close this page and go back to the Polaris EFB; it finishes signing in by itself.', '', 200);
-      ok.headers.append('Set-Cookie', clear);
-      return ok;
+      /* for a waiting EFB: kept here until the code it shows is typed in this browser */
+      if (!flow.pc) return fail('Update the EFB first', 'This copy of the Polaris EFB is out of date. Close it completely and open it again to update, then sign in.');
+      const nonce = rand(24);
+      await env.STORE.put('auth:pend:' + nonce, JSON.stringify({ p: flow.p, pc: flow.pc, token, tries: 0 }), { expirationTtl: 300 });
+      const ask = codePage('');
+      ask.headers.append('Set-Cookie', clear);
+      ask.headers.append('Set-Cookie', `${PEND}=${nonce}; Path=/; Max-Age=300; HttpOnly; Secure; SameSite=Lax`);
+      return ask;
     }
     return new Response(null, { status: 302, headers: { Location: ret + '#auth=' + token, 'Set-Cookie': clear, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+  }
+
+  /* the code from the waiting EFB, typed in the browser that signed in (its cookie names the sign-in waiting here) */
+  if (path === '/auth/confirm' && req.method === 'POST') {
+    const clearPend = `${PEND}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+    const nonce = cookieOf(req, PEND), key = 'auth:pend:' + nonce;
+    const pend = /^[\w-]{20,64}$/.test(nonce) ? await env.STORE.get(key, 'json').catch(() => null) : null;
+    if (!pend) { const r = page('Sign-in expired', 'This sign-in took too long or was finished already. Start again from the EFB.', '', 400); r.headers.append('Set-Cookie', clearPend); return r; }
+    let code = '';
+    try { code = String((await req.formData()).get('code') || '').replace(/\D/g, ''); } catch (e) { code = ''; }
+    if (code.length === 6 && (await sha256hex(pend.p + ':' + code)) === pend.pc) {
+      await env.STORE.put('auth:pair:' + pend.p, pend.token, { expirationTtl: 300 });
+      await env.STORE.delete(key);
+      const ok = page('You’re signed in', 'Close this page and go back to the Polaris EFB; it finishes signing in by itself.', '', 200);
+      ok.headers.append('Set-Cookie', clearPend);
+      return ok;
+    }
+    /* five tries, then the sign-in is dropped */
+    pend.tries = (pend.tries || 0) + 1;
+    if (pend.tries >= 5) { await env.STORE.delete(key); const r = page('Sign-in stopped', 'The code was wrong too many times. Start again from the EFB.', '', 400); r.headers.append('Set-Cookie', clearPend); return r; }
+    await env.STORE.put(key, JSON.stringify(pend), { expirationTtl: 300 });
+    return codePage('That code doesn’t match the one on your EFB. Try again.', 400);
   }
 
   const h = { ...deps.cors(req, env), 'Access-Control-Allow-Headers': 'Accept, Authorization, Content-Type', 'Access-Control-Max-Age': '86400' };

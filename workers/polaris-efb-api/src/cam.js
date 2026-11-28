@@ -213,7 +213,7 @@ export class CamRelay {
     return this.cfg;
   }
   socks(tag, except) { return this.ctx.getWebSockets(tag).filter((w) => w !== except && w.readyState !== 2 && w.readyState !== 3); }
-  viewers(except) { return [...this.socks('dir', except), ...this.socks('view', except)]; }
+  viewers(except) { return [...this.socks('dir', except), ...this.socks('view', except)].filter((w) => !this.expired(w)); }
   watchers(except) { return this.viewers(except).length; }
   send(w, m) { if (!w) return false; try { w.send(typeof m === 'string' || m instanceof ArrayBuffer ? m : JSON.stringify(m)); return true; } catch (e) { return false; } }
   to(list, m) { const s = typeof m === 'string' ? m : JSON.stringify(m); for (const w of list) this.send(w, s); }

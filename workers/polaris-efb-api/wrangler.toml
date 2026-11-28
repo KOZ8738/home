@@ -63,9 +63,9 @@ class_name = "CamRelay"
 
 # EMAIL  the AIRAC reminder emails to the staff who may update Nav Data (src/airacmail.js), and the task emails to the
 #        staff a task concerns (src/taskmail.js), Cloudflare Email Service.
-#        Sent from MAIL_FROM below. One-time setup in Cloudflare: koz8738.com › Email › Email Routing turned on, and, on the
-#        Workers Free plan, each staff address added and verified under Destination addresses (the binding can send
-#        only to verified addresses there; on Workers Paid with Email Sending, to anyone).
+#        Sent from MAIL_FROM below. koz8738.com is onboarded to Email Service › Email Sending (Nov 2026, Workers Paid),
+#        so the binding sends to any address; staff addresses need no verifying. (On Workers Free it could send only to
+#        addresses verified under Email Routing › Destination addresses.)
 [[send_email]]
 name = "EMAIL"
 
@@ -96,6 +96,12 @@ new_sqlite_classes = ["LiveDesk"]
 [[migrations]]
 tag = "cam-v1"
 new_sqlite_classes = ["CamRelay"]
+
+# Workers Logs: every request's and cron run's console output and errors, searchable in the dashboard
+# (Workers & Pages > polaris-efb-api > Observability). On Workers Paid: 20 million log lines a month, kept 7 days.
+[observability]
+enabled = true
+head_sampling_rate = 1
 
 [triggers]
 crons = ["*/20 * * * *", "*/2 * * * *"]   # */2: automatic stand assignment (src/stands.js)

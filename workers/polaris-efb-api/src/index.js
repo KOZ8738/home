@@ -75,7 +75,7 @@ import { inReport } from './inreport.js';
 import { sigRouteWatch } from './sigroute.js';
 import { pmPublic } from './pm.js';
 export { Mailbox } from './pm.js';
-import { crewPublic, crewSoon, crew as crewCall, posrep, downsample as dsTrack } from './crew.js';
+import { crewPublic, crewSoon, crew as crewCall, posrep, downsample as dsTrack, csMine } from './crew.js';
 export { Crew } from './crew.js';
 import { kbPublic, appsPublic, wxPrefsPublic } from './kb.js';
 export { Kneeboard } from './kb.js';
@@ -1815,7 +1815,9 @@ export default {
     /* a pilot confirms reading a Polaris document that asks for it (see docs.js) */
     if (/^\/api\/efb\/docs\/ack\/?$/.test(new URL(req.url).pathname) && req.method === 'POST') return await docAckPublic(req, env, h, await sessionOf(req, env, true));
     /* a pilot pressed ACCEPT on an AOC message (see aoc.js) */
-    if (/^\/api\/efb\/aoc\/ack\/?$/.test(new URL(req.url).pathname) && req.method === 'POST') return await aocAckPublic(req, env, h, await sessionOf(req, env, true));
+    /* a crew's mail, AOC and calendar reach the pilot whose callsign it is: their check-in, or their flight on vAMSYS's live map */
+    const csOk = (sess, cs) => csMine(env, sess, cs, () => (siteDeps.configured ? siteLive(siteDeps) : Promise.resolve(null)));
+    if (/^\/api\/efb\/aoc\/ack\/?$/.test(new URL(req.url).pathname) && req.method === 'POST') return await aocAckPublic(req, env, h, await sessionOf(req, env, true), csOk);
     /* staff admin: behind Cloudflare Access, checked again in mailAdmin */
     { const pth = new URL(req.url).pathname; if (pth === '/admin' || pth === '/admin/' || pth.startsWith('/admin/')) return await mailAdmin(req, new URL(req.url), env, { live: async () => withTracks(env, await pawLive()), pilots: async () => {
       /* the vAMSYS roster with who has signed in to the EFB */
@@ -1904,7 +1906,7 @@ export default {
         case '/api/efb/radar': return json(await radarRoute(), 200, h);
         case '/api/efb/vatsim': return await vatsimRoute(req, url, ctx, h);
         case '/api/efb/vatsim-atc': return await atcRoute(req, env, ctx, h);
-        case '/api/efb/mail': return await mailPublic(req, env, h, await sessionOf(req, env), linkSig);
+        case '/api/efb/mail': return await mailPublic(req, env, h, await sessionOf(req, env), linkSig, csOk);
         case '/api/efb/mail-att': return await mailAttachment(url, env, h, linkSig);
         case '/api/efb/vatsim-events': return json(await vatsimEvents(), 200, { ...h, 'Cache-Control': 'public, max-age=900' });
         case '/api/efb/cal': return await calPublic(req, env, h, await sessionOf(req, env), () => siteEvents(siteDeps), async (sess) => {
@@ -1912,8 +1914,8 @@ export default {
           const st = await staffOfPilot(env, sess && sess.u); if (!st) return null;
           const j = await taskBoard(env, { op: 'mine', email: st.email, dept: st.role });
           return { dept: st.roleName, tasks: (j.tasks || []).map((t) => ({ ...t, deptName: st.names[t.dept] || t.dept })) };
-        });
-        case '/api/efb/aoc': return await aocPublic(req, env, h, await sessionOf(req, env));
+        }, csOk);
+        case '/api/efb/aoc': return await aocPublic(req, env, h, await sessionOf(req, env), csOk);
         case '/api/efb/docs': return await docsPublic(req, env, h, await sessionOf(req, env), linkSig);
         case '/api/efb/doc-file': return await docFile(url, env, h, linkSig);
         case '/api/efb/doc-cover': return await docCover(url, env, h, linkSig);

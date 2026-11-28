@@ -74,18 +74,18 @@ function wxFor0(x){const w=x.w;const pick=(...k)=>{for(const v of k){if(S(v))ret
 /* METAR */
 function decodeMetar(raw){
   raw=S(raw);if(!raw)return null;
-  const t=raw.split(/\s+/);const r={raw,wind:null,visSM:null,clouds:[],temp:null,dew:null,alt:null,wx:[]};
+  const t=raw.replace(/^(?:(?:METAR|SPECI)\s+)?(?:COR\s+)?/,"").split(/\s+/);const r={raw,wind:null,visSM:null,clouds:[],temp:null,dew:null,alt:null,wx:[]};
   for(let i=1;i<t.length;i++){const s=t[i];if(s==="RMK"||s==="TEMPO"||s==="BECMG")break;let m;
     if((m=s.match(/^(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)$/))){const k=m[4]==="MPS"?1.944:1;r.wind={dir:m[1]==="VRB"?null:+m[1],spd:Math.round(+m[2]*k),gust:m[3]?Math.round(+m[3]*k):null}}
-    else if(s==="CAVOK"){r.visSM=10}
+    else if(s==="CAVOK"){r.visSM=10;r.vis10k=true}
     else if((m=s.match(/^P?(\d+)SM$/)))r.visSM=+m[1];
     else if((m=s.match(/^M?(\d+)\/(\d+)SM$/))){let v=+m[1]/+m[2];if(/^\d$/.test(t[i-1]))v+=+t[i-1];r.visSM=v}
-    else if((m=s.match(/^(\d{4})$/))&&r.visSM==null&&i<5)r.visSM=+m[1]/1609;
+    else if((m=s.match(/^(\d{4})$/))&&r.visSM==null&&!r.clouds.length&&r.temp==null){r.visSM=+m[1]/1609;if(m[1]==="9999")r.vis10k=true}
     else if((m=s.match(/^(FEW|SCT|BKN|OVC|VV)(\d{3})/)))r.clouds.push({c:m[1],h:+m[2]*100});
     else if((m=s.match(/^(M?\d{2})\/(M?\d{2})?$/))){r.temp=+m[1].replace("M","-");r.dew=m[2]?+m[2].replace("M","-"):null}
     else if((m=s.match(/^A(\d{4})$/)))r.alt={inhg:+m[1]/100,hpa:Math.round(+m[1]/100*33.8639)};
     else if((m=s.match(/^Q(\d{4})$/)))r.alt={hpa:+m[1],inhg:+(+m[1]/33.8639).toFixed(2)};
-    else if(/^(-|\+|VC)?(TS|SH|FZ|MI|BC|DR|BL)?(RA|SN|DZ|GR|GS|PL|SG|IC|BR|FG|HZ|FU|SA|DU|SQ|FC|UP)+$/.test(s))r.wx.push(s);}
+    else if(/^(-|\+|VC)?(?:(TS|SH|FZ|MI|BC|DR|BL|PR)(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)*|(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)+)$/.test(s))r.wx.push(s);}
   const ceil=r.clouds.filter(c=>/BKN|OVC|VV/.test(c.c)).map(c=>c.h);r.ceiling=ceil.length?Math.min(...ceil):null;
   const v=r.visSM==null?10:r.visSM,c=r.ceiling==null?99999:r.ceiling;
   r.cat=(c<500||v<1)?"LIFR":(c<1000||v<3)?"IFR":(c<=3000||v<=5)?"MVFR":"VFR";
@@ -93,7 +93,7 @@ function decodeMetar(raw){
 }
 function rwyHdg(rwy){const m=S(rwy).match(/^(\d{1,2})/);return m?(+m[1]*10||360):null}
 function components(wdir,wspd,hdg){const a=(wdir-hdg)*Math.PI/180;return{hw:Math.round(wspd*Math.cos(a)),xw:Math.round(wspd*Math.sin(a))}}
-const WX_WORDS={RA:"rain",SN:"snow",DZ:"drizzle",BR:"mist",FG:"fog",HZ:"haze",TS:"thunderstorm",SH:"showers",FZ:"freezing",GR:"hail"};
+const WX_WORDS={RA:"rain",SN:"snow",DZ:"drizzle",BR:"mist",FG:"fog",HZ:"haze",TS:"thunderstorm",SH:"showers",FZ:"freezing",GR:"hail",VC:"nearby",PR:"partial",MI:"shallow",BC:"patches of",BL:"blowing",DR:"drifting",GS:"small hail",PL:"ice pellets",SG:"snow grains",IC:"ice crystals",UP:"unknown precipitation",FU:"smoke",SA:"sand",DU:"dust",SQ:"squalls",FC:"funnel cloud",PO:"dust whirls",SS:"sandstorm",DS:"duststorm",VA:"volcanic ash"};
 function wxWords(list){return list.map(s=>{let p=s.startsWith("-")?"light ":s.startsWith("+")?"heavy ":"";s=s.replace(/^[-+]/,"");const out=[];for(let i=0;i<s.length;i+=2)out.push(WX_WORDS[s.substr(i,2)]||s.substr(i,2));return p+out.join(" ")}).join(", ")}
 function condText(m){if(!m)return"—";if(m.wx.length){const w=wxWords(m.wx);return w.charAt(0).toUpperCase()+w.slice(1)}
   if(m.ceiling!=null)return m.ceiling<1000?"Low cloud":"Cloudy";if(m.clouds.length)return "Partly cloudy";return "Clear"}
@@ -412,7 +412,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)clLivePoll
 
 /* ===== Radar timeline: last ~80 minutes of RainViewer frames, play / step, intensity legend ===== */
 function radarSet(i){if(!RADAR.frames.length)return;RADAR.i=(i+RADAR.frames.length)%RADAR.frames.length;const f=RADAR.frames[RADAR.i];RADAR.path=f.path;RADAR.time=f.time;mapSched();radarBar()}
-function radarPlay(on){RADAR.play=on;clearInterval(RADAR.tm);if(on)RADAR.tm=setInterval(()=>{if(cur!=="map"){radarPlay(false);return}radarSet(RADAR.i+1)},750);radarBar()}
+function radarPlay(on){RADAR.play=on;clearInterval(RADAR.tm);if(on)RADAR.tm=setInterval(()=>{if(cur!=="map"){radarPlay(false);return}if(document.hidden)return;radarSet(RADAR.i+1)},750);radarBar()}
 function radarIdle(ms){clearTimeout(RADAR.ct);RADAR.ct=setTimeout(()=>{if(!RADAR.play&&RADAR.open){RADAR.open=false;radarBar()}},ms||5000)}
 function radarBar(){const el=$("#radarBar");if(!el)return;if(!ML.radar||!RADAR.frames.length||RADAR.err){el.hidden=true;return}el.hidden=false;const rc=!RADAR.open&&!RADAR.play;el.classList.toggle("rb-c",rc);
   const n=RADAR.frames.length,f=RADAR.frames[RADAR.i],d=new Date(f.time*1000),ago=Math.max(0,Math.round((Date.now()/1000-f.time)/60)),live=RADAR.i===n-1;
@@ -842,10 +842,12 @@ async function ovSharedGet(sel,page,hasLocal){if(!vam.url||!sel)return;try{const
 async function ovSharedPost(body){const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/ovgeo",{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({...body,user:vam.user})});
   let j=null;try{j=await r.json()}catch(e){}if(!r.ok)throw new Error((j&&j.error)||"The EFB server answered HTTP "+r.status);return j}
 async function ovSharedPut(sel,page,geo){if(!vamOn()||!sel||!geo)return;try{const fp=await agFpFor(sel,page),j=await ovSharedPost({icao:sel.icao,name:sel.name,page,geo,cy:sel.cycle||"",fp});const g=j&&j.geo;
-    if(OV.sel===sel){OV.shared={...geo};if(g)OV.shInfo={by:g.by||vam.user,t:g.t||Date.now(),undo:g.undo||0};if(!OV.sharedToast){OV.sharedToast=1;toast("Alignment shared with Polaris pilots")}ovUi()}}
+    if(OV.sel===sel&&OV.page===page){OV.shared={...geo};if(g)OV.shInfo={by:g.by||vam.user,t:g.t||Date.now(),undo:g.undo||0};if(!OV.sharedToast){OV.sharedToast=1;toast("Alignment shared with Polaris pilots")}ovUi()}}
   catch(e){if(!OV.shareErrToast){OV.shareErrToast=1;toast(e.message||"Couldn’t share the alignment")}}}
-async function ovSharedUndo(){const sel=OV.sel,page=OV.page;if(!vamOn()||!sel)return;try{const j=await ovSharedPost({icao:sel.icao,name:sel.name,page,revert:true});const g=j&&j.geo;if(!g||OV.sel!==sel)return;
-    OV.shared={lat:g.lat,lon:g.lon,h:g.h,rot:g.rot};OV.shInfo={by:g.by||"",t:g.t||0,undo:g.undo||0};store.set(ovKey(),null);OV.geo={...OV.shared};OV.src="shared";toast("Back to the alignment before the last change");ovUi();ovSched()}
+async function ovSharedUndo(){const sel=OV.sel,page=OV.page,key=ovKey();if(!vamOn()||!sel)return;try{const j=await ovSharedPost({icao:sel.icao,name:sel.name,page,revert:true});const g=j&&j.geo;if(!g)return;
+    /* the server went back for that page: its copy kept on this device goes too, even if another page is open now */
+    store.set(key,null);if(OV.sel!==sel||OV.page!==page)return;
+    OV.shared={lat:g.lat,lon:g.lon,h:g.h,rot:g.rot};OV.shInfo={by:g.by||"",t:g.t||0,undo:g.undo||0};OV.geo={...OV.shared};OV.src="shared";toast("Back to the alignment before the last change");ovUi();ovSched()}
   catch(e){toast(e.message||"Couldn’t undo")}}
 
 /* ---------- Vector base map ----------
@@ -2355,11 +2357,11 @@ function cvUi(){const el=cvEl();el.hidden=!CV.open;document.body.classList.toggl
   el.querySelector("#cvPg").textContent=CV.pages>1?CV.page+" / "+CV.pages:"";el.querySelectorAll('[data-cv="prev"],[data-cv="next"]').forEach(b=>b.hidden=CV.pages<2);
   el.querySelector('[data-cv="inv"]').setAttribute("aria-pressed",String(cvDark()));el.classList.toggle("inv",cvDark());
   const m=el.querySelector("#cvMsg");m.textContent=CV.loading?"Opening chart…":CV.err||"";m.hidden=!CV.loading&&!CV.err}
-async function cvOpen(c,icao,cycle){CV.open=true;CV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};CV.doc=null;CV.page=1;CV.pages=1;CV.rot=0;CV.err=null;CV.loading=true;cvUi();
+async function cvOpen(c,icao,cycle){if(CV.task)try{CV.task.cancel()}catch(e){}CV.open=true;CV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.page=1;CV.pages=1;CV.rot=0;CV.err=null;CV.loading=true;cvUi();
   const mine=CV.sel;try{const lib=await loadPdfJs();const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf));if(!r.ok)throw new Error("Chart server answered HTTP "+r.status);
-    const buf=await r.arrayBuffer();if(CV.sel!==mine)return;const doc=await lib.getDocument({data:buf,isEvalSupported:false}).promise;if(CV.sel!==mine)return;CV.doc=doc;CV.pages=doc.numPages;CV.loading=false;cvUi();await cvPage(1)}
+    const buf=await r.arrayBuffer();if(CV.sel!==mine)return;const doc=await lib.getDocument({data:buf,isEvalSupported:false}).promise;if(CV.sel!==mine){ovDocFree(doc);return}CV.doc=doc;CV.pages=doc.numPages;CV.loading=false;cvUi();await cvPage(1)}
   catch(e){if(CV.sel!==mine)return;CV.loading=false;CV.err=e.message||"Chart couldn’t load";cvUi()}}
-function cvClose(){CV.open=false;CV.doc=null;CV.sel=null;if(CV.task)try{CV.task.cancel()}catch(e){}cvUi()}
+function cvClose(){CV.open=false;if(CV.task)try{CV.task.cancel()}catch(e){}ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.sel=null;cvUi()}
 /* the page sits on screen through one matrix: screen = T + R(rot)·s·p, with p in page points (y down) */
 const cvM=(st)=>{const r=st.rot*Math.PI/180,c=Math.cos(r)*st.s,n=Math.sin(r)*st.s;return[c,n,-n,c,st.tx,st.ty]};
 const cvInv=m=>{const det=m[0]*m[3]-m[1]*m[2];return[m[3]/det,-m[1]/det,-m[2]/det,m[0]/det,(m[2]*m[5]-m[3]*m[4])/det,(m[1]*m[4]-m[0]*m[5])/det]};
@@ -2369,25 +2371,28 @@ const cvApply=(m,p)=>[m[0]*p[0]+m[2]*p[1]+m[4],m[1]*p[0]+m[3]*p[1]+m[5]];
 function cvFit(){const st=document.getElementById("cvStage"),W=st.clientWidth,H=st.clientHeight,v=CV.pg.getViewport({scale:1}),r=CV.rot*Math.PI/180,c=Math.abs(Math.cos(r)),n=Math.abs(Math.sin(r));
   const bw=v.width*c+v.height*n,bh=v.width*n+v.height*c;CV.fit=Math.min(W/bw,H/bh)*.98;CV.fitW=W/bw*.98;CV.s=CV.fit;
   const m=cvM({s:CV.s,rot:CV.rot,tx:0,ty:0}),ctr=cvApply(m,[v.width/2,v.height/2]);CV.tx=W/2-ctr[0];CV.ty=H/2-ctr[1]}
-async function cvPage(n){if(!CV.doc)return;CV.page=n;CV.sharpAt=null;const shc=document.getElementById("cvSharp");if(shc)shc.style.opacity=0;CV.pg=await CV.doc.getPage(n);
+async function cvPage(n){if(!CV.doc||!(n>=1&&n<=(CV.pages||1)))return false;const doc=CV.doc,sel=CV.sel;ovDocHold(doc);try{return await cvPage1(n,doc,sel)}finally{ovDocDone(doc)}}
+async function cvPage1(n,doc,sel){const gone=()=>CV.doc!==doc||CV.sel!==sel;CV.page=n;CV.sharpAt=null;const shc=document.getElementById("cvSharp");if(shc)shc.style.opacity=0;
+  let pg;try{pg=await doc.getPage(n)}catch(e){if(gone())return false;throw e}if(gone())return false;CV.pg=pg;
   if(CV.rot==null)CV.rot=0;cvFit();
   /* a whole-page picture to move around while gestures run (and to show while the sharp one draws) */
   const v=CV.pg.getViewport({scale:1}),bs=Math.min(2.5,4096/Math.max(v.width,v.height)),b=document.getElementById("cvBase");
   const vp=CV.pg.getViewport({scale:bs});b.width=Math.floor(vp.width);b.height=Math.floor(vp.height);const g=b.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,b.width,b.height);
-  await CV.pg.render({canvasContext:g,viewport:vp}).promise;CV.bs=bs;cvUi();cvPlace();cvSharp()}
+  try{await pg.render({canvasContext:g,viewport:vp}).promise}catch(e){if(gone())return false;throw e}if(gone())return false;CV.bs=bs;cvUi();cvPlace();cvSharp();return true}
 function cvPlace(){const b=document.getElementById("cvBase"),sh=document.getElementById("cvSharp");if(!b||!CV.bs)return;const m=cvM(CV);
   b.style.transform=`matrix(${m[0]/CV.bs},${m[1]/CV.bs},${m[2]/CV.bs},${m[3]/CV.bs},${m[4]},${m[5]})`;
   if(CV.sharpAt){const r=cvMul(m,cvInv(cvM(CV.sharpAt)));sh.style.transform=`matrix(${r.join(",")})`}
   const a=document.getElementById("cvRot");if(a){const d=Math.round(((CV.rot%360)+360)%360);a.hidden=!d;a.textContent=d+"°";a.style.setProperty("--r",(-CV.rot)+"deg")}}
 /* draw exactly what is on screen, at the screen's own pixel density */
-function cvSharp(){clearTimeout(CV.tm);CV.tm=setTimeout(async()=>{if(!CV.pg)return;const st=document.getElementById("cvStage"),sh=document.getElementById("cvSharp"),W=st.clientWidth,H=st.clientHeight,dpr=Math.min(3,window.devicePixelRatio||1);
+function cvSharp(){clearTimeout(CV.tm);CV.tm=setTimeout(async()=>{if(!CV.pg||!CV.doc)return;const doc=CV.doc,pg=CV.pg;ovDocHold(doc);try{await cvSharp1(doc,pg)}finally{ovDocDone(doc)}},140)}
+async function cvSharp1(doc,pg){{const st=document.getElementById("cvStage"),sh=document.getElementById("cvSharp"),W=st.clientWidth,H=st.clientHeight,dpr=Math.min(3,window.devicePixelRatio||1);
     if(CV.task)try{CV.task.cancel()}catch(e){}
     const off=document.createElement("canvas");off.width=Math.round(W*dpr);off.height=Math.round(H*dpr);const g=off.getContext("2d");
-    const at={s:CV.s,tx:CV.tx,ty:CV.ty,rot:CV.rot},m=cvM(at),vp=CV.pg.getViewport({scale:1});
+    const at={s:CV.s,tx:CV.tx,ty:CV.ty,rot:CV.rot},m=cvM(at),vp=pg.getViewport({scale:1});
     /* white page behind the drawing, in the same place */
     g.setTransform(m[0]*dpr,m[1]*dpr,m[2]*dpr,m[3]*dpr,m[4]*dpr,m[5]*dpr);g.fillStyle="#fff";g.fillRect(0,0,vp.width,vp.height);g.setTransform(1,0,0,1,0,0);
-    const task=CV.pg.render({canvasContext:g,viewport:vp,transform:[m[0]*dpr,m[1]*dpr,m[2]*dpr,m[3]*dpr,m[4]*dpr,m[5]*dpr],background:"rgba(0,0,0,0)"});CV.task=task;try{await task.promise}catch(e){return}if(CV.task!==task)return;
-    sh.width=off.width;sh.height=off.height;sh.style.width=W+"px";sh.style.height=H+"px";const sg=sh.getContext("2d");sg.clearRect(0,0,sh.width,sh.height);sg.drawImage(off,0,0);CV.sharpAt=at;sh.style.opacity=1;cvPlace()},140)}
+    const task=pg.render({canvasContext:g,viewport:vp,transform:[m[0]*dpr,m[1]*dpr,m[2]*dpr,m[3]*dpr,m[4]*dpr,m[5]*dpr],background:"rgba(0,0,0,0)"});CV.task=task;try{await task.promise}catch(e){return}if(CV.task!==task||CV.doc!==doc||CV.pg!==pg)return;
+    sh.width=off.width;sh.height=off.height;sh.style.width=W+"px";sh.style.height=H+"px";const sg=sh.getContext("2d");sg.clearRect(0,0,sh.width,sh.height);sg.drawImage(off,0,0);CV.sharpAt=at;sh.style.opacity=1;cvPlace();off.width=off.height=0}}
 /* zoom and turn about a screen point: the page point under it stays put */
 function cvAbout(cx,cy,ns,nrot){const p=cvApply(cvInv(cvM(CV)),[cx,cy]);CV.s=ns;CV.rot=nrot;const m=cvM({s:ns,rot:nrot,tx:0,ty:0}),q=cvApply(m,p);CV.tx=cx-q[0];CV.ty=cy-q[1]}
 const cvClampS=v=>Math.max(CV.fit,Math.min((CV.fitW||CV.fit)*4,v));
@@ -2611,26 +2616,26 @@ function tafFields(s){const t=s.split(/\s+/),r={};
     else if(w==="CAVOK"){r.vis=10;r.clouds=[]}
     else if((m=w.match(/^(P)?(\d+)SM$/)))r.vis=m[1]?7:+m[2];
     else if((m=w.match(/^(\d)\/(\d)SM$/))){let v=+m[1]/+m[2];if(/^\d$/.test(t[i-1]||""))v+=+t[i-1];r.vis=v}
-    else if((m=w.match(/^(\d{4})$/))&&!/^\d{4}\/\d{4}$/.test(w))r.vis=+m[1]>=9999?7:+m[1]/1609.34;
+    else if((m=w.match(/^(\d{4})$/))&&r.vis==null&&!/^\d{4}\/\d{4}$/.test(w))r.vis=+m[1]>=9999?7:+m[1]/1609.34;
     else if(/^(SKC|NSC|CLR|NCD)$/.test(w))r.clouds=[];
     else if((m=w.match(/^(FEW|SCT|BKN|OVC|VV)(\d{3})/))){(r.clouds=r.clouds||[]).push({c:m[1],h:+m[2]*100})}
-    else if(/^(-|\+|VC)?(TS|SH|FZ|MI|BC|DR|BL)?(RA|SN|DZ|GR|GS|PL|SG|IC|BR|FG|HZ|FU|SA|DU|SQ|FC|UP)+$/.test(w))(r.wx=r.wx||[]).push(w);
+    else if(/^(-|\+|VC)?(?:(TS|SH|FZ|MI|BC|DR|BL|PR)(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)*|(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)+)$/.test(w))(r.wx=r.wx||[]).push(w);
     else if(w==="NSW")r.wx=[]}
   return r}
 const tafCeil=c=>{const x=(c||[]).filter(q=>/BKN|OVC|VV/.test(q.c)).map(q=>q.h);return x.length?Math.min(...x):null};
 const tafCat=(vis,ceil)=>{const v=vis==null?10:vis,c=ceil==null?99999:ceil;return(c<500||v<1)?"LIFR":(c<1000||v<3)?"IFR":(c<=3000||v<=5)?"MVFR":"VFR"};
 const CAT_RANK={VFR:0,MVFR:1,IFR:2,LIFR:3};
-function tafParse(raw){raw=S(raw).replace(/\s+/g," ").replace(/=$/,"").trim();if(!raw)return null;
+function tafParse(raw){raw=S(raw).replace(/\s+/g," ").replace(/=$/,"").replace(/\sRMK\s.*$/,"").trim();if(!raw)return null;
   const now=new Date(),Y=now.getUTCFullYear(),Mo=now.getUTCMonth(),D=now.getUTCDate();
   const iss=raw.match(/\b(\d{2})(\d{2})(\d{2})Z\b/);let base=Date.UTC(Y,Mo,iss?+iss[1]:D);if(iss){if(+iss[1]>D+15)base=Date.UTC(Y,Mo-1,+iss[1]);else if(+iss[1]<D-15)base=Date.UTC(Y,Mo+1,+iss[1])}
   const bd=new Date(base),bD=bd.getUTCDate(),bY=bd.getUTCFullYear(),bM=bd.getUTCMonth();
   const at=(dd,hh,mm)=>Date.UTC(bY,bM+(dd<bD-15?1:0),dd,hh,mm||0);
   const vp=raw.match(/\b(\d{2})(\d{2})\/(\d{2})(\d{2})\b/);if(!vp)return null;const from=at(+vp[1],+vp[2]),to=at(+vp[3],+vp[4]);
-  const parts=raw.slice(raw.indexOf(vp[0])+vp[0].length).split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|PROB\d{2}\s)/);
+  const parts=raw.slice(raw.indexOf(vp[0])+vp[0].length).split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|INTER\s|PROB\d{2}\s)/);
   const groups=[{k:"BASE",s:from,e:to,f:tafFields(parts[0]||"")}];
   parts.slice(1).forEach(p=>{let m;
     if((m=p.match(/^FM(\d{2})(\d{2})(\d{2})/)))groups.push({k:"FM",s:at(+m[1],+m[2],+m[3]),e:to,f:tafFields(p.slice(m[0].length))});
-    else if((m=p.match(/^(BECMG|TEMPO|PROB\d{2}(?:\sTEMPO)?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/)))groups.push({k:/^BECMG/.test(m[1])?"BECMG":"TEMPO",s:at(+m[2],+m[3]),e:at(+m[4],+m[5]),f:tafFields(p.slice(m[0].length))})});
+    else if((m=p.match(/^(BECMG|TEMPO|INTER|PROB\d{2}(?:\s(?:TEMPO|INTER))?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/)))groups.push({k:/^BECMG/.test(m[1])?"BECMG":"TEMPO",s:at(+m[2],+m[3]),e:at(+m[4],+m[5]),f:tafFields(p.slice(m[0].length))})});
   return{from,to,groups}}
 /* prevailing conditions at time t (ms), plus the worst TEMPO/PROB category that covers it */
 function tafAt(T,t){if(!T||t<T.from||t>=T.to)return null;let st={};
@@ -2707,8 +2712,9 @@ function wrSvg(m,e,other){let s=windSvg(m,"");
   const k=s.indexOf('<line class="w-arrow"');return k>=0?s.slice(0,k)+g+s.slice(k):s.replace("</svg>",g+"</svg>")}
 const wrChips=(icao,D,e)=>`<div class="wr-chips" role="group" aria-label="Runway shown">${D.rw.map((x,i)=>{const on=x.es.some(z=>z.id===e.id),a=on?e:x.es[0],b=x.es.find(z=>z.id!==a.id);
       return `<button class="wr-chip" data-wrrw="${esc(icao)}|${i}" aria-pressed="${on}"><b>${esc(a.id)}</b>${b?"/"+esc(b.id):""}</button>`}).join("")}</div>`;
-function wrComp(e,m){const w=m&&m.wind;if(w&&w.spd===0&&!w.gust)return"Calm";if(!w||w.dir==null)return"—";const c=rwComp(e.hdg,w),hs=Math.round(Math.abs(c.h*(w.gust||w.spd))),xs=Math.round(Math.abs(c.x*(w.gust||w.spd)));
-  return(c.h>=0?"H"+hs:"<span class='c-amber'>T"+hs+"</span>")+" / X"+xs+(xs?(c.x>0?"R":"L"):"")}
+function wrComp(e,m){const w=m&&m.wind;if(w&&w.spd===0&&!w.gust)return"Calm";if(!w||w.dir==null)return"—";const c=rwComp(e.hdg,w),hs=Math.round(Math.abs(c.h*w.spd)),xs=Math.round(Math.abs(c.x*w.spd));
+  const G=v=>{const n=Math.round(Math.abs(v*w.gust));return w.gust&&n?"G"+n:""},hg=G(c.h),xg=G(c.x),xd=Math.round(Math.abs(c.x*(w.gust||w.spd)))?(c.x>0?"R":"L"):"";
+  return(c.h>=-1e-9?"H"+hs+hg:"<span class='c-amber'>T"+hs+hg+"</span>")+" / X"+xs+xg+xd}
 {const _wd=wxDetail;wxDetail=function(role,label,apt,metar,taf){let s=_wd(role,label,apt,metar,taf);const icao=S(apt.icao_code);if(!icao||!vam.url)return s;
   if(!AS.data[icao]){if(typeof asLoad==="function")asLoad(icao);
     /* redraw once the runways are in */
@@ -2843,16 +2849,19 @@ function windSvg(m,rwy){const hdg=rwyHdg(rwy);const w=m&&m.wind;let s=`<circle c
   for(let a=0;a<360;a+=10){const r=a%90===0?72:a%30===0?76:79,t=a*Math.PI/180;s+=`<line class="w-tick" x1="${100+Math.sin(t)*r}" y1="${100-Math.cos(t)*r}" x2="${100+Math.sin(t)*82}" y2="${100-Math.cos(t)*82}" stroke-width="${a%30?.6:1.2}"/>`}
   [["N",0],["E",90],["S",180],["W",270]].forEach(([l,a])=>{const t=a*Math.PI/180;s+=`<text class="w-card" x="${100+Math.sin(t)*94}" y="${100-Math.cos(t)*94+4}" text-anchor="middle">${l}</text>`});
   if(hdg!=null)s+=`<g transform="rotate(${hdg} 100 100)"><rect class="w-rwy" x="91" y="44" width="18" height="112" rx="1.5"/><path d="M100 52v96" stroke="#fff" stroke-width="1.2" stroke-dasharray="6 6"/><text class="w-rwyl" x="100" y="152" text-anchor="middle">${esc(rwy)}</text></g>`;
-  if(w&&w.dir!=null){const t=w.dir*Math.PI/180,x0=100+Math.sin(t)*86,y0=100-Math.cos(t)*86,x1=100+Math.sin(t)*30,y1=100-Math.cos(t)*30;s+=`<line class="w-arrow" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}"/><path class="w-arrow" d="M0 0l-6 -12h12z" transform="translate(${x1} ${y1}) rotate(${w.dir+180})"/>`}
+  if(w&&w.dir!=null&&(w.spd||w.gust)){const t=w.dir*Math.PI/180,x0=100+Math.sin(t)*86,y0=100-Math.cos(t)*86,x1=100+Math.sin(t)*30,y1=100-Math.cos(t)*30;s+=`<line class="w-arrow" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}"/><path class="w-arrow" d="M0 0l-6 -12h12z" transform="translate(${x1} ${y1}) rotate(${w.dir+180})"/>`}
   return `<svg class="wind" viewBox="0 0 200 200" role="img" aria-label="Wind relative to the runway">${s}</svg>`}
 function cloudsHtml(m){if(!m||!m.clouds.length)return `<div class="empty">No cloud reported${m&&m.visSM>=10?" · visibility 10 SM or more":""}.</div>`;
   const top=Math.max(5000,...m.clouds.map(c=>c.h))*1.15;const pos=h=>100-h/top*100;
   return `<div class="clouds">${[0,.5,1].map(f=>`<span class="ax" style="top:${pos(top*f*.87)}%">${fmt(Math.round(top*f*.87/100)*100)}</span>`).join("")}${m.clouds.map(c=>`<div class="cl${m.ceiling===c.h&&/BKN|OVC|VV/.test(c.c)?" ceil":""}" style="top:${pos(c.h)}%"><span>${c.c} ${fmt(c.h)} FT</span></div>`).join("")}</div>`}
-function tafHtml(taf){if(!taf)return "";const parts=S(taf).replace(/\s+/g," ").split(/\s(?=FM\d{6}|TEMPO\s|BECMG\s|PROB\d{2}\s)/);
-  return `<section class="card">${cardH("Terminal forecast","TAF")}<div class="taf">${parts.map((p,i)=>{const k=i===0?"Initial":(p.match(/^(FM|TEMPO|BECMG|PROB\d{2})/)||["Change"])[0];let label=k;const fm=p.match(/^FM(\d{2})(\d{2})(\d{2})/);if(fm)label="From "+fm[2]+fm[3]+"Z";
+function tafHtml(taf){if(!taf)return "";const parts=S(taf).replace(/\s+/g," ").split(/\s(?=FM\d{6}|TEMPO\s|INTER\s|BECMG\s|PROB\d{2}\s)/);
+  return `<section class="card">${cardH("Terminal forecast","TAF")}<div class="taf">${parts.map((p,i)=>{const k=i===0?"Initial":(p.match(/^(FM|TEMPO|INTER|BECMG|PROB\d{2})/)||["Change"])[0];let label=k;const fm=p.match(/^FM(\d{2})(\d{2})(\d{2})/);if(fm)label="From "+fm[2]+fm[3]+"Z";
     return `<div><b>${esc(label)}</b><span>${esc(fm?p.replace(/^FM\d{6}\s*/,""):p)}</span></div>`}).join("")}</div></section>`}
 function wxDetail(role,label,apt,metar,taf){const m=decodeMetar(metar);const rwy=S(apt.plan_rwy);let comp="—";
-  if(m&&m.wind&&m.wind.dir!=null&&rwyHdg(rwy)!=null){const c=components(m.wind.dir,m.wind.gust||m.wind.spd,rwyHdg(rwy));comp=(c.hw>=0?"H"+c.hw:"<span class='c-amber'>T"+(-c.hw)+"</span>")+" / X"+Math.abs(c.xw)+(c.xw>0?"R":c.xw<0?"L":"")}
+  if(m&&m.wind&&m.wind.spd===0&&!m.wind.gust)comp="Calm";
+  else if(m&&m.wind&&m.wind.dir!=null&&rwyHdg(rwy)!=null){const c=components(m.wind.dir,m.wind.spd,rwyHdg(rwy)),g=m.wind.gust?components(m.wind.dir,m.wind.gust,rwyHdg(rwy)):null,xr=(g||c).xw,head=Math.cos((m.wind.dir-rwyHdg(rwy))*Math.PI/180)>=-1e-9;
+    const G=v=>g&&v?"G"+Math.abs(v):"";
+    comp=(head?"H"+Math.abs(c.hw)+G(g&&g.hw):"<span class='c-amber'>T"+Math.abs(c.hw)+G(g&&g.hw)+"</span>")+" / X"+Math.abs(c.xw)+G(g&&g.xw)+(xr>0?"R":xr<0?"L":"")}
   const st=(k,v)=>`<div><dt>${k}</dt><dd>${v}</dd></div>`;
   return `<section class="hero"><div class="wxhero"><div><span class="eyebrow">${esc(label)} · ${esc(S(apt.icao_code))}</span><h2>${esc(S(apt.name)||S(apt.icao_code))}</h2>
      <div class="row" style="margin-top:12px">${m?`<span class="pill ${m.cat}"><i></i>${m.cat}</span>`:""}<span class="pill" style="color:var(--label)">RWY ${esc(rwy||"—")}</span></div>
@@ -2885,9 +2894,10 @@ function chLoad(icao,force){if(!vam.url||!icao)return;if(!force&&(CH.data[icao]|
   vamGet("/api/efb/charts?icao="+encodeURIComponent(icao)).then(j=>{CH.data[icao]=j}).catch(e=>{CH.err[icao]=e.message}).finally(()=>{CH.loading[icao]=false;if(cur==="charts")render()})}
 let pdfLib=null;function loadPdfJs(){if(pdfLib)return pdfLib;const add=src=>new Promise((res,rej)=>{const sc=document.createElement("script");sc.src=src;sc.onload=res;sc.onerror=()=>rej(new Error("Chart viewer couldn’t load"));document.head.appendChild(sc)});
   pdfLib=add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js").then(()=>add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js")).then(()=>window.pdfjsLib).catch(e=>{pdfLib=null;throw e});return pdfLib}
-async function chOpen(c,cycle){CH.sel={...c,cycle};CH.doc=null;CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
+function chDrop(){if(typeof CHZ!=="undefined")CHZ.gen++;if(CH.task){try{CH.task.cancel()}catch(e){}CH.task=null}ovDocFree(CH.doc);CH.doc=null}
+async function chOpen(c,cycle){const sel=CH.sel={...c,cycle};chDrop();CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
   try{const lib=await loadPdfJs();const url=vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf);
-    const doc=await lib.getDocument({url,isEvalSupported:false}).promise;if(!CH.sel||CH.sel.pdf!==c.pdf)return;CH.doc=doc;CH.pages=doc.numPages}
+    const doc=await lib.getDocument({url,isEvalSupported:false}).promise;if(CH.sel!==sel){ovDocFree(doc);return}CH.doc=doc;CH.pages=doc.numPages}
   catch(e){CH.pdfErr=/fetch|network|load/i.test(e.message||"")?"Couldn’t download this chart. Check the connection and try again, or open the PDF.":(e.message||"Chart couldn’t load")}
   CH.pdfLoading=false;if(cur==="charts"){render()}}
 async function chRender(){const cv=$("#chCanvas"),box=$("#chView");if(!cv||!box||!CH.doc)return;try{if(CH.task){CH.task.cancel();CH.task=null}
@@ -2914,9 +2924,10 @@ function chzBy(f,x,y){if(!CHZ.W)return;const z=CHZ.rz*CHZ.ls,nz=Math.max(CHZ_MIN
 /* the hand has stopped: the chart at its new size, drawn sharp */
 function chzCommit(){clearTimeout(CHZ.t);if(Math.abs(CHZ.ls-1)<.005){CHZ.ls=1;chzPlace();return}
   CHZ.W*=CHZ.ls;CHZ.H*=CHZ.ls;CH.zoom=CHZ.rz*CHZ.ls;CHZ.rz=CH.zoom;CHZ.ls=1;chRender()}
-chRender=async function(){const box=$("#chView"),cv=$("#chCanvas");if(!box||!cv||!CH.doc)return;box.classList.add("chz");
+chRender=async function(){const doc=CH.doc;if(!doc)return;ovDocHold(doc);try{return await chRender1(doc)}finally{ovDocDone(doc)}};
+const chRender1=async function(doc){const box=$("#chView"),cv=$("#chCanvas");if(!box||!cv||CH.doc!==doc)return;box.classList.add("chz");
   const gen=++CHZ.gen;if(CH.task){try{CH.task.cancel()}catch(e){}CH.task=null}
-  try{const pg=await CH.doc.getPage(CH.page);if(gen!==CHZ.gen)return;
+  try{const pg=await doc.getPage(CH.page);if(gen!==CHZ.gen)return;
     const rot=((pg.rotate||0)+(CH.rot||0))%360,v1=pg.getViewport({scale:1,rotation:rot}),vw=box.clientWidth,vh=box.clientHeight;if(!vw||!vh)return;
     const fit=Math.min((vw-32)/v1.width,(vh-32)/v1.height),key=(CH.sel&&CH.sel.pdf)+"|"+CH.page+"|"+(CH.rot||0),W=v1.width*fit*CH.zoom,H=v1.height*fit*CH.zoom;
     if(CHZ.key!==key||!CHZ.W||(CH.zoom===1&&CHZ.rz!==1)){CHZ.key=key;CHZ.tx=(vw-W)/2;CHZ.ty=(vh-H)/2}
@@ -2926,7 +2937,7 @@ chRender=async function(){const box=$("#chView"),cv=$("#chCanvas");if(!box||!cv|
     /* drawn off screen, then swapped in: the picture on screen stays until the sharp one is ready */
     const dpr=Math.min(3,window.devicePixelRatio||1),k=Math.min(dpr,Math.sqrt(14e6/Math.max(1,W*H))),vp=pg.getViewport({scale:fit*CH.zoom*k,rotation:rot});
     const nc=document.createElement("canvas");nc.width=Math.floor(vp.width);nc.height=Math.floor(vp.height);nc.style.width=W+"px";nc.style.height=H+"px";nc._w=W;
-    const task=pg.render({canvasContext:nc.getContext("2d"),viewport:vp});CH.task=task;await task.promise;if(CH.task===task)CH.task=null;if(gen!==CHZ.gen)return;
+    const task=pg.render({canvasContext:nc.getContext("2d"),viewport:vp});CH.task=task;await task.promise;if(CH.task===task)CH.task=null;if(gen!==CHZ.gen){nc.width=nc.height=0;return}
     const old=$("#chCanvas");if(!old)return;nc.id="chCanvas";old.replaceWith(nc);chzPlace(nc)}
   catch(e){if(!/cancel/i.test(String(e&&e.name||e)))console.warn(e)}};
 function chzBind(v){if(!v||v._chz)return;v._chz=1;
@@ -3675,7 +3686,7 @@ function wxIsDay(apt){const ll=wxLL(apt);if(ll)return wxSunAA(ll[0],ll[1],Date.n
 function wxSkyOf(apt,m){const ll=wxLL(apt),sun=ll?wxSunAA(ll[0],ll[1],Date.now()):null,day=sun?sun.alt>-.833:wxIsDay(apt),k=wxSky(m,day);
   const g=sun?wxGrad(wxFam(k),sun.alt):{bg:WXS[k],th:WXTH[k]};return{k,day,sun,ll,bg:g.bg,th:g.th}}
 /* the sky keeps following the Sun while the app is open */
-function wxSkyTick(){if(cur!=="wx"||WXA.lat==null||wxSel==="dec")return;const s=wxSunAA(WXA.lat,WXA.lon,Date.now()),was=WXA.sun;WXA.sun=s;
+function wxSkyTick(){if(document.hidden||cur!=="wx"||WXA.lat==null||wxSel==="dec")return;const s=wxSunAA(WXA.lat,WXA.lon,Date.now()),was=WXA.sun;WXA.sun=s;
   const g=wxGrad(wxFam(WXA.sky),s.alt);screenEl.style.setProperty("--wxsky",g.bg);screenEl.style.setProperty("--wxth",g.th);
   if(!was||(was.alt>-.833)!==(s.alt>-.833))render()}
 setInterval(wxSkyTick,30000);
@@ -3828,7 +3839,7 @@ function wxIos(html,role,label,apt,metar){const T=document.createElement("templa
   /* a tile with nothing to show is left out */
   const tile=(ic,lab,val,foot,cls)=>val==null||/^\s*—\s*$/.test(String(val).replace(/<[^>]+>/g,""))?"":`<section class="wi-card wi-tile ${cls||""}"><header class="wi-ch">${wxIc(ic)}<span>${lab}</span></header><div class="wi-tv">${val}</div>${foot?`<p>${foot}</p>`:""}</section>`;
   const tiles=[
-    tile("vis","Visibility",m.visSM==null?"—":wxVis(m.visSM),m.visSM==null?"":m.visSM>=10?(WXU.v==="km"?"Clear view, 16 km or more.":"Clear view, 10 statute miles or more."):m.visSM<3?"Below VFR minimums.":"Reduced by "+esc(m.wx.length?wxWords(m.wx):"haze")+"."),
+    tile("vis","Visibility",m.visSM==null?"—":wxVis(m.visSM),m.visSM==null?"":m.vis10k?"Clear view, 10 km or more.":m.visSM>=10?(WXU.v==="km"?"Clear view, 16 km or more.":"Clear view, 10 statute miles or more."):m.visSM<3?"Below VFR minimums.":m.wx.length?"Reduced by "+esc(wxWords(m.wx))+".":"Reduced visibility."),
     tile("ceil","Ceiling",m.ceiling==null?"None":wxHt(m.ceiling,1),esc(wxCeilFoot(m))),
     tile("dew","Temp / Dew point",`${m.temp!=null?wxT(m.temp):"—"} / ${m.dew!=null?wxT(m.dew):"—"} <small>°${WXU.t}</small>`,spread!=null?`Spread ${Math.round(spread*(WXU.t==="F"?1.8:1))}°${spread<=3?": fog or low cloud likely.":"."}`:""),
     tile("press","Altimeter",!m.alt?"—":WXU.p==="hPa"?`${m.alt.hpa} <small>hPa</small>`:`${m.alt.inhg.toFixed(2)} <small>inHg</small>`,m.alt?(WXU.p==="hPa"?`A${m.alt.inhg.toFixed(2)} · QNH ${m.alt.hpa} hPa`:`QNH ${m.alt.hpa} hPa · ${m.alt.inhg.toFixed(2)} inHg`):""),
@@ -4907,8 +4918,8 @@ async function muLoad(force){if(MU.loading||(MU.loaded&&!force))return;MU.loadin
   try{const r=await fetch("music/tracks.json",{cache:"no-store"});if(r.ok){const j=await r.json();const arr=Array.isArray(j)?j:(j.tracks||[]);
       MU.list=arr.filter(t=>t&&S(t.src)).map((t,i)=>{const n=muName(t.src);return{id:"p"+i,title:S(t.title)||n.title,artist:S(t.artist)||n.artist||"Polaris Airways",album:S(t.album)||"Polaris Sound",src:S(t.src),cover:S(t.cover),from:"polaris"}});MU.manifest="ok"}
     else MU.manifest="missing"}catch(e){MU.manifest="missing"}
-  const recs=await muDbAll();MU.local.forEach(t=>{try{URL.revokeObjectURL(t.src)}catch(e){}});
-  MU.local=recs.sort((a,b)=>a.added-b.added).map(r=>({id:r.id,title:r.title,artist:r.artist||"On this device",album:"This device",src:URL.createObjectURL(r.blob),cover:"",from:"device"}));
+  const recs=await muDbAll(),was=new Map(MU.local.map(t=>[t.id,t.src])),keep=new Set(recs.map(r=>r.id));was.forEach((u,id)=>{if(!keep.has(id))try{URL.revokeObjectURL(u)}catch(e){}});
+  MU.local=recs.sort((a,b)=>a.added-b.added).map(r=>({id:r.id,title:r.title,artist:r.artist||"On this device",album:"This device",src:was.get(r.id)||URL.createObjectURL(r.blob),cover:"",from:"device"}));
   MU.loaded=true;MU.loading=false;if(MU.idx>=muTracks().length)MU.idx=0;if(cur==="music")render();muSession()}
 async function muAdd(files){let n=0;for(const f of files){if(!/^audio\//.test(f.type)&&!/\.(mp3|m4a|aac|wav|ogg|oga|flac|opus)$/i.test(f.name))continue;const nm=muName(f.name);
     try{await muDbPut({id:"d"+Date.now()+"-"+n,title:nm.title,artist:nm.artist,blob:f,added:Date.now()+n});n++}catch(e){toast("This browser couldn’t store "+f.name);}}
@@ -6081,7 +6092,7 @@ V.mail=()=>{if(Date.now()-MAIL.at>30000)setTimeout(()=>mailLoad(true),0);
       <article class="pm-mail"><div class="pm-from">${mlAv(sel.from)}<div><b>${esc(sel.from)}</b><span>To: ${sel.to?(sel.to.crew?"The "+esc(sel.to.cs)+" crew":"You"+(sel.to.cs?" · "+esc(sel.to.cs):"")):"All Polaris pilots"}</span></div><time title="${esc(mailFull(sel.t))}">${esc(mailWhen(sel.t))}${sel.edited?`<small>Updated ${esc(mailWhen(sel.edited))}</small>`:""}</time></div>
       <div class="pm-h" role="heading" aria-level="2">${esc(sel.subject)}</div><p class="pm-date">${esc(mailFull(sel.t))}</p>
       <div class="pm-body">${mailMd(sel.body)}</div>
-      ${sel.att&&sel.att.length?`<div class="pm-att"><h4>${sel.att.length} attachment${sel.att.length>1?"s":""}</h4><div>${sel.att.map(a=>`<a href="${esc(f)}/api/efb/mail-att?id=${encodeURIComponent(sel.id)}&n=${a.n}&e=${a.e||0}&k=${encodeURIComponent(a.k||"")}" target="_blank" rel="noopener">${mlIco("clip")}<span>${esc(a.name)}<small>${esc(mailKB(a.size))}</small></span></a>`).join("")}</div></div>`:""}</article>`}
+      ${sel.att&&sel.att.length?`<div class="pm-att"><h4>${sel.att.length} attachment${sel.att.length>1?"s":""}</h4><div>${sel.att.map(a=>`<a href="${esc(f)}/api/efb/mail-att?id=${encodeURIComponent(sel.id)}&n=${encodeURIComponent(a.n)}&e=${encodeURIComponent(a.e||0)}&k=${encodeURIComponent(a.k||"")}" target="_blank" rel="noopener">${mlIco("clip")}<span>${esc(a.name)}<small>${esc(mailKB(a.size))}</small></span></a>`).join("")}</div></div>`:""}</article>`}
   else rdr=`<div class="pm-empty">${mlIco("mail")}<p>No Message Selected</p><small>${L.length?inbox.length+" in Inbox"+(unread?" · "+unread+" unread":""):"Your Polaris mailbox"}</small></div>`;
   return `<div class="pm3${sel?" has-sel":""}">${nav}${col}<div class="pm-read">${rdr}</div>${MAIL.compose?pmComposeHtml():""}</div>`};
 document.addEventListener("click",e=>{const t=e.target.closest("[data-mailid],[data-mailbox],[data-mailact],[data-mailback],[data-mailref]");if(!t||cur!=="mail")return;
@@ -6595,7 +6606,7 @@ async function synPull(force){if(SYN.busy||!synOn()||(!force&&Date.now()-SYN.las
     if(sat>lat){
       if(so.cleared){if(lk){synQ("ofp",null);ofp=SAMPLE;CL=buildCL();MAP.c=null;ch=true;toast("Your plan was cleared on another device")}synQ("synOfpAt",sat)}
       else if(so.key!==lk){const j=await fetch(authSrv()+"/api/efb/crew/sync/ofp",{cache:"no-store"}).then(x=>x.ok?x.json():null).catch(()=>null);
-        if(j&&j.origin&&j.destination){synQ("ofp",j);ofp=j;CL=buildCL();MAP.c=null;synQ("synOfpAt",sat);ch=true;
+        if(j&&j.origin&&j.destination&&synKey(ofp)===lk){synQ("ofp",j);ofp=j;CL=buildCL();MAP.c=null;synQ("synOfpAt",sat);ch=true;
           toast("Loaded your plan from your other device: "+O().flight+" "+S(j.origin.icao_code)+"–"+S(j.destination.icao_code));
           if(typeof ciOfpSync==="function")setTimeout(()=>{try{ciOfpSync()}catch(e){}},500)}}
       else synQ("synOfpAt",sat)}
@@ -6624,7 +6635,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 html[data-ts="l"] .screen[data-zoomok="1"] #view{zoom:1.12}html[data-ts="xl"] .screen[data-zoomok="1"] #view{zoom:1.25}
 html.a11y-bold .screen #view,html.a11y-bold .screen .home{-webkit-text-stroke:.28px currentColor}
 html.a11y-hc .screen{--label:color-mix(in srgb,var(--ink) 82%,var(--bg));--line:color-mix(in srgb,var(--ink) 34%,var(--bg))}
-html.a11y-rm *,html.a11y-rm *::before,html.a11y-rm *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;animation-delay:0s!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
+html.a11y-rm *:not(.ck-h),html.a11y-rm *::before,html.a11y-rm *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;animation-delay:0s!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
 .st-range{display:flex;align-items:center;gap:12px;flex:1.3}.st-range svg{width:17px;height:17px;color:var(--label);flex:none}.st-range svg.big{width:23px;height:23px}
 .st-range input{flex:1;accent-color:var(--brand);height:28px}
 .st-range output{min-width:38px;text-align:right;color:var(--label);font:500 14px var(--f-ui)}
@@ -6944,15 +6955,20 @@ function authApply(){if(!authOn())return;vam.user=AUTH.tok.u;if(!vam.url&&EFB_HO
 /* back from vAMSYS: the server put the token after #auth= */
 {const m=location.hash.match(/^#auth=([\w.-]+)/);if(m){const p=authParse(m[1]);
   try{history.replaceState(null,"",location.pathname+location.search)}catch(e){location.hash=""}
-  if(p&&p.exp>Date.now()){AUTH.tok=p;store.set("auth",p);AUTH.fresh=true}else AUTH.msg="That sign-in didn’t work. Please try again."}}
+  if(p&&p.exp>Date.now())setTimeout(()=>authTry(p),0);else AUTH.msg="That sign-in didn’t work. Please try again."}}
+function authTry(p){const srv=authSrv();if(!srv){AUTH.msg="That sign-in didn’t work. Please try again.";authShow();return}
+  fetch(srv+"/auth/me",{headers:{Authorization:"Bearer "+p.t},cache:"no-store"}).then(r=>{
+    if(!r.ok){AUTH.msg="That sign-in didn’t work. Please try again.";authShow();return}
+    AUTH.tok=p;store.set("auth",p);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);if(cur==="prefs")render()})
+  .catch(()=>{AUTH.msg="Couldn’t reach the EFB server to finish signing in. Check the connection and try again.";authShow()})}
 
 /* the server's sign-in only rides on the requests that need it */
 const AUTH_PATHS=/^\/(api\/efb\/(mail|pilot|bookings|ovgeo|pm|pm\/online|pm\/state|push\/(sub|unsub|state|test|dnd)|crew|crew\/(checkin|checkout|alarms|ofp|sync|sync\/ofp)|kb|apps|pirep|docs|docs\/ack|aoc|aoc\/ack|hoppie|cal|gsx|wx|pfd\/ticket|nav\/(pair|pairs|unpair|want)|navproc|chartnotes|mapnotes|share|cn\/(ifr|asp|apt)|jp\/asp|aip\/ifr|charts(?=\?icao=([Rr][JjOo]|[Zz]|[Vv][HhMm]|[Ww][SsMmBb]|[Ee][GgNnSsFfHhKk]|[Bb][Gg]))|chart-pdf(?=\?cycle=(JP|CN|HK|SG|UK|NO|MY|SE|FI|NL|DK))|chart-fixes)|auth\/(me|logout))(\?|$)/;
 {const _f=window.fetch.bind(window);window.fetch=function(input,init){
   const url=typeof input==="string"?input:input&&input.url,srv=authSrv();
   if(!url||!srv||!authOn()||url.indexOf(srv+"/")!==0||!AUTH_PATHS.test(url.slice(srv.length)))return _f(input,init);
-  const o={...(init||{})},h=new Headers(o.headers||(typeof input!=="string"&&input.headers)||{});h.set("Authorization","Bearer "+AUTH.tok.t);o.headers=h;
-  return _f(input,o).then(r=>{if(r.status===401&&!/\/auth\/logout/.test(url))authLost("Your sign-in has ended. Please sign in again with vAMSYS.");return r})}}
+  const o={...(init||{})},h=new Headers(o.headers||(typeof input!=="string"&&input.headers)||{}),own=h.has("Authorization");if(!own)h.set("Authorization","Bearer "+AUTH.tok.t);o.headers=h;
+  return _f(input,o).then(r=>{if(r.status===401&&!own&&!/\/auth\/logout/.test(url))authLost("Your sign-in has ended. Please sign in again with vAMSYS.");return r})}}
 
 /* nothing personal is asked for before sign-in */
 {const _ml=mailLoad;mailLoad=function(){if(!authOn())return;return _ml.apply(this,arguments)}}
@@ -6963,6 +6979,16 @@ function authLost(msg){if(!AUTH.tok)return;authForget();AUTH.msg=msg||"";AUTH.lo
 function authSignOut(){const srv=authSrv(),t=AUTH.tok&&AUTH.tok.t;
   if(srv&&t)fetch(srv+"/auth/logout",{method:"POST"}).catch(()=>{});
   setTimeout(()=>{authForget();AUTH.msg="You’re signed out.";authShow();if(cur==="prefs")render()},30)}
+/* SHA-256 (hex) of a short ASCII text, without waiting: the sign-in page has to open within the tap that asks for it */
+function authSha(m){const K=[1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];
+  const H=[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225],b=[];for(let i=0;i<m.length;i++)b.push(m.charCodeAt(i)&255);const l=b.length*8;b.push(128);while(b.length%64!==56)b.push(0);
+  for(let i=7;i>=0;i--)b.push(i>3?0:(l>>>(i*8))&255);const r=(x,n)=>(x>>>n)|(x<<(32-n)),w=new Array(64);
+  for(let o=0;o<b.length;o+=64){for(let i=0;i<16;i++)w[i]=(b[o+i*4]<<24)|(b[o+i*4+1]<<16)|(b[o+i*4+2]<<8)|b[o+i*4+3];
+    for(let i=16;i<64;i++){const s0=r(w[i-15],7)^r(w[i-15],18)^(w[i-15]>>>3),s1=r(w[i-2],17)^r(w[i-2],19)^(w[i-2]>>>10);w[i]=(w[i-16]+s0+w[i-7]+s1)|0}
+    let [a,c,d,e,g,h,k,n]=H;
+    for(let i=0;i<64;i++){const S1=r(g,6)^r(g,11)^r(g,25),ch=(g&h)^(~g&k),t1=(n+S1+ch+K[i]+w[i])|0,S0=r(a,2)^r(a,13)^r(a,22),mj=(a&c)^(a&d)^(c&d),t2=(S0+mj)|0;n=k;k=h;h=g;g=(e+t1)|0;e=d;d=c;c=a;a=(t1+t2)|0}
+    H[0]=(H[0]+a)|0;H[1]=(H[1]+c)|0;H[2]=(H[2]+d)|0;H[3]=(H[3]+e)|0;H[4]=(H[4]+g)|0;H[5]=(H[5]+h)|0;H[6]=(H[6]+k)|0;H[7]=(H[7]+n)|0}
+  return H.map(x=>(x>>>0).toString(16).padStart(8,"0")).join("")}
 function authStart(){const srv=authSrv();if(!srv){AUTH.msg="Set the EFB server below first.";authShow();return}
   if(!navigator.onLine){AUTH.msg="You’re offline. Connect to the internet to sign in.";authShow();return}
   const ret=encodeURIComponent(location.origin+location.pathname);
@@ -6970,8 +6996,9 @@ function authStart(){const srv=authSrv();if(!srv){AUTH.msg="Set the EFB server b
   const standalone=navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
   if(!standalone){location.href=srv+"/auth/start?return="+ret;return}
   const id=[...crypto.getRandomValues(new Uint8Array(24))].map(b=>b.toString(36).padStart(2,"0")).join("");
-  AUTH.pair={id,t:Date.now()};AUTH.msg="";authShow();
-  window.open(srv+"/auth/start?return="+ret+"&pair="+id,"_blank");
+  const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%1000000).padStart(6,"0");
+  AUTH.pair={id,code,t:Date.now()};AUTH.msg="";authShow();
+  window.open(srv+"/auth/start?return="+ret+"&pair="+id+"&pc="+authSha(id+":"+code),"_blank");
   const poll=()=>{if(!AUTH.pair||AUTH.pair.id!==id)return;if(Date.now()-AUTH.pair.t>300000){AUTH.pair=null;AUTH.msg="Sign-in timed out. Please try again.";authShow();return}
     fetch(srv+"/auth/pair?id="+id,{cache:"no-store"}).then(r=>r.status===200?r.json():null).then(j=>{
       if(j&&j.token){const p=authParse(j.token);AUTH.pair=null;if(p){AUTH.tok=p;store.set("auth",p);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);if(cur==="prefs")render()}else{AUTH.msg="That sign-in didn’t work. Please try again.";authShow()}}
@@ -6999,7 +7026,7 @@ function authPanel(){const pilot=AUTH.tok;
       <div class="au-star" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1.5l1.6 8.9L22.5 12l-8.9 1.6L12 22.5l-1.6-8.9L1.5 12l8.9-1.6z"/></svg></div>
       <h1 id="auT">Polaris EFB</h1><p class="au-sub">Electronic flight bag for Polaris Airways pilots</p>
       ${AUTH.msg?`<p class="au-msg" role="status">${esc(AUTH.msg)}</p>`:""}
-      ${AUTH.pair?`<p class="au-msg" role="status"><span class="au-spin"></span>Finish signing in on vAMSYS, then come back here.</p><button class="au-go" data-auth="cancel">Cancel</button>`:""}
+      ${AUTH.pair?`<p class="au-msg" role="status"><span class="au-spin"></span>Finish signing in on vAMSYS. When it asks for the code from your EFB, enter:</p><p class="au-code" style="font:700 34px/1.2 var(--f-mono,monospace);letter-spacing:.14em;text-align:center;margin:6px 0 14px" aria-label="Code ${esc(String(AUTH.pair.code||"").split("").join(" "))}">${esc(String(AUTH.pair.code||"").replace(/^(\d{3})(\d{3})$/,"$1 $2"))}</p><button class="au-go" data-auth="cancel">Cancel</button>`:""}
       <button class="au-go" data-auth="start"${srv?"":" disabled"}${AUTH.pair?" hidden":""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4"/></svg>Continue with vAMSYS</button>
       <p class="au-note">You’ll sign in on vAMSYS and come straight back. The EFB never sees your vAMSYS password.</p>
       ${srv?`<a class="au-link" href="${esc(srv)}/privacy" target="_blank" rel="noopener">Privacy policy</a>`:`<label class="au-srv">EFB server<input type="url" id="auSrv" placeholder="https://efb-api.example.com"><button data-auth="srv">Save</button></label>`}
@@ -7064,7 +7091,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("#auth [data-auth
   if(a==="cover"){AUTH.entry="";lockDots();authStage("cover");return}
   if(a==="start")authStart();
   else if(a==="cancel"){AUTH.pair=null;authShow()}
-  else if(a==="forgot"){store.set("lock",{...lockGet(),h:"",len:0});AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
+  else if(a==="forgot"){{const srv=authSrv();if(srv&&authOn())fetch(srv+"/auth/logout",{method:"POST"}).catch(()=>{})}store.set("lock",{...lockGet(),h:"",len:0});AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
   else if(a==="srv"){const v=($("#auSrv").value||"").trim();if(!/^https:\/\//i.test(v)){toast("Enter the server address starting with https://");return}vam.url=v.replace(/\/+$/,"");store.set("vam",vam);AUTH.msg="";authShow()}});
 document.addEventListener("keydown",e=>{const el=document.getElementById("auth");if(el&&AUTH.stage!=="pad"&&/^(\d|Enter| |ArrowUp)$/.test(e.key)){authStage("pad");if(!/^\d$/.test(e.key)){e.preventDefault();return}}
   if(!AUTH.locked)return;if(/^\d$/.test(e.key)){lockKey(e.key);e.preventDefault()}else if(e.key==="Backspace"){lockKey("del");e.preventDefault()}},true);
@@ -7587,8 +7614,9 @@ function txTrim(){const keys=Object.keys(TX.data);if(keys.length<=TX_MAX)return;
 /* a layout that failed to draw: noted once (no flood of errors at every frame), its diagram left out */
 function txBad(ic,e){if(TX.bad[ic])return;TX.bad[ic]=1;try{console.warn("Airport diagram "+ic+" skipped:",e&&e.message||e)}catch(x){}}
 function txLoad(icao,force){if(!vam.url||!icao)return;if(!force&&(TX.data[icao]||TX.loading[icao]))return;if(!force&&TX.err[icao]&&Date.now()-TX.err[icao].at<60000)return;TX.loading[icao]=true;
-  vamGet("/api/efb/airport-layout?icao="+encodeURIComponent(icao),35000).then(j=>{if(!j||typeof j!=="object")j={notFound:true};TX.data[icao]=j;txTouch(icao);txTrim();delete TX.err[icao];if(TX.fly===icao){TX.fly=null;if(j.airport&&j.airport.lat!=null){MAP.c={lat:j.airport.lat,lon:j.airport.lon};MAP.z=14.2}else toast("No layout for "+icao)}})
-    .catch(e=>{TX.err[icao]={msg:e.message,at:Date.now()};clearTimeout(TX.rt);TX.rt=setTimeout(()=>{if(cur==="map")drawMap()},61000);if(TX.fly===icao){TX.fly=null;toast(icao+": "+e.message)}}).finally(()=>{TX.loading[icao]=false;if(cur==="map"){mapSched();updMapNote()}})}
+  const seq=TX.seq=TX.seq||{},sq=seq[icao]=(seq[icao]||0)+1,mine=()=>seq[icao]===sq;
+  vamGet("/api/efb/airport-layout?icao="+encodeURIComponent(icao),35000).then(j=>{if(!mine())return;if(!j||typeof j!=="object")j={notFound:true};TX.data[icao]=j;txTouch(icao);txTrim();delete TX.err[icao];if(TX.fly===icao){TX.fly=null;if(j.airport&&j.airport.lat!=null){MAP.c={lat:j.airport.lat,lon:j.airport.lon};MAP.z=14.2}else toast("No layout for "+icao)}})
+    .catch(e=>{if(!mine())return;TX.err[icao]={msg:e.message,at:Date.now()};clearTimeout(TX.rt);TX.rt=setTimeout(()=>{if(cur==="map")drawMap()},61000);if(TX.fly===icao){TX.fly=null;toast(icao+": "+e.message)}}).finally(()=>{if(!mine())return;TX.loading[icao]=false;if(cur==="map"){mapSched();updMapNote()}})}
 const rwNum=r=>{const m=String(r).match(/^(\d{1,2})/);return m?+m[1]:null};
 /** SVG for one airport layout. P(lat,lon)->[x,y]; k = pixels per metre at this zoom. */
 function aptLayerSvg(d,P,k,z,w,h,fits){const Q=q=>{let lo=q[0];while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;return P(q[1],lo)};const pl=pts=>pts.map(q=>Q(q).join(",")).join(" ");let s="";
@@ -7832,7 +7860,7 @@ function mapBind(){const el=$("#mapSvg"),wrap=el&&el.parentNode;if(!el||wrap._bo
     if(ids.length===1){if(st.after)return;const a=st.p.get(ids[0]);if(!a)return;const dx=e.clientX-a.x,dy=e.clientY-a.y;if(Math.abs(dx)+Math.abs(dy)>4)st.moved=true;if(!st.moved)return;if(MAP.follow)mapFollowSet(false);const c=mpx(st.c.lat,st.c.lon,st.z);const n=munpx(c[0]-dx,c[1]-dy,st.z);MAP.c={lat:Math.max(-85,Math.min(85,n[0])),lon:n[1]};{const lo=MAP.c.lon;mapClampLon(mapSize().w);if(MAP.c.lon!==lo){st.c={...MAP.c};st.p.set(ids[0],{x:e.clientX,y:e.clientY})}}}
     else{const [i,j]=ids,a=st.p.get(i),b=st.p.get(j),p=pts.get(i),q=pts.get(j);if(!a||!b)return;const d0=Math.hypot(a.x-b.x,a.y-b.y),d1=Math.hypot(p.x-q.x,p.y-q.y);if(d0<10)return;st.moved=true;
       const z=Math.max(mapMinZ(),Math.min(ZMAX,st.z+Math.log2(Math.max(d1,1)/d0))),r=wrap.getBoundingClientRect(),{w,h}=mapSize(),k=Math.pow(2,z-st.z),c0=mpx(st.c.lat,st.c.lon,st.z);
-      const m0x=(a.x+b.x)/2-r.left,m0y=(a.y+b.y)/2-r.top,m1x=m0x,m1y=m0y;
+      const m0x=(a.x+b.x)/2-r.left,m0y=(a.y+b.y)/2-r.top,m1x=(p.x+q.x)/2-r.left,m1y=(p.y+q.y)/2-r.top;
       if(MAP.follow){MAP.z=z}else{const n=munpx((c0[0]-w/2+m0x)*k-m1x+w/2,(c0[1]-h/2+m0y)*k-m1y+h/2,z);MAP.z=z;MAP.c={lat:Math.max(-85,Math.min(85,n[0])),lon:n[1]}}}
     mapSched()});
   const end=e=>{if(!pts.has(e.pointerId))return;const was=st;pts.delete(e.pointerId);if(OV.edit&&OV.img)ovSave();if(!pts.size){if(was&&!was.moved&&typeof AN!=="undefined"&&AN.on){anTap(e.clientX,e.clientY)}else if(was&&!was.moved&&MS.on){msTap(e.clientX,e.clientY)}else if(was&&!was.moved&&RE.on){reTapEmpty(e.clientX,e.clientY)}else if(was&&!was.moved&&!(OV.edit&&OV.img)){const hit=document.elementFromPoint(e.clientX,e.clientY);const ap=hit&&hit.closest&&hit.closest("[data-apt]");if(ap){asOpen(ap.dataset.apt,ap.dataset.aptab||"info")}else{let g=hit&&hit.closest&&hit.closest("[data-ac],[data-sig],[data-pr]");if(!g&&ML.sig){const si=sigPick(e.clientX,e.clientY);if(si>=0)g={dataset:{sig:String(si)}}}const atm=(!g||g.dataset.sig!=null)&&typeof atcPick==="function"?atcPick(e.clientX,e.clientY,-1,1):null;const vsk=!atm&&(!g||g.dataset.sig!=null)&&typeof vsPick==="function"&&vsPick(e.clientX,e.clientY);if(vsk)g=null;const apk=!atm&&!vsk&&(!g||g.dataset.sig!=null)&&typeof aptPick==="function"&&aptPick(e.clientX,e.clientY);if(apk){g=null;asOpen(apk,"info")}const atk=atm||(!vsk&&!apk&&!MAP.sel&&(!g||g.dataset.sig!=null)&&typeof atcPick==="function"?atcPick(e.clientX,e.clientY,g&&g.dataset.sig!=null?+g.dataset.sig:-1,0):null);if(atk)g=null;MAP.sel=vsk?{t:"vs",id:vsk}:atk?{t:"atc",id:atk}:g?(g.dataset.ac!=null?{t:"ac",i:+g.dataset.ac,id:acId((MAP.live||[])[+g.dataset.ac])}:g.dataset.pr!=null?{t:"pr",i:+g.dataset.pr,id:PR.list[+g.dataset.pr]?prId(PR.list[+g.dataset.pr]):null}:{t:"sig",i:+g.dataset.sig,id:sigId((SIG.list||[])[+g.dataset.sig])}):null;mapInfo();drawMap()}}st=null}else{const af=!!(was&&(was.after||was.p.size>=2));st=snap();st.moved=true;if(af)st.after=1}};
@@ -8138,7 +8166,7 @@ function ld321(c,brake,conf,wT,spd5,altK,tw5,tmp10,slope,nRev,auto){const f=LD32
   const ref=f.ref[bi]*(ci?f.c3:1);let d=ref+(wT>78?f.wgt*ref*(wT-78):-f.wb[ci]*(78-wT));
   d+=ref*(f.spd*Math.max(0,spd5)+f.alt*Math.max(0,altK)+f.tw*Math.max(0,tw5)+f.tmp*Math.max(0,tmp10)+f.slp*Math.max(0,slope)+f.rev[bi*2+ci]*nRev);if(auto)d+=f.al;return d*1.03}
 const RCC=[[6,"DRY"],[5,"GOOD"],[4,"GOOD/MED"],[3,"MED"],[2,"MED/POOR"],[1,"POOR"]];
-function metarCC(m){if(!m)return 6;const w=m.wx.join(" ");if(/FZ/.test(w))return 2;if(/SN|PL|GS|GR/.test(w))return 3;if(/RA|DZ|TS|SH/.test(w))return 5;return 6}
+function metarCC(m){if(!m)return 6;const w=m.wx.filter(x=>!/^VC/.test(x)).join(" ");if(/FZ/.test(w))return 2;if(/SN|PL|GS|GR/.test(w))return 3;if(/RA|DZ|TS|SH/.test(w))return 5;return 6}
 function pfApt(k){const x=O();return k==="DEP"?x.o:k==="ALTN"?x.a:x.d}
 function pfMetar(k){const a=wxFor(O()).find(a=>a[1]===k);return a?decodeMetar(a[3]):null}
 function pfApply(st,k){const m=pfMetar(k);if(!m)return false;if(m.wind){st.wd=m.wind.dir==null?0:m.wind.dir;st.ws=m.wind.spd;st.gust=m.wind.gust||0}if(m.temp!=null)st.oat=m.temp;if(m.alt)st.qnh=m.alt.hpa;st.cc=metarCC(m);return true}
@@ -8298,13 +8326,13 @@ document.addEventListener("click",async e=>{
   if(t.dataset.delYes){store.set("log",store.get("log",[]).filter(e=>e.id!==+t.dataset.delYes));pendingDel=null;toast("Entry deleted");render();return}
   if(t.id==="lgCsv"){const log=store.get("log",[]);const rows=[["date","flight","dep","arr","aircraft","block_min","air_min","touchdown_fpm","remarks"]].concat(log.map(e=>[e.date,e.flight,e.dep,e.arr,e.ac,e.block??"",e.air??"",e.fpm??"",'"'+String(e.notes||"").replace(/"/g,'""')+'"']));
     try{await navigator.clipboard.writeText(rows.map(r=>r.join(",")).join("\n"));toast("Logbook copied as CSV")}catch(err){toast("The browser blocked copying")}return}
-  if(t.dataset.chapt){CH.icao=t.dataset.chapt;CH.sel=null;CH.doc=null;CH.q="";render();return}
+  if(t.dataset.chapt){CH.icao=t.dataset.chapt;CH.sel=null;chDrop();CH.q="";render();return}
   if(t.dataset.chpdf){const d=CH.data[CH.icao];const c=d&&d.charts.find(c=>c.pdf===t.dataset.chpdf&&c.name===t.dataset.chname);if(c)chOpen(c,d.cycle);return}
   if(t.id==="chIn"||t.id==="chOut"){CH.zoom=Math.max(1,Math.min(6,CH.zoom*(t.id==="chIn"?1.4:1/1.4)));chRender();return}
   if(t.id==="chFit"){CH.zoom=1;chRender();return}   if(t.id==="chRot"){CH.rot=((CH.rot||0)+90)%360;CH.zoom=1;if(CH.sel){const R=store.get("chRot",{})||{};if(CH.rot)R[CH.sel.pdf]=CH.rot;else delete R[CH.sel.pdf];const k=Object.keys(R);if(k.length>200)delete R[k[0]];store.set("chRot",R)}chRender();return}
   if(t.id==="chPrev"||t.id==="chNext"){CH.page=Math.max(1,Math.min(CH.pages,CH.page+(t.id==="chNext"?1:-1)));render();return}
   if(t.id==="chInv"){CH.invert=!CH.invert;store.set("chInvert",CH.invert);render();return}
-  if(t.id==="chBack"){CH.sel=null;CH.doc=null;render();return}
+  if(t.id==="chBack"){CH.sel=null;chDrop();render();return}
   if(t.id==="mapIn"||t.id==="mapOut"){mapZoomSmooth(t.id==="mapIn"?1:-1);return}
   if(t.id==="mapFit"){MAP.c=null;MAP.follow=false;mapFit();drawMap();const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","false");return}
   if(t.id==="mapMe"){const me=mapMine();if(!me)return;mapFollowSet(!MAP.follow);if(MAP.follow){MAP.z=Math.max(MAP.z,me.groundspeed<60?15:9);mapFollow()}drawMap();updMapNote();return}
@@ -8326,7 +8354,7 @@ document.addEventListener("click",async e=>{
     pendingReset=null;render();return}
 });
 document.addEventListener("submit",async e=>{const f=e.target;if(f.id!=="chForm")return;e.preventDefault();const inp=f.querySelector("input");const v=inp.value.trim().toUpperCase();if(!/^[A-Z0-9]{3,4}$/.test(v)){toast("Enter an airport code like KLAX");return}
-  const ic=await aptResolve(v);if(!ic)return;CH.icao=ic;CH.sel=null;CH.doc=null;render()});
+  const ic=await aptResolve(v);if(!ic)return;CH.icao=ic;CH.sel=null;chDrop();render()});
 document.addEventListener("input",e=>{const t=e.target;
   if(t.id==="chQ"){CH.q=t.value;const q=t.value.trim().toUpperCase();document.querySelectorAll(".chitem").forEach(b=>{b.hidden=!!q&&!b.dataset.chname.toUpperCase().includes(q)});return}
   if(t.dataset.fl!==undefined){const x=O(),key="fuel:"+x.id,l=store.get(key,{});const i=+t.dataset.fl;const val=parseFloat(t.value);if(isFinite(val))l[i]=val;else delete l[i];store.set(key,l);
@@ -9321,7 +9349,8 @@ async function docCovLoad(d){const k=d.id+":"+d.v;DOC.covBusy.add(k);let ok=fals
     if(docCaches()){try{const c=await caches.open(DOC_CACHE),r=await c.match(key);if(r)blob=await r.blob()}catch(e){}}
     if(!blob){const url=docLink(d,"cover");if(!url)return;const r=await fetch(url);if(!r.ok)return;blob=await r.blob();
       if(docCaches())try{const c=await caches.open(DOC_CACHE);await c.put(key,new Response(blob,{headers:{"Content-Type":"image/jpeg"}}))}catch(e){}}
-    const u=URL.createObjectURL(blob);DOC.cov.set(k,u);ok=true;
+    {const now=(docList().find(x=>x.id===d.id)||{}).v;if(now!=null&&String(now)!==String(d.v)){ok=true;return}}
+    const u=URL.createObjectURL(blob);for(const [kk,uu] of [...DOC.cov])if(kk.startsWith(d.id+":")&&kk!==k){try{URL.revokeObjectURL(uu)}catch(e){}DOC.cov.delete(kk)}DOC.cov.set(k,u);ok=true;
     document.querySelectorAll(`img[data-dkcov="${CSS.escape(k)}"]`).forEach(i=>{i.src=u;i.classList.add("on")})}
   catch(e){}finally{DOC.covBusy.delete(k);if(!ok)DOC.covFail.set(k,Date.now())}}
 
@@ -10683,11 +10712,11 @@ const OP={id:null,doc:null,pages:[],base:[],load:null,err:null,mode:"pdf",rot:0,
 const opDims=()=>OP.base.map(p=>OP.rot%180?{w:p.h,h:p.w}:{w:p.w,h:p.h});
 const opWant=()=>OP.mode!=="text"&&!!odPdf()&&!!vam.url;
 const opUrl=()=>vam.url.replace(/\/+$/,"")+"/api/efb/ofp-pdf?u="+encodeURIComponent(odPdf());
-function opLoad(){const id=O().id+"|"+odPdf();if(OP.id===id&&(OP.doc||OP.load||OP.err))return;OP.id=id;OP.doc=null;OP.err=null;OP.pages=[];OP.base=[];OP.cv={};OP.tl={};OP.mode="pdf";OP.rot=+((store.get("odRot",{})||{})[O().id]||0);
-  OP.load=(async()=>{try{const lib=await loadPdfJs();const doc=await lib.getDocument({url:opUrl(),isEvalSupported:false}).promise;if(OP.id!==id)return;
-      const P=[];for(let i=1;i<=doc.numPages;i++){const v=(await doc.getPage(i)).getViewport({scale:1});P.push({w:v.width,h:v.height})}OP.doc=doc;OP.base=P;OP.pages=opDims()}
+function opLoad(){const id=O().id+"|"+odPdf();if(OP.id===id&&(OP.doc||OP.load||OP.err))return;OP.id=id;OP.gen++;ovDocFree(OP.doc);Object.values(OP.cv||{}).forEach(x=>{try{const c=x&&x.el;if(c&&c.width!=null){c.width=c.height=0}}catch(e){}});OP.doc=null;OP.err=null;OP.pages=[];OP.base=[];OP.cv={};OP.tl={};OP.mode="pdf";OP.rot=+((store.get("odRot",{})||{})[O().id]||0);
+  OP.load=(async()=>{let doc=null;try{const lib=await loadPdfJs();doc=await lib.getDocument({url:opUrl(),isEvalSupported:false}).promise;if(OP.id!==id){ovDocFree(doc);return}
+      const P=[];for(let i=1;i<=doc.numPages;i++){const v=(await doc.getPage(i)).getViewport({scale:1});P.push({w:v.width,h:v.height})}if(OP.id!==id){ovDocFree(doc);return}OP.doc=doc;OP.base=P;OP.pages=opDims()}
     catch(e){if(OP.id===id)OP.err=/fetch|network|load/i.test(e&&e.message||"")?"Couldn’t download the PDF from SimBrief.":(e&&e.message)||"The PDF couldn’t load"}
-    finally{if(OP.id===id){OP.load=null;if(cur==="ofpdoc")render()}}})()}
+    finally{if(doc&&OP.doc!==doc)ovDocFree(doc);if(OP.id===id){OP.load=null;if(cur==="ofpdoc")render()}}})()}
 function opPagesHtml(){if(OP.err)return `<p class="od-none">${esc(OP.err)} <button class="btn sm" data-op="text">Show it as text</button></p>`;
   if(!OP.doc)return `<p class="od-none">Opening the PDF…</p>`;
   return OP.pages.map((p,i)=>`<section class="odp opd" data-odp="${i+1}" style="--pw:${(p.w*.1).toFixed(2)};--ph:${(p.h*.1).toFixed(2)};--sw:${p.w.toFixed(2)};--sh:${p.h.toFixed(2)}"><div class="opd-c"></div><div class="opd-t textLayer"></div></section>`).join("")}
@@ -10706,9 +10735,9 @@ async function opPaint(){if(cur!=="ofpdoc"||!OP.on||!OP.doc)return;const sc=docu
     if(OP.tl[n]&&OP.tl[n].parentNode!==tl.parentNode){tl.replaceWith(OP.tl[n])}
     if(r.bottom<vr.top-vr.height||r.top>vr.bottom+vr.height)continue;
     const k=Math.min(r.width*dpr/OP.pages[n-1].w,Math.sqrt(16e6/(OP.pages[n-1].w*OP.pages[n-1].h)));
-    try{const pg=await OP.doc.getPage(n);if(gen!==OP.gen)return;
+    const doc=OP.doc;ovDocHold(doc);try{const pg=await doc.getPage(n);if(gen!==OP.gen)return;
       if(!OP.cv[n]||Math.abs(OP.cv[n].k-k)/k>.12){const rot=((pg.rotate||0)+OP.rot)%360,vp=pg.getViewport({scale:k,rotation:rot}),c=document.createElement("canvas");c.width=Math.floor(vp.width);c.height=Math.floor(vp.height);
-        await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;if(gen!==OP.gen)return;const b2=sec.querySelector(".opd-c");if(b2){b2.innerHTML="";b2.appendChild(c)}OP.cv[n]={el:c,k}}
+        await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;if(gen!==OP.gen){c.width=c.height=0;return}const b2=sec.querySelector(".opd-c");if(b2){b2.innerHTML="";b2.appendChild(c)}OP.cv[n]={el:c,k}}
       if(!OP.tl[n]){const tl2=sec.querySelector(".opd-t"),tc=await pg.getTextContent(),vp=pg.getViewport({scale:1,rotation:((pg.rotate||0)+OP.rot)%360});
         if(lib.TextLayer)await new lib.TextLayer({textContentSource:tc,container:tl2,viewport:vp}).render();
         else if(lib.renderTextLayer)await lib.renderTextLayer({textContentSource:tc,textContent:tc,container:tl2,viewport:vp,textDivs:[]}).promise;
@@ -10716,7 +10745,7 @@ async function opPaint(){if(cur!=="ofpdoc"||!OP.on||!OP.doc)return;const sc=docu
            fits each run's width for its own font: in another font the run, and a Find mark in it, sits off the print) */
         tl2.querySelectorAll("span").forEach(sp=>{const fs=sp.style.fontSize||(sp.style.getPropertyValue("--font-height")?"calc(var(--text-scale-factor) * "+sp.style.getPropertyValue("--font-height")+")":"");if(fs)sp.style.setProperty("font-size",fs,"important");const ff=sp.style.fontFamily;if(ff)sp.style.setProperty("font-family",ff,"important")});
         OP.tl[n]=tl2;if(OD.q)try{odFind(OD.q)}catch(e){}}}
-    catch(e){}}}
+    catch(e){}finally{ovDocDone(doc)}}}
 const opSoon=ms=>{clearTimeout(OP.t);OP.t=setTimeout(opPaint,ms==null?120:ms)};
 {const _r=render;render=function(){const x=_r.apply(this,arguments);if(cur==="ofpdoc"&&OP.on)opSoon(0);return x}}
 /* zoom limits for the PDF: no smaller than the whole page on screen, no larger than four times the width of the
@@ -10793,12 +10822,13 @@ async function chMoreOf(icao,c){if(c&&c.more)return c.more.map(x=>x.pdf);if(!ica
 async function chMulti(first,more,cycle){if(!first||!more.length)return first;const lib=await loadPdfJs(),base=vam.url.replace(/\/+$/,""),docs=[first];
   for(const p of more){try{docs.push(await lib.getDocument({url:base+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(p),isEvalSupported:false}).promise)}catch(e){break}}
   if(docs.length<2)return first;const n=docs.map(d=>d.numPages);
-  return{_multi:1,numPages:n.reduce((a,b)=>a+b,0),getPage(p){let k=0;while(k<docs.length-1&&p>n[k]){p-=n[k];k++}return docs[k].getPage(p)},getData:()=>first.getData(),destroy(){docs.forEach(d=>{try{d.destroy()}catch(e){}})}}}
+  return{_multi:1,numPages:n.reduce((a,b)=>a+b,0),getPage(p){let k=0;while(k<docs.length-1&&p>n[k]){p-=n[k];k++}return docs[k].getPage(p)},getData:()=>first.getData(),_docs:docs,destroy(){docs.forEach(d=>ovDocFree(d))}}}
 /* In Charts and the full-screen viewer the sheets are shown together as one page, so nothing is hidden behind a page
    button: side by side on a wide window, one under the other on a tall one. (On the Map the chart stays a page at a
    time: a sheet is laid over the ground by itself.) The joined page answers what the viewers ask of a PDF page. */
-async function chJoin(first,more,cycle){const multi=await chMulti(first,more,cycle);if(!multi||!multi._multi)return first;
-  const pages=[];for(let n=1;n<=multi.numPages;n++)pages.push(await multi.getPage(n));
+async function chJoin(first,more,cycle){ovDocHold(first);try{return await chJoin1(first,more,cycle)}finally{ovDocDone(first)}}
+async function chJoin1(first,more,cycle){const multi=await chMulti(first,more,cycle);if(!multi||!multi._multi)return first;
+  const pages=[];try{for(let n=1;n<=multi.numPages;n++)pages.push(await multi.getPage(n))}catch(e){(multi._docs||[]).slice(1).forEach(d=>ovDocFree(d));throw e}
   const B=pages.map(p=>{const v=p.getViewport({scale:1});return{w:v.width,h:v.height}}),GAP=10,wide=window.innerWidth>window.innerHeight*1.15;
   let Wc=0,Hc=0;const at=[];if(wide){Hc=Math.max(...B.map(b=>b.h));for(const b of B){at.push([Wc,(Hc-b.h)/2]);Wc+=b.w+GAP}Wc-=GAP}else{Wc=Math.max(...B.map(b=>b.w));for(const b of B){at.push([(Wc-b.w)/2,Hc]);Hc+=b.h+GAP}Hc-=GAP}
   const page={_multi:1,rotate:0,view:[0,0,Wc,Hc],userUnit:1,pageNumber:1,cleanup(){},getTextContent:async()=>({items:[],styles:{}}),getAnnotations:async()=>[],
@@ -10812,9 +10842,9 @@ async function chJoin(first,more,cycle){const multi=await chMulti(first,more,cyc
       return{promise,cancel(){dead=true;try{if(task)task.cancel()}catch(e){}}}}};
   return{_multi:1,numPages:1,getPage:async()=>page,getData:()=>first.getData(),destroy(){multi.destroy()}}}
 {const _o=chOpen;chOpen=async function(c,cycle){const r=await _o.apply(this,arguments);try{const icao=CH.icao;if(CH.sel&&CH.sel.pdf===c.pdf&&CH.doc&&!CH.doc._multi){const more=await chMoreOf(icao,c);
-  if(more.length&&CH.sel&&CH.sel.pdf===c.pdf){const d=await chJoin(CH.doc,more,cycle);if(d._multi&&CH.sel&&CH.sel.pdf===c.pdf){CH.doc=d;CH.page=1;CH.pages=1;if(cur==="charts")render()}}}}catch(e){}return r}}
+  if(more.length&&CH.sel&&CH.sel.pdf===c.pdf){const first=CH.doc,d=await chJoin(first,more,cycle);if(d._multi&&CH.sel&&CH.sel.pdf===c.pdf&&CH.doc===first){CH.doc=d;CH.page=1;CH.pages=1;if(cur==="charts")render()}else if(d._multi)ovDocFree(d)}}}catch(e){}return r}}
 {const _o=cvOpen;cvOpen=async function(c,icao,cycle){const r=await _o.apply(this,arguments);try{const sel=CV.sel;if(sel&&sel.pdf===c.pdf&&CV.doc&&!CV.doc._multi){const more=await chMoreOf(icao,c);
-  if(more.length&&CV.sel===sel){const d=await chJoin(CV.doc,more,cycle);if(d._multi&&CV.sel===sel){CV.doc=d;CV.pages=1;cvUi();await cvPage(1)}}}}catch(e){}return r}}
+  if(more.length&&CV.sel===sel){const first=CV.doc,d=await chJoin(first,more,cycle);if(d._multi&&CV.sel===sel&&CV.doc===first){CV.doc=d;CV.pages=1;cvUi();await cvPage(1)}else if(d._multi)ovDocFree(d)}}}catch(e){}return r}}
 {const _o=ovOpen;ovOpen=async function(c,icao,cycle){const r=await _o.apply(this,arguments);try{const sel=OV.sel;if(sel&&sel.pdf===c.pdf&&OV.doc&&!OV.doc._multi){const more=await chMoreOf(icao,c);
   if(more.length&&OV.sel===sel){const first=OV.doc,d=await chMulti(first,more,cycle);if(d._multi&&OV.sel===sel&&OV.doc===first){OV.doc=d;OV.pages=d.numPages;ovUi()}else if(d._multi&&d!==OV.doc)ovDocFree(d)}}}catch(e){}return r}}
 document.head.insertAdjacentHTML("beforeend",`<style>
@@ -12308,13 +12338,15 @@ function ckRingDraw(){let el=document.getElementById("ckRing");const r=CK.ring;i
   el.innerHTML=`<div class="ck-rin"><p class="k">${r.kind==="timer"?"Timer":"Alarm"}</p><p class="t">${esc(r.hm||"")}</p><p class="l">${esc(r.label||(r.kind==="timer"?"Your timer is done":""))}</p>
     ${r.snooze?`<button class="ck-snz" data-cksnooze>Snooze</button>`:""}<button class="ck-stop" data-ckstop>Stop</button></div>`}
 function ckRingStop(missed){const r=CK.ring;clearInterval(CK.ringT);CK.ring=null;ckRingDraw();if(missed&&r)toast((r.kind==="timer"?"Timer":"Alarm "+r.hm)+" stopped ringing")}
-setInterval(()=>{const n=new Date(),key=n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes()),hm=pad(n.getHours())+":"+pad(n.getMinutes());
-  let L=alGet(),ch=false;
-  for(const a of L){if(!a.on||a.hm!==hm||CK.fired[a.id]===key)continue;if(a.rep&&a.rep.length&&!a.rep.includes(n.getDay()))continue;
-    CK.fired[a.id]=key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:a.hm,label:a.label,snooze:a.snooze!==false})}
+setInterval(()=>{if(document.hidden||CK.ring)return;const cm=Math.floor(Date.now()/60000),from=CK.alMin==null?cm:Math.max(CK.alMin+1,cm-240);
+  /* one alarm at a time: the minute that rang is where the next look starts, so a second alarm missed in the same sleep rings after it */
+  let L=alGet(),ch=false,rang=false;CK.alMin=cm;
+  scan:for(let mm=from;mm<=cm;mm++){const n=new Date(mm*60000),key=n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes()),hm=pad(n.getHours())+":"+pad(n.getMinutes());
+    for(const a of L){if(!a.on||a.hm!==hm||CK.fired[a.id]===key)continue;if(a.rep&&a.rep.length&&!a.rep.includes(n.getDay()))continue;
+      CK.fired[a.id]=key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:a.hm,label:a.label,snooze:a.snooze!==false});rang=true;CK.alMin=mm-1;break scan}}
   if(ch){alSet(L);if(cur==="timer"&&clockTab==="alarm"&&!CK.sheet)render()}
   const Z=store.get("alSnooze",[])||[],due=Z.filter(s=>s.at<=Date.now());
-  if(due.length){store.set("alSnooze",Z.filter(s=>s.at>Date.now()));ckRing({id:due[0].id,kind:"alarm",hm:due[0].hm,label:due[0].label,snooze:true})}},1000);
+  if(due.length&&!CK.ring&&!rang){store.set("alSnooze",Z.filter(s=>s!==due[0]));ckRing({id:due[0].id,kind:"alarm",hm:due[0].hm,label:due[0].label,snooze:true})}},1000);
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-ckstop],[data-cksnooze]");if(!t)return;const r=CK.ring;
   if(t.dataset.cksnooze!=null&&r){const at=Date.now()+9*60000,Z=(store.get("alSnooze",[])||[]).filter(s=>s.id!==r.id);Z.push({id:r.id,at,hm:r.hm,label:r.label});store.set("alSnooze",Z);ckSyncSoon();toast("Snoozed for 9 minutes")}
   ckRingStop()});
@@ -14074,7 +14106,7 @@ function nrPos(){try{if(typeof bpFresh==="function"&&bpFresh()){const f=BP.buf[B
   try{const me=mapMine();if(me&&me.lat!=null)return{la:me.lat,lo:me.lon,gs:me.groundspeed||0,mv:0,src:"vamsys"}}catch(e){}
   if(typeof MAP!=="undefined"&&MAP.c)return{la:MAP.c.lat,lo:MAP.c.lon,gs:0,mv:0,src:"map"};return null}
 function nrCompute(){const p=nrPos();NR.pos=p;if(!p)return[];if(typeof APTS==="undefined")return[];if(!APTS.a){try{aptsLoad("a")}catch(e){}return[]}
-  const L=[];for(const r of APTS.a){if(r[5]>2||Math.abs(r[3]-p.la)>9)continue;const q={la:r[3],lo:r[4]},d=bpGd(p,q)*BP_NM;if(d>900)continue;
+  const L=[];for(const r of APTS.a){if(r[5]>2||Math.abs(r[3]-p.la)>15.1)continue;const q={la:r[3],lo:r[4]},d=bpGd(p,q)*BP_NM;if(d>900)continue;
     L.push({icao:r[0],iata:r[1],name:r[2],la:r[3],lo:r[4],d,brg:bpWrap(bpBrg(p,q)-(p.mv||0))})}
   L.sort((a,b)=>a.d-b.d);NR.list=L.slice(0,12);NR.at=Date.now();return NR.list}
 /* longest runway and flight category, from the airport info (shared with the airport sheet) */
@@ -15280,7 +15312,7 @@ const CB_WORD="WELCOME",CB_REEL=7200,CB_STAG=300,CB_HOLD=10600;
 function cbIntroDue(){if(!bpPlan()||cbRM()||CB.intro||cur!=="cabin")return false;const x=O(),s=cbLive(),ph=cbPhase(s);if(!CB_PRE.includes(ph)||store.get("cbWel","")===x.id)return false;
   if(s){const near=a=>{const la=N(a&&a.pos_lat),lo=N(a&&a.pos_long);return la!=null&&lo!=null&&bpGd({la:s.la,lo:s.lo},{la,lo})*BP_NM<6};if(near(x.d)&&!near(x.o))return false}
   const so=N((ofp.times||{}).sched_out);return !(ph==="plan"&&so&&Date.now()/1000>so+3600)}
-function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!bpPlan())return;store.set("cbWel",O().id);CB.intro={t:[]};CB.next=Date.now()+CB_HOLD+20000;
+function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!bpPlan())return;CB.intro={t:[]};CB.next=Date.now()+CB_HOLD+20000;
   cbSet("home",false);el.classList.add("cb-introon");box.classList.remove("show","out");box.hidden=false;
   const w=box.querySelector(".cb-iword"),A="ABCDEFGHIJKLMNOPQRSTUVWXYZ";w.classList.remove("go");w.setAttribute("aria-label",CB_WORD);
   w.innerHTML=[...CB_WORD].map((ch,i)=>{const n=26+i*3+Math.floor(Math.random()*6),r=Array.from({length:n},()=>`<i>${A[Math.floor(Math.random()*26)]}</i>`).join(""),up=i%2===0;
@@ -15291,7 +15323,7 @@ function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!
 function cbIntroCam(){const m=CB.map,I=CB.intro;if(!m||!CB.laid||!I||I.cam)return;I.cam=1;const cam=cbHeroCam(m),P=cbPlanD(),o=P&&P.L.length?P.L[0]:null;if(!o)return;
   m.jumpTo({center:[o[0]+40,o[1]-12],zoom:CB.globe?1.1:Math.max(.8,(cam.zoom||3)-2.4),pitch:0,bearing:0,padding:CB_Z0});
   m.easeTo(Object.assign({},cam,{duration:CB_HOLD-400,easing:t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2}))}
-function cbIntroEnd(){const I=CB.intro;if(!I||I.end)return;I.end=1;I.t.forEach(clearTimeout);const box=$("#cbIntro");if(box)box.classList.add("out");
+function cbIntroEnd(){const I=CB.intro;if(!I||I.end)return;I.end=1;store.set("cbWel",O().id);I.t.forEach(clearTimeout);const box=$("#cbIntro");if(box)box.classList.add("out");
   I.t=[setTimeout(()=>{if(box){box.hidden=true;box.classList.remove("show","out")}const el=$("#cb");if(el)el.classList.remove("cb-introon");CB.intro=null;CB.next=Date.now()+20000;if(cur==="cabin")cbSet("home",false)},450)]}
 /* the Polaris network (as on the website's Network page): from the home base at San Francisco to every airport.
    b = base (green, a disc), o = outstation (orange, a diamond), d = another destination (a small ring) */
@@ -15928,7 +15960,7 @@ function msgWatch(){try{const f=typeof CLP!=="undefined"&&CLP.flight;
       if(f&&f.to===ci.to)return;
       const key=ci.bookingId?"bk:"+ci.bookingId:"ci:"+(ci.flight||"")+":"+ci.to+":"+ci.sta;if((store.get("msgArr",{})||{})[key])return;
       if(msgFlown(ci))msgArrive(ci.to,key)}}catch(e){}}
-setInterval(msgWatch,30000);setTimeout(msgWatch,6000);
+setInterval(()=>{if(!document.hidden)msgWatch()},30000);setTimeout(()=>{if(!document.hidden)msgWatch()},6000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)setTimeout(msgWatch,1500)});
 
 /* in Mail: one notice per welcome, from Crew Mobile, to you; read and trash marks are Mail's own. Texts that were read
    in the old Messages app come over as read. */
@@ -16022,7 +16054,7 @@ function wwFrame(now){WW.raf=0;const inWx=cur==="wx";if(document.hidden||(cur&&!
 function wwStart(){if(WW.raf||(cur&&cur!=="wx")||(!cur&&!WW.info))return;WW.drawn=0;WW.raf=requestAnimationFrame(wwFrame)}
 {const _rh=renderHome;renderHome=function(){const v=_rh.apply(this,arguments);try{wwApply()}catch(e){console.warn("[ww]",e)}return v}}
 window.addEventListener("hashchange",()=>setTimeout(()=>{if(!cur||cur==="wx")wwStart()},60));
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!cur)wwStart()});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!cur||cur==="wx"))wwStart()});
 document.head.insertAdjacentHTML("beforeend",`<style>
 .w-wx{position:relative;transition:background .6s}
 .w-wx>canvas.ww-cv{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;border-radius:inherit}
@@ -16046,7 +16078,7 @@ function mwList(){const out=[];const add=c=>{c=S(c).toUpperCase();if(/^[A-Z0-9]{
 function mwTick(){if(MW.busy||!vam.url||document.hidden||(navigator.onLine===false))return;const seen=store.get("layoutWarm",{})||{},now=Date.now();
   const icao=mwList().find(c=>!(typeof TX!=="undefined"&&TX.data[c])&&!(seen[c]&&now-seen[c]<21*864e5));if(!icao)return;
   MW.busy=true;const ctrl=new AbortController();setTimeout(()=>ctrl.abort(),2500);
-  fetch(vam.url.replace(/\/+$/,"")+"/api/efb/airport-layout?icao="+icao+"&warm=1",{signal:ctrl.signal,cache:"no-store"}).catch(()=>{}).finally(()=>{seen[icao]=Date.now();try{store.set("layoutWarm",seen)}catch(e){}
+  fetch(vam.url.replace(/\/+$/,"")+"/api/efb/airport-layout?icao="+icao+"&warm=1",{signal:ctrl.signal,cache:"no-store"}).then(r=>{seen[icao]=r.ok?Date.now():Date.now()-21*864e5+36e5}).catch(()=>{seen[icao]=Date.now()-21*864e5+36e5}).finally(()=>{try{store.set("layoutWarm",seen)}catch(e){}
     setTimeout(()=>{MW.busy=false;mwTick()},4000)})}
 setTimeout(mwTick,8000);setInterval(mwTick,60000);
 /* a plan just loaded: its airports first, straight away */
@@ -16389,10 +16421,10 @@ function cxOwnDraw(){const L=cxLayersEl();if(!L)return;const {g,W,H}=cxCtx(L.own
 function cxLoop(){if(CX.raf)return;const t=()=>{if(!CV.open){CX.raf=0;return}CX.raf=requestAnimationFrame(t);let s=null;try{s=CX.geo&&typeof owPos==="function"?owPos():null}catch(e){}if(s||CX.ownWas||CX.tf||CX.verUntil)try{cxOwnDraw();if(CX.verUntil&&Date.now()>CX.verUntil){CX.verUntil=0;cxOwnDraw()}}catch(e){}};CX.raf=requestAnimationFrame(t)}
 try{(BP.wantX=BP.wantX||[]).push(()=>CV.open&&!!CX.geo)}catch(e){}
 /* after each page opens: the georeference, the marks, a line-up asked for from the Map */
-{const _pg=cvPage;cvPage=async function(n){const run=()=>_pg.call(this,n),q=(CX.pgQ||Promise.resolve()).then(run,run);CX.pgQ=q.catch(()=>{});const v=await q;try{const key=cxCurKey();if(key!==CX.pgKey){CX.pgKey=key;CX.cur=null;CX.undo=[];await cxGeoLoad();cxNotesPull()}cxLayers();cxLoop();
-    if(CX.tfWant){const w=CX.tfWant;CX.tfWant=null;if(w.page&&w.page!==CV.page&&w.page<=CV.pages)await cvPage(w.page);cxTfStart()}}catch(e){}return v}}
+{const _pg=cvPage;cvPage=async function(n){const sel0=CV.sel,run=()=>CV.sel!==sel0?false:_pg.call(this,n),q=(CX.pgQ||Promise.resolve()).then(run,run);CX.pgQ=q.catch(()=>{});const v=await q;if(v===false)return v;try{const key=cxCurKey();if(key!==CX.pgKey){CX.pgKey=key;{const st=CX.cur;if(st&&st._k&&st.p.length>=2){/* a stroke still being drawn when the page changed: kept on the page it was drawn on */let nn=cxNotes(st._k);if(!nn)nn={pw:st._pw,ph:st._ph,t:0,s:[]};const k0=st._k;["_x","_y","_pt","_k","_pw","_ph"].forEach(x=>delete st[x]);if(nn.s.length>=500)nn.s.shift();nn.s.push(st);cxNotesSave(k0,nn)}}CX.cur=null;CX.undo=[];await cxGeoLoad();cxNotesPull()}cxLayers();cxLoop();
+    if(CX.tfWant){const w=CX.tfWant;CX.tfWant=null;if(w.page&&w.page!==CV.page&&w.page<=CV.pages&&await cvPage(w.page)===false)return v;cxTfStart()}}catch(e){}return v}}
 {const _o=cvOpen;cvOpen=function(){CX.pgKey="";CX.geo=null;CX.geoSrc="";CX.tf=null;CX.tfDone=null;CX.verUntil=0;cxPickClose();return _o.apply(this,arguments)}}
-{const _c=cvClose;cvClose=function(){const v=_c.apply(this,arguments);CX.tf=null;CX.pen=false;CX.pick=null;cxPickClose();CX.geo=null;cxSplitApply();return v}}
+{const _c=cvClose;cvClose=function(){const v=_c.apply(this,arguments);CX.tfWant=null;CX.tf=null;CX.pen=false;CX.pick=null;cxPickClose();CX.geo=null;cxSplitApply();return v}}
 /* the viewer's buttons: Draw, Line up, Split; the note under the chart's name; the pen and line-up bars */
 {const _el=cvEl;cvEl=function(){const had=!!document.getElementById("cvWrap"),el=_el();if(!had){const c=el.querySelector('[data-cv="close"]');if(c)c.insertAdjacentHTML("beforebegin",'<button class="btn sm" data-cx="pen" aria-pressed="false">Draw</button><button class="btn sm" data-cx="tf" aria-pressed="false" hidden>Line up</button><button class="btn sm" data-cx="split" aria-pressed="false" hidden>Split</button>');
     const t=el.querySelector(".cv-t");if(t)t.insertAdjacentHTML("beforeend",'<small class="cx-geo" id="cxGeoNote"></small>');
@@ -16436,7 +16468,7 @@ function cxStageBind(st){if(st._cx)return;st._cx=1;const P=new Map();let pin=nul
   const pinSnap=()=>{const a=[...P.values()];const cx=(a[0].x+a[1].x)/2,cy=(a[0].y+a[1].y)/2;return{s:CV.s,cx,cy,d:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),p:toPage(cx,cy)}};
   st.addEventListener("pointerdown",e=>{if(!CV.pg)return;const drawing=CX.pen||e.pointerType==="pen";if(e.pointerType==="pen")CX.pencil=1;
     if(drawing){e.stopImmediatePropagation();try{st.setPointerCapture(e.pointerId)}catch(_){}const p=loc(e);P.set(e.pointerId,p);
-      if(P.size===1){CX.clearAsk=0;if(CX.tool==="erase"){erasing=true;erase(p.x,p.y)}else{const q=toPage(p.x,p.y),hl=CX.tool==="hl";CX.cur={c:CX.col,w:Math.max(.02,Math.round((hl?16:2.6)/CV.s*100)/100),h:hl?1:0,p:[cxR1(q[0]),cxR1(q[1])],_x:p.x,_y:p.y,_pt:e.pointerType};cxInkDraw()}}
+      if(P.size===1){CX.clearAsk=0;if(CX.tool==="erase"){erasing=true;erase(p.x,p.y)}else{const q=toPage(p.x,p.y),hl=CX.tool==="hl";CX.cur={c:CX.col,w:Math.max(.02,Math.round((hl?16:2.6)/CV.s*100)/100),h:hl?1:0,p:[cxR1(q[0]),cxR1(q[1])],_x:p.x,_y:p.y,_pt:e.pointerType,_k:cxCurKey(),_pw:CX.pw,_ph:CX.ph};cxInkDraw()}}
       else if(P.size===2&&e.pointerType!=="pen"){if(CX.cur&&CX.cur._pt!=="pen")CX.cur=null;erasing=false;pin=pinSnap();cxInkDraw()}
       return}
     if(CX.tf){clearTimeout(CX.tapT);const p=loc(e);tap=P.size||tap?null:{id:e.pointerId,x:p.x,y:p.y,t:Date.now()};if(document.getElementById("cxPick")){CX.pick=null;cxPickClose();tap=null}}},true);
@@ -16446,7 +16478,7 @@ function cxStageBind(st){if(st._cx)return;st._cx=1;const P=new Map();let pin=nul
       return}
     if(tap&&tap.id===e.pointerId){const p=loc(e);if(Math.hypot(p.x-tap.x,p.y-tap.y)>8)tap=null}},true);
   const end=e=>{if(P.has(e.pointerId)){e.stopImmediatePropagation();P.delete(e.pointerId);
-      if(!P.size){erasing=false;pin=null;const s=CX.cur;CX.cur=null;if(s&&s.p.length>=2&&e.type==="pointerup"){const key=cxCurKey();let n=cxNotes(key);if(!n)n={pw:CX.pw,ph:CX.ph,t:0,s:[]};delete s._x;delete s._y;delete s._pt;if(n.s.length>=500)n.s.shift();n.s.push(s);CX.undo.push({add:s});if(CX.undo.length>60)CX.undo.shift();cxNotesSave(key,n);cxViewUi()}cxInkDraw()}
+      if(!P.size){erasing=false;pin=null;const s=CX.cur;CX.cur=null;if(s&&s.p.length>=2&&e.type==="pointerup"&&s._k){const key=s._k,here=key===cxCurKey();let n=cxNotes(key);if(!n)n={pw:s._pw,ph:s._ph,t:0,s:[]};delete s._x;delete s._y;delete s._pt;delete s._k;delete s._pw;delete s._ph;if(n.s.length>=500)n.s.shift();n.s.push(s);if(here)CX.undo.push({add:s});if(CX.undo.length>60)CX.undo.shift();cxNotesSave(key,n);cxViewUi()}cxInkDraw()}
       else if(P.size===1){pin=null}
       return}
     if(tap&&tap.id===e.pointerId){const t0=tap;tap=null;if(e.type==="pointerup"&&Date.now()-t0.t<500&&CX.tf)CX.tapT=setTimeout(()=>cxTfTap(t0.x,t0.y),300)}};

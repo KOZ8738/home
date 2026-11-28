@@ -53,7 +53,7 @@ export function inArea(P, lat, lon) {
 /* the level the aircraft should be at d nm ahead, toGo nm from its destination */
 export function levelAhead(f, cruise, d, toGo) {
   const top = Math.max(cruise || 0, f.alt || 0);
-  return Math.max(0, Math.min(top, (f.alt || 0) + 200 * d, 300 * Math.max(0, toGo - d)));
+  return Math.max(0, Math.min(top, (f.alt || 0) + 200 * d, Math.max(300 * Math.max(0, toGo - d), (f.alt || 0) - 320 * d)));
 }
 const isSigmet = (s) => /SIGMET/i.test(s.kind || '') && !/AIRMET|OUTLOOK/i.test(s.kind || '');
 export const sigId = (s) => (String(s.fir || '').toUpperCase() + '|' + String(s.hazard || '').toUpperCase()).replace(/\s+/g, ' ');

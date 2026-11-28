@@ -41,7 +41,8 @@ export async function shareRoute(req, url, env, h, deps) {
       return json({ ok: true });
     }
     if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
-    const route = (Array.isArray(b.route) ? b.route.slice(0, 400) : []).map((p) => [Math.round(+p[0] * 1e4) / 1e4, Math.round(+p[1] * 1e4) / 1e4]).filter((p) => Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 540);
+    if (!b || typeof b !== 'object') return json({ error: 'Bad body' }, 400);
+    const route = (Array.isArray(b.route) ? b.route.slice(0, 400) : []).filter((p) => Array.isArray(p) && p.length >= 2).map((p) => [Math.round(+p[0] * 1e4) / 1e4, Math.round(+p[1] * 1e4) / 1e4]).filter((p) => Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 540);
     const ete = Math.max(0, Math.min(20 * 3600, +b.ete || 0)), now = Date.now();
     const exp = now + Math.max(2 * 3600e3, Math.min(24 * 3600e3, (ete ? ete * 1000 : 4 * 3600e3) + 3 * 3600e3));
     const s = { u: me.u, cs: clean(b.cs, 10).toUpperCase(), dep: icao(b.dep), arr: icao(b.arr), depN: clean(b.depN, 60), arrN: clean(b.arrN, 60), route, t0: now, exp };

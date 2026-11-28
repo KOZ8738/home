@@ -41,10 +41,11 @@ const pub = (v) => ({ id: v.id, title: v.title, type: v.type, s: v.s, e: v.e, al
 
 /* GET /api/efb/cal?cs=: the signed-in pilot's company calendar: Polaris's entries for them, and the vAMSYS events.
    staff(sess): for a pilot linked to a staff member (Settings › People), { tasks, dept }; else null (tasks: null) */
-export async function calPublic(req, env, h, sess, events, staff) {
+export async function calPublic(req, env, h, sess, events, staff, csOk) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503, h);
   if (!sess) return jsonRes({ error: 'Sign in to see the Polaris calendar' }, 401, h);
-  const cs = String(new URL(req.url).searchParams.get('cs') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8), now = Date.now();
+  let cs = String(new URL(req.url).searchParams.get('cs') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8); const now = Date.now();
+  if (cs && !(csOk && (await csOk(sess, cs)))) cs = '';   // only a callsign that is this pilot's
   try { if (!mem || now - mem.at > 30000) mem = { at: now, list: await readIndex(kv), vam: await readVam(kv) }; }
   catch (e) { return jsonRes({ error: 'The calendar is not available right now' }, 503, h); }
   const items = mem.list.filter((v) => v.efb && live(v, now) && calFor(v, sess, cs, now)).map(pub);

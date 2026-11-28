@@ -13,7 +13,7 @@ const CREW = { idFromName: () => 'crew', get: () => ({ fetch: async (u, init) =>
   if (a.op === 'ciGet') return new Response(JSON.stringify({ checkin: checkins[a.u] || null }));
   if (a.op === 'aocSeen') return new Response(JSON.stringify({ r: {} }));
   return new Response('{}', { status: 400 }); } }) };
-const live = { flights: [{ callsign: 'PAW777', pilot: 'PAW0009' }] };
+const live = { flights: [{ callsign: 'PAW777', pilot: 'paw0009' }] };   // vAMSYS may write the username in lower case
 const env = { CREW };
 const me = { u: 'PAW0006', c: '1111111' }, other = { u: 'PAW0009', c: '2222222' }, third = { u: 'PAW0042', c: '3333333' };
 

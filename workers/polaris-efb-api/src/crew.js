@@ -603,18 +603,19 @@ export function calFor(v, sess, cs, now) {
 /* Is callsign cs this pilot's? Only then does a crew's mail, AOC or calendar entry for that callsign reach them (the
    EFB names its callsign in ?cs=, and anyone could name another flight's). Theirs: the flight they checked in for, or
    their own flight on vAMSYS's live map (vaLive() -> { flights: [{ callsign, pilot }] }). Kept a minute per isolate
-   (20 s when not theirs, so a check-in counts soon). */
+   (20 s when not theirs); not kept when neither could be asked, and dropped when the pilot checks in or out. */
 const CS_MINE = new Map();
+const csForget = (u) => { for (const k of CS_MINE.keys()) if (k.startsWith(u + ':')) CS_MINE.delete(k); };
 const csNorm = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 export async function csMine(env, sess, cs, vaLive) {
   cs = csNorm(cs); if (!cs || !sess || !sess.u) return false;
   const k = sess.u + ':' + cs, now = Date.now(), c = CS_MINE.get(k);
   if (c && now - c.at < (c.ok ? 60_000 : 20_000)) return c.ok;
-  let ok = false;
-  try { const ci = (await crew(env, { op: 'ciGet', u: sess.u })).checkin; ok = !!ci && [ci.callsign, ci.flight].some((x) => csNorm(x) === cs); } catch (e) { /* the crew object is away: try the live map */ }
-  if (!ok && vaLive) try { const va = await vaLive(); ok = ((va && va.flights) || []).some((f) => csNorm(f.callsign) === cs && f.pilot && String(f.pilot) === String(sess.u)); } catch (e) { /* vAMSYS slow */ }
+  let ok = false, asked = 0;
+  try { const ci = (await crew(env, { op: 'ciGet', u: sess.u })).checkin; asked++; ok = !!ci && [ci.callsign, ci.flight].some((x) => csNorm(x) === cs); } catch (e) { /* the crew object is away: try the live map */ }
+  if (!ok && vaLive) try { const va = await vaLive(), me = String(sess.u).toUpperCase(); asked++; ok = ((va && va.flights) || []).some((f) => csNorm(f.callsign) === cs && f.pilot && String(f.pilot).toUpperCase() === me); } catch (e) { /* vAMSYS slow */ }
   if (CS_MINE.size > 2000) CS_MINE.clear();
-  CS_MINE.set(k, { ok, at: now });
+  if (ok || asked) CS_MINE.set(k, { ok, at: now });
   return ok;
 }
 /* is a message to "to", sent at "at", for the signed-in pilot (sess) whose EFB flies callsign cs (cs: checked with csMine)? */
@@ -715,7 +716,7 @@ export async function crewPublic(req, url, env, h, me, deps) {
       case '/api/efb/push/unsub': return res(await crew(env, { op: 'unsub', endpoint: b.endpoint }));
       case '/api/efb/push/state': return res(await crew(env, { op: 'subGet', u: me.u, endpoint: b.endpoint }));
       case '/api/efb/push/test': return res(await crew(env, { op: 'notify', to: { u: me.u }, cat: b.cat === 'brief' ? 'brief' : 'mail', payload: { title: 'Polaris EFB', body: 'Push notifications are working on this device.', url: '#prefs', tag: 'test' } }));
-      case '/api/efb/crew/checkin': {
+      case '/api/efb/crew/checkin': { csForget(me.u);
         const L = ((await deps.bookings(me.u)) || {}).bookings || [], bk = L.find((x) => String(x.id) === String(b.bookingId));
         if (!bk) throw new CrewError(404, 'That booking is no longer in your vAMSYS bookings');
         const std = Date.parse(bk.departureTime || ''), now = Date.now();
@@ -726,7 +727,7 @@ export async function crewPublic(req, url, env, h, me, deps) {
       }
       case '/api/efb/gsx': return res(await crew(env, { op: 'gsxSet', u: me.u, v: b.v, ac: b.ac, fid: b.fid, oo: b.oo, log: b.log }));
       case '/api/efb/crew/ofp': return res(await crew(env, { op: 'ciOfp', u: me.u, bookingId: String(b.bookingId || ''), w: cleanWeights(b.w) }));
-      case '/api/efb/crew/checkout': return res(await crew(env, { op: 'checkout', u: me.u }));
+      case '/api/efb/crew/checkout': csForget(me.u); return res(await crew(env, { op: 'checkout', u: me.u }));
       case '/api/efb/crew/sync': return res(await syncPost(env, me, b));
       case '/api/efb/crew/alarms': return res(await crew(env, { op: 'alarmSync', u: me.u, list: b.list }));
     }

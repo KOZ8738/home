@@ -17,6 +17,8 @@ export const DELAY_REASONS = [
 const jsonRes = (body, status) => new Response(JSON.stringify(body), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 async function readLive(kv) { const v = await kv.get(LIVE, 'json'); return v && typeof v === 'object' ? v : {}; }
 async function readLog(kv) { const v = await kv.get(LOG, 'json'); return Array.isArray(v) ? v : []; }
+/* one finished flight from the log, by its key and when it was first seen (the queued arrival report, jobs.js) */
+export async function oooRecord(env, k, first) { const kv = env && env.STORE; return kv ? (await readLog(kv)).find((r) => r.k === k && r.first === first) || null : null; }
 const airborne = (f) => f.gs > 100 || (f.alt > 3000 && f.gs > 60);
 
 /* one step of a flight: the stage only moves forward; returns true when something worth keeping changed */

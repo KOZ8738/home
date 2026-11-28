@@ -69,6 +69,29 @@ class_name = "CamRelay"
 [[send_email]]
 name = "EMAIL"
 
+# JOBS  background work that must not be lost when it fails once (src/jobs.js): the arrival (IN) report for now.
+#       This Worker both puts messages on the queue and takes them off (queue() in src/index.js). A message that fails
+#       is tried again (5 times, waiting 30 s, 1, 2, 4, 8 minutes); after that it goes to the dead-letter queue, where
+#       it can be read in the dashboard (Queues > polaris-efb-jobs-dlq > Messages).
+#
+#   ONE-TIME SETUP, BEFORE this is deployed (a deploy that names a queue that doesn't exist fails). Queues need
+#   Workers Paid. In a terminal signed in to the Cloudflare account (npx wrangler login), from this folder:
+#       npx wrangler queues create polaris-efb-jobs
+#       npx wrangler queues create polaris-efb-jobs-dlq
+#   (or in the dashboard: Storage & Databases > Queues > Create, the two names above). Nothing else: the deploy
+#   connects this Worker as the producer and the consumer.
+[[queues.producers]]
+binding = "JOBS"
+queue = "polaris-efb-jobs"
+
+[[queues.consumers]]
+queue = "polaris-efb-jobs"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+retry_delay = 30
+dead_letter_queue = "polaris-efb-jobs-dlq"
+
 [[migrations]]
 tag = "pm-v1"
 new_sqlite_classes = ["Mailbox"]

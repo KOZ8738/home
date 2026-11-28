@@ -66,11 +66,12 @@ import { mailPublic, mailAttachment, mailAdmin, taskStaff, staffOfPilot } from '
 import { board as taskBoard } from './tasks.js';
 import { taskDueCron } from './taskmail.js';
 import { docsPublic, docFile, docCover, docAckPublic } from './docs.js';
-import { aocPublic, aocAckPublic, hoppiePeek } from './aoc.js';
+import { aocPublic, aocAckPublic, hoppiePeek, aocAutoSince } from './aoc.js';
 import { standWatch, autoPlan, departureGate, arrivalGate } from './stands.js';
 import { flightWatch } from './watch.js';
 import { calPublic } from './cal.js';
-import { oooWatch } from './ooo.js';
+import { oooWatch, oooRecord } from './ooo.js';
+import { inrJob, jobsRun } from './jobs.js';
 import { inReport } from './inreport.js';
 import { sigRouteWatch } from './sigroute.js';
 import { pmPublic } from './pm.js';
@@ -1073,9 +1074,14 @@ export async function opsTick(env, ctx) {
   const step = async (tag, fn) => { try { await fn(); } catch (e) { console.warn('[' + tag + ']', e && e.message); } };
   if (plan) await step('stands', () => standWatch(env, { ...d, live, plan }));
   await step('ooo', async () => oooWatch(env, await live(), { checkins: async () => ((await crewCall(env, { op: 'ciList' })) || {}).list || [],
-    arrived: plan && plan.inr ? (r) => inReport(env, r, { gate: (cs, arr) => arrivalGate(env, cs, arr) }) : null }));
+    arrived: plan && plan.inr ? (r) => inrJob(env, r, { send: (x) => sendInr(env, x) }) : null }));
   if (sigTick && plan && plan.sig) await step('sigroute', async () => sigRouteWatch(env, await live(), { sigmets: () => sigmetRoute(), on: true }));
 }
+/* the arrival report itself (inreport.js), sent now or by the queue's consumer (jobs.js) */
+const sendInr = (env, r) => inReport(env, r, { gate: (cs, arr) => arrivalGate(env, cs, arr) });
+/* what the queue's consumer uses (jobs.js); its once-only marks are kept in the crew object */
+const jobOnce = (env) => (env.CREW ? { claim: async (k) => (await crewCall(env, { op: 'jobClaim', k })).r, done: (k) => crewCall(env, { op: 'jobSet', k, done: true }), free: (k) => crewCall(env, { op: 'jobSet', k }) } : null);
+const jobDeps = (env) => ({ inr: { once: jobOnce(env), plan: () => autoPlan(env), record: (k, first) => oooRecord(env, k, first), sentBefore: (cs, since) => aocAutoSince(env, 'inr', cs, since), send: (r) => sendInr(env, r) } });
 function standDeps(env, ctx) {
   const siteDeps = { vget: (p, q) => vget(env, p, q), all: (p) => all(env, p), cached, edgeCache, configured: Boolean(env.VAMSYS_CLIENT_ID && env.VAMSYS_CLIENT_SECRET) };
   return {
@@ -1670,6 +1676,8 @@ export default {
     /* staff tasks due within a day: an email to whoever is on them (taskmail.js) */
     ctx.waitUntil(taskDueCron(env, taskBoard, taskStaff).catch((e) => console.warn('[task due]', e && e.message)));
   },
+  /* the background jobs on the queue (jobs.js): the arrival reports, tried again until they are sent */
+  async queue(batch, env, ctx) { await jobsRun(batch, env, jobDeps(env)); },
   async fetch(req, env, ctx) {
     /* the EFB privacy policy (linked from the "Login with vAMSYS" consent screen) */
     if (/^\/privacy\/?$/.test(new URL(req.url).pathname)) return new Response(PRIVACY_HTML, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' } });

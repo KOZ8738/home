@@ -28,8 +28,12 @@ const DAY = 86_400_000, MIN = 60_000;
 /* Flight Watch's tracks (ltrk): a gap longer than this starts a new track; points kept per track; points sent out */
 const LT_GAP = 45 * MIN, LT_MAX = 4000, LT_OUT = 600;
 const ltKm = (a, b, c, d) => { const r = Math.PI / 180, h = Math.sin(((c - a) * r) / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin(((d - b) * r) / 2) ** 2; return 12742 * Math.asin(Math.min(1, Math.sqrt(h))); };
-const BATCH = 35;                 // pushes per alarm run (each is one outgoing request)
+/* pushes per alarm run (each is one outgoing request). 35 kept within the Workers Free plan's 50 requests; on Workers
+   Paid an invocation may make thousands, so a notice to every pilot goes out in fewer runs. The outbox stays here
+   (not on the jobs queue): it is already kept in this object's SQLite, tried three times, and woken by its alarm. */
+const BATCH = 100;
 const TRAIL_EVERY = 3 * MIN, TRAIL_MAX = 2000;
+const JOB_LEASE = 2 * MIN;          // how long a claim on a queued job holds (jobClaim)
 const te = (s) => new TextEncoder().encode(s);
 const cat = (...a) => { const n = a.reduce((x, b) => x + b.length, 0), o = new Uint8Array(n); let i = 0; for (const b of a) { o.set(b, i); i += b.length; } return o; };
 export const b64u = {
@@ -156,6 +160,8 @@ export class Crew {
       case 'ciGet': { const r = this.one('SELECT * FROM ci WHERE u = ?', String(a.u || '')); return { checkin: r ? { ...JSON.parse(r.data), at: r.at, jobs: this.rows("SELECT at, kind FROM jobs WHERE u = ? AND kind = 'brief' ORDER BY at", r.u).map((j) => ({ at: j.at, kind: j.kind })) } : null }; }
       case 'trkFind': return { track: this.trkFind(a) };
       case 'ltrk': return this.ltrk(a);
+      case 'jobClaim': return this.jobClaim(a);
+      case 'jobSet': return this.jobSet(a);
       case 'alarmSync': { const r = this.alarmSync(String(a.u || ''), a.list); await this.wake(); return r; }
       default: throw new CrewError(400, 'Unknown call');
     }
@@ -442,6 +448,27 @@ export class Crew {
     if (!r) return null;
     const pts = JSON.parse(r.pts || '[]');
     return pts.length > 1 ? { pts, src: 'EFB' } : null;
+  }
+
+  /* ---- the jobs queue's once-only marks (jobs.js): kv job:<key> -> { s: 'busy' | 'done', t } ----
+     A claim answers 'done' (sent before), 'busy' (another try has it, for JOB_LEASE) or 'ok' (yours now). Here and not
+     in KV because this object answers every caller the same at once; KV's copy elsewhere can be a minute behind. */
+  jobClaim(a) {
+    const k = 'job:' + String(a.k || '').slice(0, 160), now = Date.now(), row = this.one('SELECT v FROM kv WHERE k = ?', k);
+    if (!a.k) throw new CrewError(400, 'No job');
+    const v = row ? JSON.parse(row.v) : null;
+    if (v && v.s === 'done') return { r: 'done' };
+    if (v && v.s === 'busy' && now - v.t < JOB_LEASE) return { r: 'busy' };
+    this.sql.exec('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', k, JSON.stringify({ s: 'busy', t: now }));
+    if (Math.random() < 0.05) for (const r of this.rows("SELECT k, v FROM kv WHERE k LIKE 'job:%'")) { try { if (now - JSON.parse(r.v).t > 14 * DAY) this.sql.exec('DELETE FROM kv WHERE k = ?', r.k); } catch (e) {} }
+    return { r: 'ok' };
+  }
+  /* done: true marks it sent; otherwise the claim is given up (the next try may have it at once) */
+  jobSet(a) {
+    const k = 'job:' + String(a.k || '').slice(0, 160); if (!a.k) throw new CrewError(400, 'No job');
+    if (a.done) this.sql.exec('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', k, JSON.stringify({ s: 'done', t: Date.now() }));
+    else this.sql.exec("DELETE FROM kv WHERE k = ? AND v LIKE '%\"busy\"%'", k);
+    return { ok: true };
   }
 
   /* ---- alarm: due jobs, then a batch of pushes ---- */

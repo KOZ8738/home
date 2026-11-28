@@ -159,6 +159,13 @@ export async function aocSendMany(env, list, notify) {
   return ms;
 }
 
+/* is there an automatic message of this kind to this crew's callsign, sent at `since` or later? (the queued arrival
+   report looks before it sends, so a retry never sends a second one: jobs.js) */
+export async function aocAutoSince(env, kind, cs, since) {
+  const kv = env && env.STORE; if (!kv) return false;
+  return (await readIndex(kv)).some((m) => m.by === 'AUTO' && m.auto === kind && m.t >= since && m.to && m.to.cs === cs);
+}
+
 /* the last automatic message of each kind (Automatic messages page): { kind: { t, cs } }. Messages sent before they
    carried their kind (auto) are told apart by their title (titles: { kind: [titles] }) */
 export async function aocAutoLast(env, titles) {

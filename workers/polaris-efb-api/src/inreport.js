@@ -4,7 +4,9 @@
    block and air time, taxi-in, the arrival against the schedule (on time within 15 minutes, as the industry counts
    it), the gate AOC gave it and the arrival airport's latest METAR. It comes as an AOC message in Messages, with a push
    to the crew's devices, so it arrives even when the EFB was closed on landing. Once per flight (the OOOI record
-   leaves the watch list when it is written). Staff turn it off and change its wording on /admin (Settings › Automatic
+   leaves the watch list when it is written). It goes out through the jobs queue (jobs.js): a report that fails (KV
+   or the crew object busy) is tried again for about a quarter of an hour, and a marker kept after it is sent stops a
+   retry sending it twice; without the queue it is sent straight from the cron, as before. Staff turn it off and change its wording on /admin (Settings › Automatic
    AOC messages; Gates › message wording). */
 import { aocSend } from './aoc.js';
 import { aocTpl, aocMsg } from './aoctpl.js';

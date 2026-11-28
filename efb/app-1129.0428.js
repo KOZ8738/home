@@ -2355,11 +2355,11 @@ function cvUi(){const el=cvEl();el.hidden=!CV.open;document.body.classList.toggl
   el.querySelector("#cvPg").textContent=CV.pages>1?CV.page+" / "+CV.pages:"";el.querySelectorAll('[data-cv="prev"],[data-cv="next"]').forEach(b=>b.hidden=CV.pages<2);
   el.querySelector('[data-cv="inv"]').setAttribute("aria-pressed",String(cvDark()));el.classList.toggle("inv",cvDark());
   const m=el.querySelector("#cvMsg");m.textContent=CV.loading?"Opening chart…":CV.err||"";m.hidden=!CV.loading&&!CV.err}
-async function cvOpen(c,icao,cycle){CV.open=true;CV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};CV.doc=null;CV.page=1;CV.pages=1;CV.rot=0;CV.err=null;CV.loading=true;cvUi();
+async function cvOpen(c,icao,cycle){if(CV.task)try{CV.task.cancel()}catch(e){}CV.open=true;CV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.page=1;CV.pages=1;CV.rot=0;CV.err=null;CV.loading=true;cvUi();
   const mine=CV.sel;try{const lib=await loadPdfJs();const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf));if(!r.ok)throw new Error("Chart server answered HTTP "+r.status);
-    const buf=await r.arrayBuffer();if(CV.sel!==mine)return;const doc=await lib.getDocument({data:buf,isEvalSupported:false}).promise;if(CV.sel!==mine)return;CV.doc=doc;CV.pages=doc.numPages;CV.loading=false;cvUi();await cvPage(1)}
+    const buf=await r.arrayBuffer();if(CV.sel!==mine)return;const doc=await lib.getDocument({data:buf,isEvalSupported:false}).promise;if(CV.sel!==mine){ovDocFree(doc);return}CV.doc=doc;CV.pages=doc.numPages;CV.loading=false;cvUi();await cvPage(1)}
   catch(e){if(CV.sel!==mine)return;CV.loading=false;CV.err=e.message||"Chart couldn’t load";cvUi()}}
-function cvClose(){CV.open=false;CV.doc=null;CV.sel=null;if(CV.task)try{CV.task.cancel()}catch(e){}cvUi()}
+function cvClose(){CV.open=false;if(CV.task)try{CV.task.cancel()}catch(e){}ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.sel=null;cvUi()}
 /* the page sits on screen through one matrix: screen = T + R(rot)·s·p, with p in page points (y down) */
 const cvM=(st)=>{const r=st.rot*Math.PI/180,c=Math.cos(r)*st.s,n=Math.sin(r)*st.s;return[c,n,-n,c,st.tx,st.ty]};
 const cvInv=m=>{const det=m[0]*m[3]-m[1]*m[2];return[m[3]/det,-m[1]/det,-m[2]/det,m[0]/det,(m[2]*m[5]-m[3]*m[4])/det,(m[1]*m[4]-m[0]*m[5])/det]};
@@ -2369,25 +2369,28 @@ const cvApply=(m,p)=>[m[0]*p[0]+m[2]*p[1]+m[4],m[1]*p[0]+m[3]*p[1]+m[5]];
 function cvFit(){const st=document.getElementById("cvStage"),W=st.clientWidth,H=st.clientHeight,v=CV.pg.getViewport({scale:1}),r=CV.rot*Math.PI/180,c=Math.abs(Math.cos(r)),n=Math.abs(Math.sin(r));
   const bw=v.width*c+v.height*n,bh=v.width*n+v.height*c;CV.fit=Math.min(W/bw,H/bh)*.98;CV.fitW=W/bw*.98;CV.s=CV.fit;
   const m=cvM({s:CV.s,rot:CV.rot,tx:0,ty:0}),ctr=cvApply(m,[v.width/2,v.height/2]);CV.tx=W/2-ctr[0];CV.ty=H/2-ctr[1]}
-async function cvPage(n){if(!CV.doc)return;CV.page=n;CV.sharpAt=null;const shc=document.getElementById("cvSharp");if(shc)shc.style.opacity=0;CV.pg=await CV.doc.getPage(n);
+async function cvPage(n){if(!CV.doc||!(n>=1&&n<=(CV.pages||1)))return false;const doc=CV.doc,sel=CV.sel;ovDocHold(doc);try{return await cvPage1(n,doc,sel)}finally{ovDocDone(doc)}}
+async function cvPage1(n,doc,sel){const gone=()=>CV.doc!==doc||CV.sel!==sel;CV.page=n;CV.sharpAt=null;const shc=document.getElementById("cvSharp");if(shc)shc.style.opacity=0;
+  let pg;try{pg=await doc.getPage(n)}catch(e){if(gone())return false;throw e}if(gone())return false;CV.pg=pg;
   if(CV.rot==null)CV.rot=0;cvFit();
   /* a whole-page picture to move around while gestures run (and to show while the sharp one draws) */
   const v=CV.pg.getViewport({scale:1}),bs=Math.min(2.5,4096/Math.max(v.width,v.height)),b=document.getElementById("cvBase");
   const vp=CV.pg.getViewport({scale:bs});b.width=Math.floor(vp.width);b.height=Math.floor(vp.height);const g=b.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,b.width,b.height);
-  await CV.pg.render({canvasContext:g,viewport:vp}).promise;CV.bs=bs;cvUi();cvPlace();cvSharp()}
+  try{await pg.render({canvasContext:g,viewport:vp}).promise}catch(e){if(gone())return false;throw e}if(gone())return false;CV.bs=bs;cvUi();cvPlace();cvSharp();return true}
 function cvPlace(){const b=document.getElementById("cvBase"),sh=document.getElementById("cvSharp");if(!b||!CV.bs)return;const m=cvM(CV);
   b.style.transform=`matrix(${m[0]/CV.bs},${m[1]/CV.bs},${m[2]/CV.bs},${m[3]/CV.bs},${m[4]},${m[5]})`;
   if(CV.sharpAt){const r=cvMul(m,cvInv(cvM(CV.sharpAt)));sh.style.transform=`matrix(${r.join(",")})`}
   const a=document.getElementById("cvRot");if(a){const d=Math.round(((CV.rot%360)+360)%360);a.hidden=!d;a.textContent=d+"°";a.style.setProperty("--r",(-CV.rot)+"deg")}}
 /* draw exactly what is on screen, at the screen's own pixel density */
-function cvSharp(){clearTimeout(CV.tm);CV.tm=setTimeout(async()=>{if(!CV.pg)return;const st=document.getElementById("cvStage"),sh=document.getElementById("cvSharp"),W=st.clientWidth,H=st.clientHeight,dpr=Math.min(3,window.devicePixelRatio||1);
+function cvSharp(){clearTimeout(CV.tm);CV.tm=setTimeout(async()=>{if(!CV.pg||!CV.doc)return;const doc=CV.doc,pg=CV.pg;ovDocHold(doc);try{await cvSharp1(doc,pg)}finally{ovDocDone(doc)}},140)}
+async function cvSharp1(doc,pg){{const st=document.getElementById("cvStage"),sh=document.getElementById("cvSharp"),W=st.clientWidth,H=st.clientHeight,dpr=Math.min(3,window.devicePixelRatio||1);
     if(CV.task)try{CV.task.cancel()}catch(e){}
     const off=document.createElement("canvas");off.width=Math.round(W*dpr);off.height=Math.round(H*dpr);const g=off.getContext("2d");
-    const at={s:CV.s,tx:CV.tx,ty:CV.ty,rot:CV.rot},m=cvM(at),vp=CV.pg.getViewport({scale:1});
+    const at={s:CV.s,tx:CV.tx,ty:CV.ty,rot:CV.rot},m=cvM(at),vp=pg.getViewport({scale:1});
     /* white page behind the drawing, in the same place */
     g.setTransform(m[0]*dpr,m[1]*dpr,m[2]*dpr,m[3]*dpr,m[4]*dpr,m[5]*dpr);g.fillStyle="#fff";g.fillRect(0,0,vp.width,vp.height);g.setTransform(1,0,0,1,0,0);
-    const task=CV.pg.render({canvasContext:g,viewport:vp,transform:[m[0]*dpr,m[1]*dpr,m[2]*dpr,m[3]*dpr,m[4]*dpr,m[5]*dpr],background:"rgba(0,0,0,0)"});CV.task=task;try{await task.promise}catch(e){return}if(CV.task!==task)return;
-    sh.width=off.width;sh.height=off.height;sh.style.width=W+"px";sh.style.height=H+"px";const sg=sh.getContext("2d");sg.clearRect(0,0,sh.width,sh.height);sg.drawImage(off,0,0);CV.sharpAt=at;sh.style.opacity=1;cvPlace()},140)}
+    const task=pg.render({canvasContext:g,viewport:vp,transform:[m[0]*dpr,m[1]*dpr,m[2]*dpr,m[3]*dpr,m[4]*dpr,m[5]*dpr],background:"rgba(0,0,0,0)"});CV.task=task;try{await task.promise}catch(e){return}if(CV.task!==task||CV.doc!==doc||CV.pg!==pg)return;
+    sh.width=off.width;sh.height=off.height;sh.style.width=W+"px";sh.style.height=H+"px";const sg=sh.getContext("2d");sg.clearRect(0,0,sh.width,sh.height);sg.drawImage(off,0,0);CV.sharpAt=at;sh.style.opacity=1;cvPlace();off.width=off.height=0}}
 /* zoom and turn about a screen point: the page point under it stays put */
 function cvAbout(cx,cy,ns,nrot){const p=cvApply(cvInv(cvM(CV)),[cx,cy]);CV.s=ns;CV.rot=nrot;const m=cvM({s:ns,rot:nrot,tx:0,ty:0}),q=cvApply(m,p);CV.tx=cx-q[0];CV.ty=cy-q[1]}
 const cvClampS=v=>Math.max(CV.fit,Math.min((CV.fitW||CV.fit)*4,v));
@@ -2889,9 +2892,10 @@ function chLoad(icao,force){if(!vam.url||!icao)return;if(!force&&(CH.data[icao]|
   vamGet("/api/efb/charts?icao="+encodeURIComponent(icao)).then(j=>{CH.data[icao]=j}).catch(e=>{CH.err[icao]=e.message}).finally(()=>{CH.loading[icao]=false;if(cur==="charts")render()})}
 let pdfLib=null;function loadPdfJs(){if(pdfLib)return pdfLib;const add=src=>new Promise((res,rej)=>{const sc=document.createElement("script");sc.src=src;sc.onload=res;sc.onerror=()=>rej(new Error("Chart viewer couldn’t load"));document.head.appendChild(sc)});
   pdfLib=add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js").then(()=>add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js")).then(()=>window.pdfjsLib).catch(e=>{pdfLib=null;throw e});return pdfLib}
-async function chOpen(c,cycle){CH.sel={...c,cycle};CH.doc=null;CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
+function chDrop(){if(typeof CHZ!=="undefined")CHZ.gen++;if(CH.task){try{CH.task.cancel()}catch(e){}CH.task=null}ovDocFree(CH.doc);CH.doc=null}
+async function chOpen(c,cycle){const sel=CH.sel={...c,cycle};chDrop();CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
   try{const lib=await loadPdfJs();const url=vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf);
-    const doc=await lib.getDocument({url,isEvalSupported:false}).promise;if(!CH.sel||CH.sel.pdf!==c.pdf)return;CH.doc=doc;CH.pages=doc.numPages}
+    const doc=await lib.getDocument({url,isEvalSupported:false}).promise;if(CH.sel!==sel){ovDocFree(doc);return}CH.doc=doc;CH.pages=doc.numPages}
   catch(e){CH.pdfErr=/fetch|network|load/i.test(e.message||"")?"Couldn’t download this chart. Check the connection and try again, or open the PDF.":(e.message||"Chart couldn’t load")}
   CH.pdfLoading=false;if(cur==="charts"){render()}}
 async function chRender(){const cv=$("#chCanvas"),box=$("#chView");if(!cv||!box||!CH.doc)return;try{if(CH.task){CH.task.cancel();CH.task=null}
@@ -2918,9 +2922,10 @@ function chzBy(f,x,y){if(!CHZ.W)return;const z=CHZ.rz*CHZ.ls,nz=Math.max(CHZ_MIN
 /* the hand has stopped: the chart at its new size, drawn sharp */
 function chzCommit(){clearTimeout(CHZ.t);if(Math.abs(CHZ.ls-1)<.005){CHZ.ls=1;chzPlace();return}
   CHZ.W*=CHZ.ls;CHZ.H*=CHZ.ls;CH.zoom=CHZ.rz*CHZ.ls;CHZ.rz=CH.zoom;CHZ.ls=1;chRender()}
-chRender=async function(){const box=$("#chView"),cv=$("#chCanvas");if(!box||!cv||!CH.doc)return;box.classList.add("chz");
+chRender=async function(){const doc=CH.doc;if(!doc)return;ovDocHold(doc);try{return await chRender1(doc)}finally{ovDocDone(doc)}};
+const chRender1=async function(doc){const box=$("#chView"),cv=$("#chCanvas");if(!box||!cv||CH.doc!==doc)return;box.classList.add("chz");
   const gen=++CHZ.gen;if(CH.task){try{CH.task.cancel()}catch(e){}CH.task=null}
-  try{const pg=await CH.doc.getPage(CH.page);if(gen!==CHZ.gen)return;
+  try{const pg=await doc.getPage(CH.page);if(gen!==CHZ.gen)return;
     const rot=((pg.rotate||0)+(CH.rot||0))%360,v1=pg.getViewport({scale:1,rotation:rot}),vw=box.clientWidth,vh=box.clientHeight;if(!vw||!vh)return;
     const fit=Math.min((vw-32)/v1.width,(vh-32)/v1.height),key=(CH.sel&&CH.sel.pdf)+"|"+CH.page+"|"+(CH.rot||0),W=v1.width*fit*CH.zoom,H=v1.height*fit*CH.zoom;
     if(CHZ.key!==key||!CHZ.W||(CH.zoom===1&&CHZ.rz!==1)){CHZ.key=key;CHZ.tx=(vw-W)/2;CHZ.ty=(vh-H)/2}
@@ -2930,7 +2935,7 @@ chRender=async function(){const box=$("#chView"),cv=$("#chCanvas");if(!box||!cv|
     /* drawn off screen, then swapped in: the picture on screen stays until the sharp one is ready */
     const dpr=Math.min(3,window.devicePixelRatio||1),k=Math.min(dpr,Math.sqrt(14e6/Math.max(1,W*H))),vp=pg.getViewport({scale:fit*CH.zoom*k,rotation:rot});
     const nc=document.createElement("canvas");nc.width=Math.floor(vp.width);nc.height=Math.floor(vp.height);nc.style.width=W+"px";nc.style.height=H+"px";nc._w=W;
-    const task=pg.render({canvasContext:nc.getContext("2d"),viewport:vp});CH.task=task;await task.promise;if(CH.task===task)CH.task=null;if(gen!==CHZ.gen)return;
+    const task=pg.render({canvasContext:nc.getContext("2d"),viewport:vp});CH.task=task;await task.promise;if(CH.task===task)CH.task=null;if(gen!==CHZ.gen){nc.width=nc.height=0;return}
     const old=$("#chCanvas");if(!old)return;nc.id="chCanvas";old.replaceWith(nc);chzPlace(nc)}
   catch(e){if(!/cancel/i.test(String(e&&e.name||e)))console.warn(e)}};
 function chzBind(v){if(!v||v._chz)return;v._chz=1;
@@ -6948,15 +6953,20 @@ function authApply(){if(!authOn())return;vam.user=AUTH.tok.u;if(!vam.url&&EFB_HO
 /* back from vAMSYS: the server put the token after #auth= */
 {const m=location.hash.match(/^#auth=([\w.-]+)/);if(m){const p=authParse(m[1]);
   try{history.replaceState(null,"",location.pathname+location.search)}catch(e){location.hash=""}
-  if(p&&p.exp>Date.now()){AUTH.tok=p;store.set("auth",p);AUTH.fresh=true}else AUTH.msg="That sign-in didn’t work. Please try again."}}
+  if(p&&p.exp>Date.now())setTimeout(()=>authTry(p),0);else AUTH.msg="That sign-in didn’t work. Please try again."}}
+function authTry(p){const srv=authSrv();if(!srv){AUTH.msg="That sign-in didn’t work. Please try again.";authShow();return}
+  fetch(srv+"/auth/me",{headers:{Authorization:"Bearer "+p.t},cache:"no-store"}).then(r=>{
+    if(!r.ok){AUTH.msg="That sign-in didn’t work. Please try again.";authShow();return}
+    AUTH.tok=p;store.set("auth",p);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);if(cur==="prefs")render()})
+  .catch(()=>{AUTH.msg="Couldn’t reach the EFB server to finish signing in. Check the connection and try again.";authShow()})}
 
 /* the server's sign-in only rides on the requests that need it */
 const AUTH_PATHS=/^\/(api\/efb\/(mail|pilot|bookings|ovgeo|pm|pm\/online|pm\/state|push\/(sub|unsub|state|test|dnd)|crew|crew\/(checkin|checkout|alarms|ofp|sync|sync\/ofp)|kb|apps|pirep|docs|docs\/ack|aoc|aoc\/ack|hoppie|cal|gsx|wx|pfd\/ticket|nav\/(pair|pairs|unpair|want)|navproc|chartnotes|mapnotes|share|cn\/(ifr|asp|apt)|jp\/asp|aip\/ifr|charts(?=\?icao=([Rr][JjOo]|[Zz]|[Vv][HhMm]|[Ww][SsMmBb]|[Ee][GgNnSsFfHhKk]|[Bb][Gg]))|chart-pdf(?=\?cycle=(JP|CN|HK|SG|UK|NO|MY|SE|FI|NL|DK))|chart-fixes)|auth\/(me|logout))(\?|$)/;
 {const _f=window.fetch.bind(window);window.fetch=function(input,init){
   const url=typeof input==="string"?input:input&&input.url,srv=authSrv();
   if(!url||!srv||!authOn()||url.indexOf(srv+"/")!==0||!AUTH_PATHS.test(url.slice(srv.length)))return _f(input,init);
-  const o={...(init||{})},h=new Headers(o.headers||(typeof input!=="string"&&input.headers)||{});h.set("Authorization","Bearer "+AUTH.tok.t);o.headers=h;
-  return _f(input,o).then(r=>{if(r.status===401&&!/\/auth\/logout/.test(url))authLost("Your sign-in has ended. Please sign in again with vAMSYS.");return r})}}
+  const o={...(init||{})},h=new Headers(o.headers||(typeof input!=="string"&&input.headers)||{}),own=h.has("Authorization");if(!own)h.set("Authorization","Bearer "+AUTH.tok.t);o.headers=h;
+  return _f(input,o).then(r=>{if(r.status===401&&!own&&!/\/auth\/logout/.test(url))authLost("Your sign-in has ended. Please sign in again with vAMSYS.");return r})}}
 
 /* nothing personal is asked for before sign-in */
 {const _ml=mailLoad;mailLoad=function(){if(!authOn())return;return _ml.apply(this,arguments)}}
@@ -6967,6 +6977,16 @@ function authLost(msg){if(!AUTH.tok)return;authForget();AUTH.msg=msg||"";AUTH.lo
 function authSignOut(){const srv=authSrv(),t=AUTH.tok&&AUTH.tok.t;
   if(srv&&t)fetch(srv+"/auth/logout",{method:"POST"}).catch(()=>{});
   setTimeout(()=>{authForget();AUTH.msg="You’re signed out.";authShow();if(cur==="prefs")render()},30)}
+/* SHA-256 (hex) of a short ASCII text, without waiting: the sign-in page has to open within the tap that asks for it */
+function authSha(m){const K=[1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];
+  const H=[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225],b=[];for(let i=0;i<m.length;i++)b.push(m.charCodeAt(i)&255);const l=b.length*8;b.push(128);while(b.length%64!==56)b.push(0);
+  for(let i=7;i>=0;i--)b.push(i>3?0:(l>>>(i*8))&255);const r=(x,n)=>(x>>>n)|(x<<(32-n)),w=new Array(64);
+  for(let o=0;o<b.length;o+=64){for(let i=0;i<16;i++)w[i]=(b[o+i*4]<<24)|(b[o+i*4+1]<<16)|(b[o+i*4+2]<<8)|b[o+i*4+3];
+    for(let i=16;i<64;i++){const s0=r(w[i-15],7)^r(w[i-15],18)^(w[i-15]>>>3),s1=r(w[i-2],17)^r(w[i-2],19)^(w[i-2]>>>10);w[i]=(w[i-16]+s0+w[i-7]+s1)|0}
+    let [a,c,d,e,g,h,k,n]=H;
+    for(let i=0;i<64;i++){const S1=r(g,6)^r(g,11)^r(g,25),ch=(g&h)^(~g&k),t1=(n+S1+ch+K[i]+w[i])|0,S0=r(a,2)^r(a,13)^r(a,22),mj=(a&c)^(a&d)^(c&d),t2=(S0+mj)|0;n=k;k=h;h=g;g=(e+t1)|0;e=d;d=c;c=a;a=(t1+t2)|0}
+    H[0]=(H[0]+a)|0;H[1]=(H[1]+c)|0;H[2]=(H[2]+d)|0;H[3]=(H[3]+e)|0;H[4]=(H[4]+g)|0;H[5]=(H[5]+h)|0;H[6]=(H[6]+k)|0;H[7]=(H[7]+n)|0}
+  return H.map(x=>(x>>>0).toString(16).padStart(8,"0")).join("")}
 function authStart(){const srv=authSrv();if(!srv){AUTH.msg="Set the EFB server below first.";authShow();return}
   if(!navigator.onLine){AUTH.msg="You’re offline. Connect to the internet to sign in.";authShow();return}
   const ret=encodeURIComponent(location.origin+location.pathname);
@@ -6974,8 +6994,9 @@ function authStart(){const srv=authSrv();if(!srv){AUTH.msg="Set the EFB server b
   const standalone=navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
   if(!standalone){location.href=srv+"/auth/start?return="+ret;return}
   const id=[...crypto.getRandomValues(new Uint8Array(24))].map(b=>b.toString(36).padStart(2,"0")).join("");
-  AUTH.pair={id,t:Date.now()};AUTH.msg="";authShow();
-  window.open(srv+"/auth/start?return="+ret+"&pair="+id,"_blank");
+  const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%1000000).padStart(6,"0");
+  AUTH.pair={id,code,t:Date.now()};AUTH.msg="";authShow();
+  window.open(srv+"/auth/start?return="+ret+"&pair="+id+"&pc="+authSha(id+":"+code),"_blank");
   const poll=()=>{if(!AUTH.pair||AUTH.pair.id!==id)return;if(Date.now()-AUTH.pair.t>300000){AUTH.pair=null;AUTH.msg="Sign-in timed out. Please try again.";authShow();return}
     fetch(srv+"/auth/pair?id="+id,{cache:"no-store"}).then(r=>r.status===200?r.json():null).then(j=>{
       if(j&&j.token){const p=authParse(j.token);AUTH.pair=null;if(p){AUTH.tok=p;store.set("auth",p);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);if(cur==="prefs")render()}else{AUTH.msg="That sign-in didn’t work. Please try again.";authShow()}}
@@ -7003,7 +7024,7 @@ function authPanel(){const pilot=AUTH.tok;
       <div class="au-star" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1.5l1.6 8.9L22.5 12l-8.9 1.6L12 22.5l-1.6-8.9L1.5 12l8.9-1.6z"/></svg></div>
       <h1 id="auT">Polaris EFB</h1><p class="au-sub">Electronic flight bag for Polaris Airways pilots</p>
       ${AUTH.msg?`<p class="au-msg" role="status">${esc(AUTH.msg)}</p>`:""}
-      ${AUTH.pair?`<p class="au-msg" role="status"><span class="au-spin"></span>Finish signing in on vAMSYS, then come back here.</p><button class="au-go" data-auth="cancel">Cancel</button>`:""}
+      ${AUTH.pair?`<p class="au-msg" role="status"><span class="au-spin"></span>Finish signing in on vAMSYS. When it asks for the code from your EFB, enter:</p><p class="au-code" style="font:700 34px/1.2 var(--f-mono,monospace);letter-spacing:.14em;text-align:center;margin:6px 0 14px" aria-label="Code ${esc(String(AUTH.pair.code||"").split("").join(" "))}">${esc(String(AUTH.pair.code||"").replace(/^(\d{3})(\d{3})$/,"$1 $2"))}</p><button class="au-go" data-auth="cancel">Cancel</button>`:""}
       <button class="au-go" data-auth="start"${srv?"":" disabled"}${AUTH.pair?" hidden":""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4"/></svg>Continue with vAMSYS</button>
       <p class="au-note">You’ll sign in on vAMSYS and come straight back. The EFB never sees your vAMSYS password.</p>
       ${srv?`<a class="au-link" href="${esc(srv)}/privacy" target="_blank" rel="noopener">Privacy policy</a>`:`<label class="au-srv">EFB server<input type="url" id="auSrv" placeholder="https://efb-api.example.com"><button data-auth="srv">Save</button></label>`}
@@ -7068,7 +7089,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("#auth [data-auth
   if(a==="cover"){AUTH.entry="";lockDots();authStage("cover");return}
   if(a==="start")authStart();
   else if(a==="cancel"){AUTH.pair=null;authShow()}
-  else if(a==="forgot"){store.set("lock",{...lockGet(),h:"",len:0});AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
+  else if(a==="forgot"){{const srv=authSrv();if(srv&&authOn())fetch(srv+"/auth/logout",{method:"POST"}).catch(()=>{})}store.set("lock",{...lockGet(),h:"",len:0});AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
   else if(a==="srv"){const v=($("#auSrv").value||"").trim();if(!/^https:\/\//i.test(v)){toast("Enter the server address starting with https://");return}vam.url=v.replace(/\/+$/,"");store.set("vam",vam);AUTH.msg="";authShow()}});
 document.addEventListener("keydown",e=>{const el=document.getElementById("auth");if(el&&AUTH.stage!=="pad"&&/^(\d|Enter| |ArrowUp)$/.test(e.key)){authStage("pad");if(!/^\d$/.test(e.key)){e.preventDefault();return}}
   if(!AUTH.locked)return;if(/^\d$/.test(e.key)){lockKey(e.key);e.preventDefault()}else if(e.key==="Backspace"){lockKey("del");e.preventDefault()}},true);
@@ -8302,13 +8323,13 @@ document.addEventListener("click",async e=>{
   if(t.dataset.delYes){store.set("log",store.get("log",[]).filter(e=>e.id!==+t.dataset.delYes));pendingDel=null;toast("Entry deleted");render();return}
   if(t.id==="lgCsv"){const log=store.get("log",[]);const rows=[["date","flight","dep","arr","aircraft","block_min","air_min","touchdown_fpm","remarks"]].concat(log.map(e=>[e.date,e.flight,e.dep,e.arr,e.ac,e.block??"",e.air??"",e.fpm??"",'"'+String(e.notes||"").replace(/"/g,'""')+'"']));
     try{await navigator.clipboard.writeText(rows.map(r=>r.join(",")).join("\n"));toast("Logbook copied as CSV")}catch(err){toast("The browser blocked copying")}return}
-  if(t.dataset.chapt){CH.icao=t.dataset.chapt;CH.sel=null;CH.doc=null;CH.q="";render();return}
+  if(t.dataset.chapt){CH.icao=t.dataset.chapt;CH.sel=null;chDrop();CH.q="";render();return}
   if(t.dataset.chpdf){const d=CH.data[CH.icao];const c=d&&d.charts.find(c=>c.pdf===t.dataset.chpdf&&c.name===t.dataset.chname);if(c)chOpen(c,d.cycle);return}
   if(t.id==="chIn"||t.id==="chOut"){CH.zoom=Math.max(1,Math.min(6,CH.zoom*(t.id==="chIn"?1.4:1/1.4)));chRender();return}
   if(t.id==="chFit"){CH.zoom=1;chRender();return}   if(t.id==="chRot"){CH.rot=((CH.rot||0)+90)%360;CH.zoom=1;if(CH.sel){const R=store.get("chRot",{})||{};if(CH.rot)R[CH.sel.pdf]=CH.rot;else delete R[CH.sel.pdf];const k=Object.keys(R);if(k.length>200)delete R[k[0]];store.set("chRot",R)}chRender();return}
   if(t.id==="chPrev"||t.id==="chNext"){CH.page=Math.max(1,Math.min(CH.pages,CH.page+(t.id==="chNext"?1:-1)));render();return}
   if(t.id==="chInv"){CH.invert=!CH.invert;store.set("chInvert",CH.invert);render();return}
-  if(t.id==="chBack"){CH.sel=null;CH.doc=null;render();return}
+  if(t.id==="chBack"){CH.sel=null;chDrop();render();return}
   if(t.id==="mapIn"||t.id==="mapOut"){mapZoomSmooth(t.id==="mapIn"?1:-1);return}
   if(t.id==="mapFit"){MAP.c=null;MAP.follow=false;mapFit();drawMap();const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","false");return}
   if(t.id==="mapMe"){const me=mapMine();if(!me)return;mapFollowSet(!MAP.follow);if(MAP.follow){MAP.z=Math.max(MAP.z,me.groundspeed<60?15:9);mapFollow()}drawMap();updMapNote();return}
@@ -8330,7 +8351,7 @@ document.addEventListener("click",async e=>{
     pendingReset=null;render();return}
 });
 document.addEventListener("submit",async e=>{const f=e.target;if(f.id!=="chForm")return;e.preventDefault();const inp=f.querySelector("input");const v=inp.value.trim().toUpperCase();if(!/^[A-Z0-9]{3,4}$/.test(v)){toast("Enter an airport code like KLAX");return}
-  const ic=await aptResolve(v);if(!ic)return;CH.icao=ic;CH.sel=null;CH.doc=null;render()});
+  const ic=await aptResolve(v);if(!ic)return;CH.icao=ic;CH.sel=null;chDrop();render()});
 document.addEventListener("input",e=>{const t=e.target;
   if(t.id==="chQ"){CH.q=t.value;const q=t.value.trim().toUpperCase();document.querySelectorAll(".chitem").forEach(b=>{b.hidden=!!q&&!b.dataset.chname.toUpperCase().includes(q)});return}
   if(t.dataset.fl!==undefined){const x=O(),key="fuel:"+x.id,l=store.get(key,{});const i=+t.dataset.fl;const val=parseFloat(t.value);if(isFinite(val))l[i]=val;else delete l[i];store.set(key,l);
@@ -9325,7 +9346,8 @@ async function docCovLoad(d){const k=d.id+":"+d.v;DOC.covBusy.add(k);let ok=fals
     if(docCaches()){try{const c=await caches.open(DOC_CACHE),r=await c.match(key);if(r)blob=await r.blob()}catch(e){}}
     if(!blob){const url=docLink(d,"cover");if(!url)return;const r=await fetch(url);if(!r.ok)return;blob=await r.blob();
       if(docCaches())try{const c=await caches.open(DOC_CACHE);await c.put(key,new Response(blob,{headers:{"Content-Type":"image/jpeg"}}))}catch(e){}}
-    const u=URL.createObjectURL(blob);DOC.cov.set(k,u);ok=true;
+    {const now=(docList().find(x=>x.id===d.id)||{}).v;if(now!=null&&String(now)!==String(d.v)){ok=true;return}}
+    const u=URL.createObjectURL(blob);for(const [kk,uu] of [...DOC.cov])if(kk.startsWith(d.id+":")&&kk!==k){try{URL.revokeObjectURL(uu)}catch(e){}DOC.cov.delete(kk)}DOC.cov.set(k,u);ok=true;
     document.querySelectorAll(`img[data-dkcov="${CSS.escape(k)}"]`).forEach(i=>{i.src=u;i.classList.add("on")})}
   catch(e){}finally{DOC.covBusy.delete(k);if(!ok)DOC.covFail.set(k,Date.now())}}
 
@@ -10687,11 +10709,11 @@ const OP={id:null,doc:null,pages:[],base:[],load:null,err:null,mode:"pdf",rot:0,
 const opDims=()=>OP.base.map(p=>OP.rot%180?{w:p.h,h:p.w}:{w:p.w,h:p.h});
 const opWant=()=>OP.mode!=="text"&&!!odPdf()&&!!vam.url;
 const opUrl=()=>vam.url.replace(/\/+$/,"")+"/api/efb/ofp-pdf?u="+encodeURIComponent(odPdf());
-function opLoad(){const id=O().id+"|"+odPdf();if(OP.id===id&&(OP.doc||OP.load||OP.err))return;OP.id=id;OP.doc=null;OP.err=null;OP.pages=[];OP.base=[];OP.cv={};OP.tl={};OP.mode="pdf";OP.rot=+((store.get("odRot",{})||{})[O().id]||0);
-  OP.load=(async()=>{try{const lib=await loadPdfJs();const doc=await lib.getDocument({url:opUrl(),isEvalSupported:false}).promise;if(OP.id!==id)return;
-      const P=[];for(let i=1;i<=doc.numPages;i++){const v=(await doc.getPage(i)).getViewport({scale:1});P.push({w:v.width,h:v.height})}OP.doc=doc;OP.base=P;OP.pages=opDims()}
+function opLoad(){const id=O().id+"|"+odPdf();if(OP.id===id&&(OP.doc||OP.load||OP.err))return;OP.id=id;OP.gen++;ovDocFree(OP.doc);Object.values(OP.cv||{}).forEach(x=>{try{const c=x&&x.el;if(c&&c.width!=null){c.width=c.height=0}}catch(e){}});OP.doc=null;OP.err=null;OP.pages=[];OP.base=[];OP.cv={};OP.tl={};OP.mode="pdf";OP.rot=+((store.get("odRot",{})||{})[O().id]||0);
+  OP.load=(async()=>{let doc=null;try{const lib=await loadPdfJs();doc=await lib.getDocument({url:opUrl(),isEvalSupported:false}).promise;if(OP.id!==id){ovDocFree(doc);return}
+      const P=[];for(let i=1;i<=doc.numPages;i++){const v=(await doc.getPage(i)).getViewport({scale:1});P.push({w:v.width,h:v.height})}if(OP.id!==id){ovDocFree(doc);return}OP.doc=doc;OP.base=P;OP.pages=opDims()}
     catch(e){if(OP.id===id)OP.err=/fetch|network|load/i.test(e&&e.message||"")?"Couldn’t download the PDF from SimBrief.":(e&&e.message)||"The PDF couldn’t load"}
-    finally{if(OP.id===id){OP.load=null;if(cur==="ofpdoc")render()}}})()}
+    finally{if(doc&&OP.doc!==doc)ovDocFree(doc);if(OP.id===id){OP.load=null;if(cur==="ofpdoc")render()}}})()}
 function opPagesHtml(){if(OP.err)return `<p class="od-none">${esc(OP.err)} <button class="btn sm" data-op="text">Show it as text</button></p>`;
   if(!OP.doc)return `<p class="od-none">Opening the PDF…</p>`;
   return OP.pages.map((p,i)=>`<section class="odp opd" data-odp="${i+1}" style="--pw:${(p.w*.1).toFixed(2)};--ph:${(p.h*.1).toFixed(2)};--sw:${p.w.toFixed(2)};--sh:${p.h.toFixed(2)}"><div class="opd-c"></div><div class="opd-t textLayer"></div></section>`).join("")}
@@ -10710,9 +10732,9 @@ async function opPaint(){if(cur!=="ofpdoc"||!OP.on||!OP.doc)return;const sc=docu
     if(OP.tl[n]&&OP.tl[n].parentNode!==tl.parentNode){tl.replaceWith(OP.tl[n])}
     if(r.bottom<vr.top-vr.height||r.top>vr.bottom+vr.height)continue;
     const k=Math.min(r.width*dpr/OP.pages[n-1].w,Math.sqrt(16e6/(OP.pages[n-1].w*OP.pages[n-1].h)));
-    try{const pg=await OP.doc.getPage(n);if(gen!==OP.gen)return;
+    const doc=OP.doc;ovDocHold(doc);try{const pg=await doc.getPage(n);if(gen!==OP.gen)return;
       if(!OP.cv[n]||Math.abs(OP.cv[n].k-k)/k>.12){const rot=((pg.rotate||0)+OP.rot)%360,vp=pg.getViewport({scale:k,rotation:rot}),c=document.createElement("canvas");c.width=Math.floor(vp.width);c.height=Math.floor(vp.height);
-        await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;if(gen!==OP.gen)return;const b2=sec.querySelector(".opd-c");if(b2){b2.innerHTML="";b2.appendChild(c)}OP.cv[n]={el:c,k}}
+        await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;if(gen!==OP.gen){c.width=c.height=0;return}const b2=sec.querySelector(".opd-c");if(b2){b2.innerHTML="";b2.appendChild(c)}OP.cv[n]={el:c,k}}
       if(!OP.tl[n]){const tl2=sec.querySelector(".opd-t"),tc=await pg.getTextContent(),vp=pg.getViewport({scale:1,rotation:((pg.rotate||0)+OP.rot)%360});
         if(lib.TextLayer)await new lib.TextLayer({textContentSource:tc,container:tl2,viewport:vp}).render();
         else if(lib.renderTextLayer)await lib.renderTextLayer({textContentSource:tc,textContent:tc,container:tl2,viewport:vp,textDivs:[]}).promise;
@@ -10720,7 +10742,7 @@ async function opPaint(){if(cur!=="ofpdoc"||!OP.on||!OP.doc)return;const sc=docu
            fits each run's width for its own font: in another font the run, and a Find mark in it, sits off the print) */
         tl2.querySelectorAll("span").forEach(sp=>{const fs=sp.style.fontSize||(sp.style.getPropertyValue("--font-height")?"calc(var(--text-scale-factor) * "+sp.style.getPropertyValue("--font-height")+")":"");if(fs)sp.style.setProperty("font-size",fs,"important");const ff=sp.style.fontFamily;if(ff)sp.style.setProperty("font-family",ff,"important")});
         OP.tl[n]=tl2;if(OD.q)try{odFind(OD.q)}catch(e){}}}
-    catch(e){}}}
+    catch(e){}finally{ovDocDone(doc)}}}
 const opSoon=ms=>{clearTimeout(OP.t);OP.t=setTimeout(opPaint,ms==null?120:ms)};
 {const _r=render;render=function(){const x=_r.apply(this,arguments);if(cur==="ofpdoc"&&OP.on)opSoon(0);return x}}
 /* zoom limits for the PDF: no smaller than the whole page on screen, no larger than four times the width of the
@@ -10797,12 +10819,13 @@ async function chMoreOf(icao,c){if(c&&c.more)return c.more.map(x=>x.pdf);if(!ica
 async function chMulti(first,more,cycle){if(!first||!more.length)return first;const lib=await loadPdfJs(),base=vam.url.replace(/\/+$/,""),docs=[first];
   for(const p of more){try{docs.push(await lib.getDocument({url:base+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(p),isEvalSupported:false}).promise)}catch(e){break}}
   if(docs.length<2)return first;const n=docs.map(d=>d.numPages);
-  return{_multi:1,numPages:n.reduce((a,b)=>a+b,0),getPage(p){let k=0;while(k<docs.length-1&&p>n[k]){p-=n[k];k++}return docs[k].getPage(p)},getData:()=>first.getData(),destroy(){docs.forEach(d=>{try{d.destroy()}catch(e){}})}}}
+  return{_multi:1,numPages:n.reduce((a,b)=>a+b,0),getPage(p){let k=0;while(k<docs.length-1&&p>n[k]){p-=n[k];k++}return docs[k].getPage(p)},getData:()=>first.getData(),_docs:docs,destroy(){docs.forEach(d=>ovDocFree(d))}}}
 /* In Charts and the full-screen viewer the sheets are shown together as one page, so nothing is hidden behind a page
    button: side by side on a wide window, one under the other on a tall one. (On the Map the chart stays a page at a
    time: a sheet is laid over the ground by itself.) The joined page answers what the viewers ask of a PDF page. */
-async function chJoin(first,more,cycle){const multi=await chMulti(first,more,cycle);if(!multi||!multi._multi)return first;
-  const pages=[];for(let n=1;n<=multi.numPages;n++)pages.push(await multi.getPage(n));
+async function chJoin(first,more,cycle){ovDocHold(first);try{return await chJoin1(first,more,cycle)}finally{ovDocDone(first)}}
+async function chJoin1(first,more,cycle){const multi=await chMulti(first,more,cycle);if(!multi||!multi._multi)return first;
+  const pages=[];try{for(let n=1;n<=multi.numPages;n++)pages.push(await multi.getPage(n))}catch(e){(multi._docs||[]).slice(1).forEach(d=>ovDocFree(d));throw e}
   const B=pages.map(p=>{const v=p.getViewport({scale:1});return{w:v.width,h:v.height}}),GAP=10,wide=window.innerWidth>window.innerHeight*1.15;
   let Wc=0,Hc=0;const at=[];if(wide){Hc=Math.max(...B.map(b=>b.h));for(const b of B){at.push([Wc,(Hc-b.h)/2]);Wc+=b.w+GAP}Wc-=GAP}else{Wc=Math.max(...B.map(b=>b.w));for(const b of B){at.push([(Wc-b.w)/2,Hc]);Hc+=b.h+GAP}Hc-=GAP}
   const page={_multi:1,rotate:0,view:[0,0,Wc,Hc],userUnit:1,pageNumber:1,cleanup(){},getTextContent:async()=>({items:[],styles:{}}),getAnnotations:async()=>[],
@@ -10816,9 +10839,9 @@ async function chJoin(first,more,cycle){const multi=await chMulti(first,more,cyc
       return{promise,cancel(){dead=true;try{if(task)task.cancel()}catch(e){}}}}};
   return{_multi:1,numPages:1,getPage:async()=>page,getData:()=>first.getData(),destroy(){multi.destroy()}}}
 {const _o=chOpen;chOpen=async function(c,cycle){const r=await _o.apply(this,arguments);try{const icao=CH.icao;if(CH.sel&&CH.sel.pdf===c.pdf&&CH.doc&&!CH.doc._multi){const more=await chMoreOf(icao,c);
-  if(more.length&&CH.sel&&CH.sel.pdf===c.pdf){const d=await chJoin(CH.doc,more,cycle);if(d._multi&&CH.sel&&CH.sel.pdf===c.pdf){CH.doc=d;CH.page=1;CH.pages=1;if(cur==="charts")render()}}}}catch(e){}return r}}
+  if(more.length&&CH.sel&&CH.sel.pdf===c.pdf){const first=CH.doc,d=await chJoin(first,more,cycle);if(d._multi&&CH.sel&&CH.sel.pdf===c.pdf&&CH.doc===first){CH.doc=d;CH.page=1;CH.pages=1;if(cur==="charts")render()}else if(d._multi)ovDocFree(d)}}}catch(e){}return r}}
 {const _o=cvOpen;cvOpen=async function(c,icao,cycle){const r=await _o.apply(this,arguments);try{const sel=CV.sel;if(sel&&sel.pdf===c.pdf&&CV.doc&&!CV.doc._multi){const more=await chMoreOf(icao,c);
-  if(more.length&&CV.sel===sel){const d=await chJoin(CV.doc,more,cycle);if(d._multi&&CV.sel===sel){CV.doc=d;CV.pages=1;cvUi();await cvPage(1)}}}}catch(e){}return r}}
+  if(more.length&&CV.sel===sel){const first=CV.doc,d=await chJoin(first,more,cycle);if(d._multi&&CV.sel===sel&&CV.doc===first){CV.doc=d;CV.pages=1;cvUi();await cvPage(1)}else if(d._multi)ovDocFree(d)}}}catch(e){}return r}}
 {const _o=ovOpen;ovOpen=async function(c,icao,cycle){const r=await _o.apply(this,arguments);try{const sel=OV.sel;if(sel&&sel.pdf===c.pdf&&OV.doc&&!OV.doc._multi){const more=await chMoreOf(icao,c);
   if(more.length&&OV.sel===sel){const first=OV.doc,d=await chMulti(first,more,cycle);if(d._multi&&OV.sel===sel&&OV.doc===first){OV.doc=d;OV.pages=d.numPages;ovUi()}else if(d._multi&&d!==OV.doc)ovDocFree(d)}}}catch(e){}return r}}
 document.head.insertAdjacentHTML("beforeend",`<style>
@@ -16393,10 +16416,10 @@ function cxOwnDraw(){const L=cxLayersEl();if(!L)return;const {g,W,H}=cxCtx(L.own
 function cxLoop(){if(CX.raf)return;const t=()=>{if(!CV.open){CX.raf=0;return}CX.raf=requestAnimationFrame(t);let s=null;try{s=CX.geo&&typeof owPos==="function"?owPos():null}catch(e){}if(s||CX.ownWas||CX.tf||CX.verUntil)try{cxOwnDraw();if(CX.verUntil&&Date.now()>CX.verUntil){CX.verUntil=0;cxOwnDraw()}}catch(e){}};CX.raf=requestAnimationFrame(t)}
 try{(BP.wantX=BP.wantX||[]).push(()=>CV.open&&!!CX.geo)}catch(e){}
 /* after each page opens: the georeference, the marks, a line-up asked for from the Map */
-{const _pg=cvPage;cvPage=async function(n){const run=()=>_pg.call(this,n),q=(CX.pgQ||Promise.resolve()).then(run,run);CX.pgQ=q.catch(()=>{});const v=await q;try{const key=cxCurKey();if(key!==CX.pgKey){CX.pgKey=key;CX.cur=null;CX.undo=[];await cxGeoLoad();cxNotesPull()}cxLayers();cxLoop();
-    if(CX.tfWant){const w=CX.tfWant;CX.tfWant=null;if(w.page&&w.page!==CV.page&&w.page<=CV.pages)await cvPage(w.page);cxTfStart()}}catch(e){}return v}}
+{const _pg=cvPage;cvPage=async function(n){const sel0=CV.sel,run=()=>CV.sel!==sel0?false:_pg.call(this,n),q=(CX.pgQ||Promise.resolve()).then(run,run);CX.pgQ=q.catch(()=>{});const v=await q;if(v===false)return v;try{const key=cxCurKey();if(key!==CX.pgKey){CX.pgKey=key;{const st=CX.cur;if(st&&st._k&&st.p.length>=2){/* a stroke still being drawn when the page changed: kept on the page it was drawn on */let nn=cxNotes(st._k);if(!nn)nn={pw:st._pw,ph:st._ph,t:0,s:[]};const k0=st._k;["_x","_y","_pt","_k","_pw","_ph"].forEach(x=>delete st[x]);if(nn.s.length>=500)nn.s.shift();nn.s.push(st);cxNotesSave(k0,nn)}}CX.cur=null;CX.undo=[];await cxGeoLoad();cxNotesPull()}cxLayers();cxLoop();
+    if(CX.tfWant){const w=CX.tfWant;CX.tfWant=null;if(w.page&&w.page!==CV.page&&w.page<=CV.pages&&await cvPage(w.page)===false)return v;cxTfStart()}}catch(e){}return v}}
 {const _o=cvOpen;cvOpen=function(){CX.pgKey="";CX.geo=null;CX.geoSrc="";CX.tf=null;CX.tfDone=null;CX.verUntil=0;cxPickClose();return _o.apply(this,arguments)}}
-{const _c=cvClose;cvClose=function(){const v=_c.apply(this,arguments);CX.tf=null;CX.pen=false;CX.pick=null;cxPickClose();CX.geo=null;cxSplitApply();return v}}
+{const _c=cvClose;cvClose=function(){const v=_c.apply(this,arguments);CX.tfWant=null;CX.tf=null;CX.pen=false;CX.pick=null;cxPickClose();CX.geo=null;cxSplitApply();return v}}
 /* the viewer's buttons: Draw, Line up, Split; the note under the chart's name; the pen and line-up bars */
 {const _el=cvEl;cvEl=function(){const had=!!document.getElementById("cvWrap"),el=_el();if(!had){const c=el.querySelector('[data-cv="close"]');if(c)c.insertAdjacentHTML("beforebegin",'<button class="btn sm" data-cx="pen" aria-pressed="false">Draw</button><button class="btn sm" data-cx="tf" aria-pressed="false" hidden>Line up</button><button class="btn sm" data-cx="split" aria-pressed="false" hidden>Split</button>');
     const t=el.querySelector(".cv-t");if(t)t.insertAdjacentHTML("beforeend",'<small class="cx-geo" id="cxGeoNote"></small>');
@@ -16440,7 +16463,7 @@ function cxStageBind(st){if(st._cx)return;st._cx=1;const P=new Map();let pin=nul
   const pinSnap=()=>{const a=[...P.values()];const cx=(a[0].x+a[1].x)/2,cy=(a[0].y+a[1].y)/2;return{s:CV.s,cx,cy,d:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),p:toPage(cx,cy)}};
   st.addEventListener("pointerdown",e=>{if(!CV.pg)return;const drawing=CX.pen||e.pointerType==="pen";if(e.pointerType==="pen")CX.pencil=1;
     if(drawing){e.stopImmediatePropagation();try{st.setPointerCapture(e.pointerId)}catch(_){}const p=loc(e);P.set(e.pointerId,p);
-      if(P.size===1){CX.clearAsk=0;if(CX.tool==="erase"){erasing=true;erase(p.x,p.y)}else{const q=toPage(p.x,p.y),hl=CX.tool==="hl";CX.cur={c:CX.col,w:Math.max(.02,Math.round((hl?16:2.6)/CV.s*100)/100),h:hl?1:0,p:[cxR1(q[0]),cxR1(q[1])],_x:p.x,_y:p.y,_pt:e.pointerType};cxInkDraw()}}
+      if(P.size===1){CX.clearAsk=0;if(CX.tool==="erase"){erasing=true;erase(p.x,p.y)}else{const q=toPage(p.x,p.y),hl=CX.tool==="hl";CX.cur={c:CX.col,w:Math.max(.02,Math.round((hl?16:2.6)/CV.s*100)/100),h:hl?1:0,p:[cxR1(q[0]),cxR1(q[1])],_x:p.x,_y:p.y,_pt:e.pointerType,_k:cxCurKey(),_pw:CX.pw,_ph:CX.ph};cxInkDraw()}}
       else if(P.size===2&&e.pointerType!=="pen"){if(CX.cur&&CX.cur._pt!=="pen")CX.cur=null;erasing=false;pin=pinSnap();cxInkDraw()}
       return}
     if(CX.tf){clearTimeout(CX.tapT);const p=loc(e);tap=P.size||tap?null:{id:e.pointerId,x:p.x,y:p.y,t:Date.now()};if(document.getElementById("cxPick")){CX.pick=null;cxPickClose();tap=null}}},true);
@@ -16450,7 +16473,7 @@ function cxStageBind(st){if(st._cx)return;st._cx=1;const P=new Map();let pin=nul
       return}
     if(tap&&tap.id===e.pointerId){const p=loc(e);if(Math.hypot(p.x-tap.x,p.y-tap.y)>8)tap=null}},true);
   const end=e=>{if(P.has(e.pointerId)){e.stopImmediatePropagation();P.delete(e.pointerId);
-      if(!P.size){erasing=false;pin=null;const s=CX.cur;CX.cur=null;if(s&&s.p.length>=2&&e.type==="pointerup"){const key=cxCurKey();let n=cxNotes(key);if(!n)n={pw:CX.pw,ph:CX.ph,t:0,s:[]};delete s._x;delete s._y;delete s._pt;if(n.s.length>=500)n.s.shift();n.s.push(s);CX.undo.push({add:s});if(CX.undo.length>60)CX.undo.shift();cxNotesSave(key,n);cxViewUi()}cxInkDraw()}
+      if(!P.size){erasing=false;pin=null;const s=CX.cur;CX.cur=null;if(s&&s.p.length>=2&&e.type==="pointerup"&&s._k){const key=s._k,here=key===cxCurKey();let n=cxNotes(key);if(!n)n={pw:s._pw,ph:s._ph,t:0,s:[]};delete s._x;delete s._y;delete s._pt;delete s._k;delete s._pw;delete s._ph;if(n.s.length>=500)n.s.shift();n.s.push(s);if(here)CX.undo.push({add:s});if(CX.undo.length>60)CX.undo.shift();cxNotesSave(key,n);cxViewUi()}cxInkDraw()}
       else if(P.size===1){pin=null}
       return}
     if(tap&&tap.id===e.pointerId){const t0=tap;tap=null;if(e.type==="pointerup"&&Date.now()-t0.t<500&&CX.tf)CX.tapT=setTimeout(()=>cxTfTap(t0.x,t0.y),300)}};

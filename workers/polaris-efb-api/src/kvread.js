@@ -9,7 +9,7 @@ export const plainObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
 
 /* One change after another (P1, Nov 2026). A value kept in KV that is read, changed and written back (the AOC index,
    the mail index) loses whatever another change wrote between that read and that write: two at once in one isolate
-   (the 2-minute cron's watchers, two staff saving) each write back the list without the other's. q = queue();
+   (the cron's watchers, two staff saving) each write back the list without the other's. q = queue();
    q(async () => { read; change; write }) runs them in the order asked, each after the last has finished or failed. */
 export function queue() {
   let tail = Promise.resolve();

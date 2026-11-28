@@ -22,7 +22,6 @@ id = "f07c7d20558c4ecf84df98ddb5ea235a"
 binding = "CHARTS"
 bucket_name = "polaris-efb-charts"
 
-# 每 20 分鐘檢查一次美國大型機場的資料，缺的或超過 25 天的才重抓（每次最多 3 座）
 # Durable Objects, each with its own SQLite database. Both work on the Workers Free plan; wrangler creates them on deploy.
 #   PM   pilots' messages to a department or an online flight (src/pm.js)
 #   CREW check-in, briefing notifications, Web Push and flown tracks (src/crew.js)
@@ -126,8 +125,14 @@ new_sqlite_classes = ["CamRelay"]
 enabled = true
 head_sampling_rate = 1
 
+# Cron triggers, told apart by event.cron in scheduled() (src/index.js); the strings must stay the same there.
+#   * * * * *     every minute: automatic gates (src/stands.js), OOOI times and arrival reports (src/ooo.js), SIGMETs on
+#                 the routes (src/sigroute.js), Flight Watch's tracks (a point every 30 s)
+#   */20 * * * *  destination weather for checked-in flights, task due emails (src/taskmail.js), AIRAC reminders (src/airacmail.js)
+#   7 * * * *     every hour at :07: airport maps (OpenStreetMap, a few per run, oldest first), FAA chart lists, eAIP lists,
+#                 Nav Data checks (src/navdata.js)
 [triggers]
-crons = ["*/20 * * * *", "*/2 * * * *"]   # */2: automatic stand assignment (src/stands.js)
+crons = ["* * * * *", "*/20 * * * *", "7 * * * *"]
 
 [vars]
 # the sender of the AIRAC reminder emails (src/airacmail.js); must be on a domain set up for email in Cloudflare

@@ -1,5 +1,5 @@
 /* ---------- SIGMETs on the route: an automatic AOC to the crew ----------
-   An airline's dispatcher tells a crew about a SIGMET they are about to fly into. Every 10 minutes (on the 2-minute
+   An airline's dispatcher tells a crew about a SIGMET they are about to fly into. Every minute (on the live
    cron), for each Polaris flight in the air, the Worker walks the rest of the route: the great circle from the aircraft
    to its destination, which is what the Live tab knows of it. At each point it estimates the level from the cruise
    level (the VATSIM flight plan, else the present altitude), climbing about 200 ft per nm and coming down on a
@@ -99,7 +99,7 @@ export function sigMsg(f, hits, now, T) {
 }
 export const sigText = (f, hits, now) => sigMsg(f, hits, now, null).body;
 
-/* deps = { sigmets() -> { sigmets }, on: bool } */
+/* deps = { sigmets() -> { sigmets }, on: bool, once: as standWatch's (stands.js), optional } */
 export async function sigRouteWatch(env, live, deps, now = Date.now()) {
   const kv = env && env.STORE; if (!kv || !live || (deps && deps.on === false)) return { off: true };
   const air = (live.flights || []).filter((f) => f.cs && f.arr && f.gs > 100 && f.alt > 1500 && live.apts && live.apts[f.arr]);
@@ -114,10 +114,15 @@ export async function sigRouteWatch(env, live, deps, now = Date.now()) {
     for (const h of sigmetsAhead(f, live.apts[f.arr], sigs, now)) { const id = sigId(h.s); if (!seen.has(id)) { seen.add(id); hits.push(h); } }
     if (!hits.length) continue;
     const use = hits.slice(0, PER_FLIGHT - rec.ids.length);
+    /* the sent list is KV, whose copy here can be a minute behind another location's write: deps.once (the crew
+       object) is asked too, so a run a minute after the one that sent these never sends them again */
+    const ck = 'sig:' + k + ':' + use.map((h) => sigId(h.s)).join(',');
+    if (deps.once && (await deps.once.claim(ck, KEEP_MS)) !== 'ok') continue;
     try {
       const m = await aocSend(env, { ...sigMsg(f, use, now, await aocTpl(env).catch(() => null)), to: crewOf(f), push: true, by: 'AUTO', auto: 'sig' });
       sent[k] = { t: now, ids: [...rec.ids, ...use.map((h) => sigId(h.s))] }; out.push({ k, aoc: m.id, ids: sent[k].ids });
-    } catch (e) { console.warn('[sigroute]', e && e.message); }
+      if (deps.once) await deps.once.done(ck, KEEP_MS);
+    } catch (e) { if (deps.once) await deps.once.free(ck); console.warn('[sigroute]', e && e.message); }
   }
   if (out.length) { for (const [k, v] of Object.entries(sent)) if (now - v.t > KEEP_MS) delete sent[k]; await kv.put(SENT, JSON.stringify(sent)); }
   return { flights: air.length, sent: out };

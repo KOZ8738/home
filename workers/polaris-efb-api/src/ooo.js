@@ -1,7 +1,7 @@
 /* ---------- OOOI times and on-time performance ----------
    As an airline's ACARS reports OUT (off the gate), OFF (airborne), ON (landed) and IN (on the gate), the Worker writes
-   down those four times for every Polaris flight it sees on vAMSYS or VATSIM, every 2 minutes (the same cron as the
-   gate assignment, so a time is within about two minutes). A flight is compared with its schedule (the vAMSYS booking,
+   down those four times for every Polaris flight it sees on vAMSYS or VATSIM, every minute (the same cron as the
+   gate assignment, so a time is within about a minute). A flight is compared with its schedule (the vAMSYS booking,
    as the pilot checked in to it in the EFB, or as the flight map gives it): a departure is on time within 15 minutes
    of STD (OUT), an arrival within 15 minutes of STA (IN), as the industry counts it. Staff see the figures on /admin
    (On-time tab) and can give a late flight its delay reason (the IATA delay code groups).
@@ -39,7 +39,7 @@ export function oooStep(r, f, now) {
 /* the minutes late (positive) or early of a departure / arrival, when both times are known */
 export const late = (act, sched) => (act && sched ? Math.round((act - sched) / 60_000) : null);
 
-/* every 2 minutes, with the Polaris flights the Live tab sees; deps.checkins() -> [{ u, to, std, sta, fl }];
+/* every minute, with the Polaris flights the Live tab sees; deps.checkins() -> [{ u, to, std, sta, fl }];
    deps.arrived(record), when given, is called once for each flight that reaches its gate (the arrival report).
    KV is written only when something changed (a new flight, a new time, a flight gone), never just to note "still here":
    a flight missing from the picture gets miss = the first tick it was missing, and is gone ten minutes after that. */

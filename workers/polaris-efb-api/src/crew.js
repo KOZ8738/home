@@ -450,14 +450,16 @@ export class Crew {
     return pts.length > 1 ? { pts, src: 'EFB' } : null;
   }
 
-  /* ---- the jobs queue's once-only marks (jobs.js): kv job:<key> -> { s: 'busy' | 'done', t } ----
-     A claim answers 'done' (sent before), 'busy' (another try has it, for JOB_LEASE) or 'ok' (yours now). Here and not
-     in KV because this object answers every caller the same at once; KV's copy elsewhere can be a minute behind. */
+  /* ---- once-only marks: the jobs queue's (jobs.js) and the cron's automatic AOCs (index.js aocOnce):
+     kv job:<key> -> { s: 'busy' | 'done', t, ttl } ----
+     A claim answers 'done' (sent before, within ttl ms: 14 days unless the mark says), 'busy' (another try has it, for
+     JOB_LEASE) or 'ok' (yours now). Here and not in KV because this object answers every caller the same at once;
+     KV's copy elsewhere can be a minute behind, and the cron runs every minute. */
   jobClaim(a) {
     const k = 'job:' + String(a.k || '').slice(0, 160), now = Date.now(), row = this.one('SELECT v FROM kv WHERE k = ?', k);
     if (!a.k) throw new CrewError(400, 'No job');
     const v = row ? JSON.parse(row.v) : null;
-    if (v && v.s === 'done') return { r: 'done' };
+    if (v && v.s === 'done' && now - v.t < (v.ttl || 14 * DAY)) return { r: 'done' };
     if (v && v.s === 'busy' && now - v.t < JOB_LEASE) return { r: 'busy' };
     this.sql.exec('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', k, JSON.stringify({ s: 'busy', t: now }));
     if (Math.random() < 0.05) for (const r of this.rows("SELECT k, v FROM kv WHERE k LIKE 'job:%'")) { try { if (now - JSON.parse(r.v).t > 14 * DAY) this.sql.exec('DELETE FROM kv WHERE k = ?', r.k); } catch (e) {} }
@@ -466,7 +468,8 @@ export class Crew {
   /* done: true marks it sent; otherwise the claim is given up (the next try may have it at once) */
   jobSet(a) {
     const k = 'job:' + String(a.k || '').slice(0, 160); if (!a.k) throw new CrewError(400, 'No job');
-    if (a.done) this.sql.exec('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', k, JSON.stringify({ s: 'done', t: Date.now() }));
+    const ttl = Math.round(+a.ttl) > 0 ? Math.min(Math.round(+a.ttl), 14 * DAY) : 0;
+    if (a.done) this.sql.exec('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', k, JSON.stringify({ s: 'done', t: Date.now(), ...(ttl ? { ttl } : {}) }));
     else this.sql.exec("DELETE FROM kv WHERE k = ? AND v LIKE '%\"busy\"%'", k);
     return { ok: true };
   }

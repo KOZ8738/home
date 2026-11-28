@@ -92,6 +92,7 @@ import { navRoute } from './nav.js';
 import { officialFirs, trimShared } from './fir.js';
 import { atcOnline, atcOpen } from './vatspy.js';
 import { navdataAdmin, navCron } from './navdata.js';
+import { airacRemind } from './airacmail.js';
 import { cnPublic, aipPoints } from './cnaip.js';
 import { jpChartsList, jpChartPdf, cnChartsList, cnChartPdf } from './jpcharts.js';
 import { eaRegion, eaChartsList, eaChartPdf, eaWarm, eaFixes, eaPoints, eaArp, eaKm } from './eaip.js';
@@ -785,9 +786,8 @@ async function majorRoute(env) {
   }));
   return { cycle: cyc, airports: rows };
 }
-/* every 20 minutes: keep the major airports stored. Three layouts per run at most (missing or oldest
-   first) to go easy on the public Overpass servers,
-   and every chart list of the current AIRAC cycle. */
+/* every hour (the hourly cron): keep the major airports stored. A few layouts per run at most (missing or oldest
+   first, LAYOUTS_PER_RUN) to go easy on the public Overpass servers, and every chart list of the current AIRAC cycle. */
 /* Destination weather for checked-in flights: every cron run (20 min) the METAR at each checked-in flight's
    destination and alternate is read (the same cached report the EFB shows), and the crew object pushes a notice to
    the pilot when it gets worse: IFR or LIFR, or thunderstorms, freezing precipitation, heavy snow, hail, squalls or a
@@ -814,10 +814,11 @@ async function wxWatch(env, ctx) {
     for (const w of who) await crewCall(env, { op: 'wxSeen', u: w.u, icao, role: w.role, fl: w.fl, cat: (j.metar.cat || '').toUpperCase(), hz, raw: body });
   }
 }
+const LAYOUTS_PER_RUN = 4;
 async function refreshMajor(env, ctx) {
   const kv = env && env.STORE; if (!kv) return;
   const cyc = airac().cycle, ages = await Promise.all(MAJOR.map(async (icao) => { const l = await kv.get('layout:v11:' + icao, 'json').catch(() => null); return { icao, t: l ? l.t : 0 }; }));
-  const due = ages.filter((a) => Date.now() - a.t > 25 * 86400_000).sort((a, b) => a.t - b.t).slice(0, 3);
+  const due = ages.filter((a) => Date.now() - a.t > 25 * 86400_000).sort((a, b) => a.t - b.t).slice(0, LAYOUTS_PER_RUN);
   for (const a of due) { try { const v = await layoutRoute(a.icao, null, null); if (v && !v.notFound) await kv.put('layout:v11:' + a.icao, JSON.stringify({ t: Date.now(), v }), { expirationTtl: 120 * 86400 }); } catch (e) { /* try again tomorrow */ } }
   for (const icao of MAJOR) { if (eaRegion(icao)) continue; const c = await kv.get('charts:' + cyc + ':' + icao).catch(() => null); if (!c) { try { await chartsRoute(icao, env, null); } catch (e) { /* next run */ } } }
   await eaWarm(MAJOR.filter((i) => eaRegion(i)), env, eaDeps(env, ctx));
@@ -1038,19 +1039,29 @@ async function pirepCellRoute(cellIn, ctx, h) {
    carries an ETag, so an EFB that already has this update gets a 304. */
 let vsMem = null; // { exp, d } in this isolate
 const vsExp = (d) => { const now = Date.now(), t = (Date.parse(d.upd) || now) + 16000; return t > now ? Math.min(t, now + 20000) : now + 5000; };
-/* what the automatic stand assignment reads (see stands.js): the Polaris flights in the air as the admin's Live tab
-   shows them, the VATSIM pilots, and an airport's map (stands) as the EFB already keeps it; the map is never built here */
-const STAND_CRON = '*/2 * * * *';
-/* Flight Watch's tracks (crew.js ltrk): with each 2-minute cron, a point for every Polaris flight now and 30, 60 and 90 s
-   later (the run waits in between), so each flight's whole track is kept even while nobody has Flight Watch open */
+/* the cron triggers (wrangler.toml), told apart by event.cron in scheduled(): the live work every minute; the heavy
+   refreshes once an hour, at :07 so they never meet the :00/:20/:40 runs; anything else (the 20-minute trigger) is
+   the destination weather, the task emails and the AIRAC reminders */
+const LIVE_CRON = '* * * * *', HOURLY_CRON = '7 * * * *';
+/* Flight Watch's tracks (crew.js ltrk): with each minute's cron, a point for every Polaris flight now and 30 s later
+   (the run waits in between), so each flight's whole track is kept even while nobody has Flight Watch open: a point
+   every 30 s, as the four a run of the 2-minute cron gave. The first point is the ops tick's own read of the flights
+   (no second fetch); the one 30 s later reads them again, when VATSIM's feed (renewed every 15 s) has moved on, so
+   the network is asked twice a minute, as before. */
+const TRACK_SAMPLES = 2, TRACK_EVERY = 30_000;
 const trackList = (l) => ((l && l.flights) || []).filter((f) => f.cs && isFinite(f.lat) && isFinite(f.lon))
   .map((f) => ({ cs: f.cs, dep: f.dep || '', arr: f.arr || '', lat: f.lat, lon: f.lon, alt: f.alt || 0, t: f.pt || Date.now(), seed: f.trail && f.trail.length > 1 ? f.trail : undefined }));
-async function trackTick(env, ctx) {
-  for (let i = 0; i < 4; i++) {
-    await new Promise((r) => setTimeout(r, i ? 30_000 : 3000)); // the first after the ops tick has read the feeds
-    try { const add = trackList(await standDeps(env, ctx).live()); if (add.length) await crewCall(env, { op: 'ltrk', add }); }
+async function trackTick(env, ctx, live) {
+  for (let i = 0; i < TRACK_SAMPLES; i++) {
+    if (i) await new Promise((r) => setTimeout(r, TRACK_EVERY));
+    try { const add = trackList(await (i || !live ? standDeps(env, ctx).live() : live())); if (add.length) await crewCall(env, { op: 'ltrk', add }); }
     catch (e) { console.warn('[tracks]', e && e.message); }
   }
+}
+/* the minute's live work: the ops tick and the tracks, from one read of the flights in the air */
+function liveTick(env, ctx) {
+  const d = standDeps(env, ctx); let lp = null; const live = () => (lp = lp || d.live());
+  return [opsTick(env, ctx, live), trackTick(env, ctx, live)];
 }
 let trackAt = 0; // this isolate's last point from an open Flight Watch
 /* Flight Watch's answer with each flight's track from the server (when longer than what vAMSYS gives) */
@@ -1064,24 +1075,38 @@ async function withTracks(env, l) {
   } catch (e) { console.warn('[tracks]', e && e.message); }
   return l;
 }
-/* every 2 minutes: the gate assignment and the OOOI times, from one read of the flights in the air; every 10, the
-   SIGMETs on the routes (see sigroute.js). One after another, never at once (P1, Nov 2026): each of them may send AOC
-   messages, which all go into the one AOC index (aoc.js), and the arrival report reads the gate log the gate assignment
-   has just written. A step that fails is logged and the next one still runs. */
-export async function opsTick(env, ctx) {
-  const d = standDeps(env, ctx); let lp = null; const live = () => (lp = lp || d.live());
-  const plan = await autoPlan(env).catch(() => null), sigTick = Math.floor(Date.now() / 60_000) % 10 === 0;
+/* every minute: the gate assignment, the OOOI times (and arrival reports) and the SIGMETs on the routes (see
+   sigroute.js), from one read of the flights in the air (shared: the read the tracks use too). The SIGMETs themselves
+   are read through the edge cache (5 minutes), so runs in different isolates share one download from
+   aviationweather.gov; a flight hears of a SIGMET once however often this runs (sigroute:v1:sent, and aocOnce below). One after
+   another, never at once (P1, Nov 2026): each of them may send AOC messages, which all go into the one AOC index
+   (aoc.js), and the arrival report reads the gate log the gate assignment has just written. A step that fails is
+   logged and the next one still runs. */
+export async function opsTick(env, ctx, shared) {
+  const d = standDeps(env, ctx); let lp = null; const live = shared || (() => (lp = lp || d.live()));
+  const plan = await autoPlan(env).catch(() => null);
   const step = async (tag, fn) => { try { await fn(); } catch (e) { console.warn('[' + tag + ']', e && e.message); } };
-  if (plan) await step('stands', () => standWatch(env, { ...d, live, plan }));
+  const once = aocOnce(env);
+  if (plan) await step('stands', () => standWatch(env, { ...d, live, plan, once }));
   await step('ooo', async () => oooWatch(env, await live(), { checkins: async () => ((await crewCall(env, { op: 'ciList' })) || {}).list || [],
     arrived: plan && plan.inr ? (r) => inrJob(env, r, { send: (x) => sendInr(env, x) }) : null }));
-  if (sigTick && plan && plan.sig) await step('sigroute', async () => sigRouteWatch(env, await live(), { sigmets: () => sigmetRoute(), on: true }));
+  if (plan && plan.sig) await step('sigroute', async () => sigRouteWatch(env, await live(), { sigmets: () => edgeCache('sigmets/v4', 300, () => sigmetRoute(), (v) => v && Array.isArray(v.sigmets) && v.sigmets.length > 0), on: true, once }));
 }
+/* a strongly consistent "first time?" for the cron's automatic gate and SIGMET messages (the crew object's jobClaim):
+   the KV logs they keep can be a minute behind in another location, and the cron runs every minute. It fails open:
+   when the crew object does not answer, the KV log alone decides, as before. */
+const aocOnce = (env) => (env.CREW ? {
+  claim: async (k) => { try { const r = (await crewCall(env, { op: 'jobClaim', k })).r; return r === 'done' || r === 'busy' ? r : 'ok'; } catch (e) { return 'ok'; } },
+  done: (k, ttl) => crewCall(env, { op: 'jobSet', k, done: true, ttl }).catch(() => {}),
+  free: (k) => crewCall(env, { op: 'jobSet', k }).catch(() => {}),
+} : null);
 /* the arrival report itself (inreport.js), sent now or by the queue's consumer (jobs.js) */
 const sendInr = (env, r) => inReport(env, r, { gate: (cs, arr) => arrivalGate(env, cs, arr) });
 /* what the queue's consumer uses (jobs.js); its once-only marks are kept in the crew object */
 const jobOnce = (env) => (env.CREW ? { claim: async (k) => (await crewCall(env, { op: 'jobClaim', k })).r, done: (k) => crewCall(env, { op: 'jobSet', k, done: true }), free: (k) => crewCall(env, { op: 'jobSet', k }) } : null);
 const jobDeps = (env) => ({ inr: { once: jobOnce(env), plan: () => autoPlan(env), record: (k, first) => oooRecord(env, k, first), sentBefore: (cs, since) => aocAutoSince(env, 'inr', cs, since), send: (r) => sendInr(env, r) } });
+/* what the automatic stand assignment reads (see stands.js): the Polaris flights in the air as the admin's Live tab
+   shows them, the VATSIM pilots, and an airport's map (stands) as the EFB already keeps it; the map is never built here */
 function standDeps(env, ctx) {
   const siteDeps = { vget: (p, q) => vget(env, p, q), all: (p) => all(env, p), cached, edgeCache, configured: Boolean(env.VAMSYS_CLIENT_ID && env.VAMSYS_CLIENT_SECRET) };
   return {
@@ -1668,13 +1693,20 @@ async function aptsRoute(url, env, ctx, h) {
 }
 export default {
   async scheduled(event, env, ctx) {
-    /* every 2 minutes: the automatic stand assignment (see stands.js); every 20: the airport maps and weather watch */
-    if (event.cron === STAND_CRON) { ctx.waitUntil(opsTick(env, ctx)); ctx.waitUntil(trackTick(env, ctx)); return; }
-    ctx.waitUntil(refreshMajor(env, ctx)); ctx.waitUntil(wxWatch(env, ctx).catch((e) => console.warn('[wxWatch]', e && e.message)));
-    /* every 6 hours: is each source of navigation data current (Nav Data on /admin, see navdata.js) */
-    ctx.waitUntil(navCron(env, navDeps(env, ctx)));
-    /* staff tasks due within a day: an email to whoever is on them (taskmail.js) */
+    /* every minute: the gates, the OOOI times and arrival reports, the SIGMETs on the routes and Flight Watch's tracks */
+    if (event.cron === LIVE_CRON) { for (const p of liveTick(env, ctx)) ctx.waitUntil(p); return; }
+    /* every hour: the airport maps, FAA chart lists and eAIP lists (refreshMajor), and the Nav Data checks (each source
+       about every 6 hours, a few each run: navdata.js) */
+    if (event.cron === HOURLY_CRON) {
+      ctx.waitUntil(refreshMajor(env, ctx).catch((e) => console.warn('[refresh]', e && e.message)));
+      ctx.waitUntil(navCron(env, navDeps(env, ctx)).catch((e) => console.warn('[navdata]', e && e.message)));
+      return;
+    }
+    /* every 20 minutes: destination weather for the checked-in flights, then the emails that go out at a time of day:
+       staff tasks due within a day (taskmail.js) and the AIRAC reminders (airacmail.js) */
+    ctx.waitUntil(wxWatch(env, ctx).catch((e) => console.warn('[wxWatch]', e && e.message)));
     ctx.waitUntil(taskDueCron(env, taskBoard, taskStaff).catch((e) => console.warn('[task due]', e && e.message)));
+    ctx.waitUntil(airacRemind(env, navDeps(env, ctx)).catch((e) => console.warn('[airac remind]', e && e.message)));
   },
   /* the background jobs on the queue (jobs.js): the arrival reports, tried again until they are sent */
   async queue(batch, env, ctx) { await jobsRun(batch, env, jobDeps(env)); },

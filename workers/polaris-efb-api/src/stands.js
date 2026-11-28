@@ -145,7 +145,8 @@ const standMsg = (T, f, eta, p, chg) => aocMsg(T, 'gate', { CALLSIGN: f.cs, DEP:
 const depMsg = (T, f, std, p, ac, chg) => aocMsg(T, 'dep', { CALLSIGN: f.cs, DEP: f.dep, ARR: f.arr || '----', STD: std ? z(std) : '', AIRCRAFT: ac || '', GATE: p.stand || '', TERMINAL: termOf(p) }, { none: !p.stand, chg });
 const crewOf = (f) => ({ crew: 1, cs: f.cs, m: f.pilot || f.cid ? [{ pilot: f.pilot || '', cid: f.cid ? String(f.cid) : '', name: f.name && f.name !== f.pilot ? f.name : '' }] : [] });
 
-/* every 2 minutes: deps = { live() -> liveFlights answer, vatsim() -> VATSIM rows, layout(icao) -> cached airport map } */
+/* every minute (the cron): deps = { live() -> liveFlights answer, vatsim() -> VATSIM rows, layout(icao) -> cached airport map,
+   once: { claim(key, ttl) -> 'ok'|'busy'|'done', done(key, ttl), free(key) } (optional) } */
 export async function standWatch(env, deps) {
   const kv = env && env.STORE; if (!kv) return { off: true };
   const plan = deps.plan || (await readPlan(kv)); if (!plan.on) return { off: true };
@@ -159,7 +160,13 @@ export async function standWatch(env, deps) {
     const eta = Math.round(now + Math.max(0, ttg) * 60_000), ac = f.ac || f.acName || f.fpAc || '', fl = flightType(f.dep, f.arr), heavy = isHeavy(f);
     const p = await pickStand(plan, f.arr, ac, eta, log, deps, null, fl, heavy);
     if (p.none === 'noplan' && plan.miss !== 'ground') continue;
-    const m = await aocSend(env, { ...standMsg(await aocTpl(env), f, eta, p), to: crewOf(f), push: true, by: 'AUTO', auto: 'gate' });
+    /* the log above is KV, whose copy here can be a minute behind another location's write: deps.once (the crew
+       object) is asked too, so a gate goes to a flight once even when two runs a minute apart read different copies */
+    const ok = deps.once ? await deps.once.claim('gate:' + k, 12 * 3600_000) : 'ok';
+    if (ok !== 'ok') continue;
+    let m; try { m = await aocSend(env, { ...standMsg(await aocTpl(env), f, eta, p), to: crewOf(f), push: true, by: 'AUTO', auto: 'gate' }); }
+    catch (e) { if (deps.once) await deps.once.free('gate:' + k); throw e; }
+    if (deps.once) await deps.once.done('gate:' + k, 12 * 3600_000);
     const rec = { k, t: now, cs: f.cs, dep: f.dep || '', arr: f.arr, ac, wide: heavy, fl, eta, stand: p.stand || '', term: p.term || '', by: 'AUTO', aoc: m.id, pilot: f.pilot || '', cid: f.cid ? String(f.cid) : '', name: f.name || '' };
     log.unshift(rec); sent.push(rec);
   }

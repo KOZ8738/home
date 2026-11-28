@@ -842,10 +842,12 @@ async function ovSharedGet(sel,page,hasLocal){if(!vam.url||!sel)return;try{const
 async function ovSharedPost(body){const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/ovgeo",{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({...body,user:vam.user})});
   let j=null;try{j=await r.json()}catch(e){}if(!r.ok)throw new Error((j&&j.error)||"The EFB server answered HTTP "+r.status);return j}
 async function ovSharedPut(sel,page,geo){if(!vamOn()||!sel||!geo)return;try{const fp=await agFpFor(sel,page),j=await ovSharedPost({icao:sel.icao,name:sel.name,page,geo,cy:sel.cycle||"",fp});const g=j&&j.geo;
-    if(OV.sel===sel){OV.shared={...geo};if(g)OV.shInfo={by:g.by||vam.user,t:g.t||Date.now(),undo:g.undo||0};if(!OV.sharedToast){OV.sharedToast=1;toast("Alignment shared with Polaris pilots")}ovUi()}}
+    if(OV.sel===sel&&OV.page===page){OV.shared={...geo};if(g)OV.shInfo={by:g.by||vam.user,t:g.t||Date.now(),undo:g.undo||0};if(!OV.sharedToast){OV.sharedToast=1;toast("Alignment shared with Polaris pilots")}ovUi()}}
   catch(e){if(!OV.shareErrToast){OV.shareErrToast=1;toast(e.message||"Couldn’t share the alignment")}}}
-async function ovSharedUndo(){const sel=OV.sel,page=OV.page;if(!vamOn()||!sel)return;try{const j=await ovSharedPost({icao:sel.icao,name:sel.name,page,revert:true});const g=j&&j.geo;if(!g||OV.sel!==sel)return;
-    OV.shared={lat:g.lat,lon:g.lon,h:g.h,rot:g.rot};OV.shInfo={by:g.by||"",t:g.t||0,undo:g.undo||0};store.set(ovKey(),null);OV.geo={...OV.shared};OV.src="shared";toast("Back to the alignment before the last change");ovUi();ovSched()}
+async function ovSharedUndo(){const sel=OV.sel,page=OV.page,key=ovKey();if(!vamOn()||!sel)return;try{const j=await ovSharedPost({icao:sel.icao,name:sel.name,page,revert:true});const g=j&&j.geo;if(!g)return;
+    /* the server went back for that page: its copy kept on this device goes too, even if another page is open now */
+    store.set(key,null);if(OV.sel!==sel||OV.page!==page)return;
+    OV.shared={lat:g.lat,lon:g.lon,h:g.h,rot:g.rot};OV.shInfo={by:g.by||"",t:g.t||0,undo:g.undo||0};OV.geo={...OV.shared};OV.src="shared";toast("Back to the alignment before the last change");ovUi();ovSched()}
   catch(e){toast(e.message||"Couldn’t undo")}}
 
 /* ---------- Vector base map ----------
@@ -4916,8 +4918,8 @@ async function muLoad(force){if(MU.loading||(MU.loaded&&!force))return;MU.loadin
   try{const r=await fetch("music/tracks.json",{cache:"no-store"});if(r.ok){const j=await r.json();const arr=Array.isArray(j)?j:(j.tracks||[]);
       MU.list=arr.filter(t=>t&&S(t.src)).map((t,i)=>{const n=muName(t.src);return{id:"p"+i,title:S(t.title)||n.title,artist:S(t.artist)||n.artist||"Polaris Airways",album:S(t.album)||"Polaris Sound",src:S(t.src),cover:S(t.cover),from:"polaris"}});MU.manifest="ok"}
     else MU.manifest="missing"}catch(e){MU.manifest="missing"}
-  const recs=await muDbAll();MU.local.forEach(t=>{try{URL.revokeObjectURL(t.src)}catch(e){}});
-  MU.local=recs.sort((a,b)=>a.added-b.added).map(r=>({id:r.id,title:r.title,artist:r.artist||"On this device",album:"This device",src:URL.createObjectURL(r.blob),cover:"",from:"device"}));
+  const recs=await muDbAll(),was=new Map(MU.local.map(t=>[t.id,t.src])),keep=new Set(recs.map(r=>r.id));was.forEach((u,id)=>{if(!keep.has(id))try{URL.revokeObjectURL(u)}catch(e){}});
+  MU.local=recs.sort((a,b)=>a.added-b.added).map(r=>({id:r.id,title:r.title,artist:r.artist||"On this device",album:"This device",src:was.get(r.id)||URL.createObjectURL(r.blob),cover:"",from:"device"}));
   MU.loaded=true;MU.loading=false;if(MU.idx>=muTracks().length)MU.idx=0;if(cur==="music")render();muSession()}
 async function muAdd(files){let n=0;for(const f of files){if(!/^audio\//.test(f.type)&&!/\.(mp3|m4a|aac|wav|ogg|oga|flac|opus)$/i.test(f.name))continue;const nm=muName(f.name);
     try{await muDbPut({id:"d"+Date.now()+"-"+n,title:nm.title,artist:nm.artist,blob:f,added:Date.now()+n});n++}catch(e){toast("This browser couldn’t store "+f.name);}}
@@ -6090,7 +6092,7 @@ V.mail=()=>{if(Date.now()-MAIL.at>30000)setTimeout(()=>mailLoad(true),0);
       <article class="pm-mail"><div class="pm-from">${mlAv(sel.from)}<div><b>${esc(sel.from)}</b><span>To: ${sel.to?(sel.to.crew?"The "+esc(sel.to.cs)+" crew":"You"+(sel.to.cs?" · "+esc(sel.to.cs):"")):"All Polaris pilots"}</span></div><time title="${esc(mailFull(sel.t))}">${esc(mailWhen(sel.t))}${sel.edited?`<small>Updated ${esc(mailWhen(sel.edited))}</small>`:""}</time></div>
       <div class="pm-h" role="heading" aria-level="2">${esc(sel.subject)}</div><p class="pm-date">${esc(mailFull(sel.t))}</p>
       <div class="pm-body">${mailMd(sel.body)}</div>
-      ${sel.att&&sel.att.length?`<div class="pm-att"><h4>${sel.att.length} attachment${sel.att.length>1?"s":""}</h4><div>${sel.att.map(a=>`<a href="${esc(f)}/api/efb/mail-att?id=${encodeURIComponent(sel.id)}&n=${a.n}&e=${a.e||0}&k=${encodeURIComponent(a.k||"")}" target="_blank" rel="noopener">${mlIco("clip")}<span>${esc(a.name)}<small>${esc(mailKB(a.size))}</small></span></a>`).join("")}</div></div>`:""}</article>`}
+      ${sel.att&&sel.att.length?`<div class="pm-att"><h4>${sel.att.length} attachment${sel.att.length>1?"s":""}</h4><div>${sel.att.map(a=>`<a href="${esc(f)}/api/efb/mail-att?id=${encodeURIComponent(sel.id)}&n=${encodeURIComponent(a.n)}&e=${encodeURIComponent(a.e||0)}&k=${encodeURIComponent(a.k||"")}" target="_blank" rel="noopener">${mlIco("clip")}<span>${esc(a.name)}<small>${esc(mailKB(a.size))}</small></span></a>`).join("")}</div></div>`:""}</article>`}
   else rdr=`<div class="pm-empty">${mlIco("mail")}<p>No Message Selected</p><small>${L.length?inbox.length+" in Inbox"+(unread?" · "+unread+" unread":""):"Your Polaris mailbox"}</small></div>`;
   return `<div class="pm3${sel?" has-sel":""}">${nav}${col}<div class="pm-read">${rdr}</div>${MAIL.compose?pmComposeHtml():""}</div>`};
 document.addEventListener("click",e=>{const t=e.target.closest("[data-mailid],[data-mailbox],[data-mailact],[data-mailback],[data-mailref]");if(!t||cur!=="mail")return;
@@ -6604,7 +6606,7 @@ async function synPull(force){if(SYN.busy||!synOn()||(!force&&Date.now()-SYN.las
     if(sat>lat){
       if(so.cleared){if(lk){synQ("ofp",null);ofp=SAMPLE;CL=buildCL();MAP.c=null;ch=true;toast("Your plan was cleared on another device")}synQ("synOfpAt",sat)}
       else if(so.key!==lk){const j=await fetch(authSrv()+"/api/efb/crew/sync/ofp",{cache:"no-store"}).then(x=>x.ok?x.json():null).catch(()=>null);
-        if(j&&j.origin&&j.destination){synQ("ofp",j);ofp=j;CL=buildCL();MAP.c=null;synQ("synOfpAt",sat);ch=true;
+        if(j&&j.origin&&j.destination&&synKey(ofp)===lk){synQ("ofp",j);ofp=j;CL=buildCL();MAP.c=null;synQ("synOfpAt",sat);ch=true;
           toast("Loaded your plan from your other device: "+O().flight+" "+S(j.origin.icao_code)+"–"+S(j.destination.icao_code));
           if(typeof ciOfpSync==="function")setTimeout(()=>{try{ciOfpSync()}catch(e){}},500)}}
       else synQ("synOfpAt",sat)}
@@ -6633,7 +6635,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 html[data-ts="l"] .screen[data-zoomok="1"] #view{zoom:1.12}html[data-ts="xl"] .screen[data-zoomok="1"] #view{zoom:1.25}
 html.a11y-bold .screen #view,html.a11y-bold .screen .home{-webkit-text-stroke:.28px currentColor}
 html.a11y-hc .screen{--label:color-mix(in srgb,var(--ink) 82%,var(--bg));--line:color-mix(in srgb,var(--ink) 34%,var(--bg))}
-html.a11y-rm *,html.a11y-rm *::before,html.a11y-rm *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;animation-delay:0s!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
+html.a11y-rm *:not(.ck-h),html.a11y-rm *::before,html.a11y-rm *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;animation-delay:0s!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
 .st-range{display:flex;align-items:center;gap:12px;flex:1.3}.st-range svg{width:17px;height:17px;color:var(--label);flex:none}.st-range svg.big{width:23px;height:23px}
 .st-range input{flex:1;accent-color:var(--brand);height:28px}
 .st-range output{min-width:38px;text-align:right;color:var(--label);font:500 14px var(--f-ui)}
@@ -7612,8 +7614,9 @@ function txTrim(){const keys=Object.keys(TX.data);if(keys.length<=TX_MAX)return;
 /* a layout that failed to draw: noted once (no flood of errors at every frame), its diagram left out */
 function txBad(ic,e){if(TX.bad[ic])return;TX.bad[ic]=1;try{console.warn("Airport diagram "+ic+" skipped:",e&&e.message||e)}catch(x){}}
 function txLoad(icao,force){if(!vam.url||!icao)return;if(!force&&(TX.data[icao]||TX.loading[icao]))return;if(!force&&TX.err[icao]&&Date.now()-TX.err[icao].at<60000)return;TX.loading[icao]=true;
-  vamGet("/api/efb/airport-layout?icao="+encodeURIComponent(icao),35000).then(j=>{if(!j||typeof j!=="object")j={notFound:true};TX.data[icao]=j;txTouch(icao);txTrim();delete TX.err[icao];if(TX.fly===icao){TX.fly=null;if(j.airport&&j.airport.lat!=null){MAP.c={lat:j.airport.lat,lon:j.airport.lon};MAP.z=14.2}else toast("No layout for "+icao)}})
-    .catch(e=>{TX.err[icao]={msg:e.message,at:Date.now()};clearTimeout(TX.rt);TX.rt=setTimeout(()=>{if(cur==="map")drawMap()},61000);if(TX.fly===icao){TX.fly=null;toast(icao+": "+e.message)}}).finally(()=>{TX.loading[icao]=false;if(cur==="map"){mapSched();updMapNote()}})}
+  const seq=TX.seq=TX.seq||{},sq=seq[icao]=(seq[icao]||0)+1,mine=()=>seq[icao]===sq;
+  vamGet("/api/efb/airport-layout?icao="+encodeURIComponent(icao),35000).then(j=>{if(!mine())return;if(!j||typeof j!=="object")j={notFound:true};TX.data[icao]=j;txTouch(icao);txTrim();delete TX.err[icao];if(TX.fly===icao){TX.fly=null;if(j.airport&&j.airport.lat!=null){MAP.c={lat:j.airport.lat,lon:j.airport.lon};MAP.z=14.2}else toast("No layout for "+icao)}})
+    .catch(e=>{if(!mine())return;TX.err[icao]={msg:e.message,at:Date.now()};clearTimeout(TX.rt);TX.rt=setTimeout(()=>{if(cur==="map")drawMap()},61000);if(TX.fly===icao){TX.fly=null;toast(icao+": "+e.message)}}).finally(()=>{if(!mine())return;TX.loading[icao]=false;if(cur==="map"){mapSched();updMapNote()}})}
 const rwNum=r=>{const m=String(r).match(/^(\d{1,2})/);return m?+m[1]:null};
 /** SVG for one airport layout. P(lat,lon)->[x,y]; k = pixels per metre at this zoom. */
 function aptLayerSvg(d,P,k,z,w,h,fits){const Q=q=>{let lo=q[0];while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;return P(q[1],lo)};const pl=pts=>pts.map(q=>Q(q).join(",")).join(" ");let s="";
@@ -7857,7 +7860,7 @@ function mapBind(){const el=$("#mapSvg"),wrap=el&&el.parentNode;if(!el||wrap._bo
     if(ids.length===1){if(st.after)return;const a=st.p.get(ids[0]);if(!a)return;const dx=e.clientX-a.x,dy=e.clientY-a.y;if(Math.abs(dx)+Math.abs(dy)>4)st.moved=true;if(!st.moved)return;if(MAP.follow)mapFollowSet(false);const c=mpx(st.c.lat,st.c.lon,st.z);const n=munpx(c[0]-dx,c[1]-dy,st.z);MAP.c={lat:Math.max(-85,Math.min(85,n[0])),lon:n[1]};{const lo=MAP.c.lon;mapClampLon(mapSize().w);if(MAP.c.lon!==lo){st.c={...MAP.c};st.p.set(ids[0],{x:e.clientX,y:e.clientY})}}}
     else{const [i,j]=ids,a=st.p.get(i),b=st.p.get(j),p=pts.get(i),q=pts.get(j);if(!a||!b)return;const d0=Math.hypot(a.x-b.x,a.y-b.y),d1=Math.hypot(p.x-q.x,p.y-q.y);if(d0<10)return;st.moved=true;
       const z=Math.max(mapMinZ(),Math.min(ZMAX,st.z+Math.log2(Math.max(d1,1)/d0))),r=wrap.getBoundingClientRect(),{w,h}=mapSize(),k=Math.pow(2,z-st.z),c0=mpx(st.c.lat,st.c.lon,st.z);
-      const m0x=(a.x+b.x)/2-r.left,m0y=(a.y+b.y)/2-r.top,m1x=m0x,m1y=m0y;
+      const m0x=(a.x+b.x)/2-r.left,m0y=(a.y+b.y)/2-r.top,m1x=(p.x+q.x)/2-r.left,m1y=(p.y+q.y)/2-r.top;
       if(MAP.follow){MAP.z=z}else{const n=munpx((c0[0]-w/2+m0x)*k-m1x+w/2,(c0[1]-h/2+m0y)*k-m1y+h/2,z);MAP.z=z;MAP.c={lat:Math.max(-85,Math.min(85,n[0])),lon:n[1]}}}
     mapSched()});
   const end=e=>{if(!pts.has(e.pointerId))return;const was=st;pts.delete(e.pointerId);if(OV.edit&&OV.img)ovSave();if(!pts.size){if(was&&!was.moved&&typeof AN!=="undefined"&&AN.on){anTap(e.clientX,e.clientY)}else if(was&&!was.moved&&MS.on){msTap(e.clientX,e.clientY)}else if(was&&!was.moved&&RE.on){reTapEmpty(e.clientX,e.clientY)}else if(was&&!was.moved&&!(OV.edit&&OV.img)){const hit=document.elementFromPoint(e.clientX,e.clientY);const ap=hit&&hit.closest&&hit.closest("[data-apt]");if(ap){asOpen(ap.dataset.apt,ap.dataset.aptab||"info")}else{let g=hit&&hit.closest&&hit.closest("[data-ac],[data-sig],[data-pr]");if(!g&&ML.sig){const si=sigPick(e.clientX,e.clientY);if(si>=0)g={dataset:{sig:String(si)}}}const atm=(!g||g.dataset.sig!=null)&&typeof atcPick==="function"?atcPick(e.clientX,e.clientY,-1,1):null;const vsk=!atm&&(!g||g.dataset.sig!=null)&&typeof vsPick==="function"&&vsPick(e.clientX,e.clientY);if(vsk)g=null;const apk=!atm&&!vsk&&(!g||g.dataset.sig!=null)&&typeof aptPick==="function"&&aptPick(e.clientX,e.clientY);if(apk){g=null;asOpen(apk,"info")}const atk=atm||(!vsk&&!apk&&!MAP.sel&&(!g||g.dataset.sig!=null)&&typeof atcPick==="function"?atcPick(e.clientX,e.clientY,g&&g.dataset.sig!=null?+g.dataset.sig:-1,0):null);if(atk)g=null;MAP.sel=vsk?{t:"vs",id:vsk}:atk?{t:"atc",id:atk}:g?(g.dataset.ac!=null?{t:"ac",i:+g.dataset.ac,id:acId((MAP.live||[])[+g.dataset.ac])}:g.dataset.pr!=null?{t:"pr",i:+g.dataset.pr,id:PR.list[+g.dataset.pr]?prId(PR.list[+g.dataset.pr]):null}:{t:"sig",i:+g.dataset.sig,id:sigId((SIG.list||[])[+g.dataset.sig])}):null;mapInfo();drawMap()}}st=null}else{const af=!!(was&&(was.after||was.p.size>=2));st=snap();st.moved=true;if(af)st.after=1}};
@@ -12335,13 +12338,15 @@ function ckRingDraw(){let el=document.getElementById("ckRing");const r=CK.ring;i
   el.innerHTML=`<div class="ck-rin"><p class="k">${r.kind==="timer"?"Timer":"Alarm"}</p><p class="t">${esc(r.hm||"")}</p><p class="l">${esc(r.label||(r.kind==="timer"?"Your timer is done":""))}</p>
     ${r.snooze?`<button class="ck-snz" data-cksnooze>Snooze</button>`:""}<button class="ck-stop" data-ckstop>Stop</button></div>`}
 function ckRingStop(missed){const r=CK.ring;clearInterval(CK.ringT);CK.ring=null;ckRingDraw();if(missed&&r)toast((r.kind==="timer"?"Timer":"Alarm "+r.hm)+" stopped ringing")}
-setInterval(()=>{const n=new Date(),key=n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes()),hm=pad(n.getHours())+":"+pad(n.getMinutes());
-  let L=alGet(),ch=false;
-  for(const a of L){if(!a.on||a.hm!==hm||CK.fired[a.id]===key)continue;if(a.rep&&a.rep.length&&!a.rep.includes(n.getDay()))continue;
-    CK.fired[a.id]=key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:a.hm,label:a.label,snooze:a.snooze!==false})}
+setInterval(()=>{if(document.hidden||CK.ring)return;const cm=Math.floor(Date.now()/60000),from=CK.alMin==null?cm:Math.max(CK.alMin+1,cm-240);
+  /* one alarm at a time: the minute that rang is where the next look starts, so a second alarm missed in the same sleep rings after it */
+  let L=alGet(),ch=false,rang=false;CK.alMin=cm;
+  scan:for(let mm=from;mm<=cm;mm++){const n=new Date(mm*60000),key=n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes()),hm=pad(n.getHours())+":"+pad(n.getMinutes());
+    for(const a of L){if(!a.on||a.hm!==hm||CK.fired[a.id]===key)continue;if(a.rep&&a.rep.length&&!a.rep.includes(n.getDay()))continue;
+      CK.fired[a.id]=key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:a.hm,label:a.label,snooze:a.snooze!==false});rang=true;CK.alMin=mm-1;break scan}}
   if(ch){alSet(L);if(cur==="timer"&&clockTab==="alarm"&&!CK.sheet)render()}
   const Z=store.get("alSnooze",[])||[],due=Z.filter(s=>s.at<=Date.now());
-  if(due.length){store.set("alSnooze",Z.filter(s=>s.at>Date.now()));ckRing({id:due[0].id,kind:"alarm",hm:due[0].hm,label:due[0].label,snooze:true})}},1000);
+  if(due.length&&!CK.ring&&!rang){store.set("alSnooze",Z.filter(s=>s!==due[0]));ckRing({id:due[0].id,kind:"alarm",hm:due[0].hm,label:due[0].label,snooze:true})}},1000);
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-ckstop],[data-cksnooze]");if(!t)return;const r=CK.ring;
   if(t.dataset.cksnooze!=null&&r){const at=Date.now()+9*60000,Z=(store.get("alSnooze",[])||[]).filter(s=>s.id!==r.id);Z.push({id:r.id,at,hm:r.hm,label:r.label});store.set("alSnooze",Z);ckSyncSoon();toast("Snoozed for 9 minutes")}
   ckRingStop()});
@@ -14101,7 +14106,7 @@ function nrPos(){try{if(typeof bpFresh==="function"&&bpFresh()){const f=BP.buf[B
   try{const me=mapMine();if(me&&me.lat!=null)return{la:me.lat,lo:me.lon,gs:me.groundspeed||0,mv:0,src:"vamsys"}}catch(e){}
   if(typeof MAP!=="undefined"&&MAP.c)return{la:MAP.c.lat,lo:MAP.c.lon,gs:0,mv:0,src:"map"};return null}
 function nrCompute(){const p=nrPos();NR.pos=p;if(!p)return[];if(typeof APTS==="undefined")return[];if(!APTS.a){try{aptsLoad("a")}catch(e){}return[]}
-  const L=[];for(const r of APTS.a){if(r[5]>2||Math.abs(r[3]-p.la)>9)continue;const q={la:r[3],lo:r[4]},d=bpGd(p,q)*BP_NM;if(d>900)continue;
+  const L=[];for(const r of APTS.a){if(r[5]>2||Math.abs(r[3]-p.la)>15.1)continue;const q={la:r[3],lo:r[4]},d=bpGd(p,q)*BP_NM;if(d>900)continue;
     L.push({icao:r[0],iata:r[1],name:r[2],la:r[3],lo:r[4],d,brg:bpWrap(bpBrg(p,q)-(p.mv||0))})}
   L.sort((a,b)=>a.d-b.d);NR.list=L.slice(0,12);NR.at=Date.now();return NR.list}
 /* longest runway and flight category, from the airport info (shared with the airport sheet) */
@@ -15307,7 +15312,7 @@ const CB_WORD="WELCOME",CB_REEL=7200,CB_STAG=300,CB_HOLD=10600;
 function cbIntroDue(){if(!bpPlan()||cbRM()||CB.intro||cur!=="cabin")return false;const x=O(),s=cbLive(),ph=cbPhase(s);if(!CB_PRE.includes(ph)||store.get("cbWel","")===x.id)return false;
   if(s){const near=a=>{const la=N(a&&a.pos_lat),lo=N(a&&a.pos_long);return la!=null&&lo!=null&&bpGd({la:s.la,lo:s.lo},{la,lo})*BP_NM<6};if(near(x.d)&&!near(x.o))return false}
   const so=N((ofp.times||{}).sched_out);return !(ph==="plan"&&so&&Date.now()/1000>so+3600)}
-function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!bpPlan())return;store.set("cbWel",O().id);CB.intro={t:[]};CB.next=Date.now()+CB_HOLD+20000;
+function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!bpPlan())return;CB.intro={t:[]};CB.next=Date.now()+CB_HOLD+20000;
   cbSet("home",false);el.classList.add("cb-introon");box.classList.remove("show","out");box.hidden=false;
   const w=box.querySelector(".cb-iword"),A="ABCDEFGHIJKLMNOPQRSTUVWXYZ";w.classList.remove("go");w.setAttribute("aria-label",CB_WORD);
   w.innerHTML=[...CB_WORD].map((ch,i)=>{const n=26+i*3+Math.floor(Math.random()*6),r=Array.from({length:n},()=>`<i>${A[Math.floor(Math.random()*26)]}</i>`).join(""),up=i%2===0;
@@ -15318,7 +15323,7 @@ function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!
 function cbIntroCam(){const m=CB.map,I=CB.intro;if(!m||!CB.laid||!I||I.cam)return;I.cam=1;const cam=cbHeroCam(m),P=cbPlanD(),o=P&&P.L.length?P.L[0]:null;if(!o)return;
   m.jumpTo({center:[o[0]+40,o[1]-12],zoom:CB.globe?1.1:Math.max(.8,(cam.zoom||3)-2.4),pitch:0,bearing:0,padding:CB_Z0});
   m.easeTo(Object.assign({},cam,{duration:CB_HOLD-400,easing:t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2}))}
-function cbIntroEnd(){const I=CB.intro;if(!I||I.end)return;I.end=1;I.t.forEach(clearTimeout);const box=$("#cbIntro");if(box)box.classList.add("out");
+function cbIntroEnd(){const I=CB.intro;if(!I||I.end)return;I.end=1;store.set("cbWel",O().id);I.t.forEach(clearTimeout);const box=$("#cbIntro");if(box)box.classList.add("out");
   I.t=[setTimeout(()=>{if(box){box.hidden=true;box.classList.remove("show","out")}const el=$("#cb");if(el)el.classList.remove("cb-introon");CB.intro=null;CB.next=Date.now()+20000;if(cur==="cabin")cbSet("home",false)},450)]}
 /* the Polaris network (as on the website's Network page): from the home base at San Francisco to every airport.
    b = base (green, a disc), o = outstation (orange, a diamond), d = another destination (a small ring) */
@@ -15955,7 +15960,7 @@ function msgWatch(){try{const f=typeof CLP!=="undefined"&&CLP.flight;
       if(f&&f.to===ci.to)return;
       const key=ci.bookingId?"bk:"+ci.bookingId:"ci:"+(ci.flight||"")+":"+ci.to+":"+ci.sta;if((store.get("msgArr",{})||{})[key])return;
       if(msgFlown(ci))msgArrive(ci.to,key)}}catch(e){}}
-setInterval(msgWatch,30000);setTimeout(msgWatch,6000);
+setInterval(()=>{if(!document.hidden)msgWatch()},30000);setTimeout(()=>{if(!document.hidden)msgWatch()},6000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)setTimeout(msgWatch,1500)});
 
 /* in Mail: one notice per welcome, from Crew Mobile, to you; read and trash marks are Mail's own. Texts that were read
    in the old Messages app come over as read. */
@@ -16073,7 +16078,7 @@ function mwList(){const out=[];const add=c=>{c=S(c).toUpperCase();if(/^[A-Z0-9]{
 function mwTick(){if(MW.busy||!vam.url||document.hidden||(navigator.onLine===false))return;const seen=store.get("layoutWarm",{})||{},now=Date.now();
   const icao=mwList().find(c=>!(typeof TX!=="undefined"&&TX.data[c])&&!(seen[c]&&now-seen[c]<21*864e5));if(!icao)return;
   MW.busy=true;const ctrl=new AbortController();setTimeout(()=>ctrl.abort(),2500);
-  fetch(vam.url.replace(/\/+$/,"")+"/api/efb/airport-layout?icao="+icao+"&warm=1",{signal:ctrl.signal,cache:"no-store"}).catch(()=>{}).finally(()=>{seen[icao]=Date.now();try{store.set("layoutWarm",seen)}catch(e){}
+  fetch(vam.url.replace(/\/+$/,"")+"/api/efb/airport-layout?icao="+icao+"&warm=1",{signal:ctrl.signal,cache:"no-store"}).then(r=>{seen[icao]=r.ok?Date.now():Date.now()-21*864e5+36e5}).catch(()=>{seen[icao]=Date.now()-21*864e5+36e5}).finally(()=>{try{store.set("layoutWarm",seen)}catch(e){}
     setTimeout(()=>{MW.busy=false;mwTick()},4000)})}
 setTimeout(mwTick,8000);setInterval(mwTick,60000);
 /* a plan just loaded: its airports first, straight away */

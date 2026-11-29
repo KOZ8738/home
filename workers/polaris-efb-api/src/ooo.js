@@ -97,7 +97,12 @@ export async function oooWatch(env, live, deps, now = Date.now()) {
     const gone = !here.has(k) && r.miss && now - r.miss >= GONE_MS;
     if (r.tomb) { if (gone) { delete L[k]; changed = true; } continue; }
     /* logged already; its report still to be handed over (see INRQ) */
-    if (r.pend) { if (now - (r.pend || 0) > INRQ_MS) { console.warn('[ooo arrival] given up', k); fin.push([k, gone]); } else { arrived.push(r); fin.push([k, gone]); } changed = true; continue; }
+    if (r.pend) {
+      if (now - (r.pend || 0) > INRQ_MS) { console.warn('[ooo arrival] given up', k); fin.push([k, gone]); changed = true; }
+      /* the row is the report's only copy: without a hand-over this minute (deps.arrived not given) it is left as it is */
+      else if (deps && deps.arrived) { arrived.push(r); fin.push([k, gone]); changed = true; }
+      continue;
+    }
     if (r.in == null && !gone) continue;
     if (r.in == null && r.on) { r.in = r.still || r.miss; arrived.push(r); }
     if (r.on) { const { schedTried, still, miss, mv, ...keep } = r; log.push({ ...keep, done: now }); }

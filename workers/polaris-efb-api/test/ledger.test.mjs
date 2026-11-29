@@ -280,6 +280,20 @@ await test('readers: while KV\'s copy is behind (its write failing), the EFB see
   W.L.down = false;
 });
 
+await test('seeded by a reader alone (an EFB poll, no send after it): the alarm still merges what the stale seed missed and copies it', async () => {
+  const kvOnly = { id: 'r1', t: NOW - 4000, title: 'MISSED', body: 'X', to: null, by: 'x' }, seen = { id: 'r0', t: NOW - 9000, title: 'SEEN', body: 'Y', to: null, by: 'x' };
+  const W = world({ [AOCI]: [seen] }, { seed: false }); W.kv.freeze(AOCI);   // the seed read: a minute old
+  W.kv.m.set(AOCI, JSON.stringify([kvOnly, seen]));
+  W.L.alarms.length = 0;
+  const j = await (await W.L.ns.get('aoc').fetch('', { body: JSON.stringify({ op: 'aocList' }) })).json();
+  assert.deepEqual(j.list.map((m) => m.id), ['r0'], 'seeded from the stale read');
+  assert.ok(W.L.alarms.some((a) => a.name === 'aoc' && a.t >= NOW + 89_000), 'the alarm is armed by the seed itself');
+  NOW += 91_000; W.kv.frozen.clear(); await W.L.obj('aoc').o.alarm();
+  const j2 = await (await W.L.ns.get('aoc').fetch('', { body: JSON.stringify({ op: 'aocList' }) })).json();
+  assert.deepEqual(j2.list.map((m) => m.id), ['r1', 'r0'], 'the missed message merged in for the readers');
+  assert.deepEqual(W.kv.json(AOCI).map((m) => m.id), ['r1', 'r0'], 'and KV keeps it');
+});
+
 await test('merge window: deleting a message that is in KV but not yet in the ledger (a stale seed) is a success, and the merge never brings it back', async () => {
   const kvOnly = { id: 'k1', t: NOW - 4000, title: 'KV ONLY', body: 'X', to: null, by: 'x' };
   const W = world({ [AOCI]: [] }, { seed: false }); W.kv.freeze(AOCI);   // the seed reads an empty list

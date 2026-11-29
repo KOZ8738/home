@@ -171,6 +171,23 @@ await test('OOOI: an arrival report that could not be handed over is kept in its
   assert.equal(kv.m.has(QP + 'X:Y:Z:1'), false); assert.ok(warned.some((w) => /given up X:Y:Z:1/.test(w)));
 });
 
+await test('OOOI: a pending row (its only copy) is left untouched by a minute that has no hand-over (arrived: null), and handed over by the next that has', async () => {
+  const kv = mkKv(atGate()), env = { STORE: kv }, d = handOver(), key = QP + rec().k + ':' + rec().first;
+  kv.fail.add(key);
+  await oooWatch(env, parked, d, NOW);
+  const before = kv.json('ooo:v1:live')['PAW202:KSEA:KSFO'];
+  assert.ok(before.pend && !before.tomb);
+  /* a minute whose gate plan could not be read: opsTick passes no arrived */
+  await oooWatch(env, parked, { arrived: null }, NOW + 60_000);
+  await oooWatch(env, { flights: [], sources: {} }, {}, NOW + 20 * 60_000);   // and one long after the flight left the map
+  const { miss, ...still } = kv.json('ooo:v1:live')['PAW202:KSEA:KSFO'] || {};   // only noted as missing from the map
+  assert.deepEqual(still, before, 'untouched: not tombstoned, not dropped');
+  d.answer = true; await oooWatch(env, parked, d, NOW + 21 * 60_000);
+  assert.equal(d.asked.length, 2, 'handed over once a minute has arrived again');
+  const after = kv.json('ooo:v1:live')['PAW202:KSEA:KSFO'];
+  assert.ok(!after || after.tomb, 'finished after the hand-over');
+});
+
 await test('OOOI: hand-over refused AND its key cannot be written: the flight stays in the watch list (not finished) and is handed over from there the next minute', async () => {
   const kv = mkKv(atGate()), env = { STORE: kv }, d = handOver(), key = QP + rec().k + ':' + rec().first;
   kv.fail.add(key);

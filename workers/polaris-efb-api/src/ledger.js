@@ -56,6 +56,9 @@ export class OpsLedger {
        this read may have missed is merged in by the copies of the next SEED_MERGE */
     const seed = (await kvJson(this.env.STORE, AOC_KV, { shape: 'array', msg: AOC_DOWN, Err: LedgerError })) || [];
     await this.ctx.storage.put({ aoc: seed, aocVer: 1, aocKvVer: 0, aocSeed: Date.now(), aocDel: {} });
+    /* whichever call seeded it (a send, or only a reader's aocList), the alarm merges what the seed missed once KV's
+       cache has run out, and copies the list back (copy() is never called from in here: this runs inside serial) */
+    await this.ctx.storage.setAlarm(Date.now() + SEED_WAIT);
     return seed;
   }
   /* { add: [message], del: [id], max } -> { ok, n } | { missing: true } (a delete of a message not there): committed

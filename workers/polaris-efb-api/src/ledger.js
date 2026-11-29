@@ -1,30 +1,40 @@
-/* ---------- The ops ledger (Workers Paid, Nov 2026): one Durable Object named "ops" ----------
+/* ---------- The ops ledger (Workers Paid, Nov 2026): one Durable Object class, two instances ----------
    Two things that many writers change at once, from any isolate and any location (the minute's cron, the jobs queue's
    consumer, staff on /admin), and that KV alone cannot keep straight: a KV read can be a minute behind another
    location's write, and two read-change-writes of one key meet in the middle. Here every change is made one after
-   another (serial), in this object's own storage, which every caller sees the same at once.
-     - The AOC index (aoc.js): the messages are kept here and the whole list is written to KV (aoc:v1:index) after each
-       change, in order, so the EFB and /admin go on reading KV as before. Seeded once from KV.
-     - Stand holds (stands.js): the stand each flight was given, per airport, with its time, so two runs that read
-       different copies of the KV gate log never give two arrivals the same stand around the same time.
-   Storage: aoc -> [message], hold:<ICAO> -> [{ k, stand, eta, t }]. Without the binding (LEDGER) callers use KV, as
-   before. */
+   another (serial), in the object's own storage, which every caller sees the same at once. Two instances, so neither
+   waits behind the other:
+     - "aoc": the AOC index (aoc.js). The object's storage is the truth: a change is committed there first, then the
+       whole list is copied to KV (aoc:v1:index) for the readers (the EFB, /admin), outside the serial section and one
+       copy after another, each the latest; a copy that fails is tried again from the object's alarm, and the next
+       change copies it anyway, so KV is at most a little behind. The first use seeds the list from KV, and that
+       read may be up to a minute old (KV's cache where the object runs), so nothing is written to KV for SEED_WAIT
+       after it: the first copy reads KV again once that cache has run out, merges in what the seed missed (by id,
+       leaving out what was deleted here) and only then writes. For SEED_MERGE every copy merges like this, which also
+       keeps what an isolate still on the old code wrote straight to KV during the deploy (one that writes between a
+       copy's read and its write can still be lost: a few minutes, once).
+     - "stands": stand holds (stands.js): the stand each flight was given, per airport, with its time, so two runs that
+       read different copies of the KV gate log never give two arrivals the same stand around the same time.
+   Storage (aoc): aoc -> [message], aocVer / aocKvVer (the list's version, and the one KV has), aocSeed (when seeded),
+   aocDel -> { id: t } deleted while merging. Storage (stands): hold:<ICAO> -> [{ k, stand, eta, t }].
+   Without the binding (LEDGER) callers use KV, as before. */
 import { kvJson } from './kvread.js';
 
-const AOC_KV = 'aoc:v1:index', HOLD_KEEP = 24 * 3600_000;
+const AOC_KV = 'aoc:v1:index', HOLD_KEEP = 24 * 3600_000, SEED_WAIT = 90_000, SEED_MERGE = 30 * 60_000, RETRY_MS = [2_000, 10_000, 30_000, 120_000];
 class LedgerError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const J = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { 'Content-Type': 'application/json' } });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const AOC_DOWN = 'AOC messages are temporarily unavailable; please try again';
 
 export class OpsLedger {
-  constructor(ctx, env) { this.ctx = ctx; this.env = env; this.tail = Promise.resolve(); }
-  /* one change after another: the next starts once the last has finished or failed */
+  constructor(ctx, env) { this.ctx = ctx; this.env = env; this.tail = Promise.resolve(); this.kvTail = Promise.resolve(); this.fails = 0; }
+  /* one change after another: the next starts once the last has finished or failed. Only this object's own storage
+     is used inside, never KV and never a wait, so nothing here holds the others up for long */
   serial(fn) { const p = this.tail.then(fn); this.tail = p.then(() => {}, () => {}); return p; }
   async fetch(req) {
     let a; try { a = await req.json(); } catch (e) { return J({ error: 'Bad call' }, 400); }
     try {
       switch (a.op) {
-        case 'aocIdx': return J(await this.serial(() => this.aocIdx(a)));
+        case 'aocIdx': { const r = await this.serial(() => this.aocIdx(a)); if (r.ok) await this.copy(); return J(r); }
         case 'aocHas': return J(await this.serial(() => this.aocHas(a)));
         case 'standHolds': return J(await this.serial(() => this.holds(a)));
         case 'standHold': return J(await this.serial(() => this.hold(a)));
@@ -32,28 +42,67 @@ export class OpsLedger {
       }
     } catch (e) { return J({ error: (e && e.message) || 'Error' }, (e && e.status) || 500); }
   }
+  /* a KV copy that failed, tried again */
+  async alarm() { await this.copy(); }
 
   /* ---- the AOC index ---- */
   async aocList() {
-    let L = await this.ctx.storage.get('aoc');
+    const L = await this.ctx.storage.get('aoc');
     if (Array.isArray(L)) return L;
-    /* the first time: what KV has (a storage error is an error, never an empty list kept over every message) */
-    L = (await kvJson(this.env.STORE, AOC_KV, { shape: 'array', msg: 'AOC messages are temporarily unavailable; please try again', Err: LedgerError })) || [];
-    await this.ctx.storage.put('aoc', L);
-    return L;
+    /* the first time: what KV has (a storage error is an error, never an empty list kept over every message); what
+       this read may have missed is merged in by the copies of the next SEED_MERGE */
+    const seed = (await kvJson(this.env.STORE, AOC_KV, { shape: 'array', msg: AOC_DOWN, Err: LedgerError })) || [];
+    await this.ctx.storage.put({ aoc: seed, aocVer: 1, aocKvVer: 0, aocSeed: Date.now(), aocDel: {} });
+    return seed;
   }
-  /* { add: [message], del: [id], max } -> { ok, n } | { missing: true } (a delete of a message not there). KV is
-     written first: if it fails nothing changes here and the caller hears of it, so nothing is half sent. */
+  /* { add: [message], del: [id], max } -> { ok, n } | { missing: true } (a delete of a message not there): committed
+     here; the KV copy follows (copy) */
   async aocIdx(a) {
     const L = await this.aocList(), add = Array.isArray(a.add) ? a.add.filter((m) => m && m.id) : [], del = new Set(Array.isArray(a.del) ? a.del.map(String) : []);
     if (del.size && !L.some((m) => del.has(m.id))) return { missing: true };
     const ids = new Set(add.map((m) => m.id));
-    const next = [...add, ...L.filter((m) => m && !del.has(m.id) && !ids.has(m.id))].sort((x, y) => y.t - x.t).slice(0, Math.max(1, Math.min(1000, +a.max || 300)));
-    const body = JSON.stringify(next);
-    /* KV takes about one write a second to the same key */
-    for (let i = 0; ; i++) { try { await this.env.STORE.put(AOC_KV, body); break; } catch (e) { if (i >= 2) throw new LedgerError(503, 'AOC messages are temporarily unavailable; please try again'); await sleep(1100 * (i + 1)); } }
-    await this.ctx.storage.put('aoc', next);
+    const next = [...add, ...L.filter((m) => m && !del.has(m.id) && !ids.has(m.id))].sort((x, y) => y.t - x.t).slice(0, this.max(a.max));
+    const ver = ((await this.ctx.storage.get('aocVer')) || 0) + 1, put = { aoc: next, aocVer: ver };
+    if (del.size && Date.now() - ((await this.ctx.storage.get('aocSeed')) || 0) < SEED_MERGE) {
+      const d = (await this.ctx.storage.get('aocDel')) || {}; for (const id of del) d[id] = Date.now(); put.aocDel = d;
+    }
+    await this.ctx.storage.put(put);
+    if (a.max) this.lastMax = this.max(a.max);
     return { ok: true, n: next.length };
+  }
+  max(m) { return Math.max(1, Math.min(1000, +m || this.lastMax || 300)); }
+  /* the latest list to KV, one copy after another (each writes what is latest when it starts). Waits nowhere: a copy
+     that fails sets the alarm to try again a little later, and any later change copies it too. */
+  copy() { const p = this.kvTail.then(() => this.copyNow()); this.kvTail = p.then(() => {}, () => {}); return p; }
+  async copyNow() {
+    const st = this.ctx.storage;
+    try {
+      const seed = (await st.get('aocSeed')) || 0;
+      if (Date.now() - seed < SEED_WAIT) { await st.setAlarm(seed + SEED_WAIT); return; }   // the seed read may be stale: not yet
+      if (Date.now() - seed < SEED_MERGE) {
+        /* still after the seed: what KV has now, merged in (a read that fails leaves KV as it is for now) */
+        const kvL = await kvJson(this.env.STORE, AOC_KV, { shape: 'array', msg: AOC_DOWN, Err: LedgerError });
+        await this.serial(() => this.mergeIn(kvL || []));
+      }
+      const [ver, kvVer] = [(await st.get('aocVer')) || 0, (await st.get('aocKvVer')) || 0];
+      if (ver <= kvVer) { this.fails = 0; return; }
+      const L = (await st.get('aoc')) || [];
+      await this.env.STORE.put(AOC_KV, JSON.stringify(L));
+      if (((await st.get('aocKvVer')) || 0) < ver) await st.put('aocKvVer', ver);
+      this.fails = 0;
+      if (((await st.get('aocVer')) || 0) > ver) await st.setAlarm(Date.now() + 500);   // changed meanwhile: copy again
+    } catch (e) {
+      console.warn('[ledger] KV copy', e && e.message);
+      await st.setAlarm(Date.now() + RETRY_MS[Math.min(this.fails++, RETRY_MS.length - 1)]).catch(() => {});
+    }
+  }
+  /* KV's messages that this list lacks (not deleted here) are taken in */
+  async mergeIn(kvL) {
+    const L = await this.aocList(), have = new Set(L.map((m) => m.id)), del = (await this.ctx.storage.get('aocDel')) || {};
+    const more = kvL.filter((m) => m && m.id && !have.has(m.id) && !del[m.id]);
+    if (!more.length) return;
+    const next = [...L, ...more].sort((x, y) => y.t - x.t).slice(0, this.max());
+    await this.ctx.storage.put({ aoc: next, aocVer: ((await this.ctx.storage.get('aocVer')) || 0) + 1 });
   }
   /* is there an automatic message of this kind to this callsign, sent at `since` or later? */
   async aocHas(a) {
@@ -82,10 +131,11 @@ export class OpsLedger {
   }
 }
 
-/* ---- callers ---- */
+/* ---- callers: the stand ops go to the "stands" instance, the rest to "aoc" ---- */
 export const hasLedger = (env) => !!(env && env.LEDGER && typeof env.LEDGER.idFromName === 'function');
 export async function ledger(env, a) {
-  const r = await env.LEDGER.get(env.LEDGER.idFromName('ops')).fetch('https://ledger/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a) });
+  const name = /^stand/.test(String(a.op)) ? 'stands' : 'aoc';
+  const r = await env.LEDGER.get(env.LEDGER.idFromName(name)).fetch('https://ledger/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new LedgerError(r.status, j.error || 'Not available right now');
   return j;

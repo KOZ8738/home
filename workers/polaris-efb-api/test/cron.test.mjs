@@ -24,9 +24,9 @@ async function test(name, fn) {
 function mkKv(init = {}) {
   const m = new Map(Object.entries(init).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
   const kv = {
-    m, gets: [], puts: [],
+    m, gets: [], puts: [], fail: new Set(),
     async get(k, t) { kv.gets.push(k); const v = m.get(k); if (v == null) return null; return (typeof t === 'string' ? t : t && t.type) === 'json' ? JSON.parse(v) : v; },
-    async put(k, v) { kv.puts.push(k); m.set(k, String(v)); },
+    async put(k, v) { if (kv.fail.has(k)) throw new Error('KV PUT failed (test)'); kv.puts.push(k); m.set(k, String(v)); },
     async delete(k) { m.delete(k); },
     async list({ prefix }) { return { keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; },
     json(k) { const v = m.get(k); return v == null ? null : JSON.parse(v); },
@@ -229,17 +229,50 @@ await test('aocOnce: a claim the crew object does not answer skips the flight th
   assert.deepEqual(autos(W.kv), ['gate', 'sig']);
 });
 
-await test('aocOnce: a done mark that cannot be written: the claim, taken for the whole window, still keeps a stale run from sending again', async () => {
+await test('aocOnce: a done mark that cannot be written: the 10-minute claim keeps stale runs from sending again, and after it the KV logs (caught up by then) do', async () => {
   const W = aocWorld(true);
   W.crew.fail.add('jobSet');
   await opsTick(W.env, { waitUntil() {} });
   assert.deepEqual(autos(W.kv), ['gate', 'sig']);
   const gate = JSON.parse(W.crew.table.get('job:gate:PAW101:KLAX'));
-  assert.equal(gate.s, 'busy'); assert.equal(gate.lease, 12 * 3600_000, 'the claim holds 12 hours');
+  assert.equal(gate.s, 'busy'); assert.equal(gate.lease, 10 * 60_000, 'the claim holds 10 minutes');
   assert.equal(W.crew.calls.filter((a) => a.op === 'jobSet' && a.k === 'gate:PAW101:KLAX').length, 3, 'done tried three times');
   W.crew.fail.delete('jobSet');
-  await staleRun(W); NOW += 30 * 60_000; await staleRun(W);
-  assert.deepEqual(autos(W.kv), ['gate', 'sig'], 'not sent again within the window');
+  const log = W.kv.m.get('stands:v1:log'), sent = W.kv.m.get('sigroute:v1:sent');
+  await staleRun(W); NOW += 5 * 60_000; await staleRun(W);
+  assert.deepEqual(autos(W.kv), ['gate', 'sig'], 'not sent again within the claim');
+  /* 11 minutes on, every location's copy has the logs the first run wrote (modelled: KV as that run left it) */
+  W.kv.m.set('stands:v1:log', log); W.kv.m.set('sigroute:v1:sent', sent); NOW += 6 * 60_000;
+  await opsTick(W.env, { waitUntil() {} });
+  assert.deepEqual(autos(W.kv), ['gate', 'sig'], 'the claim has run out; the fresh logs stop a second send');
+});
+
+await test('aocOnce: a send that failed and could not give its claim up waits only the 10 minutes, then goes out once', async () => {
+  const W = aocWorld(true);
+  W.kv.fail.add('aoc:v1:index'); W.crew.fail.add('jobSet');
+  await opsTick(W.env, { waitUntil() {} });
+  assert.deepEqual(autos(W.kv), [], 'nothing sent');
+  W.kv.fail.clear(); W.crew.fail.clear(); NOW += 60_000;
+  await opsTick(W.env, { waitUntil() {} });
+  assert.deepEqual(autos(W.kv), [], 'the claim still holds');
+  NOW += 10 * 60_000;
+  await opsTick(W.env, { waitUntil() {} });
+  assert.deepEqual(autos(W.kv), ['gate', 'sig'], 'sent after the lease, not 12 hours later');
+  NOW += 60_000; await opsTick(W.env, { waitUntil() {} });
+  assert.deepEqual(autos(W.kv), ['gate', 'sig'], 'and once');
+});
+
+await test('OOOI: one moving sample on the ground, then airborne: OUT is the moving sample (never no OUT); no moving sample: OUT at takeoff', async () => {
+  const { oooStep } = await import('../src/ooo.js');
+  const t = NOW, r = { first: t - 600_000 };
+  oooStep(r, { gs: 15, alt: 0 }, t); assert.equal(r.out, undefined);
+  oooStep(r, { gs: 160, alt: 400 }, t + 60_000);
+  assert.equal(r.out, t); assert.equal(r.off, t + 60_000); assert.equal(r.mv, undefined);
+  const s = { first: t - 600_000 };
+  oooStep(s, { gs: 0, alt: 0 }, t); oooStep(s, { gs: 170, alt: 800 }, t + 60_000);
+  assert.equal(s.out, t + 60_000); assert.equal(s.off, t + 60_000);
+  const f = { first: t };
+  oooStep(f, { gs: 450, alt: 35000 }, t); assert.equal(f.off, 0); assert.equal(f.out, undefined, 'first seen flying: OUT unknown');
 });
 
 await test('OOOI: OUT needs two samples in a row moving (or a pushback / taxi phase); one that moves and then stops is no OUT', async () => {

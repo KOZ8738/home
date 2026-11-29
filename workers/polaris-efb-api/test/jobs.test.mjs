@@ -84,7 +84,7 @@ const world = (more = {}) => { const kv = mkKv({ 'stands:v1:plan': PLAN, ...more
 const inrs = (kv) => (kv.json(AOCI) || []).filter((m) => m.auto === 'inr');
 /* the cron's arrival hook as opsTick calls it (index.js), for one record */
 async function opsInline(W, r) {
-  const crewCall = async (a) => (await (await W.crew.ns.get().fetch('', { body: JSON.stringify(a) })).json());
+  const crewCall = async (a) => { const res = await W.crew.ns.get().fetch('', { body: JSON.stringify(a) }), j = await res.json(); if (!res.ok) throw new Error(j.error); return j; };   // as crew.js crew() does
   const once = { claim: async (k) => (await crewCall({ op: 'jobClaim', k })).r, done: (k) => crewCall({ op: 'jobSet', k, done: true }), free: (k) => crewCall({ op: 'jobSet', k }) };
   const { inReport } = await import('../src/inreport.js'), { aocAutoSince } = await import('../src/aoc.js');
   return inrJob(W.env, r, { once, plan: async () => PLAN, record: async () => null, sentBefore: (cs, since) => aocAutoSince(W.env, 'inr', cs, since), send: (x) => inReport(W.env, x, {}) });
@@ -130,6 +130,41 @@ await test('inrJob: the queue took the message but its send threw: the direct se
   const b = mkBatch([took]);
   await Worker.queue(b, W.env, { waitUntil() {} });
   assert.equal(b.messages[0].acked, true); assert.equal(inrs(W.kv).length, 1, 'the queued copy sends nothing');
+});
+
+await test('inrJob fallback: the queue refused and the claim call fails: nothing is sent (the queue may have kept it), and the cron is told to try again', async () => {
+  const r = rec(), W = world(); W.env.JOBS = { send: async () => { throw new Error('queue down'); } };
+  W.crew.fail.add('jobClaim');
+  await assert.rejects(opsInline(W, r));
+  assert.equal(inrs(W.kv).length, 0, 'not sent without a claim');
+});
+
+await test('inrJob fallback: the claim is busy (the consumer has the queued copy): nothing is sent here, and it is not counted as done', async () => {
+  const r = rec(), W = world(); W.env.JOBS = { send: async () => { throw new Error('queue down'); } };
+  await W.crew.ns.get().fetch('', { body: JSON.stringify({ op: 'jobClaim', k: r.k + ':' + r.first }) });   // the consumer's claim
+  assert.equal(await opsInline(W, r), false);
+  assert.equal(inrs(W.kv).length, 0);
+});
+
+await test('OOOI: an arrival report that could not be handed over is kept and tried again each minute (the flight is already finished), for an hour', async () => {
+  const { oooWatch } = await import('../src/ooo.js');
+  const kv = mkKv({ 'ooo:v1:live': { 'PAW202:KSEA:KSFO': { ...rec({ in: undefined }), still: NOW - 4 * 60e3 } } }), env = { STORE: kv };
+  const live = { flights: [{ cs: 'PAW202', dep: 'KSEA', arr: 'KSFO', gs: 0, alt: 13 }], sources: {} }, asked = [];
+  let answer = false;
+  const deps = { arrived: async (x) => { asked.push(x.k + ':' + x.first); if (answer === 'throw') throw new Error('down'); return answer; } };
+  await oooWatch(env, live, deps, NOW);
+  assert.equal(asked.length, 1); assert.equal(kv.json('ooo:v1:live')['PAW202:KSEA:KSFO'].tomb, 1, 'the flight is finished');
+  const q = kv.json('ooo:v1:inrq'), id = Object.keys(q)[0];
+  assert.equal(q[id].r.cs, 'PAW202'); assert.ok(q[id].r.in > 0);
+  answer = 'throw'; await oooWatch(env, live, deps, NOW + 60_000);
+  assert.equal(asked.length, 2, 'tried again the next minute'); assert.ok(kv.json('ooo:v1:inrq')[id]);
+  answer = true; await oooWatch(env, live, deps, NOW + 120_000);
+  assert.equal(asked.length, 3); assert.deepEqual(kv.json('ooo:v1:inrq'), {}, 'handed over: off the list');
+  await oooWatch(env, live, deps, NOW + 180_000); assert.equal(asked.length, 3, 'never asked again');
+  /* one that never goes through is given up after an hour */
+  kv.m.set('ooo:v1:inrq', JSON.stringify({ x: { r: rec(), at: NOW } })); answer = false;
+  await oooWatch(env, live, deps, NOW + 61 * 60_000);
+  assert.deepEqual(kv.json('ooo:v1:inrq'), {}); assert.ok(warned.some((w) => /given up x/.test(w)));
 });
 
 await test('consumer: the report comes from the message itself, so a stale OOOI log (without the row) never holds it up or dead-letters it', async () => {

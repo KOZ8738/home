@@ -1191,13 +1191,16 @@ export async function opsTick(env, ctx, shared) {
   if (plan && plan.sig) await step('sigroute', async () => sigRouteWatch(env, await live(), { sigmets: () => edgeCache('sigmets/v4', 300, () => sigmetRoute(), (v) => v && Array.isArray(v.sigmets) && v.sigmets.length > 0), on: true, once }));
 }
 /* a strongly consistent "first time?" for the cron's automatic gate and SIGMET messages (the crew object's jobClaim):
-   the KV logs they keep can be a minute behind in another location, and the cron runs every minute. The claim is
-   taken for the whole dedupe window (lease = ttl), so a done mark that cannot be written still keeps the message
-   from going out again; a claim the crew object does not answer is 'busy': the flight is skipped this minute and
-   tried the next (never sent unclaimed). done and free are tried three times. */
+   the KV logs they keep can be a minute behind in another location, and the cron runs every minute. A claim holds
+   ONCE_LEASE (10 minutes, by when every location's copy of the KV gate log and SIGMET list has the send, so a done
+   mark that could not be written still causes no second message); done writes the long mark (12 h / 24 h). A send
+   that failed and could not give its claim up waits only the lease. A claim the crew object does not answer is
+   'busy': the flight is skipped this minute and tried the next (never sent unclaimed). done and free are tried
+   three times. */
+const ONCE_LEASE = 10 * 60_000;
 const retry3 = async (fn) => { for (let i = 0; ; i++) { try { return await fn(); } catch (e) { if (i >= 2) throw e; await new Promise((r) => setTimeout(r, 250 * (i + 1))); } } };
 const aocOnce = (env) => (env.CREW ? {
-  claim: async (k, ttl) => { try { const r = (await crewCall(env, { op: 'jobClaim', k, lease: ttl })).r; return r === 'ok' || r === 'done' ? r : 'busy'; } catch (e) { console.warn('[once] claim', k, e && e.message); return 'busy'; } },
+  claim: async (k) => { try { const r = (await crewCall(env, { op: 'jobClaim', k, lease: ONCE_LEASE })).r; return r === 'ok' || r === 'done' ? r : 'busy'; } catch (e) { console.warn('[once] claim', k, e && e.message); return 'busy'; } },
   done: (k, ttl) => retry3(() => crewCall(env, { op: 'jobSet', k, done: true, ttl })).catch((e) => console.warn('[once] done (the claim holds)', k, e && e.message)),
   free: (k) => retry3(() => crewCall(env, { op: 'jobSet', k })).catch((e) => console.warn('[once] free (waits for the lease)', k, e && e.message)),
 } : null);

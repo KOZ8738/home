@@ -19,7 +19,9 @@
                              crew since the flight reached the gate). Without the crew object a KV marker stands in.
 
    Without the JOBS binding (before the queue is created, or in tests), or when the queue refuses the message, the
-   arrival report is sent at once through the same claim, so a message the queue did take after all is not sent twice. */
+   arrival report is sent at once, only with the same claim ('ok'), so a message the queue did take after all is not
+   sent twice; when it cannot be sent then (claim failed or held elsewhere), the OOOI watch keeps it and asks again
+   the next minute (ooo.js, ooo:v1:inrq). */
 
 export const INR_SENT = 'inr:v1:sent:';
 const SENT_TTL = 14 * 86400, STALE_MS = 6 * 3600_000;
@@ -41,16 +43,17 @@ export const INR_FIELDS = ['cs', 'dep', 'arr', 'out', 'off', 'on', 'in', 'sta', 
 export const inrMsg = (r) => ({ t: 'inr', k: r.k, first: r.first, r: Object.fromEntries(INR_FIELDS.filter((f) => r[f] != null && r[f] !== '').map((f) => [f, r[f]])) });
 
 /* the arrival report of an OOOI record r, from the cron: on the queue when there is one, else sent now, through the
-   same claim as the consumer's (a claim the crew object cannot answer lets it go ahead: the consumer's sentBefore
-   check still finds it). deps: as inrRun's. Returns true when it was queued or sent (or is being sent). */
+   same claim as the consumer's, and only with that claim ('ok'): a claim that fails, or is held by another try (the
+   queue may have kept the message after all), sends nothing here. deps: as inrRun's. Returns true when the queue
+   kept it or it needs nothing more (sent, sent before, turned off, too old); false when it is still to be sent, so
+   the caller (ooo.js) tries again the next minute; throws likewise. */
 export async function inrJob(env, r, deps) {
-  if (!r || !r.k || !r.first) return deps.send(r);
+  if (!r || !r.k || !r.first) return !!(await deps.send(r));
   const m = inrMsg(r);
   try { if (await jobSend(env, m)) return true; }
   catch (e) { console.warn('[jobs] queue send', e && e.message); }
-  const o = deps.once, once = o ? { claim: (k) => Promise.resolve(o.claim(k)).catch((e) => { console.warn('[jobs] inr claim', e && e.message); return 'ok'; }), done: o.done, free: o.free } : undefined;
-  try { return ['sent', 'already'].includes(await inrRun(env, m, { ...deps, once })); }
-  catch (e) { if (e && e.busy) return true; throw e; }
+  try { await inrRun(env, m, deps); return true; }
+  catch (e) { if (e && e.busy) return false; throw e; }
 }
 
 /* one 'inr' message. deps = { plan() -> the gate plan (inr: the arrival report on), record(k, first) -> the OOOI

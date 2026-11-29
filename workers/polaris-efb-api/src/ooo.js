@@ -9,6 +9,9 @@
    KV (STORE):  ooo:v1:live -> { [cs:dep:arr]: { k, cs, pilot, cid, name, dep, arr, ac, src, first, out, off, on, in, std, sta, still, miss } }
                 ooo:v1:log  -> [the same, finished, with reason] (90 days, at most 2000) */
 const LIVE = 'ooo:v1:live', LOG = 'ooo:v1:log', KEEP_MS = 90 * 86400_000, GONE_MS = 10 * 60_000;
+/* arrival reports not sent yet (deps.arrived said no, or failed): tried again every minute for an hour
+   KV ooo:v1:inrq -> { [k:first]: { r, at } } (written only when it changes) */
+const INRQ = 'ooo:v1:inrq', INRQ_MS = 3600_000;
 export const DELAY_REASONS = [
   ['', 'Not given'], ['pax', '11–19 Passengers and baggage'], ['cargo', '21–29 Cargo and mail'], ['ramp', '31–39 Aircraft and ramp handling'],
   ['tech', '41–48 Technical and aircraft equipment'], ['damage', '51–58 Damage and EDP failure'], ['ops', '61–69 Flight operations and crew'],
@@ -29,7 +32,12 @@ export function oooStep(r, f, now) {
   const p = String(f.vphase || '').toLowerCase(), air = airborne(f), done = /arriv|block|park|deboard|shut|complete/.test(p);
   let ch = false; const set = (k, v) => { if (r[k] == null) { r[k] = v; ch = true; } };
   if (r.off == null) {                       // not airborne yet (off === 0: airborne, but first seen in the air)
-    if (air) { r.off = r.out == null && now === r.first ? 0 : now; ch = true; }
+    if (air) {
+      r.off = r.out == null && now === r.first ? 0 : now; ch = true;
+      /* airborne before a second moving sample: OUT is the moving one, else the takeoff (never first seen flying) */
+      if (r.out == null && r.off) r.out = r.mv || r.off;
+      if (r.mv) delete r.mv;
+    }
     else if (/push|taxi/.test(p) && !/in\b|arriv/.test(p)) { set('out', r.mv || now); if (r.mv) { delete r.mv; ch = true; } }
     else if (f.gs >= 3) { if (r.mv) { set('out', r.mv); delete r.mv; } else { r.mv = now; ch = true; } }
     else if (r.mv) { delete r.mv; ch = true; }
@@ -94,9 +102,23 @@ export async function oooWatch(env, live, deps, now = Date.now()) {
   }
   if (log.length) { const old = await readLog(kv); await kv.put(LOG, JSON.stringify([...log, ...old].filter((r) => now - (r.in || r.done) < KEEP_MS).slice(0, 2000))); }
   if (changed) await kv.put(LIVE, JSON.stringify(L));
-  /* the arrival report to each crew that reached the gate (inreport.js), after the times are kept */
+  /* the arrival report to each crew that reached the gate (inreport.js), after the times are kept. The flight is
+     already marked finished, so one that could not be handed over (deps.arrived false or failing) is kept in INRQ and
+     tried again each minute for an hour; deps.arrived sends each once, however often it is asked */
   let reports = 0;
-  if (deps && deps.arrived) for (const r of arrived) { try { if (await deps.arrived({ ...r })) reports++; } catch (e) { console.warn('[ooo arrival]', e && e.message); } }
+  if (deps && deps.arrived) {
+    const go = async (r) => { try { return !!(await deps.arrived({ ...r })); } catch (e) { console.warn('[ooo arrival]', e && e.message); return false; } };
+    const raw = await kv.get(INRQ, 'json').catch(() => null), q = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}; let qch = false;
+    for (const [id, x] of Object.entries(q)) {
+      if (!x || !x.r || now - (x.at || 0) > INRQ_MS) { delete q[id]; qch = true; console.warn('[ooo arrival] given up', id); continue; }
+      if (await go(x.r)) { reports++; delete q[id]; qch = true; }
+    }
+    for (const r of arrived) {
+      if (await go(r)) { reports++; continue; }
+      const { schedTried, still, miss, mv, ...keep } = r; q[r.k + ':' + r.first] = { r: keep, at: now }; qch = true;
+    }
+    if (qch) await kv.put(INRQ, JSON.stringify(q)).catch((e) => console.warn('[ooo arrival] queue', e && e.message));
+  }
   return { live: Object.keys(L).length, logged: log.length, reports };
 }
 

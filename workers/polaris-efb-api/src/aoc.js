@@ -38,6 +38,11 @@ let mem = null; // { at, list } a short cache for the pilots' side
 /* With the ops ledger (ledger.js, binding LEDGER: Workers Paid, Nov 2026) every change goes through that one Durable
    Object instead, which keeps the list and writes it to KV in order, so changes from different isolates (the cron and
    the jobs queue in the same minute) never lose each other's messages either; this queue is then only the fallback. */
+/* a change through the ledger; one it cannot take is a plain 503 for staff and the cron alike */
+async function ledgerIdx(env, a) {
+  try { return await ledger(env, { op: 'aocIdx', max: AOC_MAX, ...a }); }
+  catch (e) { console.warn('[aoc ledger]', e && e.message); throw new AocError(503, AOC_DOWN); }
+}
 const change = queue(), MINE_MS = 120_000, MINE = new WeakMap(); // per KV binding: { add: id -> { at, m }, del: id -> at }
 const mineOf = (kv) => { let x = MINE.get(kv); if (!x) MINE.set(kv, (x = { add: new Map(), del: new Map() })); return x; };
 const AOC_DOWN = 'AOC messages are temporarily unavailable; please try again';
@@ -150,7 +155,7 @@ export async function aocSendMany(env, list, notify) {
   const kv = env.STORE;
   const ms = (list || []).map(({ title, body, to, by, auto }) => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), t: Date.now(), title: line(title, 40).toUpperCase() || 'CREW MESSAGE', body: text(body, BODY_MAX).toUpperCase(), to: to || null, by: by || '', ...(auto ? { auto: String(auto).slice(0, 8) } : {}) }));
   if (!ms.length) return ms;
-  if (hasLedger(env)) { await ledger(env, { op: 'aocIdx', add: ms, max: AOC_MAX }); mem = null; const mine = mineOf(kv); for (const m of ms) mine.add.set(m.id, { at: Date.now(), m }); }
+  if (hasLedger(env)) { await ledgerIdx(env, { add: ms }); mem = null; const mine = mineOf(kv); for (const m of ms) mine.add.set(m.id, { at: Date.now(), m }); }
   else await change(async () => {
     await writeIndex(kv, [...ms, ...(await readIndex(kv))]);
     const mine = mineOf(kv); for (const m of ms) mine.add.set(m.id, { at: Date.now(), m });
@@ -214,7 +219,7 @@ export async function aocAdmin(req, url, env, who) {
     if (req.method === 'DELETE') {
       const id = String(url.searchParams.get('id') || '');
       if (hasLedger(env)) {
-        if ((await ledger(env, { op: 'aocIdx', del: [id], max: AOC_MAX })).missing) throw new AocError(404, 'That message no longer exists');
+        if ((await ledgerIdx(env, { del: [id] })).missing) throw new AocError(404, 'That message no longer exists');
         mem = null; const mine = mineOf(kv); mine.add.delete(id); mine.del.set(id, Date.now());
         return jsonRes({ ok: true });
       }

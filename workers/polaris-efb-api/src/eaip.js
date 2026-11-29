@@ -912,7 +912,7 @@ export async function eaStatus(k, d, t = Date.now()) {
   return { eff: cur.eff, amdt: cur.amdt || '', next: next ? { eff: next.eff } : null, eds: all.length, test: R.test, n, nf, err };
 }
 
-/* the editions and lists of these airports, so the first pilot to open them doesn't wait (the 20-minute cron) */
+/* the editions and lists of these airports, so the first pilot to open them doesn't wait (the hourly cron) */
 export async function eaWarm(icaos, env, d) {
   for (const icao of icaos) { try { await eaChartsList(icao, env, { u: 'warm' }, d); } catch (e) { /* next run */ } }
 }

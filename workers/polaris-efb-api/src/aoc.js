@@ -15,6 +15,7 @@
    KV (STORE):  aoc:v1:index -> [{ id, t, title, body, to: { pilot, cid, cs, name } | { crew: 1, cs, m: [{ pilot, cid, name }] } | null, by }] */
 import { crew, mailTo, crewTo, toMatch } from './crew.js';
 import { kvJson, queue } from './kvread.js';
+import { hasLedger, ledger } from './ledger.js';
 
 class AocError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const IDX = 'aoc:v1:index', AOC_MAX = 300, BODY_MAX = 2000, SHOW_DAYS = 30;
@@ -34,6 +35,14 @@ let mem = null; // { at, list } a short cache for the pilots' side
    added or deleted in the last two minutes is also put right in what it reads, should KV still answer with the list
    from before its own write. No index yet is no messages; a storage error, or a value that is not a list, is 503
    (kvread.js): never an empty list written back over every message kept. */
+/* With the ops ledger (ledger.js, binding LEDGER: Workers Paid, Nov 2026) every change goes through that one Durable
+   Object instead, which keeps the list and writes it to KV in order, so changes from different isolates (the cron and
+   the jobs queue in the same minute) never lose each other's messages either; this queue is then only the fallback. */
+/* a change through the ledger; one it cannot take is a plain 503 for staff and the cron alike */
+async function ledgerIdx(env, a) {
+  try { return await ledger(env, { op: 'aocIdx', max: AOC_MAX, ...a }); }
+  catch (e) { console.warn('[aoc ledger]', e && e.message); throw new AocError(503, AOC_DOWN); }
+}
 const change = queue(), MINE_MS = 120_000, MINE = new WeakMap(); // per KV binding: { add: id -> { at, m }, del: id -> at }
 const mineOf = (kv) => { let x = MINE.get(kv); if (!x) MINE.set(kv, (x = { add: new Map(), del: new Map() })); return x; };
 const AOC_DOWN = 'AOC messages are temporarily unavailable; please try again';
@@ -48,6 +57,16 @@ async function readIndex(kv) {
 }
 async function writeIndex(kv, list) { list.sort((a, b) => b.t - a.t); await kv.put(IDX, JSON.stringify(list.slice(0, AOC_MAX))); mem = null; }
 const pub = (m) => ({ id: m.id, t: m.t, title: m.title, body: m.body, to: m.to ? { cs: m.to.cs || '', crew: m.to.crew ? 1 : 0 } : null });
+/* the list as the readers see it (the EFB, ACCEPT, /admin): from the ops ledger when there is one, since KV's copy
+   can be a little behind it (copied after each change, and KV itself takes up to a minute elsewhere); KV when there
+   is no ledger, or it does not answer */
+async function listOf(env) {
+  if (hasLedger(env)) { try { const j = await ledger(env, { op: 'aocList' }); if (Array.isArray(j.list)) return j.list; } catch (e) { console.warn('[aoc ledger read]', e && e.message); } }
+  return readIndex(env.STORE);
+}
+/* how long the pilots' side keeps its copy in this isolate: short with the ledger (one small read of it then serves
+   every pilot polling here) */
+const memMs = (env) => (hasLedger(env) ? 5000 : 20000);
 /* is this message for the signed-in pilot (whose EFB flies callsign cs)? */
 export const aocFor = (m, sess, cs, now) => toMatch(m.to, m.t, sess, cs, now);
 
@@ -57,7 +76,7 @@ export async function aocPublic(req, env, h, sess, csOk) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503, h);
   if (!sess) return jsonRes({ error: 'Sign in to read AOC messages' }, 401, h);
   if (cs && !(csOk && (await csOk(sess, cs)))) cs = '';   // only a callsign that is this pilot's
-  try { if (!mem || Date.now() - mem.at > 20000) mem = { at: Date.now(), list: await readIndex(kv) }; }
+  try { if (!mem || Date.now() - mem.at > memMs(env)) mem = { at: Date.now(), list: await listOf(env) }; }
   catch (e) { return jsonRes({ error: 'AOC messages are not available right now' }, 503, h); }
   const since = Date.now() - SHOW_DAYS * 86400_000;
   const now = Date.now(), mine = mem.list.filter((m) => m.t >= since && aocFor(m, sess, cs, now)).slice(0, 100), list = mine.map(pub);
@@ -82,7 +101,7 @@ export async function aocAckPublic(req, env, h, sess, csOk) {
     let b; try { b = await req.json(); } catch (e) { throw new AocError(400, 'Bad body'); }
     const id = String(b.id || ''); let cs = String(b.cs || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
     if (cs && !(csOk && (await csOk(sess, cs)))) cs = '';
-    const m = (await readIndex(kv)).find((x) => x.id === id);
+    const m = (await listOf(env)).find((x) => x.id === id);
     if (!m) throw new AocError(404, 'That message no longer exists');
     if (!m.to || !aocFor(m, sess, cs, Date.now())) throw new AocError(403, 'That message is not for you');
     return jsonRes(await crew(env, { op: 'aocAck', u: sess.u, id, at: b.at, rej: !!b.rej }), 200, h);
@@ -146,7 +165,8 @@ export async function aocSendMany(env, list, notify) {
   const kv = env.STORE;
   const ms = (list || []).map(({ title, body, to, by, auto }) => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), t: Date.now(), title: line(title, 40).toUpperCase() || 'CREW MESSAGE', body: text(body, BODY_MAX).toUpperCase(), to: to || null, by: by || '', ...(auto ? { auto: String(auto).slice(0, 8) } : {}) }));
   if (!ms.length) return ms;
-  await change(async () => {
+  if (hasLedger(env)) { await ledgerIdx(env, { add: ms }); mem = null; const mine = mineOf(kv); for (const m of ms) mine.add.set(m.id, { at: Date.now(), m }); }
+  else await change(async () => {
     await writeIndex(kv, [...ms, ...(await readIndex(kv))]);
     const mine = mineOf(kv); for (const m of ms) mine.add.set(m.id, { at: Date.now(), m });
   });
@@ -159,12 +179,20 @@ export async function aocSendMany(env, list, notify) {
   return ms;
 }
 
+/* is there an automatic message of this kind to this crew's callsign, sent at `since` or later? (the queued arrival
+   report looks before it sends, so a retry never sends a second one: jobs.js) */
+export async function aocAutoSince(env, kind, cs, since) {
+  if (hasLedger(env)) return !!(await ledger(env, { op: 'aocHas', kind, cs, since })).has;   // the list itself, not KV's copy
+  const kv = env && env.STORE; if (!kv) return false;
+  return (await readIndex(kv)).some((m) => m.by === 'AUTO' && m.auto === kind && m.t >= since && m.to && m.to.cs === cs);
+}
+
 /* the last automatic message of each kind (Automatic messages page): { kind: { t, cs } }. Messages sent before they
    carried their kind (auto) are told apart by their title (titles: { kind: [titles] }) */
 export async function aocAutoLast(env, titles) {
   const kv = env && env.STORE; if (!kv) return {};
   const out = {}, T = Object.entries(titles || {});
-  for (const m of await readIndex(kv)) {
+  for (const m of await listOf(env)) {
     if (m.by !== 'AUTO') continue;
     const k = m.auto || (T.find(([, L]) => L.includes(m.title)) || [])[0];
     if (k && (!out[k] || out[k].t < m.t)) out[k] = { t: m.t, cs: (m.to && m.to.cs) || '' };
@@ -178,7 +206,7 @@ export async function aocAdmin(req, url, env, who) {
   try {
     if (req.method === 'GET') {
       /* with who has the ones waiting for ACCEPT (the last 7 days) and who has accepted them */
-      const msgs = await readIndex(kv), wk = Date.now() - 7 * 86400_000, ids = msgs.filter((m) => m.to && m.t >= ACK_FROM && m.t >= wk).map((m) => m.id);
+      const msgs = await listOf(env), wk = Date.now() - 7 * 86400_000, ids = msgs.filter((m) => m.to && m.t >= ACK_FROM && m.t >= wk).map((m) => m.id);
       let rc = {}; if (ids.length) { try { rc = (await crew(env, { op: 'aocRcpts', ids })).r || {}; } catch (e) { rc = null; } }
       return jsonRes({ msgs, now: Date.now(), rc, ackFrom: ACK_FROM, ackHours: ACK_HOURS });
     }
@@ -200,6 +228,11 @@ export async function aocAdmin(req, url, env, who) {
     }
     if (req.method === 'DELETE') {
       const id = String(url.searchParams.get('id') || '');
+      if (hasLedger(env)) {
+        if ((await ledgerIdx(env, { del: [id] })).missing) throw new AocError(404, 'That message no longer exists');
+        mem = null; const mine = mineOf(kv); mine.add.delete(id); mine.del.set(id, Date.now());
+        return jsonRes({ ok: true });
+      }
       await change(async () => {
         const list = await readIndex(kv);
         if (!list.some((m) => m.id === id)) throw new AocError(404, 'That message no longer exists');

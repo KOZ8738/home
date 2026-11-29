@@ -86,10 +86,10 @@ async function signIn(email) {
   const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, new TextEncoder().encode(h + '.' + p));
   return h + '.' + p + '.' + b64u(new Uint8Array(sig));
 }
-/* the crew Durable Object: check-ins (none), pushes and schedules (noted) */
+/* the crew Durable Object: check-ins (none), pushes and schedules (noted); every once-only claim granted (jobClaim) */
 function mkCrew() {
   const calls = [];
-  const ns = { idFromName: () => 'crew', get: () => ({ fetch: async (u, init) => { const a = JSON.parse(init.body); calls.push(a); return jsonResp(a.op === 'ciList' ? { list: [] } : { ok: true }); } }) };
+  const ns = { idFromName: () => 'crew', get: () => ({ fetch: async (u, init) => { const a = JSON.parse(init.body); calls.push(a); return jsonResp(a.op === 'ciList' ? { list: [] } : a.op === 'jobClaim' ? { r: 'ok' } : { ok: true }); } }) };
   return { ns, calls };
 }
 const { mailAdmin, mailPublic } = await import('../src/mail.js');

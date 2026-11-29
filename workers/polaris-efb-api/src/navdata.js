@@ -8,16 +8,17 @@
    A source: { id, area ('Asia and Pacific'|'Europe'|'Americas'|'Worldwide', the page's tabs), region, name, by, link, what, how, state: 'ok'|'warn'|'bad'|'off', line, rows: [[label, value]], at }
    The checks are a few small requests (the FAA's chart index head, one FAA AIS count, the CAA eAIP (ROC)'s list, one
    openAIP tile) and a look through what the EFB server keeps (airport maps, pilots' simulator procedures). They run
-   about every 6 hours from the 20-minute cron (a few each run), or when staff press Check, and are kept in KV nav:v1:chk. Nothing here
+   about every 6 hours from the hourly cron (a few each run), or when staff press Check, and are kept in KV nav:v1:chk. Nothing here
    changes the data itself: each source keeps updating itself as before.
-   deps (from index.js): { airac(t), twEdition(), major() -> { airports: [{ icao, layoutAt }] }, majorCount, ea (eaip.js deps) }
+   deps (from index.js): { airac(t), twEdition(), major() -> { airports: [{ icao, layoutAt }] }, layouts() -> the same for
+   every airport whose map the hourly cron keeps, majorCount, ea (eaip.js deps) }
    The eAIP charts (eaip.js: Hong Kong, Singapore, the UK, Norway, Malaysia, Sweden, Finland, the Netherlands, Denmark)
    each have a card "ea-<region>": the edition in force on the State's own site and the next one, and one aerodrome's
    chart list read the way pilots get it (ESSA, EHAM…), so a site that changes its layout or turns the server away shows. */
 
 import { cnAdmin } from './cnaip.js';
 import { AIPCH } from './jpcharts.js';
-import { airacRemind, remindStatus, remindTest } from './airacmail.js';
+import { remindStatus, remindTest } from './airacmail.js';
 import { EA, eaStatus } from './eaip.js';
 
 const CHK = 'nav:v1:chk', H6 = 6 * 3600_000, DAY = 86400_000;
@@ -42,7 +43,7 @@ const SRC = [
   { id: 'openaip', area: 'Worldwide', region: 'Worldwide', name: 'Airspace and navaids', by: 'openAIP', link: 'https://www.openaip.net/', what: 'Airspace, navaids and reporting points on the Map, FIR outlines', how: 'Automatic: openAIP updates continuously' },
   { id: 'fir', area: 'Worldwide', region: 'Worldwide', name: 'FIR boundaries', by: 'openAIP, VATSpy Data Project', link: 'https://github.com/vatsimnetwork/vatspy-data-project', what: 'FIR outlines and codes on the Map', how: 'Automatic: rebuilt weekly' },
   { id: 'apts', area: 'Worldwide', region: 'Worldwide', name: 'Airports', by: 'OurAirports', link: 'https://ourairports.com/data/', what: 'Airport names, positions and runways (search, Map)', how: 'Automatic: rebuilt every 14 days' },
-  { id: 'layouts', area: 'Worldwide', region: 'Worldwide', name: 'Airport maps', by: 'OpenStreetMap', link: 'https://www.openstreetmap.org/', what: 'Taxiways, stands and holding points of the major airports', how: 'Automatic: kept for the major airports, others when asked' },
+  { id: 'layouts', area: 'Worldwide', region: 'Worldwide', name: 'Airport maps', by: 'OpenStreetMap', link: 'https://www.openstreetmap.org/', what: 'Taxiways, stands and holding points of the airports Polaris flies to', how: 'Automatic: kept for every Polaris airport (a few each hour), others when asked' },
   { id: 'navproc', area: 'Worldwide', region: 'Pilots’ simulators', name: 'Procedures', by: 'Polaris Navdata', link: '', what: 'SIDs, STARs and approaches read from each pilot’s own MSFS (Set departure / arrival / approach)', how: 'From each pilot’s simulator, kept 90 days, for that pilot only' },
 ];
 
@@ -76,7 +77,7 @@ const CHECKS = {
     return { bytes: n };
   },
   async layouts(env, d) {
-    const L = ((await d.major()) || {}).airports || [], have = L.filter((a) => a.layoutAt);
+    const L = ((await (d.layouts || d.major)()) || {}).airports || [], have = L.filter((a) => a.layoutAt);
     return { n: have.length, of: L.length, oldest: have.length ? Math.min(...have.map((a) => a.layoutAt)) : 0, missing: L.filter((a) => !a.layoutAt).map((a) => a.icao).slice(0, 12) };
   },
   async navproc(env) {
@@ -98,9 +99,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stalest = (chk, n, older = 0, now = Date.now()) => Object.keys(CHECKS).filter((i) => !chk.r[i] || now - (chk.r[i].at || 0) > older)
   .sort((a, b) => ((chk.r[a] && chk.r[a].at) || 0) - ((chk.r[b] && chk.r[b].at) || 0)).slice(0, n);
 export const NAV_BATCH = 3;
-/* ask a few sources again and keep the answers. A Worker on the Free plan may make only 50 requests to other sites
-   in one invocation, and an eAIP check is a few of them (with a retry each), so the page checks them a few at a time
-   and the cron a few each run, never all at once. The answers are merged into what is stored at the end, read again
+/* sources the hourly cron checks in one run: CRON_BATCH × 6 runs covers all of them within the 6 hours */
+const CRON_BATCH = Math.max(NAV_BATCH, Math.ceil(Object.keys(CHECKS).length / 5));
+/* ask a few sources again and keep the answers. An eAIP check is a few requests to another site (with a retry each),
+   so the page checks them three at a time and the cron a few each run, never all at once (the Workers Free plan's
+   50 requests an invocation set this; on Workers Paid it is the sites' own load that matters). The answers are merged into what is stored at the end, read again
    just before the write, so a page and the cron checking at the same time keep each other's answers. */
 export async function navCheck(env, d, only) {
   const kv = env.STORE, ids = (Array.isArray(only) ? only : only ? [only] : stalest(await readChk(kv), NAV_BATCH)).filter((id) => CHECKS[id]), got = {};
@@ -115,15 +118,13 @@ export async function navCheck(env, d, only) {
   for (let i = 0; i < 3; i++) { try { await kv.put(CHK, JSON.stringify(chk)); break; } catch (e) { if (i === 2) throw e; await sleep(1100 * (i + 1)); } }
   return chk;
 }
-/* from the 20-minute cron: the three sources checked longest ago, once they are about 6 hours old (three every 20
-   minutes goes round the 37 in about four hours, so they spread out over the 6); that cron run also refreshes airport
-   maps and charts, and all of it shares the 50 requests */
+/* from the hourly cron: the sources checked longest ago, once they are about 6 hours old, CRON_BATCH of them (three at
+   a time), so the checks spread out over the 6 hours. The AIRAC reminder emails (airacmail.js) are not here: they
+   stay on the 20-minute cron (index.js), so one goes out within 20 minutes of its time. */
 export async function navCron(env, d) {
   if (!env || !env.STORE) return;
-  const ids = stalest(await readChk(env.STORE), NAV_BATCH, H6 - 30 * 60_000);
+  const ids = stalest(await readChk(env.STORE), CRON_BATCH, H6 - 30 * 60_000);
   if (ids.length) await navCheck(env, d, ids).catch((e) => console.warn('[navdata]', ids.join(','), e && e.message));
-  /* the AIRAC reminders by email (airacmail.js) */
-  await airacRemind(env, d).catch((e) => console.warn('[airac remind]', e && e.message));
 }
 
 /* ---- the page's answer ---- */
@@ -224,9 +225,9 @@ async function navStatus(env, d) {
       case 'layouts':
         if (!r) { o.state = 'off'; o.line = 'Not checked yet'; break; }
         if (r.err) { fail(r.err); break; }
-        o.line = r.n + ' of ' + r.of + ' major airports ready';
+        o.line = r.n + ' of ' + r.of + ' Polaris airports ready';
         o.rows.push(['Ready', r.n + ' of ' + r.of + (r.oldest ? ' · the oldest built ' + ago(r.oldest, now) : '')]);
-        if (r.missing && r.missing.length) o.rows.push(['Still to build', r.missing.join(', ') + ' (three every 20 minutes)']);
+        if (r.missing && r.missing.length) o.rows.push(['Still to build', r.missing.join(', ') + ' (a few every hour)']);
         if (r.n < r.of / 2) o.state = 'warn';
         break;
       case 'navproc':

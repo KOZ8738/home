@@ -79,7 +79,7 @@ async function readRec(kv) { const v = await kv.get(KEY, 'json').catch(() => nul
 /* for a change that is written back */
 async function readRecW(kv) { const v = await kvJson(kv, KEY); if (!v) return { c: {} }; if (!v.c || typeof v.c !== 'object') v.c = {}; return v; }
 
-/* from the 20-minute cron (navCron): sends what is due, once */
+/* from the 20-minute cron (index.js scheduled): sends what is due, once */
 export async function airacRemind(env, d, now = Date.now()) {
   const kv = env && env.STORE; if (!kv) return { off: true };
   const cur = d.airac(now), next = d.airac(Date.parse(cur.to) + 60_000), curFrom = Date.parse(cur.from), nextFrom = Date.parse(next.from);

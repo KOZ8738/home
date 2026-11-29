@@ -14,7 +14,8 @@
  *   GET /api/efb/charts?icao=KSFO       -> FAA d-TPP chart list for the current AIRAC cycle
  *   GET /api/efb/chart-pdf?cycle=&file= -> one FAA chart PDF (passed through, cached)
  *                                          (airports RCxx: AIP ROC from the CAA eAIP, same shape, cycle "TW…")
- *   GET /api/efb/airport-layout?icao=   -> runways, taxiways, stands and holds from OpenStreetMap (&warm=1: build it ahead, small answer)
+ *   GET /api/efb/airport-layout?icao=   -> runways, taxiways, stands and holds from OpenStreetMap (&warm=1: build it ahead, small answer);
+ *                                          any ICAO code, new maps limited per client (429), Polaris's airports kept ready hourly
  *   GET /api/efb/fir                    -> FIR / ARTCC boundaries (VATSpy Data Project, CC BY-SA 4.0), simplified
  *   GET /api/efb/radar                  -> RainViewer radar frame list (tiles are loaded straight from RainViewer)
  *   GET /api/efb/vatsim                 -> every VATSIM pilot, slimmed (about a tenth of the network feed); ?cs= one pilot's route
@@ -58,7 +59,7 @@
  * Secrets (wrangler secret put ...): VAMSYS_CLIENT_ID, VAMSYS_CLIENT_SECRET
  * Vars (wrangler.toml): VAMSYS_SCOPE (default "ops:read"), ALLOWED_ORIGINS (comma list, or "*")
  */
-import { liveFlights } from './live.js';
+import { liveFlights, PAW_APTS } from './live.js';
 import { siteRoute, siteLive, siteEvents } from './site.js';
 import { PRIVACY_HTML } from './privacy.js';
 import { authRoute, sessionOf, linkSig, signedInPilots, signOutPilot } from './auth.js';
@@ -66,11 +67,12 @@ import { mailPublic, mailAttachment, mailAdmin, taskStaff, staffOfPilot } from '
 import { board as taskBoard } from './tasks.js';
 import { taskDueCron } from './taskmail.js';
 import { docsPublic, docFile, docCover, docAckPublic } from './docs.js';
-import { aocPublic, aocAckPublic, hoppiePeek } from './aoc.js';
+import { aocPublic, aocAckPublic, hoppiePeek, aocAutoSince } from './aoc.js';
 import { standWatch, autoPlan, departureGate, arrivalGate } from './stands.js';
 import { flightWatch } from './watch.js';
 import { calPublic } from './cal.js';
-import { oooWatch } from './ooo.js';
+import { oooWatch, oooRecord } from './ooo.js';
+import { inrJob, jobsRun } from './jobs.js';
 import { inReport } from './inreport.js';
 import { sigRouteWatch } from './sigroute.js';
 import { pmPublic } from './pm.js';
@@ -84,6 +86,8 @@ export { Taskboard } from './tasks.js';
 export { LiveDesk } from './desk.js';
 import { deskPublic } from './desk.js';
 export { CamRelay } from './cam.js';
+export { OpsLedger } from './ledger.js';
+import { hasLedger, ledger } from './ledger.js';
 import { camPublic } from './cam.js';
 import { pfdRoute } from './pfd.js';
 import { shareRoute } from './share.js';
@@ -91,6 +95,7 @@ import { navRoute } from './nav.js';
 import { officialFirs, trimShared } from './fir.js';
 import { atcOnline, atcOpen } from './vatspy.js';
 import { navdataAdmin, navCron } from './navdata.js';
+import { airacRemind } from './airacmail.js';
 import { cnPublic, aipPoints } from './cnaip.js';
 import { jpChartsList, jpChartPdf, cnChartsList, cnChartPdf } from './jpcharts.js';
 import { eaRegion, eaChartsList, eaChartPdf, eaWarm, eaFixes, eaPoints, eaArp, eaKm } from './eaip.js';
@@ -449,7 +454,7 @@ async function airportRoute(icaoIn, ctx) {
 /* ---------- FAA d-TPP charts ---------- */
 const DAY = 86_400_000;
 /* what Nav Data on /admin reads (see navdata.js) */
-const navDeps = (env, ctx) => ({ airac, twEdition, major: () => majorRoute(env), ea: eaDeps(env, ctx) });
+const navDeps = (env, ctx) => ({ airac, twEdition, major: () => majorRoute(env), layouts: () => layoutStatus(env), ea: eaDeps(env, ctx) });
 /** AIRAC cycle in effect at `t` (cycles start 0901Z every 28 days; 2401 began 25 Jan 2024). */
 function airac(t = Date.now()) {
   const ref = Date.UTC(2024, 0, 25, 9, 1), period = 28 * DAY;
@@ -687,82 +692,139 @@ function stitchRings(ways) {
 const CARGO = /cargo|freight|warehouse|logistic|fedex|\bups\b|dhl|usps|mail/i;
 const mid = (pts) => { let x = 0, y = 0; pts.forEach((p) => { x += p[0]; y += p[1]; }); return [Math.round(x / pts.length * 1e6) / 1e6, Math.round(y / pts.length * 1e6) / 1e6]; };
 const LAYOUT_KINDS = 'runway|taxiway|taxilane|apron|terminal|hangar|holding_position|parking_position|stopway|gate';
-async function layoutRoute(icaoIn, env, ctx) {
+/* ---- which airports' maps are built, and when (Workers Paid, Nov 2026) ----
+   GET /api/efb/airport-layout needs no sign-in, so what it may build is limited: a well-formed ICAO code only (ICAO
+   gives no code a first letter I, J, Q or X); a code OpenStreetMap has no airport for is remembered for a few days
+   (KV layout:nf:v1:<icao> with the airport's position if it is known, and in this isolate), so asking again costs
+   nothing; and new maps are built at a limited rate for each client (by IP) and in each isolate (token buckets, no
+   KV), counted only when a build really starts (a map already kept, or a code known to have none, costs nothing), so
+   one client walking through codes cannot make endless Overpass requests or KV writes; it is told to try again in a
+   minute (429, which the EFB shows and retries; for warm=1 the EFB then asks again in an hour instead of marking the
+   airport done for three weeks). The rates fit the EFB's own use: its warm-up asks for one airport every 4 s or so
+   (the flight's, the Weather favourites, its 24 network airports), the offline pack five at a time, the map the
+   airports in view. The airports Polaris flies to are built ahead by the hourly cron (refreshMajor). */
+export const ICAO_RE = /^[A-HK-PR-WYZ][A-Z0-9]{3}$/;
+const NF_KEY = 'layout:nf:v1:', NF_TTL = 3 * 86400, TRY_KEY = 'layout:try:v1:', LAYOUT_TTL = 120 * 86400;
+const nfMem = new Map(); // icao -> until (ms): codes known here to have no map
+/* a token bucket per key: n at most, one back every `every` ms; take(key) -> false when none is left (nothing taken);
+   take.has(key) -> whether one is there, without taking it */
+export function bucket(n, every, max = 5000) {
+  const m = new Map();
+  const get = (key, now) => { let b = m.get(key); if (!b) { if (m.size >= max) m.clear(); b = { t: n, at: now }; m.set(key, b); } b.t = Math.min(n, b.t + (now - b.at) / every); b.at = now; return b; };
+  const take = (key, now = Date.now()) => { const b = get(key, now); if (b.t < 1) return false; b.t -= 1; return true; };
+  take.has = (key, now = Date.now()) => get(key, now).t >= 1;
+  return take;
+}
+/* a client: 30 new maps at once, then one every 3 s (the EFB's warm-up fits), and no more than 300 at a stretch, then
+   one every 30 s (120 an hour: someone walking through codes); an isolate: 60 at once, then one every 2 s, which
+   keeps Overpass at no more than about one build query a second from it */
+const layoutBurst = bucket(30, 3_000), layoutLong = bucket(300, 30_000), layoutPerIsolate = bucket(60, 2_000);
+/* a token from all three, or none taken at all */
+export function layoutTake(client, now = Date.now()) {
+  const c = client || 'server';
+  if (!layoutBurst.has(c, now) || !layoutLong.has(c, now) || !layoutPerIsolate.has('*', now)) return false;
+  layoutBurst(c, now); layoutLong(c, now); layoutPerIsolate('*', now); return true;
+}
+const layoutNF = (icao, ap) => ({ airport: ap && ap.icao === icao ? ap : { icao, name: '', lat: null, lon: null }, runways: [], taxiways: [], aprons: [], buildings: [], stands: [], holds: [], notFound: true });
+/* remember that a code has no map: here for 6 hours, in KV for NF_TTL */
+async function layoutNotFound(env, icao, v) {
+  nfMem.set(icao, Date.now() + 6 * 3600_000); if (nfMem.size > 5000) nfMem.delete(nfMem.keys().next().value);
+  const kv = env && env.STORE; if (kv) await kv.put(NF_KEY + icao, JSON.stringify((v && v.airport) || { icao }), { expirationTtl: NF_TTL }).catch(() => {});
+}
+/* client: who is asking (their IP), for the throttle; started(): called once a new build has its token (warm=1
+   answers then, without waiting for the build) */
+async function layoutRoute(icaoIn, env, ctx, client, started) {
   const icao = String(icaoIn || '').trim().toUpperCase();
-  if (!/^[A-Z0-9]{4}$/.test(icao)) throw new HttpError(400, 'Enter a 4 letter ICAO code');
-  return cached('layout11:' + icao, 6 * 3600_000, () => kvStore(env, ctx, 'layout:v11:' + icao, 30 * 86400_000, () => edgeCache(`layout/v11/${icao}`, 7 * 86400, async () => {
-    const pos = await airportPos(icao);
-    if (!pos) return { airport: { icao, name: '', lat: null, lon: null }, runways: [], taxiways: [], aprons: [], buildings: [], stands: [], holds: [], notFound: true };
-    const dLat = 0.07, dLon = dLat / Math.max(0.2, Math.cos(pos.lat * Math.PI / 180));
-    const bb = [pos.lat - dLat, pos.lon - dLon, pos.lat + dLat, pos.lon + dLon].map((v) => v.toFixed(5)).join(',');
-    /* two small queries: the airport outline first, then everything inside its own box (named buildings in
-       a wide box around a city airport made one big query too slow) */
-    const j0 = await overpass(`[out:json][timeout:20][bbox:${bb}];(way["aeroway"="aerodrome"];relation["aeroway"="aerodrome"];);out body bb geom;`);
-    /* keep only what lies inside this airport: its own outline if OSM has one, else a tight box */
-    const fields = (j0.elements || []).filter((e) => (e.tags || {}).aeroway === 'aerodrome' && e.bounds);
-    const mine = fields.find((e) => String(e.tags.icao || '').toUpperCase() === icao)
-      || fields.filter((e) => !e.tags.icao && pos.lat >= e.bounds.minlat && pos.lat <= e.bounds.maxlat && pos.lon >= e.bounds.minlon && pos.lon <= e.bounds.maxlon)
-        .sort((x, y) => (x.bounds.maxlat - x.bounds.minlat) - (y.bounds.maxlat - y.bounds.minlat))[0];
-    const m = 0.003, box = mine ? { a: mine.bounds.minlat - m, b: mine.bounds.maxlat + m, c: mine.bounds.minlon - m, d: mine.bounds.maxlon + m }
-      : { a: pos.lat - 0.04, b: pos.lat + 0.04, c: pos.lon - dLon * 4 / 7, d: pos.lon + dLon * 4 / 7 };
-    const inBox = (e) => { const p = e.type === 'node' ? e : e.bounds ? { lat: (e.bounds.minlat + e.bounds.maxlat) / 2, lon: (e.bounds.minlon + e.bounds.maxlon) / 2 } : null; return !!p && p.lat >= box.a && p.lat <= box.b && p.lon >= box.c && p.lon <= box.d; };
-    const bb2 = [box.a, box.c, box.b, box.d].map((v) => v.toFixed(5)).join(',');
-    const j1 = await overpass(`[out:json][timeout:40][bbox:${bb2}];(way["aeroway"~"^(${LAYOUT_KINDS})$"];node["aeroway"~"^(gate|parking_position|holding_position)$"];way["building"]["name"];relation["aeroway"~"^(apron|terminal|hangar)$"];relation["building"]["name"];);out geom qt;`, 45_000, 6_000);
-    const j = { elements: (j1.elements || []).filter((e) => (e.tags || {}).aeroway !== 'aerodrome' && inBox(e)) };
+  if (!ICAO_RE.test(icao)) throw new HttpError(400, 'Enter a 4 letter ICAO code');
+  return cached('layout11:' + icao, 6 * 3600_000, () => kvStore(env, ctx, 'layout:v11:' + icao, 30 * 86400_000, () => layoutNew(icao, env, client, started), (v) => v && !v.notFound));
+}
+/* a map not kept yet: a code known to have none is answered at once; otherwise it is built, if the throttle allows */
+async function layoutNew(icao, env, client, started) {
+  const kv = env && env.STORE, now = Date.now();
+  if ((nfMem.get(icao) || 0) > now) return layoutNF(icao);
+  const nf = kv ? await kv.get(NF_KEY + icao, 'json').catch(() => null) : null;
+  if (nf) { nfMem.set(icao, now + 3600_000); return layoutNF(icao, nf); }
+  return edgeCache(`layout/v11/${icao}`, 7 * 86400, async () => {
+    if (!layoutTake(client)) throw new HttpError(429, 'Too many new airport maps at once; try again in a minute');
+    if (started) started();
+    const v = await layoutBuild(icao);
+    if (v.notFound) await layoutNotFound(env, icao, v);
+    return v;
+  }, (v) => !v.notFound);
+}
+/* the map itself, from OpenStreetMap (Overpass), with no cache or limit (layoutRoute and the hourly cron have those) */
+async function layoutBuild(icao) {
+  const pos = await airportPos(icao);
+  if (!pos) return { airport: { icao, name: '', lat: null, lon: null }, runways: [], taxiways: [], aprons: [], buildings: [], stands: [], holds: [], notFound: true };
+  const dLat = 0.07, dLon = dLat / Math.max(0.2, Math.cos(pos.lat * Math.PI / 180));
+  const bb = [pos.lat - dLat, pos.lon - dLon, pos.lat + dLat, pos.lon + dLon].map((v) => v.toFixed(5)).join(',');
+  /* two small queries: the airport outline first, then everything inside its own box (named buildings in
+     a wide box around a city airport made one big query too slow) */
+  const j0 = await overpass(`[out:json][timeout:20][bbox:${bb}];(way["aeroway"="aerodrome"];relation["aeroway"="aerodrome"];);out body bb geom;`);
+  /* keep only what lies inside this airport: its own outline if OSM has one, else a tight box */
+  const fields = (j0.elements || []).filter((e) => (e.tags || {}).aeroway === 'aerodrome' && e.bounds);
+  const mine = fields.find((e) => String(e.tags.icao || '').toUpperCase() === icao)
+    || fields.filter((e) => !e.tags.icao && pos.lat >= e.bounds.minlat && pos.lat <= e.bounds.maxlat && pos.lon >= e.bounds.minlon && pos.lon <= e.bounds.maxlon)
+      .sort((x, y) => (x.bounds.maxlat - x.bounds.minlat) - (y.bounds.maxlat - y.bounds.minlat))[0];
+  const m = 0.003, box = mine ? { a: mine.bounds.minlat - m, b: mine.bounds.maxlat + m, c: mine.bounds.minlon - m, d: mine.bounds.maxlon + m }
+    : { a: pos.lat - 0.04, b: pos.lat + 0.04, c: pos.lon - dLon * 4 / 7, d: pos.lon + dLon * 4 / 7 };
+  const inBox = (e) => { const p = e.type === 'node' ? e : e.bounds ? { lat: (e.bounds.minlat + e.bounds.maxlat) / 2, lon: (e.bounds.minlon + e.bounds.maxlon) / 2 } : null; return !!p && p.lat >= box.a && p.lat <= box.b && p.lon >= box.c && p.lon <= box.d; };
+  const bb2 = [box.a, box.c, box.b, box.d].map((v) => v.toFixed(5)).join(',');
+  const j1 = await overpass(`[out:json][timeout:40][bbox:${bb2}];(way["aeroway"~"^(${LAYOUT_KINDS})$"];node["aeroway"~"^(gate|parking_position|holding_position)$"];way["building"]["name"];relation["aeroway"~"^(apron|terminal|hangar)$"];relation["building"]["name"];);out geom qt;`, 45_000, 6_000);
+  const j = { elements: (j1.elements || []).filter((e) => (e.tags || {}).aeroway !== 'aerodrome' && inBox(e)) };
 
-    const r6 = (v) => Math.round(v * 1e6) / 1e6;
-    const line = (e) => (e.geometry || []).filter((p) => p && isFinite(p.lat)).map((p) => [r6(p.lon), r6(p.lat)]);
-    const out = { airport: { icao, name: (mine && mine.tags.name) || pos.name || '', lat: r6(pos.lat), lon: r6(pos.lon) }, runways: [], taxiways: [], aprons: [], apronHoles: [], buildings: [], stands: [], holds: [], places: [] };
-    /* the airport boundary, so the app can paint the airfield ground under the pavement */
-    if (mine) {
-      const rings = mine.type === 'way' ? [mine.geometry] : (mine.members || []).filter((mb) => mb.type === 'way' && mb.role !== 'inner').map((mb) => mb.geometry);
-      out.outline = stitchRings(rings.map((gm) => (gm || []).filter((p) => p && isFinite(p.lat)).map((p) => [r6(p.lon), r6(p.lat)])));
-    }
-    for (const e of j.elements || []) {
-      const t = e.tags || {}, a = t.aeroway;
-      if (e.type === 'relation') {
-        /* multipolygon aprons: outer rings are pavement, inner rings are holes in it */
-        if (a === 'apron') {
-          const ring = (role) => stitchRings((e.members || []).filter((mb) => mb.type === 'way' && (role === 'inner' ? mb.role === 'inner' : mb.role !== 'inner')).map((mb) => (mb.geometry || []).filter((p) => p && isFinite(p.lat)).map((p) => [r6(p.lon), r6(p.lat)])));
-          ring('outer').forEach((r) => out.aprons.push(r)); ring('inner').forEach((r) => out.apronHoles.push(r));
-          if (t.name) { const o = ring('outer')[0]; if (o) out.places.push({ kind: 'apron', name: t.name, pt: mid(o) }); }
-        }
-        /* multipolygon buildings (a terminal ring around a garage, say): each outer ring with the courtyards inside it */
-        else if (a === 'terminal' || a === 'hangar' || (!a && t.building && t.name)) {
-          const ring = (inner) => stitchRings((e.members || []).filter((mb) => mb.type === 'way' && (inner ? mb.role === 'inner' : mb.role !== 'inner')).map((mb) => (mb.geometry || []).filter((p) => p && isFinite(p.lat)).map((p) => [r6(p.lon), r6(p.lat)])));
-          const outs = ring(false), ins = ring(true);
-          const inR = (p, r) => { let c = false; for (let i = 0, k = r.length - 1; i < r.length; k = i++) { const a1 = r[i], b1 = r[k]; if ((a1[1] > p[1]) !== (b1[1] > p[1]) && p[0] < (b1[0] - a1[0]) * (p[1] - a1[1]) / (b1[1] - a1[1]) + a1[0]) c = !c; } return c; };
-          const kind = CARGO.test(t.name || '') ? 'cargo' : a || (t.building === 'hangar' ? 'hangar' : 'bldg');
-          outs.forEach((o, k) => { const holes = ins.filter((r) => inR(r[0], o)); out.buildings.push({ kind, name: k ? '' : (t.name || ''), pts: o, ...(holes.length ? { holes } : {}), ...(a ? {} : { osmb: true }) }); });
-        }
-        continue;
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;
+  const line = (e) => (e.geometry || []).filter((p) => p && isFinite(p.lat)).map((p) => [r6(p.lon), r6(p.lat)]);
+  const out = { airport: { icao, name: (mine && mine.tags.name) || pos.name || '', lat: r6(pos.lat), lon: r6(pos.lon) }, runways: [], taxiways: [], aprons: [], apronHoles: [], buildings: [], stands: [], holds: [], places: [] };
+  /* the airport boundary, so the app can paint the airfield ground under the pavement */
+  if (mine) {
+    const rings = mine.type === 'way' ? [mine.geometry] : (mine.members || []).filter((mb) => mb.type === 'way' && mb.role !== 'inner').map((mb) => mb.geometry);
+    out.outline = stitchRings(rings.map((gm) => (gm || []).filter((p) => p && isFinite(p.lat)).map((p) => [r6(p.lon), r6(p.lat)])));
+  }
+  for (const e of j.elements || []) {
+    const t = e.tags || {}, a = t.aeroway;
+    if (e.type === 'relation') {
+      /* multipolygon aprons: outer rings are pavement, inner rings are holes in it */
+      if (a === 'apron') {
+        const ring = (role) => stitchRings((e.members || []).filter((mb) => mb.type === 'way' && (role === 'inner' ? mb.role === 'inner' : mb.role !== 'inner')).map((mb) => (mb.geometry || []).filter((p) => p && isFinite(p.lat)).map((p) => [r6(p.lon), r6(p.lat)])));
+        ring('outer').forEach((r) => out.aprons.push(r)); ring('inner').forEach((r) => out.apronHoles.push(r));
+        if (t.name) { const o = ring('outer')[0]; if (o) out.places.push({ kind: 'apron', name: t.name, pt: mid(o) }); }
       }
-      if (e.type === 'node') {
-        if (a === 'holding_position') out.holds.push({ ref: t.ref || '', pt: [r6(e.lon), r6(e.lat)] });
-        else out.stands.push({ ref: t.ref || t.name || '', kind: a, pt: [r6(e.lon), r6(e.lat)] });
-        continue;
+      /* multipolygon buildings (a terminal ring around a garage, say): each outer ring with the courtyards inside it */
+      else if (a === 'terminal' || a === 'hangar' || (!a && t.building && t.name)) {
+        const ring = (inner) => stitchRings((e.members || []).filter((mb) => mb.type === 'way' && (inner ? mb.role === 'inner' : mb.role !== 'inner')).map((mb) => (mb.geometry || []).filter((p) => p && isFinite(p.lat)).map((p) => [r6(p.lon), r6(p.lat)])));
+        const outs = ring(false), ins = ring(true);
+        const inR = (p, r) => { let c = false; for (let i = 0, k = r.length - 1; i < r.length; k = i++) { const a1 = r[i], b1 = r[k]; if ((a1[1] > p[1]) !== (b1[1] > p[1]) && p[0] < (b1[0] - a1[0]) * (p[1] - a1[1]) / (b1[1] - a1[1]) + a1[0]) c = !c; } return c; };
+        const kind = CARGO.test(t.name || '') ? 'cargo' : a || (t.building === 'hangar' ? 'hangar' : 'bldg');
+        outs.forEach((o, k) => { const holes = ins.filter((r) => inR(r[0], o)); out.buildings.push({ kind, name: k ? '' : (t.name || ''), pts: o, ...(holes.length ? { holes } : {}), ...(a ? {} : { osmb: true }) }); });
       }
-      const pts = line(e); if (pts.length < 2) continue;
-      if (a === 'runway' || a === 'stopway') out.runways.push({ ref: t.ref || '', width: +t.width || null, stopway: a === 'stopway', area: t.area === 'yes', pts });
-      else if (a === 'taxiway' || a === 'taxilane') { if (t.area === 'yes') out.aprons.push(pts); else out.taxiways.push({ ref: t.ref || '', kind: a, width: +t.width || null, pts }); }
-      else if (a === 'apron') { out.aprons.push(pts); if (t.name) out.places.push({ kind: 'apron', name: t.name, pt: mid(pts) }); }
-      else if (a === 'terminal' || a === 'hangar') out.buildings.push({ kind: CARGO.test(t.name || '') ? 'cargo' : a, name: t.name || '', pts });
-      else if (!a && t.building && t.name && pts.length > 3) out.buildings.push({ kind: CARGO.test(t.name) ? 'cargo' : t.building === 'hangar' ? 'hangar' : 'bldg', name: t.name, pts, osmb: true });
-      else if (a === 'holding_position') out.holds.push({ ref: t.ref || '', pts });
-      else if (a === 'parking_position' || a === 'gate') out.stands.push({ ref: t.ref || t.name || '', kind: a, pt: pts[Math.floor(pts.length / 2)], line: pts.length > 1 && pts.length < 60 ? pts : undefined });
+      continue;
     }
-    /* plain named buildings only count when they stand on the airport itself */
-    {
-      const inRing = (p, r) => { let c = false; for (let i = 0, k = r.length - 1; i < r.length; k = i++) { const a1 = r[i], b1 = r[k]; if ((a1[1] > p[1]) !== (b1[1] > p[1]) && p[0] < (b1[0] - a1[0]) * (p[1] - a1[1]) / (b1[1] - a1[1]) + a1[0]) c = !c; } return c; };
-      const rings = out.outline || [], bb = mine && mine.bounds;
-      const onAirport = (p) => rings.length ? rings.some((r) => inRing(p, r)) : bb ? p[1] >= bb.minlat && p[1] <= bb.maxlat && p[0] >= bb.minlon && p[0] <= bb.maxlon : true;
-      out.buildings = out.buildings.filter((b) => !b.osmb || onAirport(mid(b.pts))).map((b) => { delete b.osmb; return b; });
-      out.places = out.places.filter((p) => onAirport(p.pt));
+    if (e.type === 'node') {
+      if (a === 'holding_position') out.holds.push({ ref: t.ref || '', pt: [r6(e.lon), r6(e.lat)] });
+      else out.stands.push({ ref: t.ref || t.name || '', kind: a, pt: [r6(e.lon), r6(e.lat)] });
+      continue;
     }
-    if (out.airport.lat == null && out.runways.length) { const p = out.runways[0].pts[0]; out.airport.lon = p[0]; out.airport.lat = p[1]; }
-    if (!out.runways.length && !out.taxiways.length) out.notFound = true;
-    return out;
-  }, (v) => !v.notFound), (v) => v && !v.notFound));
+    const pts = line(e); if (pts.length < 2) continue;
+    if (a === 'runway' || a === 'stopway') out.runways.push({ ref: t.ref || '', width: +t.width || null, stopway: a === 'stopway', area: t.area === 'yes', pts });
+    else if (a === 'taxiway' || a === 'taxilane') { if (t.area === 'yes') out.aprons.push(pts); else out.taxiways.push({ ref: t.ref || '', kind: a, width: +t.width || null, pts }); }
+    else if (a === 'apron') { out.aprons.push(pts); if (t.name) out.places.push({ kind: 'apron', name: t.name, pt: mid(pts) }); }
+    else if (a === 'terminal' || a === 'hangar') out.buildings.push({ kind: CARGO.test(t.name || '') ? 'cargo' : a, name: t.name || '', pts });
+    else if (!a && t.building && t.name && pts.length > 3) out.buildings.push({ kind: CARGO.test(t.name) ? 'cargo' : t.building === 'hangar' ? 'hangar' : 'bldg', name: t.name, pts, osmb: true });
+    else if (a === 'holding_position') out.holds.push({ ref: t.ref || '', pts });
+    else if (a === 'parking_position' || a === 'gate') out.stands.push({ ref: t.ref || t.name || '', kind: a, pt: pts[Math.floor(pts.length / 2)], line: pts.length > 1 && pts.length < 60 ? pts : undefined });
+  }
+  /* plain named buildings only count when they stand on the airport itself */
+  {
+    const inRing = (p, r) => { let c = false; for (let i = 0, k = r.length - 1; i < r.length; k = i++) { const a1 = r[i], b1 = r[k]; if ((a1[1] > p[1]) !== (b1[1] > p[1]) && p[0] < (b1[0] - a1[0]) * (p[1] - a1[1]) / (b1[1] - a1[1]) + a1[0]) c = !c; } return c; };
+    const rings = out.outline || [], bb = mine && mine.bounds;
+    const onAirport = (p) => rings.length ? rings.some((r) => inRing(p, r)) : bb ? p[1] >= bb.minlat && p[1] <= bb.maxlat && p[0] >= bb.minlon && p[0] <= bb.maxlon : true;
+    out.buildings = out.buildings.filter((b) => !b.osmb || onAirport(mid(b.pts))).map((b) => { delete b.osmb; return b; });
+    out.places = out.places.filter((p) => onAirport(p.pt));
+  }
+  if (out.airport.lat == null && out.runways.length) { const p = out.runways[0].pts[0]; out.airport.lon = p[0]; out.airport.lat = p[1]; }
+  if (!out.runways.length && !out.taxiways.length) out.notFound = true;
+  return out;
 }
 
 function cors(req, env) {
@@ -784,9 +846,9 @@ async function majorRoute(env) {
   }));
   return { cycle: cyc, airports: rows };
 }
-/* every 20 minutes: keep the major airports stored. Three layouts per run at most (missing or oldest
-   first) to go easy on the public Overpass servers,
-   and every chart list of the current AIRAC cycle. */
+/* every hour (the hourly cron): keep the airports Polaris flies to stored. A few layouts per run at most (missing or
+   oldest first, LAYOUTS_PER_RUN) to go easy on the public Overpass servers, and every chart list of the current AIRAC
+   cycle for the major airports. */
 /* Destination weather for checked-in flights: every cron run (20 min) the METAR at each checked-in flight's
    destination and alternate is read (the same cached report the EFB shows), and the crew object pushes a notice to
    the pilot when it gets worse: IFR or LIFR, or thunderstorms, freezing precipitation, heavy snow, hail, squalls or a
@@ -813,11 +875,49 @@ async function wxWatch(env, ctx) {
     for (const w of who) await crewCall(env, { op: 'wxSeen', u: w.u, icao, role: w.role, fl: w.fl, cat: (j.metar.cat || '').toUpperCase(), hz, raw: body });
   }
 }
+/* the airports whose maps the hourly cron keeps ready: the major ones (MAJOR), Polaris's own (live.js PAW_APTS) and
+   every airport on vAMSYS, which are the ends of the airline's routes; well-formed ICAO codes only, in that order */
+async function warmAirports(env) {
+  const out = new Set([...MAJOR, ...Object.keys(PAW_APTS)]);
+  if (env && env.VAMSYS_CLIENT_ID && env.VAMSYS_CLIENT_SECRET) {
+    try { for (const a of (await airports(env)).values()) { const c = String(a.icao || '').toUpperCase(); if (ICAO_RE.test(c)) out.add(c); } }
+    catch (e) { console.warn('[layouts] vAMSYS airports', e && e.message); }
+  }
+  return [...out];
+}
+/* what KV keeps, from its key list alone (no values read): when each map was built (each is kept LAYOUT_TTL from its
+   build, so the key's expiry tells), the codes with no map (nf) and those whose build failed in the last hours (tried) */
+async function layoutAges(kv) {
+  const keys = async (prefix) => { const out = []; let cursor; for (let i = 0; i < 20; i++) { const r = await kv.list({ prefix, cursor }); out.push(...r.keys); if (r.list_complete || !r.cursor) break; cursor = r.cursor; } return out; };
+  const [built, nf, tried] = await Promise.all([keys('layout:v11:'), keys(NF_KEY), keys(TRY_KEY)]);
+  const code = (k) => k.name.slice(k.name.lastIndexOf(':') + 1);
+  return { t: new Map(built.map((k) => [code(k), k.expiration ? k.expiration * 1000 - LAYOUT_TTL * 1000 : 1])), nf: new Set(nf.map(code)), tried: new Set(tried.map(code)) };
+}
+/* Nav Data's card: every warm-up airport with when its map was built (those with no map in OpenStreetMap left out) */
+export async function layoutStatus(env) {
+  const kv = env && env.STORE; if (!kv) return { airports: [] };
+  const [list, a] = await Promise.all([warmAirports(env), layoutAges(kv)]);
+  return { airports: list.filter((i) => !a.nf.has(i)).map((icao) => ({ icao, layoutAt: a.t.get(icao) || null })) };
+}
+/* one airport's map, built again and kept; a code with no map is remembered (layout:nf), a failure waits 6 hours */
+async function layoutWarm(env, icao, had) {
+  const kv = env.STORE;
+  try {
+    const v = await layoutBuild(icao);
+    if (!v.notFound) { await kv.put('layout:v11:' + icao, JSON.stringify({ t: Date.now(), v }), { expirationTtl: LAYOUT_TTL }); return 'ok'; }
+    /* a map kept before and none now: OpenStreetMap may be having a bad moment; keep the old one, ask again later */
+    if (had) throw new Error('no map this time');
+    await layoutNotFound(env, icao, v); return 'nf';
+  } catch (e) { await kv.put(TRY_KEY + icao, '1', { expirationTtl: 6 * 3600 }).catch(() => {}); return 'err'; }
+}
+/* six maps a run, an hour apart: missing ones first, then those built longest ago (over 25 days); about 140 a day,
+   which builds a few hundred airports in two or three days and then keeps each within its month */
+const LAYOUTS_PER_RUN = 6;
 async function refreshMajor(env, ctx) {
   const kv = env && env.STORE; if (!kv) return;
-  const cyc = airac().cycle, ages = await Promise.all(MAJOR.map(async (icao) => { const l = await kv.get('layout:v11:' + icao, 'json').catch(() => null); return { icao, t: l ? l.t : 0 }; }));
-  const due = ages.filter((a) => Date.now() - a.t > 25 * 86400_000).sort((a, b) => a.t - b.t).slice(0, 3);
-  for (const a of due) { try { const v = await layoutRoute(a.icao, null, null); if (v && !v.notFound) await kv.put('layout:v11:' + a.icao, JSON.stringify({ t: Date.now(), v }), { expirationTtl: 120 * 86400 }); } catch (e) { /* try again tomorrow */ } }
+  const cyc = airac().cycle, now = Date.now(), [list, a] = await Promise.all([warmAirports(env), layoutAges(kv)]), at = (i) => a.t.get(i) || 0;
+  const due = list.filter((i) => !a.nf.has(i) && !a.tried.has(i) && now - at(i) > 25 * 86400_000).sort((x, y) => at(x) - at(y)).slice(0, LAYOUTS_PER_RUN);
+  for (const icao of due) await layoutWarm(env, icao, a.t.has(icao));
   for (const icao of MAJOR) { if (eaRegion(icao)) continue; const c = await kv.get('charts:' + cyc + ':' + icao).catch(() => null); if (!c) { try { await chartsRoute(icao, env, null); } catch (e) { /* next run */ } } }
   await eaWarm(MAJOR.filter((i) => eaRegion(i)), env, eaDeps(env, ctx));
 }
@@ -1037,19 +1137,29 @@ async function pirepCellRoute(cellIn, ctx, h) {
    carries an ETag, so an EFB that already has this update gets a 304. */
 let vsMem = null; // { exp, d } in this isolate
 const vsExp = (d) => { const now = Date.now(), t = (Date.parse(d.upd) || now) + 16000; return t > now ? Math.min(t, now + 20000) : now + 5000; };
-/* what the automatic stand assignment reads (see stands.js): the Polaris flights in the air as the admin's Live tab
-   shows them, the VATSIM pilots, and an airport's map (stands) as the EFB already keeps it; the map is never built here */
-const STAND_CRON = '*/2 * * * *';
-/* Flight Watch's tracks (crew.js ltrk): with each 2-minute cron, a point for every Polaris flight now and 30, 60 and 90 s
-   later (the run waits in between), so each flight's whole track is kept even while nobody has Flight Watch open */
+/* the cron triggers (wrangler.toml), told apart by event.cron in scheduled(): the live work every minute; the heavy
+   refreshes once an hour, at :07 so they never meet the :00/:20/:40 runs; anything else (the 20-minute trigger) is
+   the destination weather, the task emails and the AIRAC reminders */
+const LIVE_CRON = '* * * * *', HOURLY_CRON = '7 * * * *';
+/* Flight Watch's tracks (crew.js ltrk): with each minute's cron, a point for every Polaris flight now and 30 s later
+   (the run waits in between), so each flight's whole track is kept even while nobody has Flight Watch open: a point
+   every 30 s, as the four a run of the 2-minute cron gave. The first point is the ops tick's own read of the flights
+   (no second fetch); the one 30 s later reads them again, when VATSIM's feed (renewed every 15 s) has moved on, so
+   the network is asked twice a minute, as before. */
+const TRACK_SAMPLES = 2, TRACK_EVERY = 30_000;
 const trackList = (l) => ((l && l.flights) || []).filter((f) => f.cs && isFinite(f.lat) && isFinite(f.lon))
   .map((f) => ({ cs: f.cs, dep: f.dep || '', arr: f.arr || '', lat: f.lat, lon: f.lon, alt: f.alt || 0, t: f.pt || Date.now(), seed: f.trail && f.trail.length > 1 ? f.trail : undefined }));
-async function trackTick(env, ctx) {
-  for (let i = 0; i < 4; i++) {
-    await new Promise((r) => setTimeout(r, i ? 30_000 : 3000)); // the first after the ops tick has read the feeds
-    try { const add = trackList(await standDeps(env, ctx).live()); if (add.length) await crewCall(env, { op: 'ltrk', add }); }
+async function trackTick(env, ctx, live) {
+  for (let i = 0; i < TRACK_SAMPLES; i++) {
+    if (i) await new Promise((r) => setTimeout(r, TRACK_EVERY));
+    try { const add = trackList(await (i || !live ? standDeps(env, ctx).live() : live())); if (add.length) await crewCall(env, { op: 'ltrk', add }); }
     catch (e) { console.warn('[tracks]', e && e.message); }
   }
+}
+/* the minute's live work: the ops tick and the tracks, from one read of the flights in the air */
+function liveTick(env, ctx) {
+  const d = standDeps(env, ctx); let lp = null; const live = () => (lp = lp || d.live());
+  return [opsTick(env, ctx, live), trackTick(env, ctx, live)];
 }
 let trackAt = 0; // this isolate's last point from an open Flight Watch
 /* Flight Watch's answer with each flight's track from the server (when longer than what vAMSYS gives) */
@@ -1063,19 +1173,44 @@ async function withTracks(env, l) {
   } catch (e) { console.warn('[tracks]', e && e.message); }
   return l;
 }
-/* every 2 minutes: the gate assignment and the OOOI times, from one read of the flights in the air; every 10, the
-   SIGMETs on the routes (see sigroute.js). One after another, never at once (P1, Nov 2026): each of them may send AOC
-   messages, which all go into the one AOC index (aoc.js), and the arrival report reads the gate log the gate assignment
-   has just written. A step that fails is logged and the next one still runs. */
-export async function opsTick(env, ctx) {
-  const d = standDeps(env, ctx); let lp = null; const live = () => (lp = lp || d.live());
-  const plan = await autoPlan(env).catch(() => null), sigTick = Math.floor(Date.now() / 60_000) % 10 === 0;
+/* every minute: the gate assignment, the OOOI times (and arrival reports) and the SIGMETs on the routes (see
+   sigroute.js), from one read of the flights in the air (shared: the read the tracks use too). The SIGMETs themselves
+   are read through the edge cache (5 minutes), so runs in different isolates share one download from
+   aviationweather.gov; a flight hears of a SIGMET once however often this runs (sigroute:v1:sent, and aocOnce below). One after
+   another, never at once (P1, Nov 2026): each of them may send AOC messages, which all go into the one AOC index
+   (aoc.js), and the arrival report reads the gate log the gate assignment has just written. A step that fails is
+   logged and the next one still runs. */
+export async function opsTick(env, ctx, shared) {
+  const d = standDeps(env, ctx); let lp = null; const live = shared || (() => (lp = lp || d.live()));
+  const plan = await autoPlan(env).catch(() => null);
   const step = async (tag, fn) => { try { await fn(); } catch (e) { console.warn('[' + tag + ']', e && e.message); } };
-  if (plan) await step('stands', () => standWatch(env, { ...d, live, plan }));
+  const once = aocOnce(env);
+  if (plan) await step('stands', () => standWatch(env, { ...d, live, plan, once }));
   await step('ooo', async () => oooWatch(env, await live(), { checkins: async () => ((await crewCall(env, { op: 'ciList' })) || {}).list || [],
-    arrived: plan && plan.inr ? (r) => inReport(env, r, { gate: (cs, arr) => arrivalGate(env, cs, arr) }) : null }));
-  if (sigTick && plan && plan.sig) await step('sigroute', async () => sigRouteWatch(env, await live(), { sigmets: () => sigmetRoute(), on: true }));
+    arrived: plan && plan.inr ? (r) => inrJob(env, r, jobDeps(env).inr) : null }));
+  if (plan && plan.sig) await step('sigroute', async () => sigRouteWatch(env, await live(), { sigmets: () => edgeCache('sigmets/v4', 300, () => sigmetRoute(), (v) => v && Array.isArray(v.sigmets) && v.sigmets.length > 0), on: true, once }));
 }
+/* a strongly consistent "first time?" for the cron's automatic gate and SIGMET messages (the crew object's jobClaim):
+   the KV logs they keep can be a minute behind in another location, and the cron runs every minute. A claim holds
+   ONCE_LEASE (10 minutes, by when every location's copy of the KV gate log and SIGMET list has the send, so a done
+   mark that could not be written still causes no second message); done writes the long mark (12 h / 24 h). A send
+   that failed and could not give its claim up waits only the lease. A claim the crew object does not answer is
+   'busy': the flight is skipped this minute and tried the next (never sent unclaimed). done and free are tried
+   three times. */
+const ONCE_LEASE = 10 * 60_000;
+const retry3 = async (fn) => { for (let i = 0; ; i++) { try { return await fn(); } catch (e) { if (i >= 2) throw e; await new Promise((r) => setTimeout(r, 250 * (i + 1))); } } };
+const aocOnce = (env) => (env.CREW ? {
+  claim: async (k) => { try { const r = (await crewCall(env, { op: 'jobClaim', k, lease: ONCE_LEASE })).r; return r === 'ok' || r === 'done' ? r : 'busy'; } catch (e) { console.warn('[once] claim', k, e && e.message); return 'busy'; } },
+  done: (k, ttl) => retry3(() => crewCall(env, { op: 'jobSet', k, done: true, ttl })).catch((e) => console.warn('[once] done (the claim holds)', k, e && e.message)),
+  free: (k) => retry3(() => crewCall(env, { op: 'jobSet', k })).catch((e) => console.warn('[once] free (waits for the lease)', k, e && e.message)),
+} : null);
+/* the arrival report itself (inreport.js), sent now or by the queue's consumer (jobs.js) */
+const sendInr = (env, r) => inReport(env, r, { gate: (cs, arr) => arrivalGate(env, cs, arr) });
+/* what the queue's consumer uses (jobs.js); its once-only marks are kept in the crew object */
+const jobOnce = (env) => (env.CREW ? { claim: async (k) => (await crewCall(env, { op: 'jobClaim', k })).r, done: (k) => crewCall(env, { op: 'jobSet', k, done: true }), free: (k) => crewCall(env, { op: 'jobSet', k }) } : null);
+const jobDeps = (env) => ({ inr: { once: jobOnce(env), plan: () => autoPlan(env), record: (k, first) => oooRecord(env, k, first), sentBefore: (cs, since) => aocAutoSince(env, 'inr', cs, since), send: (r) => sendInr(env, r) } });
+/* what the automatic stand assignment reads (see stands.js): the Polaris flights in the air as the admin's Live tab
+   shows them, the VATSIM pilots, and an airport's map (stands) as the EFB already keeps it; the map is never built here */
 function standDeps(env, ctx) {
   const siteDeps = { vget: (p, q) => vget(env, p, q), all: (p) => all(env, p), cached, edgeCache, configured: Boolean(env.VAMSYS_CLIENT_ID && env.VAMSYS_CLIENT_SECRET) };
   return {
@@ -1086,6 +1221,10 @@ function standDeps(env, ctx) {
     },
     vatsim: () => vatsimFeed(ctx),
     layout: async (icao) => { const l = env.STORE ? await env.STORE.get('layout:v11:' + icao, 'json').catch(() => null) : null; return l && l.v; },
+    /* the stands held in the ops ledger (ledger.js): read soft (none if it does not answer: the hold below decides),
+       held strictly (throws when it does not answer) */
+    holds: hasLedger(env) ? async (icao) => ((await ledger(env, { op: 'standHolds', apt: icao }).catch((e) => { console.warn('[holds]', e && e.message); return null; })) || {}).holds || [] : null,
+    hold: hasLedger(env) ? async (a) => !!(await ledger(env, { op: 'standHold', ...a })).ok : null,
   };
 }
 /* One read of the network's feed (vatsimFeed and vatsimStations share it): the pilots, slimmed, for the traffic
@@ -1662,14 +1801,23 @@ async function aptsRoute(url, env, ctx, h) {
 }
 export default {
   async scheduled(event, env, ctx) {
-    /* every 2 minutes: the automatic stand assignment (see stands.js); every 20: the airport maps and weather watch */
-    if (event.cron === STAND_CRON) { ctx.waitUntil(opsTick(env, ctx)); ctx.waitUntil(trackTick(env, ctx)); return; }
-    ctx.waitUntil(refreshMajor(env, ctx)); ctx.waitUntil(wxWatch(env, ctx).catch((e) => console.warn('[wxWatch]', e && e.message)));
-    /* every 6 hours: is each source of navigation data current (Nav Data on /admin, see navdata.js) */
-    ctx.waitUntil(navCron(env, navDeps(env, ctx)));
-    /* staff tasks due within a day: an email to whoever is on them (taskmail.js) */
+    /* every minute: the gates, the OOOI times and arrival reports, the SIGMETs on the routes and Flight Watch's tracks */
+    if (event.cron === LIVE_CRON) { for (const p of liveTick(env, ctx)) ctx.waitUntil(p); return; }
+    /* every hour: the airport maps, FAA chart lists and eAIP lists (refreshMajor), and the Nav Data checks (each source
+       about every 6 hours, a few each run: navdata.js) */
+    if (event.cron === HOURLY_CRON) {
+      ctx.waitUntil(refreshMajor(env, ctx).catch((e) => console.warn('[refresh]', e && e.message)));
+      ctx.waitUntil(navCron(env, navDeps(env, ctx)).catch((e) => console.warn('[navdata]', e && e.message)));
+      return;
+    }
+    /* every 20 minutes: destination weather for the checked-in flights, then the emails that go out at a time of day:
+       staff tasks due within a day (taskmail.js) and the AIRAC reminders (airacmail.js) */
+    ctx.waitUntil(wxWatch(env, ctx).catch((e) => console.warn('[wxWatch]', e && e.message)));
     ctx.waitUntil(taskDueCron(env, taskBoard, taskStaff).catch((e) => console.warn('[task due]', e && e.message)));
+    ctx.waitUntil(airacRemind(env, navDeps(env, ctx)).catch((e) => console.warn('[airac remind]', e && e.message)));
   },
+  /* the background jobs on the queue (jobs.js): the arrival reports, tried again until they are sent */
+  async queue(batch, env, ctx) { await jobsRun(batch, env, jobDeps(env)); },
   async fetch(req, env, ctx) {
     /* the EFB privacy policy (linked from the "Login with vAMSYS" consent screen) */
     if (/^\/privacy\/?$/.test(new URL(req.url).pathname)) return new Response(PRIVACY_HTML, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' } });
@@ -1884,9 +2032,11 @@ export default {
         case '/api/efb/chart-pdf': if (/^JP\d{8}$/.test(url.searchParams.get('cycle') || '')) return await jpChartPdf(url, env, h, await sessionOf(req, env));
           if (/^CN\d{8}$/.test(url.searchParams.get('cycle') || '')) return await cnChartPdf(url, env, h, await sessionOf(req, env));
           if (/^(HK|SG|UK|NO|MY|SE|FI|NL|DK|KR|EE|IS|LV|ES|IE|CZ|BE|HU|RS|PL|FR|PT|BA|AT|AL|XK|SK|RO|MK|GE|AM)\d{8}$/.test(url.searchParams.get('cycle') || '')) return await eaChartPdf(url, env, h, await sessionOf(req, env), eaDeps(env, ctx)); return await chartPdfRoute(url, h);
-        case '/api/efb/airport-layout': { const p = layoutRoute(url.searchParams.get('icao'), env, ctx); if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {}));
-          /* warm=1: the EFB only asks the server to have it ready; answered at once, without the diagram */
-          if (url.searchParams.get('warm') === '1') { p.catch(() => {}); return json({ ok: true, warm: true }, 202, h); }
+        case '/api/efb/airport-layout': { let started; const go = new Promise((r) => { started = r; });
+          const p = layoutRoute(url.searchParams.get('icao'), env, ctx, req.headers.get('CF-Connecting-IP') || 'unknown', started); if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {}));
+          /* warm=1: the EFB only asks the server to have it ready: answered as soon as the map is there or its build has
+             started (202), without the diagram; refused by the throttle (429), so the EFB asks again later */
+          if (url.searchParams.get('warm') === '1') { await Promise.race([go, p]); return json({ ok: true, warm: true }, 202, h); }
           return json({ ...(await p), updatedAt: new Date().toISOString() }, 200, h); }
         case '/api/efb/airport': return json({ ...(await airportRoute(url.searchParams.get('icao'), ctx)), updatedAt: new Date().toISOString() }, 200, h);
         case '/api/efb/major': return json({ ...(await majorRoute(env)), updatedAt: new Date().toISOString() }, 200, h);

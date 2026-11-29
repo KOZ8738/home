@@ -22,7 +22,6 @@ id = "f07c7d20558c4ecf84df98ddb5ea235a"
 binding = "CHARTS"
 bucket_name = "polaris-efb-charts"
 
-# 每 20 分鐘檢查一次美國大型機場的資料，缺的或超過 25 天的才重抓（每次最多 3 座）
 # Durable Objects, each with its own SQLite database. Both work on the Workers Free plan; wrangler creates them on deploy.
 #   PM   pilots' messages to a department or an online flight (src/pm.js)
 #   CREW check-in, briefing notifications, Web Push and flown tracks (src/crew.js)
@@ -61,6 +60,14 @@ class_name = "LiveDesk"
 name = "CAM"
 class_name = "CamRelay"
 
+# LEDGER the ops ledger (src/ledger.js), two objects of one class: "aoc", the AOC message index, changed in order from
+#        every isolate (the cron, the jobs queue, staff) and copied to KV for the readers; "stands", the stand each
+#        flight was given, per airport, so two runs a minute apart never give one stand to two arrivals. Nothing to set up: the deploy creates it
+#        (migration "ledger-v1" below).
+[[durable_objects.bindings]]
+name = "LEDGER"
+class_name = "OpsLedger"
+
 # EMAIL  the AIRAC reminder emails to the staff who may update Nav Data (src/airacmail.js), and the task emails to the
 #        staff a task concerns (src/taskmail.js), Cloudflare Email Service.
 #        Sent from MAIL_FROM below. koz8738.com is onboarded to Email Service › Email Sending (Nov 2026, Workers Paid),
@@ -68,6 +75,29 @@ class_name = "CamRelay"
 #        addresses verified under Email Routing › Destination addresses.)
 [[send_email]]
 name = "EMAIL"
+
+# JOBS  background work that must not be lost when it fails once (src/jobs.js): the arrival (IN) report for now.
+#       This Worker both puts messages on the queue and takes them off (queue() in src/index.js). A message that fails
+#       is tried again (5 times, waiting 30 s, 1, 2, 4, 8 minutes); after that it goes to the dead-letter queue, where
+#       it can be read in the dashboard (Queues > polaris-efb-jobs-dlq > Messages).
+#
+#   ONE-TIME SETUP, BEFORE this is deployed (a deploy that names a queue that doesn't exist fails). Queues need
+#   Workers Paid. In a terminal signed in to the Cloudflare account (npx wrangler login), from this folder:
+#       npx wrangler queues create polaris-efb-jobs
+#       npx wrangler queues create polaris-efb-jobs-dlq
+#   (or in the dashboard: Storage & Databases > Queues > Create, the two names above). Nothing else: the deploy
+#   connects this Worker as the producer and the consumer.
+[[queues.producers]]
+binding = "JOBS"
+queue = "polaris-efb-jobs"
+
+[[queues.consumers]]
+queue = "polaris-efb-jobs"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+retry_delay = 30
+dead_letter_queue = "polaris-efb-jobs-dlq"
 
 [[migrations]]
 tag = "pm-v1"
@@ -97,14 +127,24 @@ new_sqlite_classes = ["LiveDesk"]
 tag = "cam-v1"
 new_sqlite_classes = ["CamRelay"]
 
+[[migrations]]
+tag = "ledger-v1"
+new_sqlite_classes = ["OpsLedger"]
+
 # Workers Logs: every request's and cron run's console output and errors, searchable in the dashboard
 # (Workers & Pages > polaris-efb-api > Observability). On Workers Paid: 20 million log lines a month, kept 7 days.
 [observability]
 enabled = true
 head_sampling_rate = 1
 
+# Cron triggers, told apart by event.cron in scheduled() (src/index.js); the strings must stay the same there.
+#   * * * * *     every minute: automatic gates (src/stands.js), OOOI times and arrival reports (src/ooo.js), SIGMETs on
+#                 the routes (src/sigroute.js), Flight Watch's tracks (a point every 30 s)
+#   */20 * * * *  destination weather for checked-in flights, task due emails (src/taskmail.js), AIRAC reminders (src/airacmail.js)
+#   7 * * * *     every hour at :07: airport maps (OpenStreetMap, a few per run, oldest first), FAA chart lists, eAIP lists,
+#                 Nav Data checks (src/navdata.js)
 [triggers]
-crons = ["*/20 * * * *", "*/2 * * * *"]   # */2: automatic stand assignment (src/stands.js)
+crons = ["* * * * *", "*/20 * * * *", "7 * * * *"]
 
 [vars]
 # the sender of the AIRAC reminder emails (src/airacmail.js); must be on a domain set up for email in Cloudflare

@@ -57,6 +57,16 @@ async function readIndex(kv) {
 }
 async function writeIndex(kv, list) { list.sort((a, b) => b.t - a.t); await kv.put(IDX, JSON.stringify(list.slice(0, AOC_MAX))); mem = null; }
 const pub = (m) => ({ id: m.id, t: m.t, title: m.title, body: m.body, to: m.to ? { cs: m.to.cs || '', crew: m.to.crew ? 1 : 0 } : null });
+/* the list as the readers see it (the EFB, ACCEPT, /admin): from the ops ledger when there is one, since KV's copy
+   can be a little behind it (copied after each change, and KV itself takes up to a minute elsewhere); KV when there
+   is no ledger, or it does not answer */
+async function listOf(env) {
+  if (hasLedger(env)) { try { const j = await ledger(env, { op: 'aocList' }); if (Array.isArray(j.list)) return j.list; } catch (e) { console.warn('[aoc ledger read]', e && e.message); } }
+  return readIndex(env.STORE);
+}
+/* how long the pilots' side keeps its copy in this isolate: short with the ledger (one small read of it then serves
+   every pilot polling here) */
+const memMs = (env) => (hasLedger(env) ? 5000 : 20000);
 /* is this message for the signed-in pilot (whose EFB flies callsign cs)? */
 export const aocFor = (m, sess, cs, now) => toMatch(m.to, m.t, sess, cs, now);
 
@@ -66,7 +76,7 @@ export async function aocPublic(req, env, h, sess, csOk) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503, h);
   if (!sess) return jsonRes({ error: 'Sign in to read AOC messages' }, 401, h);
   if (cs && !(csOk && (await csOk(sess, cs)))) cs = '';   // only a callsign that is this pilot's
-  try { if (!mem || Date.now() - mem.at > 20000) mem = { at: Date.now(), list: await readIndex(kv) }; }
+  try { if (!mem || Date.now() - mem.at > memMs(env)) mem = { at: Date.now(), list: await listOf(env) }; }
   catch (e) { return jsonRes({ error: 'AOC messages are not available right now' }, 503, h); }
   const since = Date.now() - SHOW_DAYS * 86400_000;
   const now = Date.now(), mine = mem.list.filter((m) => m.t >= since && aocFor(m, sess, cs, now)).slice(0, 100), list = mine.map(pub);
@@ -91,7 +101,7 @@ export async function aocAckPublic(req, env, h, sess, csOk) {
     let b; try { b = await req.json(); } catch (e) { throw new AocError(400, 'Bad body'); }
     const id = String(b.id || ''); let cs = String(b.cs || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
     if (cs && !(csOk && (await csOk(sess, cs)))) cs = '';
-    const m = (await readIndex(kv)).find((x) => x.id === id);
+    const m = (await listOf(env)).find((x) => x.id === id);
     if (!m) throw new AocError(404, 'That message no longer exists');
     if (!m.to || !aocFor(m, sess, cs, Date.now())) throw new AocError(403, 'That message is not for you');
     return jsonRes(await crew(env, { op: 'aocAck', u: sess.u, id, at: b.at, rej: !!b.rej }), 200, h);
@@ -182,7 +192,7 @@ export async function aocAutoSince(env, kind, cs, since) {
 export async function aocAutoLast(env, titles) {
   const kv = env && env.STORE; if (!kv) return {};
   const out = {}, T = Object.entries(titles || {});
-  for (const m of await readIndex(kv)) {
+  for (const m of await listOf(env)) {
     if (m.by !== 'AUTO') continue;
     const k = m.auto || (T.find(([, L]) => L.includes(m.title)) || [])[0];
     if (k && (!out[k] || out[k].t < m.t)) out[k] = { t: m.t, cs: (m.to && m.to.cs) || '' };
@@ -196,7 +206,7 @@ export async function aocAdmin(req, url, env, who) {
   try {
     if (req.method === 'GET') {
       /* with who has the ones waiting for ACCEPT (the last 7 days) and who has accepted them */
-      const msgs = await readIndex(kv), wk = Date.now() - 7 * 86400_000, ids = msgs.filter((m) => m.to && m.t >= ACK_FROM && m.t >= wk).map((m) => m.id);
+      const msgs = await listOf(env), wk = Date.now() - 7 * 86400_000, ids = msgs.filter((m) => m.to && m.t >= ACK_FROM && m.t >= wk).map((m) => m.id);
       let rc = {}; if (ids.length) { try { rc = (await crew(env, { op: 'aocRcpts', ids })).r || {}; } catch (e) { rc = null; } }
       return jsonRes({ msgs, now: Date.now(), rc, ackFrom: ACK_FROM, ackHours: ACK_HOURS });
     }

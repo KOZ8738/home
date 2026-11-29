@@ -16,17 +16,19 @@
      - "stands": stand holds (stands.js): the stand each flight was given, per airport, with its time, so two runs that
        read different copies of the KV gate log never give two arrivals the same stand around the same time.
    Storage (aoc): aoc -> [message], aocVer / aocKvVer (the list's version, and the one KV has), aocSeed (when seeded),
-   aocDel -> { id: t } deleted while merging. Storage (stands): hold:<ICAO> -> [{ k, stand, eta, t }].
+   aocDel -> { id: t } deleted while merging, aocFail -> { n, since, off } the KV copy's failed tries. Readers of the
+   list (the EFB, ACCEPT, /admin) ask this object (aocList), not KV. Storage (stands): hold:<ICAO> -> [{ k, stand, eta, t }].
    Without the binding (LEDGER) callers use KV, as before. */
 import { kvJson } from './kvread.js';
 
+const GIVE_UP_MS = 3600_000;
 const AOC_KV = 'aoc:v1:index', HOLD_KEEP = 24 * 3600_000, SEED_WAIT = 90_000, SEED_MERGE = 30 * 60_000, RETRY_MS = [2_000, 10_000, 30_000, 120_000];
 class LedgerError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const J = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { 'Content-Type': 'application/json' } });
 const AOC_DOWN = 'AOC messages are temporarily unavailable; please try again';
 
 export class OpsLedger {
-  constructor(ctx, env) { this.ctx = ctx; this.env = env; this.tail = Promise.resolve(); this.kvTail = Promise.resolve(); this.fails = 0; }
+  constructor(ctx, env) { this.ctx = ctx; this.env = env; this.tail = Promise.resolve(); this.kvTail = Promise.resolve(); }
   /* one change after another: the next starts once the last has finished or failed. Only this object's own storage
      is used inside, never KV and never a wait, so nothing here holds the others up for long */
   serial(fn) { const p = this.tail.then(fn); this.tail = p.then(() => {}, () => {}); return p; }
@@ -36,6 +38,7 @@ export class OpsLedger {
       switch (a.op) {
         case 'aocIdx': { const r = await this.serial(() => this.aocIdx(a)); if (r.ok) await this.copy(); return J(r); }
         case 'aocHas': return J(await this.serial(() => this.aocHas(a)));
+        case 'aocList': return J({ list: await this.serial(() => this.aocList()) });
         case 'standHolds': return J(await this.serial(() => this.holds(a)));
         case 'standHold': return J(await this.serial(() => this.hold(a)));
         default: return J({ error: 'Unknown call' }, 400);
@@ -59,13 +62,14 @@ export class OpsLedger {
      here; the KV copy follows (copy) */
   async aocIdx(a) {
     const L = await this.aocList(), add = Array.isArray(a.add) ? a.add.filter((m) => m && m.id) : [], del = new Set(Array.isArray(a.del) ? a.del.map(String) : []);
-    if (del.size && !L.some((m) => del.has(m.id))) return { missing: true };
+    /* in the merge window a message may be in KV and not here yet (the seed read missed it): its delete is kept
+       (aocDel) so the merge never brings it back, and it is a success, not "no longer exists" */
+    const merging = Date.now() - ((await this.ctx.storage.get('aocSeed')) || 0) < SEED_MERGE;
+    if (del.size && !merging && !L.some((m) => del.has(m.id))) return { missing: true };
     const ids = new Set(add.map((m) => m.id));
     const next = [...add, ...L.filter((m) => m && !del.has(m.id) && !ids.has(m.id))].sort((x, y) => y.t - x.t).slice(0, this.max(a.max));
     const ver = ((await this.ctx.storage.get('aocVer')) || 0) + 1, put = { aoc: next, aocVer: ver };
-    if (del.size && Date.now() - ((await this.ctx.storage.get('aocSeed')) || 0) < SEED_MERGE) {
-      const d = (await this.ctx.storage.get('aocDel')) || {}; for (const id of del) d[id] = Date.now(); put.aocDel = d;
-    }
+    if (del.size && merging) { const d = (await this.ctx.storage.get('aocDel')) || {}; for (const id of del) d[id] = Date.now(); put.aocDel = d; }
     await this.ctx.storage.put(put);
     if (a.max) this.lastMax = this.max(a.max);
     return { ok: true, n: next.length };
@@ -85,17 +89,24 @@ export class OpsLedger {
         await this.serial(() => this.mergeIn(kvL || []));
       }
       const [ver, kvVer] = [(await st.get('aocVer')) || 0, (await st.get('aocKvVer')) || 0];
-      if (ver <= kvVer) { this.fails = 0; return; }
+      if (ver <= kvVer) { await this.copyOk(); return; }
       const L = (await st.get('aoc')) || [];
       await this.env.STORE.put(AOC_KV, JSON.stringify(L));
       if (((await st.get('aocKvVer')) || 0) < ver) await st.put('aocKvVer', ver);
-      this.fails = 0;
+      await this.copyOk();
       if (((await st.get('aocVer')) || 0) > ver) await st.setAlarm(Date.now() + 500);   // changed meanwhile: copy again
     } catch (e) {
-      console.warn('[ledger] KV copy', e && e.message);
-      await st.setAlarm(Date.now() + RETRY_MS[Math.min(this.fails++, RETRY_MS.length - 1)]).catch(() => {});
+      /* the tries are kept in storage (the object may sleep between them): 2 s, 10 s, 30 s, then every 2 minutes,
+         for an hour; then no more alarms (logged once), and the next change tries again */
+      const f = (await st.get('aocFail').catch(() => null)) || { n: 0, since: Date.now() };
+      f.n++;
+      if (Date.now() - f.since > GIVE_UP_MS) { if (!f.off) { f.off = 1; console.warn('[ledger] KV copy failing for an hour: left to the next change', e && e.message); } }
+      else console.warn('[ledger] KV copy', e && e.message);
+      await st.put('aocFail', f).catch(() => {});
+      if (!f.off) await st.setAlarm(Date.now() + RETRY_MS[Math.min(f.n - 1, RETRY_MS.length - 1)]).catch(() => {});
     }
   }
+  async copyOk() { if (await this.ctx.storage.get('aocFail')) await this.ctx.storage.delete('aocFail'); }
   /* KV's messages that this list lacks (not deleted here) are taken in */
   async mergeIn(kvL) {
     const L = await this.aocList(), have = new Set(L.map((m) => m.id)), del = (await this.ctx.storage.get('aocDel')) || {};

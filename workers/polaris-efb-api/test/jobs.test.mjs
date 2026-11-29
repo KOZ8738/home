@@ -23,7 +23,7 @@ function mkKv(init = {}) {
     async get(k, t) { const v = m.get(k); if (v == null) return null; return (typeof t === 'string' ? t : t && t.type) === 'json' ? JSON.parse(v) : v; },
     async put(k, v, o) { if (kv.fail.has(k)) throw new Error('KV PUT failed (test)'); kv.puts.push(k); m.set(k, String(v)); kv.opts.set(k, o || null); },
     async delete(k) { m.delete(k); },
-    async list({ prefix }) { return { keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; },
+    async list({ prefix }) { if (kv.listFail) throw new Error('KV LIST failed (test)'); return { keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; },
     json(k) { const v = m.get(k); return v == null ? null : JSON.parse(v); },
   };
   return kv;
@@ -146,25 +146,61 @@ await test('inrJob fallback: the claim is busy (the consumer has the queued copy
   assert.equal(inrs(W.kv).length, 0);
 });
 
-await test('OOOI: an arrival report that could not be handed over is kept and tried again each minute (the flight is already finished), for an hour', async () => {
-  const { oooWatch } = await import('../src/ooo.js');
-  const kv = mkKv({ 'ooo:v1:live': { 'PAW202:KSEA:KSFO': { ...rec({ in: undefined }), still: NOW - 4 * 60e3 } } }), env = { STORE: kv };
-  const live = { flights: [{ cs: 'PAW202', dep: 'KSEA', arr: 'KSFO', gs: 0, alt: 13 }], sources: {} }, asked = [];
-  let answer = false;
-  const deps = { arrived: async (x) => { asked.push(x.k + ':' + x.first); if (answer === 'throw') throw new Error('down'); return answer; } };
-  await oooWatch(env, live, deps, NOW);
-  assert.equal(asked.length, 1); assert.equal(kv.json('ooo:v1:live')['PAW202:KSEA:KSFO'].tomb, 1, 'the flight is finished');
-  const q = kv.json('ooo:v1:inrq'), id = Object.keys(q)[0];
-  assert.equal(q[id].r.cs, 'PAW202'); assert.ok(q[id].r.in > 0);
-  answer = 'throw'; await oooWatch(env, live, deps, NOW + 60_000);
-  assert.equal(asked.length, 2, 'tried again the next minute'); assert.ok(kv.json('ooo:v1:inrq')[id]);
-  answer = true; await oooWatch(env, live, deps, NOW + 120_000);
-  assert.equal(asked.length, 3); assert.deepEqual(kv.json('ooo:v1:inrq'), {}, 'handed over: off the list');
-  await oooWatch(env, live, deps, NOW + 180_000); assert.equal(asked.length, 3, 'never asked again');
+/* ---- the OOOI watch's arrival hand-over (ooo.js): kept until it goes through ---- */
+const { oooWatch } = await import('../src/ooo.js');
+const QP = 'ooo:v1:inrq:';
+const atGate = () => ({ 'ooo:v1:live': { 'PAW202:KSEA:KSFO': { ...rec({ in: undefined }), still: NOW - 4 * 60e3 } } });
+const parked = { flights: [{ cs: 'PAW202', dep: 'KSEA', arr: 'KSFO', gs: 0, alt: 13 }], sources: {} };
+const handOver = () => { const d = { asked: [], answer: false }; d.arrived = async (x) => { d.asked.push(x.k + ':' + x.first); if (d.answer === 'throw') throw new Error('down'); return d.answer; }; return d; };
+
+await test('OOOI: an arrival report that could not be handed over is kept in its own KV key and tried again each minute until it goes through, for an hour', async () => {
+  const kv = mkKv(atGate()), env = { STORE: kv }, d = handOver();
+  await oooWatch(env, parked, d, NOW);
+  assert.equal(d.asked.length, 1); assert.equal(kv.json('ooo:v1:live')['PAW202:KSEA:KSFO'].tomb, 1, 'finished: its report is safe in its key');
+  const key = [...kv.m.keys()].find((k) => k.startsWith(QP));
+  assert.equal(key, QP + rec().k + ':' + rec().first); assert.equal(kv.json(key).r.cs, 'PAW202'); assert.ok(kv.json(key).r.in > 0);
+  assert.equal(kv.opts.get(key).expirationTtl, 2 * 3600);
+  d.answer = 'throw'; await oooWatch(env, parked, d, NOW + 60_000);
+  assert.equal(d.asked.length, 2, 'tried again the next minute'); assert.ok(kv.m.has(key));
+  d.answer = true; await oooWatch(env, parked, d, NOW + 120_000);
+  assert.equal(d.asked.length, 3); assert.equal(kv.m.has(key), false, 'handed over: the key is gone');
+  await oooWatch(env, parked, d, NOW + 180_000); assert.equal(d.asked.length, 3, 'never asked again');
   /* one that never goes through is given up after an hour */
-  kv.m.set('ooo:v1:inrq', JSON.stringify({ x: { r: rec(), at: NOW } })); answer = false;
-  await oooWatch(env, live, deps, NOW + 61 * 60_000);
-  assert.deepEqual(kv.json('ooo:v1:inrq'), {}); assert.ok(warned.some((w) => /given up x/.test(w)));
+  kv.m.set(QP + 'X:Y:Z:1', JSON.stringify({ r: rec(), at: NOW })); d.answer = false;
+  await oooWatch(env, parked, d, NOW + 61 * 60_000);
+  assert.equal(kv.m.has(QP + 'X:Y:Z:1'), false); assert.ok(warned.some((w) => /given up X:Y:Z:1/.test(w)));
+});
+
+await test('OOOI: hand-over refused AND its key cannot be written: the flight stays in the watch list (not finished) and is handed over from there the next minute', async () => {
+  const kv = mkKv(atGate()), env = { STORE: kv }, d = handOver(), key = QP + rec().k + ':' + rec().first;
+  kv.fail.add(key);
+  await oooWatch(env, parked, d, NOW);
+  const row = kv.json('ooo:v1:live')['PAW202:KSEA:KSFO'];
+  assert.ok(!row.tomb && row.pend === NOW && row.in > 0, 'kept, marked pending: ' + JSON.stringify(row));
+  assert.equal(kv.json('ooo:v1:log').filter((x) => x.k === 'PAW202:KSEA:KSFO').length, 1, 'its times logged once');
+  d.answer = true; await oooWatch(env, parked, d, NOW + 60_000);
+  assert.equal(d.asked.length, 2); assert.equal(kv.json('ooo:v1:live')['PAW202:KSEA:KSFO'].tomb, 1, 'handed over, then finished');
+  assert.equal(kv.json('ooo:v1:log').filter((x) => x.k === 'PAW202:KSEA:KSFO').length, 1, 'not logged twice');
+  assert.equal(kv.m.has(key), false);
+});
+
+await test('OOOI: the retry keys cannot be listed: nothing is written over them (each waits for a run that can read them)', async () => {
+  const kv = mkKv({ [QP + 'A:B:C:1']: { r: rec({ k: 'A:B:C', cs: 'PAWA' }), at: NOW }, [QP + 'D:E:F:2']: { r: rec({ k: 'D:E:F', cs: 'PAWD' }), at: NOW } }), env = { STORE: kv }, d = handOver();
+  d.answer = true; kv.listFail = true;
+  await oooWatch(env, parked, d, NOW + 60_000);
+  assert.deepEqual(d.asked, []); assert.ok(kv.m.has(QP + 'A:B:C:1') && kv.m.has(QP + 'D:E:F:2'));
+  kv.listFail = false;
+  await oooWatch(env, parked, d, NOW + 120_000);
+  assert.deepEqual(d.asked.sort(), ['A:B:C:' + rec().first, 'D:E:F:' + rec().first].sort());
+});
+
+await test('OOOI: two runs that overlap each keep their own waiting report (one key each, never one list written over)', async () => {
+  const kv = mkKv({ 'ooo:v1:live': { 'PAW202:KSEA:KSFO': { ...rec({ in: undefined }), still: NOW - 4 * 60e3 }, 'PAW303:KSEA:KSFO': { ...rec({ k: 'PAW303:KSEA:KSFO', cs: 'PAW303', in: undefined, first: NOW - 2 * 3600e3 }), still: NOW - 4 * 60e3 } } }), env = { STORE: kv };
+  const both = { flights: [{ cs: 'PAW202', dep: 'KSEA', arr: 'KSFO', gs: 0, alt: 13 }, { cs: 'PAW303', dep: 'KSEA', arr: 'KSFO', gs: 0, alt: 13 }], sources: {} };
+  /* two overlapping runs: each refuses one of them */
+  await Promise.all([oooWatch(env, both, { arrived: async (x) => x.cs !== 'PAW202' }, NOW), oooWatch(env, both, { arrived: async (x) => x.cs !== 'PAW303' }, NOW)]);
+  const keys = [...kv.m.keys()].filter((k) => k.startsWith(QP)).sort();
+  assert.equal(keys.length, 2, 'both kept: ' + keys.join(', '));
 });
 
 await test('consumer: the report comes from the message itself, so a stale OOOI log (without the row) never holds it up or dead-letters it', async () => {

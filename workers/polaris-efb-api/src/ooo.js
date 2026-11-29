@@ -9,9 +9,11 @@
    KV (STORE):  ooo:v1:live -> { [cs:dep:arr]: { k, cs, pilot, cid, name, dep, arr, ac, src, first, out, off, on, in, std, sta, still, miss } }
                 ooo:v1:log  -> [the same, finished, with reason] (90 days, at most 2000) */
 const LIVE = 'ooo:v1:live', LOG = 'ooo:v1:log', KEEP_MS = 90 * 86400_000, GONE_MS = 10 * 60_000;
-/* arrival reports not sent yet (deps.arrived said no, or failed): tried again every minute for an hour
-   KV ooo:v1:inrq -> { [k:first]: { r, at } } (written only when it changes) */
-const INRQ = 'ooo:v1:inrq', INRQ_MS = 3600_000;
+/* arrival reports not handed over yet (deps.arrived said no, or failed): one KV key each, so runs that overlap never
+   write over each other's, tried again every minute for an hour (and gone from KV after two):
+   KV ooo:v1:inrq:<k>:<first> -> { r, at }. Should that key not be written either, the flight's own row stays in
+   ooo:v1:live (pend), not yet finished, and is handed over from there the next minute. */
+const INRQ = 'ooo:v1:inrq:', INRQ_MS = 3600_000;
 export const DELAY_REASONS = [
   ['', 'Not given'], ['pax', '11–19 Passengers and baggage'], ['cargo', '21–29 Cargo and mail'], ['ramp', '31–39 Aircraft and ramp handling'],
   ['tech', '41–48 Technical and aircraft equipment'], ['damage', '51–58 Damage and EDP failure'], ['ops', '61–69 Flight operations and crew'],
@@ -64,7 +66,7 @@ export async function oooWatch(env, live, deps, now = Date.now()) {
     const k = f.cs + ':' + (f.dep || '') + ':' + f.arr; here.add(k);
     let r = L[k];
     if (r && r.miss) { delete r.miss; changed = true; }
-    if (r && r.tomb) continue;                   // finished, still on the map: not a new flight
+    if (r && (r.tomb || r.pend)) continue;       // finished, still on the map: not a new flight
     if (!r) { r = L[k] = { k, cs: f.cs, pilot: f.pilot || '', cid: f.cid ? String(f.cid) : '', name: f.name || '', dep: f.dep || '', arr: f.arr, ac: f.ac || '', src: f.src || '', first: now }; changed = true; }
     if (!r.pilot && f.pilot) { r.pilot = f.pilot; changed = true; }
     const hadIn = r.in != null;
@@ -88,37 +90,46 @@ export async function oooWatch(env, live, deps, now = Date.now()) {
   /* finished flights go to the log (a marker stays while the flight is still on the map); a flight gone for ten minutes
      after landing came in about when it went; one gone before landing is dropped. A source that did not answer this
      time (vAMSYS or VATSIM) does not make its flights missing. */
-  const log = [];
+  const log = [], fin = [];   // fin: [k, gone] of the flights finished this minute
   for (const [k, r] of Object.entries(L)) {
     const down = r.src === 'VATSIM' ? src.vatsim === false : src.vamsys === false;
     if (!here.has(k) && !r.miss && !down) { r.miss = now; changed = true; }
     const gone = !here.has(k) && r.miss && now - r.miss >= GONE_MS;
     if (r.tomb) { if (gone) { delete L[k]; changed = true; } continue; }
+    /* logged already; its report still to be handed over (see INRQ) */
+    if (r.pend) { if (now - (r.pend || 0) > INRQ_MS) { console.warn('[ooo arrival] given up', k); fin.push([k, gone]); } else { arrived.push(r); fin.push([k, gone]); } changed = true; continue; }
     if (r.in == null && !gone) continue;
     if (r.in == null && r.on) { r.in = r.still || r.miss; arrived.push(r); }
     if (r.on) { const { schedTried, still, miss, mv, ...keep } = r; log.push({ ...keep, done: now }); }
-    if (gone) delete L[k]; else L[k] = { k, tomb: 1 };
+    fin.push([k, gone]);
     changed = true;
   }
   if (log.length) { const old = await readLog(kv); await kv.put(LOG, JSON.stringify([...log, ...old].filter((r) => now - (r.in || r.done) < KEEP_MS).slice(0, 2000))); }
-  if (changed) await kv.put(LIVE, JSON.stringify(L));
-  /* the arrival report to each crew that reached the gate (inreport.js), after the times are kept. The flight is
-     already marked finished, so one that could not be handed over (deps.arrived false or failing) is kept in INRQ and
-     tried again each minute for an hour; deps.arrived sends each once, however often it is asked */
-  let reports = 0;
+  /* the arrival report to each crew that reached the gate (inreport.js), after the times are kept, and before the
+     flight is marked finished: one that cannot be handed over (deps.arrived false or failing) is kept in its INRQ key;
+     if even that cannot be written, the flight stays in the watch list (pend) for the next minute. The INRQ keys of
+     earlier minutes are tried again first. deps.arrived sends each report once, however often it is asked. */
+  let reports = 0; const keep = new Set();
   if (deps && deps.arrived) {
     const go = async (r) => { try { return !!(await deps.arrived({ ...r })); } catch (e) { console.warn('[ooo arrival]', e && e.message); return false; } };
-    const raw = await kv.get(INRQ, 'json').catch(() => null), q = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}; let qch = false;
-    for (const [id, x] of Object.entries(q)) {
-      if (!x || !x.r || now - (x.at || 0) > INRQ_MS) { delete q[id]; qch = true; console.warn('[ooo arrival] given up', id); continue; }
-      if (await go(x.r)) { reports++; delete q[id]; qch = true; }
+    /* a list that cannot be read is left alone this minute (nothing written from it) */
+    let keys = null; try { keys = (await kv.list({ prefix: INRQ })).keys || []; } catch (e) { console.warn('[ooo arrival] retry list', e && e.message); }
+    for (const { name } of keys || []) {
+      let x; try { x = await kv.get(name, 'json'); } catch (e) { continue; }
+      if (!x) continue;
+      if (!x.r || now - (x.at || 0) > INRQ_MS) { console.warn('[ooo arrival] given up', name.slice(INRQ.length)); await kv.delete(name).catch(() => {}); continue; }
+      if (await go(x.r)) { reports++; await kv.delete(name).catch(() => {}); }
     }
     for (const r of arrived) {
       if (await go(r)) { reports++; continue; }
-      const { schedTried, still, miss, mv, ...keep } = r; q[r.k + ':' + r.first] = { r: keep, at: now }; qch = true;
+      const { schedTried, still, miss, mv, pend, ...rec } = r;
+      try { await kv.put(INRQ + r.k + ':' + r.first, JSON.stringify({ r: rec, at: r.pend || now }), { expirationTtl: 2 * 3600 }); continue; } catch (e) { console.warn('[ooo arrival] keep', r.k, e && e.message); }
+      keep.add(r.k);                                                     // handed over from the watch list next minute
+      if (!r.pend) r.pend = now;
     }
-    if (qch) await kv.put(INRQ, JSON.stringify(q)).catch((e) => console.warn('[ooo arrival] queue', e && e.message));
   }
+  for (const [k, gone] of fin) { if (keep.has(k)) continue; if (gone) delete L[k]; else L[k] = { k, tomb: 1 }; }
+  if (changed) await kv.put(LIVE, JSON.stringify(L));
   return { live: Object.keys(L).length, logged: log.length, reports };
 }
 
@@ -126,7 +137,7 @@ export async function oooWatch(env, live, deps, now = Date.now()) {
 export async function oooAdmin(req, url, path, env, who) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503);
   try {
-    if (req.method === 'GET' && path === '/admin/api/ooo') return jsonRes({ live: Object.values(await readLive(kv)).filter((r) => !r.tomb), log: await readLog(kv), reasons: DELAY_REASONS, now: Date.now() });
+    if (req.method === 'GET' && path === '/admin/api/ooo') return jsonRes({ live: Object.values(await readLive(kv)).filter((r) => !r.tomb && !r.pend), log: await readLog(kv), reasons: DELAY_REASONS, now: Date.now() });
     if (req.method === 'POST' && path === '/admin/api/ooo/reason') {
       if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
       let b; try { b = await req.json(); } catch (e) { return jsonRes({ error: 'Bad body' }, 400); }

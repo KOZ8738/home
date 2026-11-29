@@ -21,7 +21,7 @@
    Without the JOBS binding (before the queue is created, or in tests), or when the queue refuses the message, the
    arrival report is sent at once, only with the same claim ('ok'), so a message the queue did take after all is not
    sent twice; when it cannot be sent then (claim failed or held elsewhere), the OOOI watch keeps it and asks again
-   the next minute (ooo.js, ooo:v1:inrq). */
+   the next minute (ooo.js, ooo:v1:inrq:<k>:<first>). */
 
 export const INR_SENT = 'inr:v1:sent:';
 const SENT_TTL = 14 * 86400, STALE_MS = 6 * 3600_000;

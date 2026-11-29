@@ -2,12 +2,15 @@
    Work that must not be lost when it fails once goes on the queue "polaris-efb-jobs" (binding JOBS; this same Worker
    is its consumer: queue() in index.js). A message that fails is tried again later (backoff below; wrangler.toml
    max_retries), and after the last try it goes to the dead-letter queue "polaris-efb-jobs-dlq", where staff can see it
-   in the Cloudflare dashboard (Queues › polaris-efb-jobs-dlq › Messages). Messages are small: ids, never the payload;
-   the consumer reads what it needs from KV when it runs.
+   in the Cloudflare dashboard (Queues › polaris-efb-jobs-dlq › Messages). Messages are small: ids and the few values
+   the job needs (a few hundred bytes), never a whole record or a message's text.
 
    Kinds of message:
-     { t: 'inr', k, first }  the arrival (IN) report of the OOOI record k (cs:dep:arr) first seen at `first`, read from
-                             the OOOI log (ooo.js). Sent once, however often the message comes (a retry, or the queue
+     { t: 'inr', k, first, r }  the arrival (IN) report of the OOOI record k (cs:dep:arr) first seen at `first`; r holds
+                             the record's own times and crew (INR_FIELDS), so the job never depends on the OOOI log in
+                             KV, which another minute's run can write back without this flight (a message from before
+                             r was added reads the log, and is dropped after three tries without it). Sent once,
+                             however often the message comes (a retry, or the queue
                              handing it over twice): before sending, the job is claimed in the crew Durable Object
                              (strongly consistent, unlike KV, whose copy in another location can be a minute behind);
                              a claim lasts two minutes, so two deliveries at once never both send, and one that failed
@@ -15,7 +18,8 @@
                              itself failed, the AOC index is looked through too (an automatic 'inr' message to the same
                              crew since the flight reached the gate). Without the crew object a KV marker stands in.
 
-   Without the JOBS binding (before the queue is created, or in tests) the arrival report is sent at once, as before. */
+   Without the JOBS binding (before the queue is created, or in tests), or when the queue refuses the message, the
+   arrival report is sent at once through the same claim, so a message the queue did take after all is not sent twice. */
 
 export const INR_SENT = 'inr:v1:sent:';
 const SENT_TTL = 14 * 86400, STALE_MS = 6 * 3600_000;
@@ -32,28 +36,38 @@ export async function jobSend(env, body) {
   return true;
 }
 
-/* the arrival report of an OOOI record r, from the cron: on the queue when there is one, else sent now.
-   deps = { send(r) -> the report sent }. Returns true when it was queued or sent. */
+/* what of an OOOI record the arrival report uses (inreport.js inVars and crewOf) */
+export const INR_FIELDS = ['cs', 'dep', 'arr', 'out', 'off', 'on', 'in', 'sta', 'pilot', 'cid', 'name'];
+export const inrMsg = (r) => ({ t: 'inr', k: r.k, first: r.first, r: Object.fromEntries(INR_FIELDS.filter((f) => r[f] != null && r[f] !== '').map((f) => [f, r[f]])) });
+
+/* the arrival report of an OOOI record r, from the cron: on the queue when there is one, else sent now, through the
+   same claim as the consumer's (a claim the crew object cannot answer lets it go ahead: the consumer's sentBefore
+   check still finds it). deps: as inrRun's. Returns true when it was queued or sent (or is being sent). */
 export async function inrJob(env, r, deps) {
   if (!r || !r.k || !r.first) return deps.send(r);
-  try { if (await jobSend(env, { t: 'inr', k: r.k, first: r.first })) return true; }
+  const m = inrMsg(r);
+  try { if (await jobSend(env, m)) return true; }
   catch (e) { console.warn('[jobs] queue send', e && e.message); }
-  return deps.send(r);
+  const o = deps.once, once = o ? { claim: (k) => Promise.resolve(o.claim(k)).catch((e) => { console.warn('[jobs] inr claim', e && e.message); return 'ok'; }), done: o.done, free: o.free } : undefined;
+  try { return ['sent', 'already'].includes(await inrRun(env, m, { ...deps, once })); }
+  catch (e) { if (e && e.busy) return true; throw e; }
 }
 
 /* one 'inr' message. deps = { plan() -> the gate plan (inr: the arrival report on), record(k, first) -> the OOOI
    record or null, sentBefore(cs, since) -> an automatic arrival report to this crew is already in the AOC index,
    send(r) -> the report sent, once: { claim(key) -> 'ok'|'busy'|'done', done(key), free(key) } (the crew object;
    KV without it) }. Returns what became of it; throws to be tried again. */
-export async function inrRun(env, m, deps, now = Date.now()) {
+export async function inrRun(env, m, deps, now = Date.now(), attempts = 1) {
   const kv = env && env.STORE; if (!kv) throw new Error('no KV');
   const once = deps.once || kvOnce(kv), key = m.k + ':' + m.first;
   const c = await once.claim(key);
   if (c === 'done') return 'already';
-  if (c !== 'ok') throw new Error('being sent by another try');
+  if (c !== 'ok') throw Object.assign(new Error('being sent by another try'), { busy: true });
   try {
     const plan = await deps.plan(); if (!plan || !plan.inr) { await once.free(key); return 'off'; }   // turned off meanwhile
-    const r = await deps.record(m.k, +m.first);
+    /* the record as the message carries it; only a message from before it did reads the OOOI log */
+    const r = m.r && m.r.cs && m.r.arr ? { ...m.r, k: m.k, first: +m.first } : await deps.record(m.k, +m.first);
+    if (!r && attempts >= 3) { await once.free(key); console.warn('[jobs] inr: no OOOI record for', m.k); return 'lost'; }
     if (!r) throw new Error('OOOI record ' + m.k + ' not in the log yet');    // KV in this location may be behind: later
     if (!r.in || now - r.in > STALE_MS) { await once.free(key); return 'stale'; }
     if (deps.sentBefore && (await deps.sentBefore(r.cs, r.in - 60_000))) { await once.done(key); return 'already'; }
@@ -72,7 +86,7 @@ export async function jobsRun(batch, env, deps) {
     const b = msg.body || {};
     try {
       let r;
-      if (b.t === 'inr') r = await inrRun(env, b, deps.inr);
+      if (b.t === 'inr') r = await inrRun(env, b, deps.inr, Date.now(), msg.attempts);
       else { console.warn('[jobs] unknown job', JSON.stringify(b).slice(0, 200)); r = 'unknown'; }
       msg.ack(); out.push(r);
     } catch (e) {

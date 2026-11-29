@@ -15,6 +15,7 @@
    KV (STORE):  aoc:v1:index -> [{ id, t, title, body, to: { pilot, cid, cs, name } | { crew: 1, cs, m: [{ pilot, cid, name }] } | null, by }] */
 import { crew, mailTo, crewTo, toMatch } from './crew.js';
 import { kvJson, queue } from './kvread.js';
+import { hasLedger, ledger } from './ledger.js';
 
 class AocError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const IDX = 'aoc:v1:index', AOC_MAX = 300, BODY_MAX = 2000, SHOW_DAYS = 30;
@@ -34,6 +35,9 @@ let mem = null; // { at, list } a short cache for the pilots' side
    added or deleted in the last two minutes is also put right in what it reads, should KV still answer with the list
    from before its own write. No index yet is no messages; a storage error, or a value that is not a list, is 503
    (kvread.js): never an empty list written back over every message kept. */
+/* With the ops ledger (ledger.js, binding LEDGER: Workers Paid, Nov 2026) every change goes through that one Durable
+   Object instead, which keeps the list and writes it to KV in order, so changes from different isolates (the cron and
+   the jobs queue in the same minute) never lose each other's messages either; this queue is then only the fallback. */
 const change = queue(), MINE_MS = 120_000, MINE = new WeakMap(); // per KV binding: { add: id -> { at, m }, del: id -> at }
 const mineOf = (kv) => { let x = MINE.get(kv); if (!x) MINE.set(kv, (x = { add: new Map(), del: new Map() })); return x; };
 const AOC_DOWN = 'AOC messages are temporarily unavailable; please try again';
@@ -146,7 +150,8 @@ export async function aocSendMany(env, list, notify) {
   const kv = env.STORE;
   const ms = (list || []).map(({ title, body, to, by, auto }) => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), t: Date.now(), title: line(title, 40).toUpperCase() || 'CREW MESSAGE', body: text(body, BODY_MAX).toUpperCase(), to: to || null, by: by || '', ...(auto ? { auto: String(auto).slice(0, 8) } : {}) }));
   if (!ms.length) return ms;
-  await change(async () => {
+  if (hasLedger(env)) { await ledger(env, { op: 'aocIdx', add: ms, max: AOC_MAX }); mem = null; const mine = mineOf(kv); for (const m of ms) mine.add.set(m.id, { at: Date.now(), m }); }
+  else await change(async () => {
     await writeIndex(kv, [...ms, ...(await readIndex(kv))]);
     const mine = mineOf(kv); for (const m of ms) mine.add.set(m.id, { at: Date.now(), m });
   });
@@ -162,6 +167,7 @@ export async function aocSendMany(env, list, notify) {
 /* is there an automatic message of this kind to this crew's callsign, sent at `since` or later? (the queued arrival
    report looks before it sends, so a retry never sends a second one: jobs.js) */
 export async function aocAutoSince(env, kind, cs, since) {
+  if (hasLedger(env)) return !!(await ledger(env, { op: 'aocHas', kind, cs, since })).has;   // the list itself, not KV's copy
   const kv = env && env.STORE; if (!kv) return false;
   return (await readIndex(kv)).some((m) => m.by === 'AUTO' && m.auto === kind && m.t >= since && m.to && m.to.cs === cs);
 }
@@ -207,6 +213,11 @@ export async function aocAdmin(req, url, env, who) {
     }
     if (req.method === 'DELETE') {
       const id = String(url.searchParams.get('id') || '');
+      if (hasLedger(env)) {
+        if ((await ledger(env, { op: 'aocIdx', del: [id], max: AOC_MAX })).missing) throw new AocError(404, 'That message no longer exists');
+        mem = null; const mine = mineOf(kv); mine.add.delete(id); mine.del.set(id, Date.now());
+        return jsonRes({ ok: true });
+      }
       await change(async () => {
         const list = await readIndex(kv);
         if (!list.some((m) => m.id === id)) throw new AocError(404, 'That message no longer exists');

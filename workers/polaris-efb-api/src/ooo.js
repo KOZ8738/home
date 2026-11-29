@@ -21,13 +21,18 @@ async function readLog(kv) { const v = await kv.get(LOG, 'json'); return Array.i
 export async function oooRecord(env, k, first) { const kv = env && env.STORE; return kv ? (await readLog(kv)).find((r) => r.k === k && r.first === first) || null : null; }
 const airborne = (f) => f.gs > 100 || (f.alt > 3000 && f.gs > 60);
 
-/* one step of a flight: the stage only moves forward; returns true when something worth keeping changed */
+/* one step of a flight: the stage only moves forward; returns true when something worth keeping changed. OUT needs a
+   push or taxi phase, or moving (3 kt or more) on two samples in a row (a minute apart): one sample that moves (a
+   nudge on the stand, a position glitch) is noted (mv) and forgotten when the next is still; OUT is then the time of
+   the first of the two */
 export function oooStep(r, f, now) {
   const p = String(f.vphase || '').toLowerCase(), air = airborne(f), done = /arriv|block|park|deboard|shut|complete/.test(p);
   let ch = false; const set = (k, v) => { if (r[k] == null) { r[k] = v; ch = true; } };
   if (r.off == null) {                       // not airborne yet (off === 0: airborne, but first seen in the air)
     if (air) { r.off = r.out == null && now === r.first ? 0 : now; ch = true; }
-    else if (f.gs >= 3 || (/push|taxi/.test(p) && !/in\b|arriv/.test(p))) set('out', now);
+    else if (/push|taxi/.test(p) && !/in\b|arriv/.test(p)) { set('out', r.mv || now); if (r.mv) { delete r.mv; ch = true; } }
+    else if (f.gs >= 3) { if (r.mv) { set('out', r.mv); delete r.mv; } else { r.mv = now; ch = true; } }
+    else if (r.mv) { delete r.mv; ch = true; }
   } else if (r.on == null) {
     if (!air && f.gs < 90 && (r.off === 0 || now - r.off > 3 * 60_000)) set('on', now);
   } else if (r.in == null) {
@@ -83,7 +88,7 @@ export async function oooWatch(env, live, deps, now = Date.now()) {
     if (r.tomb) { if (gone) { delete L[k]; changed = true; } continue; }
     if (r.in == null && !gone) continue;
     if (r.in == null && r.on) { r.in = r.still || r.miss; arrived.push(r); }
-    if (r.on) { const { schedTried, still, miss, ...keep } = r; log.push({ ...keep, done: now }); }
+    if (r.on) { const { schedTried, still, miss, mv, ...keep } = r; log.push({ ...keep, done: now }); }
     if (gone) delete L[k]; else L[k] = { k, tomb: 1 };
     changed = true;
   }

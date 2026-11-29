@@ -71,7 +71,7 @@ globalThis.fetch = async (u) => {
 };
 globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
 
-const { inrRun, inrJob, jobsRun, backoff, INR_SENT } = await import('../src/jobs.js');
+const { inrRun, inrJob, jobsRun, backoff, INR_SENT, inrMsg } = await import('../src/jobs.js');
 const Worker = (await import('../src/index.js')).default;
 const { opsTick } = await import('../src/index.js');
 const AOCI = 'aoc:v1:index', OLOG = 'ooo:v1:log';
@@ -82,28 +82,67 @@ const rec = (o = {}) => ({ k: 'PAW202:KSEA:KSFO', cs: 'PAW202', pilot: 'PAW0202'
 const PLAN = { on: true, dep: false, ls: true, sig: false, inr: true, lead: 30, miss: 'skip', apts: {}, at: 1, swAt: 1, aptsAt: 1, by: 'x' };
 const world = (more = {}) => { const kv = mkKv({ 'stands:v1:plan': PLAN, ...more }), crew = mkCrew(), q = mkQueue(); return { kv, crew, q, env: { STORE: kv, CREW: crew.ns, JOBS: q } }; };
 const inrs = (kv) => (kv.json(AOCI) || []).filter((m) => m.auto === 'inr');
+/* the cron's arrival hook as opsTick calls it (index.js), for one record */
+async function opsInline(W, r) {
+  const crewCall = async (a) => (await (await W.crew.ns.get().fetch('', { body: JSON.stringify(a) })).json());
+  const once = { claim: async (k) => (await crewCall({ op: 'jobClaim', k })).r, done: (k) => crewCall({ op: 'jobSet', k, done: true }), free: (k) => crewCall({ op: 'jobSet', k }) };
+  const { inReport } = await import('../src/inreport.js'), { aocAutoSince } = await import('../src/aoc.js');
+  return inrJob(W.env, r, { once, plan: async () => PLAN, record: async () => null, sentBefore: (cs, since) => aocAutoSince(W.env, 'inr', cs, since), send: (x) => inReport(W.env, x, {}) });
+}
 
 await test('backoff: 30 s, then doubling, at most 10 minutes', () => {
   assert.deepEqual([1, 2, 3, 4, 5, 6, 9].map(backoff), [30, 60, 120, 240, 480, 600, 600]);
   assert.equal(backoff(undefined), 30);
 });
 
-await test('inrJob: with the queue, only ids go on it (no payload) and nothing is sent now', async () => {
+/* the consumer's deps as index.js gives them, over a world */
+const depsOf = (W, send) => ({ plan: async () => PLAN, record: async () => null, sentBefore: async () => false, send, once: W && W.crew ? {
+  claim: async (k) => (await (await W.crew.ns.get().fetch('', { body: JSON.stringify({ op: 'jobClaim', k }) })).json()).r,
+  done: async (k) => { await W.crew.ns.get().fetch('', { body: JSON.stringify({ op: 'jobSet', k, done: true }) }); },
+  free: async (k) => { await W.crew.ns.get().fetch('', { body: JSON.stringify({ op: 'jobSet', k }) }); } } : undefined });
+
+await test('inrJob: with the queue, the ids and the few values the report needs go on it (small), and nothing is sent now', async () => {
   const W = world(); let sent = 0;
-  const r = rec();
-  assert.equal(await inrJob(W.env, r, { send: async () => { sent++; return true; } }), true);
+  const r = { ...rec(), ac: 'A21N', src: 'VATSIM', schedTried: 2, reason: 'wx' };
+  assert.equal(await inrJob(W.env, r, depsOf(W, async () => { sent++; return true; })), true);
   assert.equal(sent, 0);
-  assert.deepEqual(W.q.sent.map((x) => x.body), [{ t: 'inr', k: r.k, first: r.first }]);
-  assert.ok(JSON.stringify(W.q.sent[0].body).length < 80, 'a small message');
+  const b = W.q.sent[0].body;
+  assert.deepEqual(Object.keys(b).sort(), ['first', 'k', 'r', 't']);
+  assert.deepEqual(Object.keys(b.r).sort(), ['arr', 'cid', 'cs', 'dep', 'in', 'name', 'off', 'on', 'out', 'pilot', 'sta']);
+  assert.ok(JSON.stringify(b).length < 400, 'a small message: ' + JSON.stringify(b).length);
 });
 
-await test('inrJob: without the queue binding, or when the queue refuses, the report is sent at once (as before)', async () => {
+await test('inrJob: without the queue binding, or when the queue refuses, the report is sent at once, once (through the same claim)', async () => {
   let sent = 0; const send = async () => { sent++; return true; };
-  assert.equal(await inrJob({ STORE: mkKv() }, rec(), { send }), true);
+  assert.equal(await inrJob({ STORE: mkKv() }, rec(), depsOf(null, send)), true);
   assert.equal(sent, 1);
-  const env = { STORE: mkKv(), JOBS: { send: async () => { throw new Error('queue down'); } } };
-  assert.equal(await inrJob(env, rec(), { send }), true);
+  const W = world(); W.env.JOBS = { send: async () => { throw new Error('queue down'); } };
+  assert.equal(await inrJob(W.env, rec(), depsOf(W, send)), true);
   assert.equal(sent, 2); assert.ok(warned.some((w) => /queue send/.test(w)));
+  assert.equal(JSON.parse(W.crew.table.get('job:' + rec().k + ':' + rec().first)).s, 'done', 'marked done like the consumer does');
+});
+
+await test('inrJob: the queue took the message but its send threw: the direct send and the queued copy send one report between them', async () => {
+  const r = rec(), W = world({ 'ooo:v1:log': [] }); let took = null;
+  W.env.JOBS = { send: async (body) => { took = JSON.parse(JSON.stringify(body)); throw new Error('timed out (but kept)'); } };
+  await opsInline(W, r);
+  assert.equal(inrs(W.kv).length, 1, 'sent directly');
+  const b = mkBatch([took]);
+  await Worker.queue(b, W.env, { waitUntil() {} });
+  assert.equal(b.messages[0].acked, true); assert.equal(inrs(W.kv).length, 1, 'the queued copy sends nothing');
+});
+
+await test('consumer: the report comes from the message itself, so a stale OOOI log (without the row) never holds it up or dead-letters it', async () => {
+  const r = rec(), W = world({ 'ooo:v1:log': [] });   // another minute's run wrote the log back without this flight
+  const b = mkBatch([inrMsg(r)]);
+  await Worker.queue(b, W.env, { waitUntil() {} });
+  assert.equal(b.messages[0].acked, true); assert.equal(inrs(W.kv).length, 1);
+  assert.match(inrs(W.kv)[0].body, /KSFO/);
+  /* a message from before the record was carried, with no row anywhere: tried, then dropped on its third try (logged) */
+  const W2 = world({ 'ooo:v1:log': [] }), old = { t: 'inr', k: 'PAW9:KSEA:KSFO', first: 5 };
+  const b1 = mkBatch([old], 1); await Worker.queue(b1, W2.env, { waitUntil() {} }); assert.deepEqual(b1.messages[0].retried, { delaySeconds: 30 });
+  const b3 = mkBatch([old], 3); await Worker.queue(b3, W2.env, { waitUntil() {} }); assert.equal(b3.messages[0].acked, true);
+  assert.ok(warned.some((w) => /no OOOI record for PAW9/.test(w)));
 });
 
 const jobKey = (r) => 'job:' + r.k + ':' + r.first;
@@ -207,7 +246,7 @@ await test('opsTick → queue → consumer: the cron puts the arrival on the que
   const W = world({ 'ooo:v1:live': live });
   await opsTick(W.env, { waitUntil() {} });
   assert.equal(inrs(W.kv).length, 0, 'nothing sent by the cron');
-  assert.equal(W.q.sent.length, 1); assert.deepEqual(Object.keys(W.q.sent[0].body).sort(), ['first', 'k', 't']);
+  assert.equal(W.q.sent.length, 1); assert.deepEqual(Object.keys(W.q.sent[0].body).sort(), ['first', 'k', 'r', 't']);
   assert.ok(W.kv.json(OLOG).some((r) => r.k === 'PAW202:KSEA:KSFO' && r.in), 'the IN time is logged before the job runs');
   const batch = mkBatch([W.q.sent[0].body, W.q.sent[0].body]);   // delivered twice
   await Worker.queue(batch, W.env, { waitUntil() {} });

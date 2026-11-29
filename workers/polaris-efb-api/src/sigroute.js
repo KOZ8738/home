@@ -106,24 +106,41 @@ export async function sigRouteWatch(env, live, deps, now = Date.now()) {
   if (!air.length) return { flights: 0 };
   const sigs = await deps.sigmets().then((j) => (j && j.sigmets) || []).catch(() => []);
   if (!sigs.length) return { flights: air.length, sigmets: 0 };
-  const raw = await kv.get(SENT, 'json'), sent = raw && typeof raw === 'object' ? raw : {}, out = [];
+  const raw = await kv.get(SENT, 'json'), sent = raw && typeof raw === 'object' ? raw : {}, out = [], got = {};
   for (const f of air) {
     const k = f.cs + ':' + (f.dep || '') + ':' + f.arr, rec = sent[k] || { t: now, ids: [] };
     if (rec.ids.length >= PER_FLIGHT) continue;
     const seen = new Set(rec.ids), hits = [];
     for (const h of sigmetsAhead(f, live.apts[f.arr], sigs, now)) { const id = sigId(h.s); if (!seen.has(id)) { seen.add(id); hits.push(h); } }
     if (!hits.length) continue;
-    const use = hits.slice(0, PER_FLIGHT - rec.ids.length);
-    /* the sent list is KV, whose copy here can be a minute behind another location's write: deps.once (the crew
-       object) is asked too, so a run a minute after the one that sent these never sends them again */
-    const ck = 'sig:' + k + ':' + use.map((h) => sigId(h.s)).join(',');
-    if (deps.once && (await deps.once.claim(ck, KEEP_MS)) !== 'ok') continue;
+    /* the sent list is KV, whose copy here can be a minute behind another location's write: with deps.once (the crew
+       object) each SIGMET is claimed on its own for this flight, so a run that reads an old copy sends only the ones
+       nobody has sent (one found sent is noted, to put the copy right); one being sent elsewhere waits a minute */
+    let use = hits.slice(0, PER_FLIGHT - rec.ids.length); const known = [];
+    if (deps.once) {
+      use = [];
+      for (const h of hits) {
+        if (rec.ids.length + known.length + use.length >= PER_FLIGHT) break;
+        const c = await deps.once.claim('sig:' + k + ':' + sigId(h.s), KEEP_MS);
+        if (c === 'ok') use.push(h); else if (c === 'done') known.push(sigId(h.s));
+      }
+    }
+    if (known.length) got[k] = [...known];
+    if (!use.length) continue;
     try {
       const m = await aocSend(env, { ...sigMsg(f, use, now, await aocTpl(env).catch(() => null)), to: crewOf(f), push: true, by: 'AUTO', auto: 'sig' });
-      sent[k] = { t: now, ids: [...rec.ids, ...use.map((h) => sigId(h.s))] }; out.push({ k, aoc: m.id, ids: sent[k].ids });
-      if (deps.once) await deps.once.done(ck, KEEP_MS);
-    } catch (e) { if (deps.once) await deps.once.free(ck); console.warn('[sigroute]', e && e.message); }
+      const ids = use.map((h) => sigId(h.s)); got[k] = [...(got[k] || []), ...ids]; out.push({ k, aoc: m.id, ids: [...rec.ids, ...got[k]] });
+      if (deps.once) for (const id of ids) await deps.once.done('sig:' + k + ':' + id, KEEP_MS);
+    } catch (e) { if (deps.once) for (const h of use) await deps.once.free('sig:' + k + ':' + sigId(h.s)); console.warn('[sigroute]', e && e.message); }
   }
-  if (out.length) { for (const [k, v] of Object.entries(sent)) if (now - v.t > KEEP_MS) delete sent[k]; await kv.put(SENT, JSON.stringify(sent)); }
+  /* written back merged into the list as KV has it now: what this run sent or found sent is added, nothing is taken
+     away (another flight's ids, kept by a run this copy has not seen yet, stay) */
+  if (Object.keys(got).length) {
+    const fresh = await kv.get(SENT, 'json').catch(() => null), cur = fresh && typeof fresh === 'object' ? fresh : {};
+    for (const [k, v] of Object.entries(sent)) if (!cur[k]) cur[k] = v;
+    for (const [k, ids] of Object.entries(got)) { const a = (cur[k] && cur[k].ids) || [], b = (sent[k] && sent[k].ids) || []; cur[k] = { t: now, ids: [...new Set([...a, ...b, ...ids])] }; }
+    for (const [k, v] of Object.entries(cur)) if (now - v.t > KEEP_MS) delete cur[k];
+    await kv.put(SENT, JSON.stringify(cur));
+  }
   return { flights: air.length, sent: out };
 }

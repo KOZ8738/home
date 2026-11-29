@@ -460,8 +460,11 @@ export class Crew {
     if (!a.k) throw new CrewError(400, 'No job');
     const v = row ? JSON.parse(row.v) : null;
     if (v && v.s === 'done' && now - v.t < (v.ttl || 14 * DAY)) return { r: 'done' };
-    if (v && v.s === 'busy' && now - v.t < JOB_LEASE) return { r: 'busy' };
-    this.sql.exec('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', k, JSON.stringify({ s: 'busy', t: now }));
+    if (v && v.s === 'busy' && now - v.t < (v.lease || JOB_LEASE)) return { r: 'busy' };
+    /* lease (ms): how long the claim holds if neither done nor given up is heard of (the cron's automatic messages
+       claim for their whole dedupe window, so a done mark that could not be written still keeps them from repeating) */
+    const lease = Math.round(+a.lease) > 0 ? Math.min(Math.round(+a.lease), 14 * DAY) : 0;
+    this.sql.exec('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', k, JSON.stringify({ s: 'busy', t: now, ...(lease ? { lease } : {}) }));
     if (Math.random() < 0.05) for (const r of this.rows("SELECT k, v FROM kv WHERE k LIKE 'job:%'")) { try { if (now - JSON.parse(r.v).t > 14 * DAY) this.sql.exec('DELETE FROM kv WHERE k = ?', r.k); } catch (e) {} }
     return { r: 'ok' };
   }

@@ -1,0 +1,183 @@
+/* The ops ledger (src/ledger.js, Workers Paid): the AOC index written in order from every isolate, and the stands
+   held per airport, so neither a stale KV copy in another location nor two isolates at once can lose a message or
+   give one stand to two arrivals. Plain Node 22, no npm packages:
+     node workers/polaris-efb-api/test/ledger.test.mjs
+   The Durable Object runs its own code over a stand-in storage; KV (with "another location" copies that answer
+   with an old value), the crew object and the aircraft are stood in for; time is the test's. */
+import assert from 'node:assert/strict';
+
+let NOW = Date.UTC(2026, 10, 29, 12, 0);
+const realNow = Date.now; Date.now = () => NOW;
+const warned = []; console.warn = (...a) => { warned.push(a.join(' ')); };
+
+let passed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; console.log('ok   ' + name); }
+  catch (e) { console.log('FAIL ' + name + '\n     ' + ((e && e.stack) || e)); process.exitCode = 1; }
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ---- KV, stood in for. frozen: keys whose get always answers with what they held at the start (a location whose
+   copy has not caught up); lag: ms a get takes (so read-change-writes meet); fail: keys whose put throws ---- */
+function mkKv(init = {}, { lag = 0 } = {}) {
+  const m = new Map(Object.entries(init).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+  const kv = {
+    m, frozen: new Map(), fail: new Set(), puts: [],
+    freeze(k) { kv.frozen.set(k, m.get(k)); },
+    async get(k, t) { await wait(lag); const v = kv.frozen.has(k) ? kv.frozen.get(k) : m.get(k); if (v == null) return null; return (typeof t === 'string' ? t : t && t.type) === 'json' ? JSON.parse(v) : v; },
+    async put(k, v) { if (kv.fail.has(k)) throw new Error('KV PUT failed (test)'); kv.puts.push(k); m.set(k, String(v)); },
+    async delete(k) { m.delete(k); },
+    async list({ prefix }) { return { keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; },
+    json(k) { const v = m.get(k); return v == null ? null : JSON.parse(v); },
+  };
+  return kv;
+}
+const jsonResp = (v) => new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json' } });
+const { OpsLedger } = await import('../src/ledger.js');
+/* the ledger object over a stand-in storage; down: it answers 503 */
+function mkLedger(env) {
+  const store = new Map(), ctx = { storage: { get: async (k) => (store.has(k) ? structuredClone(store.get(k)) : undefined), put: async (k, v) => { store.set(k, structuredClone(v)); } } };
+  const obj = new OpsLedger(ctx, env), L = { store, obj, down: false, calls: [] };
+  L.ns = { idFromName: () => 'ops', get: () => ({ fetch: async (u, init) => { const a = JSON.parse(init.body); L.calls.push(a); if (L.down) return new Response('{"error":"down (test)"}', { status: 503 }); return obj.fetch(new Request('https://ledger/', { method: 'POST', body: init.body })); } }) };
+  return L;
+}
+const mkCrew = () => ({ idFromName: () => 'crew', get: () => ({ fetch: async (u, init) => { const a = JSON.parse(init.body); return jsonResp(a.op === 'ciList' ? { list: [] } : a.op === 'jobClaim' ? { r: 'ok' } : { ok: true }); } }) });
+globalThis.fetch = async () => new Response('not here (test)', { status: 404 });
+globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
+
+const { aocSend, aocSendMany, aocAdmin, aocAutoSince } = await import('../src/aoc.js');
+const { standWatch, standsAdmin } = await import('../src/stands.js');
+const AOCI = 'aoc:v1:index';
+function world(init = {}, opts) {
+  const kv = mkKv(init, opts), env = { STORE: kv, CREW: mkCrew() }, L = mkLedger(env); env.LEDGER = L.ns;
+  return { kv, env, L };
+}
+const msg = (i) => ({ title: 'T' + i, body: 'body ' + i, to: { crew: 1, cs: 'PAW' + (100 + i), m: [] }, push: false, by: 'AUTO', auto: 'gate' });
+
+/* ================= 5. the AOC index ================= */
+await test('control: without the ledger, two isolates whose KV copy is a minute old each write back the list without the other\'s message', async () => {
+  const kv = mkKv({ [AOCI]: [] }); kv.freeze(AOCI);
+  await aocSend({ STORE: kv, CREW: mkCrew() }, msg(1)); NOW += 1000;
+  /* the second "isolate": this module's own memory of what it wrote is no help to another isolate, so it is cleared by
+     using a second KV binding object over the same store (the per-binding memory in aoc.js) */
+  const other = { ...kv, get: kv.get, put: kv.put }; await aocSend({ STORE: other, CREW: mkCrew() }, msg(2));
+  assert.equal(kv.json(AOCI).length, 1, 'one message lost');
+});
+
+await test('with the ledger: the same two isolates, a stale KV copy, and twelve sends at once all keep their messages; KV gets the whole list', async () => {
+  const W = world({ [AOCI]: [{ id: 'old', t: NOW - 5000, title: 'OLD', body: 'X', to: null, by: 'x' }] }, { lag: 2 }); W.kv.freeze(AOCI);
+  const other = { ...W.kv, get: W.kv.get, put: W.kv.put }, env2 = { ...W.env, STORE: other };
+  const sent = await Promise.all(Array.from({ length: 12 }, (_, i) => aocSend(i % 2 ? env2 : W.env, msg(i))));
+  W.kv.frozen.clear();
+  const L = W.kv.json(AOCI);
+  assert.equal(L.length, 13, 'the twelve and the one KV had');
+  assert.deepEqual(new Set(L.map((m) => m.id)), new Set(['old', ...sent.map((m) => m.id)]));
+  assert.deepEqual(L.map((m) => m.t), [...L.map((m) => m.t)].sort((a, b) => b - a), 'newest first');
+  assert.deepEqual(W.L.store.get('aoc').map((m) => m.id), L.map((m) => m.id), 'the ledger and KV agree');
+  /* seeded from KV once, never again */
+  assert.equal(W.L.calls.filter((a) => a.op === 'aocIdx').length, 12);
+});
+
+await test('with the ledger: a delete (staff) and a send at the same moment both stand; deleting one that is gone is 404', async () => {
+  const W = world({ [AOCI]: [] });
+  const a = await aocSend(W.env, msg(1));
+  const del = new Request('https://efb-api.example/admin/api/aoc?id=' + a.id, { method: 'DELETE' });
+  const [r] = await Promise.all([aocAdmin(del, new URL(del.url), W.env, 'ops@example.test'), aocSend(W.env, msg(2))]);
+  assert.equal(r.status, 200);
+  assert.deepEqual(W.kv.json(AOCI).map((m) => m.title), ['T2']);
+  const again = await aocAdmin(new Request(del.url, { method: 'DELETE' }), new URL(del.url), W.env, 'ops@example.test');
+  assert.equal(again.status, 404);
+});
+
+await test('with the ledger: KV refusing the write fails the send and changes nothing (no message half kept)', async () => {
+  const W = world({ [AOCI]: [] });
+  await aocSend(W.env, msg(1));
+  W.kv.fail.add(AOCI);
+  const t0 = realNow();
+  await assert.rejects(aocSend(W.env, msg(2)), (e) => e.status === 503);
+  assert.ok(realNow() - t0 >= 3000, 'tried three times, a second or more apart');
+  W.kv.fail.clear();
+  assert.deepEqual(W.L.store.get('aoc').map((m) => m.title), ['T1']); assert.deepEqual(W.kv.json(AOCI).map((m) => m.title), ['T1']);
+});
+
+await test('with the ledger: "was an arrival report sent?" is answered from the ledger, even while KV\'s copy is old', async () => {
+  const W = world({ [AOCI]: [] }); W.kv.freeze(AOCI);
+  await aocSend(W.env, { ...msg(1), to: { crew: 1, cs: 'PAW202', m: [] }, auto: 'inr' });
+  assert.equal(await aocAutoSince(W.env, 'inr', 'PAW202', NOW - 60_000), true);
+  assert.equal(await aocAutoSince(W.env, 'inr', 'PAW203', NOW - 60_000), false);
+  const other = { ...W.kv, get: W.kv.get, put: W.kv.put };   // another isolate, reading the stale copy
+  assert.equal(await aocAutoSince({ STORE: other }, 'inr', 'PAW202', NOW - 60_000), false, 'KV alone (the stale copy) would not know');
+});
+
+await test('with the ledger: a KV the ledger cannot read the first time is an error, never an empty list kept', async () => {
+  const W = world({ [AOCI]: '{"not":"a list"}' });
+  await assert.rejects(aocSendMany(W.env, [msg(1)]), (e) => e.status === 503);
+  assert.equal(W.L.store.has('aoc'), false); assert.equal(W.kv.m.get(AOCI), '{"not":"a list"}');
+});
+
+/* ================= 6. stand holds ================= */
+const PLAN = { on: true, dep: false, ls: true, sig: false, inr: false, lead: 30, miss: 'skip', apts: { KLAX: [{ stands: 'D1-D10', fl: 'all', ac: 'all', term: 'T4' }] }, at: 1, swAt: 1, aptsAt: 1, by: 'x' };
+const flight = (cs, remain = 50) => ({ cs, dep: 'KSFO', arr: 'KLAX', ac: 'A21N', gs: 300, alt: 12000, remain, pilot: '', cid: '1' });
+/* the stand deps as index.js gives them (standDeps), over the ledger */
+const holdDeps = (W, flights) => ({ live: async () => ({ flights, apts: {} }), vatsim: async () => null, layout: async () => null, plan: PLAN,
+  holds: async (icao) => (await (await W.L.ns.get().fetch('', { body: JSON.stringify({ op: 'standHolds', apt: icao }) })).json()).holds || [],
+  hold: async (a) => { const r = await W.L.ns.get().fetch('', { body: JSON.stringify({ op: 'standHold', ...a }) }); const j = await r.json(); if (!r.ok) throw new Error(j.error); return !!j.ok; } });
+const gates = (kv) => (kv.json(AOCI) || []).filter((m) => m.auto === 'gate').map((m) => [m.to.cs, (m.body.match(/\bD\d+\b/) || [])[0]]).sort();
+
+await test('control: without the ledger, two runs that each read an empty gate log give two arrivals the same stand', async () => {
+  const kv = mkKv({ 'stands:v1:plan': PLAN }), env = { STORE: kv, CREW: mkCrew() };
+  await standWatch(env, { ...holdDeps({}, [flight('PAW1')]), holds: null, hold: null });
+  kv.m.delete('stands:v1:log'); NOW += 60_000;   // the next minute, in a location whose copy of the log is empty
+  await standWatch(env, { ...holdDeps({}, [flight('PAW2', 55)]), holds: null, hold: null });
+  assert.deepEqual(gates(kv), [['PAW1', 'D1'], ['PAW2', 'D1']]);
+});
+
+await test('with the ledger: the same two runs give D1 and D2; a flight\'s own hold does not block it', async () => {
+  const W = world({ 'stands:v1:plan': PLAN });
+  await standWatch(W.env, holdDeps(W, [flight('PAW1')]));
+  W.kv.m.delete('stands:v1:log'); NOW += 60_000;
+  await standWatch(W.env, holdDeps(W, [flight('PAW2', 55)]));
+  assert.deepEqual(gates(W.kv), [['PAW1', 'D1'], ['PAW2', 'D2']]);
+  assert.deepEqual(W.L.store.get('hold:KLAX').map((h) => [h.k, h.stand]), [['PAW1:KLAX', 'D1'], ['PAW2:KLAX', 'D2']]);
+  /* re-holding the same flight (a later pick for it) replaces its own hold */
+  const again = await holdDeps(W).hold({ apt: 'KLAX', stand: 'D1', k: 'PAW1:KLAX', eta: NOW + 10 * 60_000, gap: 45 * 60_000 });
+  assert.equal(again, true); assert.equal(W.L.store.get('hold:KLAX').length, 2);
+});
+
+await test('with the ledger: two isolates picking at the same moment (neither sees the other\'s hold yet) still end on two stands', async () => {
+  const W = world({ 'stands:v1:plan': PLAN });
+  /* both read the holds before either has held (their first read is empty); a pick after a refused hold reads again */
+  const d = holdDeps(W, []), stale = () => { let n = 0; return { ...d, holds: async (icao) => (n++ ? d.holds(icao) : []) }; };
+  await Promise.all([standWatch(W.env, { ...stale(), live: async () => ({ flights: [flight('PAW7')], apts: {} }) }), standWatch(W.env, { ...stale(), live: async () => ({ flights: [flight('PAW8', 52)], apts: {} }) })]);
+  const g = gates(W.kv);
+  assert.equal(g.length, 2); assert.ok(g.every((x) => /^D\d+$/.test(x[1] || '')), 'both got a stand: ' + JSON.stringify(g));
+  assert.equal(new Set(g.map((x) => x[1])).size, 2, 'two different stands: ' + JSON.stringify(g));
+  assert.ok(W.L.calls.some((a) => a.op === 'standHold') && W.L.calls.filter((a) => a.op === 'standHold').length >= 3, 'one hold was refused and the flight picked again');
+});
+
+await test('with the ledger: a stand held by staff (Flight Watch) is left alone by the automatic assignment; a ledger that does not answer leaves the flight for the next minute', async () => {
+  const W = world({ 'stands:v1:plan': PLAN, 'admin:v1:roles': { people: {}, roles: {} } });
+  /* staff give PAW5 D1 by hand */
+  await standsAdminAssign(W, { kind: 'arr', cs: 'PAW5', dep: 'KSFO', arr: 'KLAX', stand: 'D1', eta: NOW + 14 * 60_000 });
+  assert.deepEqual(W.L.store.get('hold:KLAX').map((h) => [h.k, h.stand]), [['PAW5:KLAX', 'D1']]);
+  W.kv.m.delete('stands:v1:log');
+  await standWatch(W.env, holdDeps(W, [flight('PAW6')]));
+  assert.deepEqual(gates(W.kv).filter((x) => x[0] === 'PAW6'), [['PAW6', 'D2']]);
+  /* the ledger down: PAW9 gets nothing this minute (and no stand that may be someone else's); next minute it does */
+  W.L.down = true; NOW += 60_000;
+  await standWatch(W.env, holdDeps(W, [flight('PAW9', 40)]));
+  assert.deepEqual(gates(W.kv).filter((x) => x[0] === 'PAW9'), []);
+  assert.ok(warned.some((w) => /no hold for PAW9:KLAX/.test(w)));
+  W.L.down = false; NOW += 60_000;
+  await standWatch(W.env, holdDeps(W, [flight('PAW9', 35)]));
+  assert.deepEqual(gates(W.kv).filter((x) => x[0] === 'PAW9'), [['PAW9', 'D3']]);
+});
+/* staff's Flight Watch "assign" (stands.js standsAdmin), as the admin page posts it */
+async function standsAdminAssign(W, b) {
+  const req = new Request('https://efb-api.example/admin/api/stands/assign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+  const r = await standsAdmin(req, new URL(req.url), '/admin/api/stands/assign', W.env, 'ops@example.test', holdDeps(W, []), null);
+  assert.equal(r.status, 200, await r.clone().text());
+}
+
+Date.now = realNow;
+console.log(process.exitCode ? 'FAILED' : passed + ' passed, all passed');

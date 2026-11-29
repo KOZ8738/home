@@ -60,6 +60,14 @@ class_name = "LiveDesk"
 name = "CAM"
 class_name = "CamRelay"
 
+# LEDGER the ops ledger (src/ledger.js): the AOC message index, written in order from every isolate (the cron, the
+#        jobs queue, staff) and copied to KV for the readers; and the stand each flight was given, per airport, so
+#        two runs a minute apart never give one stand to two arrivals. Nothing to set up: the deploy creates it
+#        (migration "ledger-v1" below).
+[[durable_objects.bindings]]
+name = "LEDGER"
+class_name = "OpsLedger"
+
 # EMAIL  the AIRAC reminder emails to the staff who may update Nav Data (src/airacmail.js), and the task emails to the
 #        staff a task concerns (src/taskmail.js), Cloudflare Email Service.
 #        Sent from MAIL_FROM below. koz8738.com is onboarded to Email Service › Email Sending (Nov 2026, Workers Paid),
@@ -118,6 +126,10 @@ new_sqlite_classes = ["LiveDesk"]
 [[migrations]]
 tag = "cam-v1"
 new_sqlite_classes = ["CamRelay"]
+
+[[migrations]]
+tag = "ledger-v1"
+new_sqlite_classes = ["OpsLedger"]
 
 # Workers Logs: every request's and cron run's console output and errors, searchable in the dashboard
 # (Workers & Pages > polaris-efb-api > Observability). On Workers Paid: 20 million log lines a month, kept 7 days.

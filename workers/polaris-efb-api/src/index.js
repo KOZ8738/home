@@ -86,6 +86,8 @@ export { Taskboard } from './tasks.js';
 export { LiveDesk } from './desk.js';
 import { deskPublic } from './desk.js';
 export { CamRelay } from './cam.js';
+export { OpsLedger } from './ledger.js';
+import { hasLedger, ledger } from './ledger.js';
 import { camPublic } from './cam.js';
 import { pfdRoute } from './pfd.js';
 import { shareRoute } from './share.js';
@@ -694,45 +696,57 @@ const LAYOUT_KINDS = 'runway|taxiway|taxilane|apron|terminal|hangar|holding_posi
    GET /api/efb/airport-layout needs no sign-in, so what it may build is limited: a well-formed ICAO code only (ICAO
    gives no code a first letter I, J, Q or X); a code OpenStreetMap has no airport for is remembered for a few days
    (KV layout:nf:v1:<icao> with the airport's position if it is known, and in this isolate), so asking again costs
-   nothing; and a map not kept yet is built at most a few at a time for each client (by IP) and in each isolate
-   (token buckets, no KV), so one client walking through codes cannot make endless Overpass requests or KV writes; it
-   is told to try again in a minute (429, which the EFB shows and retries). The airports Polaris flies to are built
-   ahead by the hourly cron (refreshMajor), so pilots seldom wait or meet the limit. */
+   nothing; and new maps are built at a limited rate for each client (by IP) and in each isolate (token buckets, no
+   KV), counted only when a build really starts (a map already kept, or a code known to have none, costs nothing), so
+   one client walking through codes cannot make endless Overpass requests or KV writes; it is told to try again in a
+   minute (429, which the EFB shows and retries; for warm=1 the EFB then asks again in an hour instead of marking the
+   airport done for three weeks). The rates fit the EFB's own use: its warm-up asks for one airport every 4 s or so
+   (the flight's, the Weather favourites, its 24 network airports), the offline pack five at a time, the map the
+   airports in view. The airports Polaris flies to are built ahead by the hourly cron (refreshMajor). */
 export const ICAO_RE = /^[A-HK-PR-WYZ][A-Z0-9]{3}$/;
 const NF_KEY = 'layout:nf:v1:', NF_TTL = 3 * 86400, TRY_KEY = 'layout:try:v1:', LAYOUT_TTL = 120 * 86400;
 const nfMem = new Map(); // icao -> until (ms): codes known here to have no map
-/* a token bucket per key: n at most, one back every `every` ms; take(key) -> false when none is left */
+/* a token bucket per key: n at most, one back every `every` ms; take(key) -> false when none is left (nothing taken);
+   take.has(key) -> whether one is there, without taking it */
 export function bucket(n, every, max = 5000) {
   const m = new Map();
-  return (key, now = Date.now()) => {
-    let b = m.get(key); if (!b) { if (m.size >= max) m.clear(); b = { t: n, at: now }; m.set(key, b); }
-    b.t = Math.min(n, b.t + (now - b.at) / every); b.at = now;
-    if (b.t < 1) return false;
-    b.t -= 1; return true;
-  };
+  const get = (key, now) => { let b = m.get(key); if (!b) { if (m.size >= max) m.clear(); b = { t: n, at: now }; m.set(key, b); } b.t = Math.min(n, b.t + (now - b.at) / every); b.at = now; return b; };
+  const take = (key, now = Date.now()) => { const b = get(key, now); if (b.t < 1) return false; b.t -= 1; return true; };
+  take.has = (key, now = Date.now()) => get(key, now).t >= 1;
+  return take;
 }
-/* six new maps at once for one client, then one a minute; twenty in an isolate, then one every 15 s */
-const layoutPerClient = bucket(6, 60_000), layoutPerIsolate = bucket(20, 15_000);
+/* a client: 30 new maps at once, then one every 3 s (the EFB's warm-up fits), and no more than 300 at a stretch, then
+   one every 30 s (120 an hour: someone walking through codes); an isolate: 60 at once, then one every 2 s, which
+   keeps Overpass at no more than about one build query a second from it */
+const layoutBurst = bucket(30, 3_000), layoutLong = bucket(300, 30_000), layoutPerIsolate = bucket(60, 2_000);
+/* a token from all three, or none taken at all */
+export function layoutTake(client, now = Date.now()) {
+  const c = client || 'server';
+  if (!layoutBurst.has(c, now) || !layoutLong.has(c, now) || !layoutPerIsolate.has('*', now)) return false;
+  layoutBurst(c, now); layoutLong(c, now); layoutPerIsolate('*', now); return true;
+}
 const layoutNF = (icao, ap) => ({ airport: ap && ap.icao === icao ? ap : { icao, name: '', lat: null, lon: null }, runways: [], taxiways: [], aprons: [], buildings: [], stands: [], holds: [], notFound: true });
 /* remember that a code has no map: here for 6 hours, in KV for NF_TTL */
 async function layoutNotFound(env, icao, v) {
   nfMem.set(icao, Date.now() + 6 * 3600_000); if (nfMem.size > 5000) nfMem.delete(nfMem.keys().next().value);
   const kv = env && env.STORE; if (kv) await kv.put(NF_KEY + icao, JSON.stringify((v && v.airport) || { icao }), { expirationTtl: NF_TTL }).catch(() => {});
 }
-/* client: who is asking (their IP), for the throttle; null from the server itself */
-async function layoutRoute(icaoIn, env, ctx, client) {
+/* client: who is asking (their IP), for the throttle; started(): called once a new build has its token (warm=1
+   answers then, without waiting for the build) */
+async function layoutRoute(icaoIn, env, ctx, client, started) {
   const icao = String(icaoIn || '').trim().toUpperCase();
   if (!ICAO_RE.test(icao)) throw new HttpError(400, 'Enter a 4 letter ICAO code');
-  return cached('layout11:' + icao, 6 * 3600_000, () => kvStore(env, ctx, 'layout:v11:' + icao, 30 * 86400_000, () => layoutNew(icao, env, client), (v) => v && !v.notFound));
+  return cached('layout11:' + icao, 6 * 3600_000, () => kvStore(env, ctx, 'layout:v11:' + icao, 30 * 86400_000, () => layoutNew(icao, env, client, started), (v) => v && !v.notFound));
 }
 /* a map not kept yet: a code known to have none is answered at once; otherwise it is built, if the throttle allows */
-async function layoutNew(icao, env, client) {
+async function layoutNew(icao, env, client, started) {
   const kv = env && env.STORE, now = Date.now();
   if ((nfMem.get(icao) || 0) > now) return layoutNF(icao);
   const nf = kv ? await kv.get(NF_KEY + icao, 'json').catch(() => null) : null;
   if (nf) { nfMem.set(icao, now + 3600_000); return layoutNF(icao, nf); }
   return edgeCache(`layout/v11/${icao}`, 7 * 86400, async () => {
-    if ((client && !layoutPerClient(client)) || !layoutPerIsolate('*')) throw new HttpError(429, 'Too many new airport maps at once; try again in a minute');
+    if (!layoutTake(client)) throw new HttpError(429, 'Too many new airport maps at once; try again in a minute');
+    if (started) started();
     const v = await layoutBuild(icao);
     if (v.notFound) await layoutNotFound(env, icao, v);
     return v;
@@ -1173,16 +1187,19 @@ export async function opsTick(env, ctx, shared) {
   const once = aocOnce(env);
   if (plan) await step('stands', () => standWatch(env, { ...d, live, plan, once }));
   await step('ooo', async () => oooWatch(env, await live(), { checkins: async () => ((await crewCall(env, { op: 'ciList' })) || {}).list || [],
-    arrived: plan && plan.inr ? (r) => inrJob(env, r, { send: (x) => sendInr(env, x) }) : null }));
+    arrived: plan && plan.inr ? (r) => inrJob(env, r, jobDeps(env).inr) : null }));
   if (plan && plan.sig) await step('sigroute', async () => sigRouteWatch(env, await live(), { sigmets: () => edgeCache('sigmets/v4', 300, () => sigmetRoute(), (v) => v && Array.isArray(v.sigmets) && v.sigmets.length > 0), on: true, once }));
 }
 /* a strongly consistent "first time?" for the cron's automatic gate and SIGMET messages (the crew object's jobClaim):
-   the KV logs they keep can be a minute behind in another location, and the cron runs every minute. It fails open:
-   when the crew object does not answer, the KV log alone decides, as before. */
+   the KV logs they keep can be a minute behind in another location, and the cron runs every minute. The claim is
+   taken for the whole dedupe window (lease = ttl), so a done mark that cannot be written still keeps the message
+   from going out again; a claim the crew object does not answer is 'busy': the flight is skipped this minute and
+   tried the next (never sent unclaimed). done and free are tried three times. */
+const retry3 = async (fn) => { for (let i = 0; ; i++) { try { return await fn(); } catch (e) { if (i >= 2) throw e; await new Promise((r) => setTimeout(r, 250 * (i + 1))); } } };
 const aocOnce = (env) => (env.CREW ? {
-  claim: async (k) => { try { const r = (await crewCall(env, { op: 'jobClaim', k })).r; return r === 'done' || r === 'busy' ? r : 'ok'; } catch (e) { return 'ok'; } },
-  done: (k, ttl) => crewCall(env, { op: 'jobSet', k, done: true, ttl }).catch(() => {}),
-  free: (k) => crewCall(env, { op: 'jobSet', k }).catch(() => {}),
+  claim: async (k, ttl) => { try { const r = (await crewCall(env, { op: 'jobClaim', k, lease: ttl })).r; return r === 'ok' || r === 'done' ? r : 'busy'; } catch (e) { console.warn('[once] claim', k, e && e.message); return 'busy'; } },
+  done: (k, ttl) => retry3(() => crewCall(env, { op: 'jobSet', k, done: true, ttl })).catch((e) => console.warn('[once] done (the claim holds)', k, e && e.message)),
+  free: (k) => retry3(() => crewCall(env, { op: 'jobSet', k })).catch((e) => console.warn('[once] free (waits for the lease)', k, e && e.message)),
 } : null);
 /* the arrival report itself (inreport.js), sent now or by the queue's consumer (jobs.js) */
 const sendInr = (env, r) => inReport(env, r, { gate: (cs, arr) => arrivalGate(env, cs, arr) });
@@ -1201,6 +1218,10 @@ function standDeps(env, ctx) {
     },
     vatsim: () => vatsimFeed(ctx),
     layout: async (icao) => { const l = env.STORE ? await env.STORE.get('layout:v11:' + icao, 'json').catch(() => null) : null; return l && l.v; },
+    /* the stands held in the ops ledger (ledger.js): read soft (none if it does not answer: the hold below decides),
+       held strictly (throws when it does not answer) */
+    holds: hasLedger(env) ? async (icao) => ((await ledger(env, { op: 'standHolds', apt: icao }).catch((e) => { console.warn('[holds]', e && e.message); return null; })) || {}).holds || [] : null,
+    hold: hasLedger(env) ? async (a) => !!(await ledger(env, { op: 'standHold', ...a })).ok : null,
   };
 }
 /* One read of the network's feed (vatsimFeed and vatsimStations share it): the pilots, slimmed, for the traffic
@@ -2008,9 +2029,11 @@ export default {
         case '/api/efb/chart-pdf': if (/^JP\d{8}$/.test(url.searchParams.get('cycle') || '')) return await jpChartPdf(url, env, h, await sessionOf(req, env));
           if (/^CN\d{8}$/.test(url.searchParams.get('cycle') || '')) return await cnChartPdf(url, env, h, await sessionOf(req, env));
           if (/^(HK|SG|UK|NO|MY|SE|FI|NL|DK|KR|EE|IS|LV|ES|IE|CZ|BE|HU|RS|PL|FR|PT|BA|AT|AL|XK|SK|RO|MK|GE|AM)\d{8}$/.test(url.searchParams.get('cycle') || '')) return await eaChartPdf(url, env, h, await sessionOf(req, env), eaDeps(env, ctx)); return await chartPdfRoute(url, h);
-        case '/api/efb/airport-layout': { const p = layoutRoute(url.searchParams.get('icao'), env, ctx, req.headers.get('CF-Connecting-IP') || 'unknown'); if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {}));
-          /* warm=1: the EFB only asks the server to have it ready; answered at once, without the diagram */
-          if (url.searchParams.get('warm') === '1') { p.catch(() => {}); return json({ ok: true, warm: true }, 202, h); }
+        case '/api/efb/airport-layout': { let started; const go = new Promise((r) => { started = r; });
+          const p = layoutRoute(url.searchParams.get('icao'), env, ctx, req.headers.get('CF-Connecting-IP') || 'unknown', started); if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {}));
+          /* warm=1: the EFB only asks the server to have it ready: answered as soon as the map is there or its build has
+             started (202), without the diagram; refused by the throttle (429), so the EFB asks again later */
+          if (url.searchParams.get('warm') === '1') { await Promise.race([go, p]); return json({ ok: true, warm: true }, 202, h); }
           return json({ ...(await p), updatedAt: new Date().toISOString() }, 200, h); }
         case '/api/efb/airport': return json({ ...(await airportRoute(url.searchParams.get('icao'), ctx)), updatedAt: new Date().toISOString() }, 200, h);
         case '/api/efb/major': return json({ ...(await majorRoute(env)), updatedAt: new Date().toISOString() }, 200, h);

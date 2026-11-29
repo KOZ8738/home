@@ -37,7 +37,7 @@ const jsonResp = (v) => new Response(JSON.stringify(v), { headers: { 'Content-Ty
 /* the crew Durable Object: no check-ins; its once-only marks (Crew.jobClaim / jobSet) over a stand-in kv table */
 const { Crew } = await import('../src/crew.js');
 function mkCrew() {
-  const calls = [], table = new Map();
+  const calls = [], table = new Map(), fail = new Set();
   const me = {
     one: (q, k) => (table.has(k) ? { v: table.get(k) } : null),
     rows: () => [...table].filter(([k]) => k.startsWith('job:')).map(([k, v]) => ({ k, v })),
@@ -50,11 +50,12 @@ function mkCrew() {
   };
   const ns = { idFromName: () => 'crew', get: () => ({ fetch: async (u, init) => {
     const a = JSON.parse(init.body); calls.push(a);
+    if (fail.has(a.op)) return new Response('{"error":"down (test)"}', { status: 503 });
     if (a.op === 'jobClaim') return jsonResp(Crew.prototype.jobClaim.call(me, a));
     if (a.op === 'jobSet') return jsonResp(Crew.prototype.jobSet.call(me, a));
     return jsonResp(a.op === 'ciList' ? { list: [] } : { ok: true, tracks: {} });
   } }) };
-  return { ns, calls, table };
+  return { ns, calls, table, fail };
 }
 const mkTasks = () => { const calls = []; return { calls, ns: { idFromName: () => 'polaris', get: () => ({ fetch: async (u, init) => { calls.push(JSON.parse(init.body)); return jsonResp({ tasks: [] }); } }) } }; };
 
@@ -191,6 +192,68 @@ await test('a gate mark lasts 12 hours: the same callsign into the same airport 
   assert.equal((await call({ op: 'jobClaim', k: 'gate:PAW1:KLAX' })).r, 'ok');
   NOW += 2 * 60_000 + 1;
   assert.equal((await call({ op: 'jobClaim', k: 'gate:PAW1:KLAX' })).r, 'ok');
+});
+
+/* ---- review follow-ups (Nov 2026) ---- */
+const sigBodies = (kv) => (kv.json('aoc:v1:index') || []).filter((m) => m.auto === 'sig').map((m) => m.body);
+const ICE = () => ({ firId: 'KZAK', firName: 'OAKLAND OCEANIC FIR', hazard: 'ICE', qualifier: 'SEV', base: 30000, top: 41000, validTimeFrom: Math.round(NOW / 1000) - 3600, validTimeTo: Math.round(NOW / 1000) + 3 * 3600,
+  coords: [{ lat: 38, lon: -157 }, { lat: 42, lon: -157 }, { lat: 42, lon: -153 }, { lat: 38, lon: -153 }], rawSigmet: 'KZAK SIGMET Y2 VALID' });
+await test('SIGMETs, KV a minute behind and a new SIGMET in range: only the new one is sent; the sent list keeps every flight\'s ids', async () => {
+  const W = aocWorld(true);
+  await opsTick(W.env, { waitUntil() {} });
+  assert.equal(sigBodies(W.kv).length, 1); assert.match(sigBodies(W.kv)[0], /TURB/);
+  /* another flight's entry, written meanwhile by a run this location has seen */
+  const sent = W.kv.json('sigroute:v1:sent'); sent['PAW999:KSFO:KLAX'] = { t: NOW, ids: ['KZLA|TS'] };
+  /* the next minute: this location's copy of the list has lost PAW303 (stale), and an icing SIGMET is now ahead too */
+  W.kv.m.set('sigroute:v1:sent', JSON.stringify({ 'PAW999:KSFO:KLAX': sent['PAW999:KSFO:KLAX'] }));
+  W.kv.m.delete('stands:v1:log'); NOW += 6 * 60_000; NET.sigmets = [...NET.sigmets, ICE()];   // past the SIGMETs' 5-minute cache
+  await opsTick(W.env, { waitUntil() {} });
+  const b = sigBodies(W.kv);
+  assert.equal(b.length, 2, 'one more message'); assert.ok(b.some((x) => /ICE/.test(x) && !/TURB/.test(x)), 'the new one alone: ' + b.join(' // '));
+  const after = W.kv.json('sigroute:v1:sent');
+  assert.deepEqual(after['PAW303:KSFO:RJTT'].ids.sort(), ['KZAK|ICE', 'KZAK|TURB'], 'the copy put right: both ids');
+  assert.deepEqual(after['PAW999:KSFO:KLAX'].ids, ['KZLA|TS'], 'the other flight kept');
+  /* and a third minute sends nothing */
+  NOW += 60_000; await opsTick(W.env, { waitUntil() {} });
+  assert.equal(sigBodies(W.kv).length, 2);
+});
+
+await test('aocOnce: a claim the crew object does not answer skips the flight this minute (nothing sent unclaimed); it goes out the next', async () => {
+  const W = aocWorld(true);
+  W.crew.fail.add('jobClaim');
+  await opsTick(W.env, { waitUntil() {} });
+  assert.deepEqual(autos(W.kv), [], 'neither the gate nor the SIGMET without a claim');
+  assert.ok(warned.some((w) => /\[once\] claim/.test(w)));
+  W.crew.fail.delete('jobClaim'); NOW += 60_000;
+  await opsTick(W.env, { waitUntil() {} });
+  assert.deepEqual(autos(W.kv), ['gate', 'sig']);
+});
+
+await test('aocOnce: a done mark that cannot be written: the claim, taken for the whole window, still keeps a stale run from sending again', async () => {
+  const W = aocWorld(true);
+  W.crew.fail.add('jobSet');
+  await opsTick(W.env, { waitUntil() {} });
+  assert.deepEqual(autos(W.kv), ['gate', 'sig']);
+  const gate = JSON.parse(W.crew.table.get('job:gate:PAW101:KLAX'));
+  assert.equal(gate.s, 'busy'); assert.equal(gate.lease, 12 * 3600_000, 'the claim holds 12 hours');
+  assert.equal(W.crew.calls.filter((a) => a.op === 'jobSet' && a.k === 'gate:PAW101:KLAX').length, 3, 'done tried three times');
+  W.crew.fail.delete('jobSet');
+  await staleRun(W); NOW += 30 * 60_000; await staleRun(W);
+  assert.deepEqual(autos(W.kv), ['gate', 'sig'], 'not sent again within the window');
+});
+
+await test('OOOI: OUT needs two samples in a row moving (or a pushback / taxi phase); one that moves and then stops is no OUT', async () => {
+  const { oooStep } = await import('../src/ooo.js');
+  const t = NOW, r = { first: t - 600_000 };
+  assert.equal(oooStep(r, { gs: 6, alt: 0 }, t), true); assert.equal(r.out, undefined); assert.equal(r.mv, t);
+  oooStep(r, { gs: 0, alt: 0 }, t + 60_000); assert.equal(r.out, undefined); assert.equal(r.mv, undefined, 'a nudge, forgotten');
+  oooStep(r, { gs: 8, alt: 0 }, t + 120_000); oooStep(r, { gs: 12, alt: 0 }, t + 180_000);
+  assert.equal(r.out, t + 120_000, 'OUT at the first of the two'); assert.equal(r.mv, undefined);
+  const p = { first: t - 600_000 };
+  oooStep(p, { gs: 1, alt: 0, vphase: 'Pushback' }, t); assert.equal(p.out, t, 'a pushback phase is OUT at once');
+  /* the moving note never reaches the log */
+  const src = (await import('node:fs')).readFileSync(new URL('../src/ooo.js', import.meta.url), 'utf8');
+  assert.match(src, /const \{ schedTried, still, miss, mv, \.\.\.keep \} = r/);
 });
 
 Date.now = realNow; globalThis.setTimeout = realST;

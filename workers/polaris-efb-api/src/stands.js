@@ -122,7 +122,26 @@ async function vatsimAt(icao, deps) {
 async function takenAt(icao, etaMs, log, deps, skipKey) {
   const taken = await vatsimAt(icao, deps);
   for (const x of log) if ((x.kind === 'dep' ? x.dep : x.arr) === icao && x.k !== skipKey && x.stand && Math.abs((x.eta || x.t) - etaMs) < GAP_MS) taken.add(norm(x.stand));
+  /* and the stands held in the ops ledger (ledger.js), which every run sees at once, unlike the KV log above */
+  if (deps && deps.holds) for (const x of (await deps.holds(icao)) || []) if (x.k !== skipKey && Math.abs(x.eta - etaMs) < GAP_MS) taken.add(norm(x.stand));
   return taken;
+}
+/* hold the stand picked (p) in the ops ledger before it is sent: a stand another flight held meanwhile is picked
+   again, a few times at most. Without deps.hold (no ledger) the pick as it is. A ledger that does not answer throws
+   (err.hold): the flight is left for the next run rather than sent a stand that may be someone else's. */
+async function holdStand(p, plan, icao, ac, eta, log, deps, k, fl, heavy) {
+  if (!deps || !deps.hold) return p;
+  for (let i = 0; i < 4 && p.stand; i++) {
+    let ok; try { ok = await deps.hold({ apt: icao, stand: norm(p.stand), k, eta, gap: GAP_MS }); } catch (e) { e.hold = true; throw e; }
+    if (ok) return p;
+    p = await pickStand(plan, icao, ac, eta, log, deps, k, fl, heavy);
+  }
+  return p.stand ? { none: 'full' } : p;
+}
+/* staff chose this stand (Flight Watch): held anyway, so the automatic assignment leaves it alone; never in the way */
+async function holdForced(deps, apt, stand, eta, k) {
+  if (!deps || !deps.hold) return;
+  try { await deps.hold({ apt, stand: norm(stand), k, eta, gap: GAP_MS, force: true }); } catch (e) { console.warn('[stands] hold', e && e.message); }
 }
 /* the stand for an aircraft at icao: { stand, term } | { none: 'noplan' | 'full' }. heavy: from isHeavy (else from ac) */
 export async function pickStand(plan, icao, ac, etaMs, log, deps, skipKey, fl, heavy) {
@@ -146,7 +165,8 @@ const depMsg = (T, f, std, p, ac, chg) => aocMsg(T, 'dep', { CALLSIGN: f.cs, DEP
 const crewOf = (f) => ({ crew: 1, cs: f.cs, m: f.pilot || f.cid ? [{ pilot: f.pilot || '', cid: f.cid ? String(f.cid) : '', name: f.name && f.name !== f.pilot ? f.name : '' }] : [] });
 
 /* every minute (the cron): deps = { live() -> liveFlights answer, vatsim() -> VATSIM rows, layout(icao) -> cached airport map,
-   once: { claim(key, ttl) -> 'ok'|'busy'|'done', done(key, ttl), free(key) } (optional) } */
+   once: { claim(key, ttl) -> 'ok'|'busy'|'done', done(key, ttl), free(key) }, holds(icao) -> [{ k, stand, eta }],
+   hold({ apt, stand, k, eta, gap, force }) -> true when held (the last three optional) } */
 export async function standWatch(env, deps) {
   const kv = env && env.STORE; if (!kv) return { off: true };
   const plan = deps.plan || (await readPlan(kv)); if (!plan.on) return { off: true };
@@ -158,14 +178,16 @@ export async function standWatch(env, deps) {
     if (log.some((x) => x.k === k && now - x.t < 12 * 3600_000)) continue; // once a flight (a diversion is a new arrival airport)
     const ttg = minutesToGo(f, apts, now); if (ttg == null || ttg > plan.lead) continue;
     const eta = Math.round(now + Math.max(0, ttg) * 60_000), ac = f.ac || f.acName || f.fpAc || '', fl = flightType(f.dep, f.arr), heavy = isHeavy(f);
-    const p = await pickStand(plan, f.arr, ac, eta, log, deps, null, fl, heavy);
+    let p = await pickStand(plan, f.arr, ac, eta, log, deps, k, fl, heavy);
     if (p.none === 'noplan' && plan.miss !== 'ground') continue;
     /* the log above is KV, whose copy here can be a minute behind another location's write: deps.once (the crew
-       object) is asked too, so a gate goes to a flight once even when two runs a minute apart read different copies */
+       object) is asked too, so a gate goes to a flight once even when two runs a minute apart read different copies;
+       and the stand is held in the ops ledger before it is sent, so two such runs never give it to two flights */
     const ok = deps.once ? await deps.once.claim('gate:' + k, 12 * 3600_000) : 'ok';
     if (ok !== 'ok') continue;
-    let m; try { m = await aocSend(env, { ...standMsg(await aocTpl(env), f, eta, p), to: crewOf(f), push: true, by: 'AUTO', auto: 'gate' }); }
-    catch (e) { if (deps.once) await deps.once.free('gate:' + k); throw e; }
+    let m;
+    try { p = await holdStand(p, plan, f.arr, ac, eta, log, deps, k, fl, heavy); m = await aocSend(env, { ...standMsg(await aocTpl(env), f, eta, p), to: crewOf(f), push: true, by: 'AUTO', auto: 'gate' }); }
+    catch (e) { if (deps.once) await deps.once.free('gate:' + k); if (e && e.hold) { console.warn('[stands] no hold for', k, e.message); continue; } throw e; }
     if (deps.once) await deps.once.done('gate:' + k, 12 * 3600_000);
     const rec = { k, t: now, cs: f.cs, dep: f.dep || '', arr: f.arr, ac, wide: heavy, fl, eta, stand: p.stand || '', term: p.term || '', by: 'AUTO', aoc: m.id, pilot: f.pilot || '', cid: f.cid ? String(f.cid) : '', name: f.name || '' };
     log.unshift(rec); sent.push(rec);
@@ -184,8 +206,9 @@ export async function departureGate(env, b, deps, now = Date.now()) {
   const std = b.std && b.std > now - 3600_000 ? b.std : now + 3600_000, k = 'dep:' + cs + ':' + dep, log = await readLog(kv);
   if (log.some((x) => x.k === k && Math.abs((x.eta || x.t) - std) < 6 * 3600_000)) return { dup: true }; // once a departure
   const ac = String(b.ac || '').toUpperCase(), fl = flightType(dep, arr), heavy = isHeavy({ ac });
-  const p = await pickStand(plan, dep, ac, std, log, deps || {}, null, fl, heavy);
+  let p = await pickStand(plan, dep, ac, std, log, deps || {}, k, fl, heavy);
   if (p.none === 'noplan') return { none: 'noplan' };
+  p = await holdStand(p, plan, dep, ac, std, log, deps, k, fl, heavy);
   const f = { cs, dep, arr, pilot: b.pilot || '', cid: b.cid ? String(b.cid) : '', name: b.name || '' };
   const m = await aocSend(env, { ...depMsg(await aocTpl(env), f, b.std || 0, p, ac), to: crewOf(f), push: true, by: 'AUTO', auto: 'dep' });
   const rec = { k, kind: 'dep', t: now, cs, dep, arr, ac, wide: heavy, fl, eta: std, stand: p.stand || '', term: p.term || '', by: 'AUTO', aoc: m.id, pilot: f.pilot, cid: f.cid, name: f.name };
@@ -285,6 +308,7 @@ export async function standsAdmin(req, url, path, env, who, deps, lim) {
         stand = p.stand; term = p.term || '';
       }
       if (!/^[A-Z0-9]{1,8}$/.test(stand)) throw new StandError(400, 'Write the gate');
+      await holdForced(deps, icao, stand, eta, k);
       const f = { cs, dep, arr, pilot: up(b.pilot, 12), cid: String(b.cid || '').replace(/\D/g, '').slice(0, 9), name: line(b.name, 60) };
       const T = await aocTpl(env), m = await aocSend(env, { ...(kind === 'dep' ? depMsg(T, f, eta, { stand, term }, ac) : standMsg(T, f, eta, { stand, term })), to: crewOf(f), push: true, by: who });
       const rec = { k, ...(kind === 'dep' ? { kind: 'dep' } : {}), t: now, cs, dep, arr, ac, wide: heavy, fl: flightType(dep, arr), eta, stand, term, by: who, aoc: m.id, pilot: f.pilot, cid: f.cid, name: f.name };
@@ -296,6 +320,7 @@ export async function standsAdmin(req, url, path, env, who, deps, lim) {
       const log = await readLog(kv), x = log.find((r) => r.k === b.k && r.t === +b.t); if (!x) throw new StandError(404, 'That assignment is no longer listed');
       const stand = line(b.stand, 8).toUpperCase().replace(/\s+/g, ''); if (!/^[A-Z0-9]{1,8}$/.test(stand)) throw new StandError(400, 'Write the new gate');
       const term = b.term != null ? line(b.term, 20).toUpperCase() : x.term;
+      await holdForced(deps, x.kind === 'dep' ? x.dep : x.arr, stand, x.eta || x.t, x.k);
       const f = { cs: x.cs, dep: x.dep, arr: x.arr, pilot: x.pilot, cid: x.cid, name: x.name };
       const T = await aocTpl(env), m = await aocSend(env, { ...(x.kind === 'dep' ? depMsg(T, f, x.eta, { stand, term }, x.ac, true) : standMsg(T, f, x.eta, { stand, term }, true)), to: crewOf(f), push: true, by: who });
       Object.assign(x, { stand, term, by: who, aoc: m.id, changed: Date.now() }); await writeLog(kv, log);

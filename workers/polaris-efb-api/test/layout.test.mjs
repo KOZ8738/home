@@ -96,27 +96,72 @@ await test('token bucket: n at once, then one back every period', () => {
   const small = bucket(1, 1000, 2); small('x', t); small('y', t); assert.equal(small('z', t), true, 'the table is emptied when full');
 });
 
-await test('on demand: any real airport is built and kept; six new ones a client at once, then 429 (a kept map is still served, and another client is not held up)', async () => {
-  const kv = mkKv(), env = { STORE: kv }, codes = ['EDDF', 'LFPG', 'EHAM', 'LEMD', 'LIRF', 'LOWW', 'EKCH'].map((c) => place(c));
+/* n new airports, codes pre + two letters (all valid ICAO codes), each where the network knows it */
+let series = 0;
+const fresh = (n, osm = true) => { const pre = 'SABCDEFGH'[Math.floor(series / 26) % 9] + 'ABCDEFGHIJKLMNOPRSTUVWYZ'[series % 24]; series++; return Array.from({ length: n }, (_, i) => place(pre + 'ABCDEFGHIJKLMNOPRSTUVWYZ'[Math.floor(i / 24) % 24] + 'ABCDEFGHIJKLMNOPRSTUVWYZ'[i % 24], osm)); };
+/* a quiet isolate again: every bucket full (the long one takes 2.5 hours to fill) */
+const rest = () => { NOW += 3 * 3600_000; };
+
+await test('on demand: any real airport is built and kept; a client builds 30 at once, then one every 3 s; a kept map needs no token; another client is not held up', async () => {
+  rest();
+  const kv = mkKv(), env = { STORE: kv }, codes = fresh(32);
   NET.builds.length = 0;
-  for (const c of codes.slice(0, 6)) { const r = await ask(env, c, { ip: 'walker' }); assert.equal(r.status, 200, c); assert.equal(r.body.runways.length, 1); assert.ok(kv.m.has('layout:v11:' + c)); }
-  const r7 = await ask(env, codes[6], { ip: 'walker' });
-  assert.equal(r7.status, 429); assert.match(r7.body.error, /try again in a minute/);
-  assert.equal(kv.m.has('layout:v11:' + codes[6]), false, 'nothing built or written for it');
-  assert.deepEqual(NET.builds, codes.slice(0, 6), 'six Overpass builds');
-  assert.equal((await ask(env, codes[0], { ip: 'walker' })).status, 200, 'a map already kept needs no token');
-  assert.equal((await ask(env, codes[6], { ip: 'someone-else' })).status, 200);
-  NOW += 61_000;
-  const kv2 = mkKv(); place('LPPT');
-  assert.equal((await ask({ STORE: kv2 }, 'LPPT', { ip: 'walker' })).status, 200, 'a minute later the walker may build one more');
+  for (const c of codes.slice(0, 30)) { const r = await ask(env, c, { ip: 'walker' }); assert.equal(r.status, 200, c); assert.equal(r.body.runways.length, 1); assert.ok(kv.m.has('layout:v11:' + c)); }
+  const r31 = await ask(env, codes[30], { ip: 'walker' });
+  assert.equal(r31.status, 429); assert.match(r31.body.error, /try again in a minute/);
+  assert.equal(kv.m.has('layout:v11:' + codes[30]), false, 'nothing built or written for it');
+  assert.deepEqual(NET.builds, codes.slice(0, 30), 'thirty Overpass builds');
+  for (let i = 0; i < 50; i++) assert.equal((await ask(env, codes[i % 30], { ip: 'walker' })).status, 200, 'maps already kept need no token');
+  assert.equal((await ask(env, codes[30], { ip: 'someone-else' })).status, 200);
+  NOW += 3_100;
+  assert.equal((await ask(env, codes[31], { ip: 'walker' })).status, 200, '3 s later the walker may build one more');
 });
 
-await test('on demand: twenty new maps in one isolate at most, then one every 15 s, whoever asks', async () => {
-  NOW += 3600_000;   // the isolate's bucket full again
-  const env = { STORE: mkKv() }, codes = Array.from({ length: 21 }, (_, i) => place('S' + String.fromCharCode(65 + Math.floor(i / 26)) + String.fromCharCode(65 + (i % 26)) + 'A'));
-  const st = [];
-  for (const c of codes) st.push((await ask(env, c)).status);   // a new client each time
-  assert.deepEqual(st, [...Array(20).fill(200), 429]);
+await test("the EFB's warm-up (warm=1, one airport every 4 s): every airport built, none refused, for 60 airports and more", async () => {
+  rest();
+  const kv = mkKv(), env = { STORE: kv }, codes = fresh(80), st = [];
+  for (const c of codes) { st.push((await ask(env, c, { ip: 'efb', warm: true })).status); NOW += 4_000; }
+  assert.deepEqual([...new Set(st)], [202]);
+  assert.ok(codes.every((c) => kv.m.has('layout:v11:' + c)), 'all built');
+});
+
+await test('warm=1 refused by the limit is 429 (the EFB then asks again in an hour, not in three weeks), and nothing is built', async () => {
+  rest();
+  const kv = mkKv(), env = { STORE: kv }, codes = fresh(31);
+  for (const c of codes.slice(0, 30)) assert.equal((await ask(env, c, { ip: 'fast', warm: true })).status, 202);
+  NET.builds.length = 0;
+  const r = await ask(env, codes[30], { ip: 'fast', warm: true });
+  assert.equal(r.status, 429); assert.deepEqual(NET.builds, []); assert.equal(kv.m.has('layout:v11:' + codes[30]), false);
+  /* a map already kept, or a code with none, is 202 whatever the limit */
+  assert.equal((await ask(env, codes[0], { ip: 'fast', warm: true })).status, 202);
+});
+
+await test('someone walking thousands of codes: 30, then one every 3 s, and after 300 one every 30 s', async () => {
+  rest();
+  const kv = mkKv(), env = { STORE: kv }, codes = [...fresh(500), ...fresh(500)];
+  let ok = 0, i = 0;
+  for (; i < 30; i++) if ((await ask(env, codes[i], { ip: 'walk' })).status === 200) ok++;
+  assert.equal(ok, 30);
+  /* one request a second for 15 minutes: one in three gets through while the long bucket lasts */
+  const t0 = ok; for (let s = 0; s < 900; s++, i++) { NOW += 1_000; if ((await ask(env, codes[i], { ip: 'walk' })).status === 200) ok++; }
+  assert.ok(ok - t0 >= 280 && ok - t0 <= 301, 'about one in three: ' + (ok - t0));
+  assert.ok(ok <= 300 + 31, 'no more than the long bucket allows, with what it got back in the 15 minutes: ' + ok);
+  /* once it is spent: one every 30 s */
+  const before = ok; for (let s = 0; s < 60; s++, i++) { NOW += 1_000; if ((await ask(env, codes[i], { ip: 'walk' })).status === 200) ok++; }
+  assert.ok(ok - before <= 3, 'a minute at one a second, once spent: ' + (ok - before));
+});
+
+await test('an isolate: 60 new maps at once whoever asks, then one every 2 s; a refused client keeps its own tokens', async () => {
+  rest();
+  const env = { STORE: mkKv() }, codes = fresh(62), st = [];
+  for (const c of codes.slice(0, 61)) st.push((await ask(env, c)).status);   // a new client each time
+  assert.deepEqual(st, [...Array(60).fill(200), 429]);
+  const { layoutTake } = mod;
+  assert.equal(layoutTake('patient'), false, 'the isolate has none');
+  NOW += 2_100;
+  assert.equal(layoutTake('patient'), true);
+  /* the refusals above took nothing from this client: it still has 29 of its 30 */
+  for (let n = 0; n < 29; n++) { NOW += 2_100; assert.equal(layoutTake('patient'), true, 'token ' + n); }
 });
 
 await test('a code with no airport: answered as not found, remembered in KV for 3 days, asked again for nothing', async () => {
@@ -141,11 +186,12 @@ await test('a code with no airport: answered as not found, remembered in KV for 
   assert.equal(r3.body.notFound, true); assert.equal(kv2.json('layout:nf:v1:KNOO').icao, 'KNOO'); assert.ok(kv2.json('layout:nf:v1:KNOO').lat > 0);
 });
 
-await test('warm=1 is answered at once (202) and builds in the background, within the same limits', async () => {
-  NOW += 3600_000;
+await test('warm=1 is answered at once (202) once the build has started, and the map is built in the background', async () => {
+  rest();
   const kv = mkKv(), c = place('RKSI');
   const r = await ask({ STORE: kv }, c, { warm: true });
   assert.equal(r.status, 202); assert.ok(kv.m.has('layout:v11:' + c));
+  assert.equal((await ask({ STORE: mkKv() }, 'XABC', { warm: true })).status, 400, 'not an ICAO code: 400, as without warm');
 });
 
 /* ---- the hourly cron ---- */
@@ -208,7 +254,7 @@ await test('Nav Data card: every warm-up airport counted, those with no map in O
   const st = await mod.layoutStatus(env);
   assert.equal(st.airports.length, all.length + 1, 'VOMM counted, VOBL (no map) not');
   assert.deepEqual(st.airports.filter((a) => !a.layoutAt).map((a) => a.icao), [...all.slice(0, 2), 'VOMM']);
-  assert.equal(st.airports.find((a) => a.icao === all[2]).layoutAt, NOW - 2 * 86400e3, 'the build time, from the key\'s expiry');
+  assert.ok(Math.abs(st.airports.find((a) => a.icao === all[2]).layoutAt - (NOW - 2 * 86400e3)) < 1000, 'the build time, from the key\'s expiry (to the second)');
   /* the card reads it (and not the major list) */
   const chk = await navCheck(env, { layouts: () => mod.layoutStatus(env), major: async () => { throw new Error('not the major list'); } }, 'layouts');
   assert.deepEqual({ n: chk.r.layouts.n, of: chk.r.layouts.of, missing: chk.r.layouts.missing }, { n: all.length - 2, of: all.length + 1, missing: [...all.slice(0, 2), 'VOMM'] });

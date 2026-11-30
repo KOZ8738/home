@@ -344,6 +344,10 @@
     gap: var(--space-200) var(--space-100);
 }
 
+/* 中央座 ENG MASTER 旁邊的 FIRE／FAULT 燈 */
+.ck-eng-m { display: flex; align-items: center; gap: var(--space-100); }
+.ck-eng-lt { display: grid; gap: 2px; min-width: 44px; }
+
 .ck-row { display: flex; flex-wrap: wrap; gap: var(--space-100); align-items: flex-end; }
 .ck-ir { display: flex; flex-direction: column; align-items: center; gap: var(--space-50); }
 .ck-row-ir { gap: var(--space-50); flex-wrap: nowrap; }
@@ -872,6 +876,7 @@
 .ec-bar > span { display: block; height: 100%; transform-origin: left center; background-color: var(--p-green); }
 .ec-bar > span.a { background-color: var(--p-amber); }
 .ec-bar > span.w { background-color: var(--p-white); }
+.ec-bar > span.r { background-color: var(--p-red); }
 .ec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-100); }
 .ec-card { padding: 8px 10px; border: 1px solid currentColor; border-radius: var(--radius); font-size: 0.72rem; font-weight: 700; display: flex; justify-content: space-between; }
 .ec-card b { font-variant-numeric: tabular-nums; }
@@ -960,7 +965,8 @@
 .ck-mw-b b { font-size: 0.78rem; }
 .ck-mw-b:focus-visible { outline: var(--space-25) solid var(--accent-strong); outline-offset: 1px; }
 .ck-mw-warn.on { color: #fff; background-color: #c42b2b; border-color: #ff6b6b; animation: ckBlink 1s steps(1, end) infinite; }
-.ck-mw-caut.on { color: #1b1300; background-color: var(--p-amber); border-color: #ffd37a; animation: ckBlink 1s steps(1, end) infinite; }
+/* MASTER CAUT 真機是常亮的琥珀色，只有 MASTER WARN 會閃 */
+.ck-mw-caut.on { color: #1b1300; background-color: var(--p-amber); border-color: #ffd37a; }
 
 .ck-flt-top { display: grid; gap: var(--space-200); margin-bottom: var(--space-300); }
 .ck-flt-ctl { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-200) var(--space-300); }

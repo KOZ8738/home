@@ -25,25 +25,30 @@
         const f = A.fcu && A.fcu.state;
         const L = [];
         const inAir = f && f.phase === 'AIR';
-        if (A.fault) A.fault.ewd().forEach((x) => L.push(x));
-        if (f && f.apOffWarn) L.push({ t: 'AUTO FLT AP OFF', c: 'a' });
+        const shown = (id) => !!s.flt[id] && !s.flt[id].hidden;   // 故障清單已經顯示這個標題
+        // 紅色警告（MASTER WARN）排最上面
+        if (f && f.apOffWarn) L.push({ t: 'AUTO FLT AP OFF', c: 'r' });
+        if (A.sys.emerConfig() && !shown('elecEmer')) L.push({ t: 'ELEC EMER CONFIG', c: 'r' });
+        if (A.sys.cabExcess() && !shown('decomp')) L.push({ t: 'CAB PR EXCESS CAB ALT', c: 'r' });
+        // ENG n SHUT DOWN 是琥珀色警戒（a320-fault.js 目前用綠色送來，這裡改色）
+        if (A.fault) A.fault.ewd().forEach((x) => L.push(/^ENG \d SHUT DOWN$/.test(x.t) ? { t: x.t, c: 'a' } : x));
         if (!s.pb.fac1 && !s.pb.fac2) L.push({ t: 'AUTO FLT FAC 1+2 FAULT', c: 'a' });
-        if (!s.buses.ac1 && !s.buses.ac2 && (inAir || A.sys.enginesRunning() > 0)) L.push({ t: 'ELEC AC BUS 1+2 FAULT', c: 'a' });
-        if (s.buses.batOnly && (s.bat[0] < 20 || s.bat[1] < 20)) L.push({ t: 'ELEC BAT LOW', c: 'a' });
         if (s.eng[0].s === 'run' && s.eng[1].s === 'run') {
-            if (s.hyd.g < 1500) L.push({ t: 'HYD G SYS LO PR', c: 'a' });
+            if (s.hyd.g < 1500 && !shown('hydG')) L.push({ t: 'HYD G SYS LO PR', c: 'a' });
             if (s.hyd.b < 1500) L.push({ t: 'HYD B SYS LO PR', c: 'a' });
-            if (s.hyd.y < 1500) L.push({ t: 'HYD Y SYS LO PR', c: 'a' });
+            if (s.hyd.y < 1500 && !shown('hydY')) L.push({ t: 'HYD Y SYS LO PR', c: 'a' });
         }
         [0, 1].forEach((i) => {
-            if (s.eng[i].s === 'run' && !A.sys.pumpsOK(i)) L.push({ t: `FUEL ${i ? 'R' : 'L'} TK PUMPS LO PR`, c: 'a' });
+            const k = i ? 'R' : 'L';
+            if (s.eng[i].s === 'run' && !s.pb[`f${k}1`] && !s.pb[`f${k}2`]) L.push({ t: `FUEL ${k} TK PUMP 1+2 LO PR`, c: 'a' });
         });
         if (L.length) L.push({ t: '', c: '' });
         // 備忘區
         const aligning = s.ir.map((r, i) => ({ r, m: s.sel['ir' + (i + 1)] })).filter((x) => x.m === 'NAV' && x.r.p < 1);
         if (aligning.length) {
-            const left = Math.ceil((1 - Math.min(...aligning.map((x) => x.r.p))) * 25);
-            L.push({ t: `IRS IN ALIGN ${left} S`, c: 'g' });
+            // 對準時間是壓縮過的（25 秒），備忘照實機約 10 分鐘換算成剩幾分鐘（無條件進位）
+            const left = Math.max(1, Math.ceil((1 - Math.min(...aligning.map((x) => x.r.p))) * 10));
+            L.push({ t: `IRS IN ALIGN ${left} MN`, c: 'g' });
         }
         if (s.pb.ext && A.sys.extAvailNow()) L.push({ t: 'EXT PWR', c: 'g' });
         if (s.apu.s === 'run') L.push({ t: s.pb.apubleed ? 'APU AVAIL  APU BLEED' : 'APU AVAIL', c: 'g' });
@@ -61,14 +66,18 @@
     function sdHtml() {
         const s = S();
         if (!s.buses.dcbat) return '<p class="ec-off">ECAM 沒有電。先到頂板打開 BAT 1 和 BAT 2。</p>';
+        // 顯示器要交流電：只有電池時不亮；SD 在 AC BUS 2（ELEC EMER CONFIG 時也不亮）
+        if (!A.sys.dispPower('sd')) return '<p class="ec-off">SD 沒有交流電，顯示器不亮（電池只供直流）。接上 EXT PWR，或啟動 APU 再開 APU GEN。</p>';
         const ac = (v) => (v ? 'g' : 'a');
         if (page === 'ENG') {
             return '<div class="ec-eng">' + [0, 1].map((i) => {
                 const e = s.eng[i];
                 const st = e.s === 'start' ? lamp('START', 'w') : e.s === 'run' ? lamp('AVAIL', 'g') : e.s === 'down' ? lamp('SHUTDOWN', 'a') : lamp('OFF', 'w');
+                // CFM56-5B：EGT 上限起飛 950 °C、啟動 725 °C（超過變紅），接近起飛上限（915 °C 以上）變琥珀色
+                const egtC = e.egt > (e.s === 'start' ? 725 : 950) ? 'r' : e.s !== 'start' && e.egt > 915 ? 'a' : 'g';
                 return `<div class="ec-col"><h4>ENG ${i + 1} ${st}</h4>` +
                     row('N1', e.n1.toFixed(1), '%') + bar(e.n1, 100) +
-                    row('EGT', Math.round(e.egt), '°C', e.egt > 700 ? 'a' : 'g') + bar(e.egt, 900) +
+                    row('EGT', Math.round(e.egt), '°C', egtC) + bar(e.egt, 1000, egtC) +
                     row('N2', e.n2.toFixed(1), '%') + bar(e.n2, 100) +
                     row('FF', Math.round(e.ff), 'KG/H') + '</div>';
             }).join('') + '</div>';
@@ -83,21 +92,23 @@
                 row('BLEED', a.s === 'run' && s.pb.apubleed ? '35' : '0', 'PSI', a.s === 'run' && s.pb.apubleed ? 'g' : 'w') + '</div>';
         }
         if (page === 'BLEED') {
-            const pk = (n) => (s.pb['pack' + n] && s.air[n === 1 ? 'L' : 'R'] >= 15 && A.sys.anyAC() ? lamp(`PACK ${n} OK`, 'g') : lamp(`PACK ${n} 無流量`, s.pb['pack' + n] ? 'a' : 'w'));
-            return '<div class="ec-eng"><div class="ec-col"><h4>左側</h4>' + row('引氣壓力', Math.round(s.air.L), 'PSI', s.air.L >= 15 ? 'g' : 'w') + bar(s.air.L, 50) + pk(1) + '</div>' +
-                '<div class="ec-col"><h4>右側</h4>' + row('引氣壓力', Math.round(s.air.R), 'PSI', s.air.R >= 15 ? 'g' : 'w') + bar(s.air.R, 50) + pk(2) + '</div></div>' +
-                `<p class="ec-note">X BLEED：${s.sel.xbleed}　APU BLEED：${s.pb.apubleed ? 'ON' : 'OFF'}</p>`;
+            // PACK：有流量綠色；按鈕 ON 卻沒有流量琥珀色；按鈕 OFF 白色
+            const pk = (n) => lamp(`PACK ${n}`, s.packFlow[n - 1] ? 'g' : s.pb['pack' + n] ? 'a' : 'w');
+            const side = (n, v) => `<div class="ec-col"><h4>ENG ${n} BLEED</h4>` + row('PRESS', Math.round(v), 'PSI', v >= 15 ? 'g' : 'a') + bar(v, 50, v >= 15 ? 'g' : 'a') + pk(n) + '</div>';
+            return '<div class="ec-eng">' + side(1, s.air.L) + side(2, s.air.R) + '</div>' +
+                `<p class="ec-note">X BLEED ${s.xbleedOpen ? 'OPEN' : 'SHUT'}（${s.sel.xbleed}）　APU BLEED ${s.pb.apubleed && s.apu.s === 'run' ? 'OPEN' : 'SHUT'}</p>`;
         }
         if (page === 'ELEC') {
             const b = s.buses;
-            const src = b.src ? { GEN: '發電機', EXT: '地面電源', APU: 'APU 發電機' }[b.src] : b.batOnly ? '僅電池' : '無';
+            const src = b.src ? { GEN: '發電機', EXT: '地面電源', APU: 'APU 發電機', EMER: 'EMER GEN（RAT）' }[b.src] : b.batOnly ? '僅電池' : '無';
+            const bv = (i) => A.sys.batVolts(i);
             return '<div class="ec-grid">' +
                 `<div class="ec-card ${ac(b.ac1)}">AC BUS 1<b>${b.ac1 ? '115 V' : '無電'}</b></div>` +
                 `<div class="ec-card ${ac(b.ac2)}">AC BUS 2<b>${b.ac2 ? '115 V' : '無電'}</b></div>` +
                 `<div class="ec-card ${ac(b.dc1)}">DC 1<b>${b.dc1 ? '28 V' : '無電'}</b></div>` +
                 `<div class="ec-card ${ac(b.dc2)}">DC 2<b>${b.dc2 ? '28 V' : '無電'}</b></div>` +
-                `<div class="ec-card ${s.pb.bat1 ? (s.bat[0] < 20 ? 'a' : 'g') : 'w'}">BAT 1<b>${s.pb.bat1 ? Math.round(s.bat[0]) + '%' : 'OFF'}</b></div>` +
-                `<div class="ec-card ${s.pb.bat2 ? (s.bat[1] < 20 ? 'a' : 'g') : 'w'}">BAT 2<b>${s.pb.bat2 ? Math.round(s.bat[1]) + '%' : 'OFF'}</b></div>` +
+                `<div class="ec-card ${s.pb.bat1 ? (bv(0) < 25 ? 'a' : 'g') : 'w'}">BAT 1<b>${s.pb.bat1 ? bv(0).toFixed(1) + ' V' : 'OFF'}</b></div>` +
+                `<div class="ec-card ${s.pb.bat2 ? (bv(1) < 25 ? 'a' : 'g') : 'w'}">BAT 2<b>${s.pb.bat2 ? bv(1).toFixed(1) + ' V' : 'OFF'}</b></div>` +
                 '</div>' + `<p class="ec-note">電源：${src}　DC ESS：${b.dcess ? '有電' : '無電'}</p>`;
         }
         if (page === 'HYD') {
@@ -183,7 +194,7 @@
 
         const sd = sdHtml();
         if (force || sd !== lastSd) { hosts.sd.innerHTML = sd; lastSd = sd; }
-        if (s.buses.dcbat) {
+        if (A.sys.dispPower('ewd')) {
             const lines = ewdLines();
             const eh = `<p class="ec-fob">FOB ${Math.round(s.fuel.L + s.fuel.C + s.fuel.R)} KG</p>` + lines.map((l) => `<p class="ec-line ${l.c}">${l.t || '&nbsp;'}</p>`).join('');
             if (force || eh !== lastEwd) { hosts.ewd.innerHTML = eh; lastEwd = eh; }

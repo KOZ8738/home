@@ -14,13 +14,14 @@
           POST /admin/api/aoctpl/preview  { kind, fields } -> { title, body } with sample values */
 import { aocAutoLast } from './aoc.js';
 import { kvJson, plainObj } from './kvread.js';
+import { docEdit } from './ledger.js';
 
 const KEY = 'aoc:v1:tpl';
 const TPL_DOWN = 'The message wording is temporarily unavailable; please try again';
 /* what staff saved, as kept: {} when nothing is; a storage error or a record that is not one throws (503), so a save of
    one message never writes the others back from an empty read (kvread.js) */
-async function readSaved(kv) {
-  const raw = await kvJson(kv, KEY, { shape: 'object', msg: TPL_DOWN });
+async function readSaved(kv) { return savedOf(await kvJson(kv, KEY, { shape: 'object', msg: TPL_DOWN })); }
+function savedOf(raw) {
   if (raw && raw.m != null && !plainObj(raw.m)) { console.warn('[aoctpl] the stored wording is not a wording record'); throw Object.assign(new Error(TPL_DOWN), { status: 503 }); }
   return raw || {};
 }
@@ -148,11 +149,16 @@ export async function aocTplAdmin(req, path, env, who) {
     const K = KIND[String(b.kind || '')]; if (!K) return jsonRes({ error: 'No such message' }, 400);
     if (path === '/admin/api/aoctpl/preview') return jsonRes(preview(K, clean(K, b.fields)));
     if (path !== '/admin/api/aoctpl') return jsonRes({ error: 'Not found' }, 404);
-    /* the other messages' wording is kept as read: a read that fails refuses the save (503) */
-    const fields = b.reset ? null : clean(K, b.fields), raw = await readSaved(kv); raw.m = raw.m || {};
-    if (b.reset) delete raw.m[K.k]; else raw.m[K.k] = fields;
-    raw.at = Date.now(); raw.by = String(typeof who === 'string' ? who : (who && who.email) || '').slice(0, 120);
-    await kv.put(KEY, JSON.stringify(raw));
+    /* the other messages' wording is kept as it is: a read that fails refuses the save (503). Through the ops ledger
+       (ledger.js docEdit, Dec 2026), one save after another, so two at once never write back each other's message as
+       it was; KV keeps the copy the automatic messages read */
+    const fields = b.reset ? null : clean(K, b.fields);
+    const { raw } = await docEdit(env, 'aoctpl', (v) => {
+      const raw = savedOf(v[KEY]); raw.m = raw.m || {};
+      if (b.reset) delete raw.m[K.k]; else raw.m[K.k] = fields;
+      raw.at = Date.now(); raw.by = String(typeof who === 'string' ? who : (who && who.email) || '').slice(0, 120);
+      return { raw, put: { [KEY]: raw } };
+    }, { msg: TPL_DOWN });
     const tpl = tplFrom(raw); MEM = { v: tpl, t: Date.now() };
     return jsonRes({ ok: true, kind: K.k, fields: tpl[K.k], changed: !b.reset, preview: preview(K, tpl[K.k]) });
   } catch (e) { return jsonRes({ error: e.message || 'Error' }, e.status || 500); }

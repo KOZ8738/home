@@ -11,7 +11,9 @@
                 mail:v1:att:<id>:<n>   -> attachment bytes
                 mail:v1:tmp:<id>       -> an attachment uploaded for a mail being written (an hour; metadata { name, type, size, by })
    Vars:        ACCESS_TEAM_DOMAIN (e.g. polaris.cloudflareaccess.com), ACCESS_AUD (the Access application's AUD tag),
-                ADMIN_EMAILS (optional extra allow list, comma separated) */
+                ADMIN_EMAILS (optional extra allow list, comma separated),
+                ADMIN_OWNERS (optional secret, comma separated: the break-glass, always administrators once through
+                Cloudflare Access whatever the roles say; set only in the dashboard, see isOwner) */
 import { ADMIN_HTML } from './admin.js';
 import { deskAdmin, deskRevoke } from './desk.js';
 import { camAdmin, camRevoke } from './cam.js';
@@ -27,6 +29,7 @@ import { oooAdmin } from './ooo.js';
 import { tasksAdmin } from './tasks.js';
 import { taskMailReady } from './taskmail.js';
 import { kvJson, plainObj, queue } from './kvread.js';
+import { docEdit, docRead, hasLedger } from './ledger.js';
 
 class MailError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const MAIL_MAX = 300, BODY_MAX = 20000, ATT_MAX = 5 * 1024 * 1024, ATT_COUNT = 5;
@@ -69,7 +72,7 @@ export async function accessSession(req, env) {
   if (!pay.exp || pay.exp * 1000 < Date.now()) throw new MailError(401, 'Sign-in has expired; reload the page');
   const email = String(pay.email || '').toLowerCase();
   const extra = String(env.ADMIN_EMAILS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (extra.length && !extra.includes(email)) throw new MailError(403, 'This email is not on the admin list');
+  if (extra.length && !extra.includes(email) && !isOwner(env, email)) throw new MailError(403, 'This email is not on the admin list');
   return { email: email || 'unknown', exp: +pay.exp || 0 };
 }
 export async function accessUser(req, env) { return (await accessSession(req, env)).email; }
@@ -180,7 +183,8 @@ function cleanSettings(b) {
    added roles are off and everyone signed in is an administrator, as before; turning them on adds the person doing
    it as an administrator, and the last administrator cannot be removed or changed. With roles on, an email without
    one is turned away. Every request is checked here: reading by the pages a role sees (READS: what each page shows;
-   Home shows the parts of those pages, so it has none of its own), changing things by what it may change. */
+   Home shows the parts of those pages, so it has none of its own), changing things by what it may change.
+   The owners (ADMIN_OWNERS, see isOwner) are administrators whatever the roles record says: the way back in. */
 const ROLES = 'admin:v1:roles';
 export const ROLE_PAGES = ['fw', 'bc', 'gates', 'reports', 'navdata', 'pilots', 'cal', 'comms', 'docs', 'settings'];
 export const ROLE_ACTS = ['msg', 'gates', 'delay', 'cal', 'docs', 'docsdel', 'pilots', 'navdata', 'settings', 'tasks', 'live'];
@@ -192,18 +196,42 @@ const ROLES_DOWN = 'Roles are temporarily unavailable; please try again';
 /* Fails closed. Only a key that is not there means roles are off (everyone signed in is an administrator); a KV error
    or a stored value that is not a roles record throws MailError 503, and is never kept in ROLES_MEM, so a storage
    hiccup can never make everyone an administrator, nor let a change write roles back from an empty read.
-   fresh: read KV itself, not the 10-second copy (before a change) */
-async function readRoles(kv, fresh = false) {
+   fresh: not the 10-second copy (a WebSocket opening, the roles page).
+   With the ops ledger (ledger.js, Dec 2026) the roles are kept and changed in its "doc:roles" object, and read from
+   there, so a change (a person removed, a role given fewer pages) holds in every isolate within the 10-second copy,
+   not once KV's copy has reached every location (a minute or more). A ledger that does not answer is 503 too, never
+   KV's copy instead: that copy can be behind (for 90 s after the ledger's first use, or longer while copies fail),
+   and a removed person must not get back in through it. The owners (ADMIN_OWNERS, below) need no roles record, so
+   /admin stays open to them meanwhile. */
+async function readRoles(env, fresh = false) {
   if (!fresh && ROLES_MEM.v && Date.now() - ROLES_MEM.at < 10000) return ROLES_MEM.v;
-  const raw = await kvJson(kv, ROLES, { shape: 'object', msg: ROLES_DOWN, Err: MailError });
+  let raw;
+  if (hasLedger(env)) {
+    try { raw = (await docRead(env, 'roles')).v[ROLES]; } catch (e) { console.warn('[roles] from the ledger:', e && e.message); throw new MailError(503, ROLES_DOWN); }
+    if (raw === undefined) throw new MailError(503, ROLES_DOWN);
+  } else raw = await kvJson(env && env.STORE, ROLES, { shape: 'object', msg: ROLES_DOWN, Err: MailError });
+  const v = rolesOf(raw); ROLES_MEM = { at: Date.now(), v }; return v;
+}
+/* The owners (Dec 2026): the break-glass for administrators. ADMIN_OWNERS, an optional Worker secret or variable
+   (comma-separated emails, set in Cloudflare › Workers › polaris-efb-api › Settings › Variables and Secrets, never in
+   this repo). Anyone listed there who passes Cloudflare Access is always an administrator, whatever the roles say or
+   whether they can be read at all: the roles are kept in the ops ledger, where editing KV in the dashboard no longer
+   changes them, so this is how an administrator gets back in when the last one cannot. On the roles page an owner is
+   shown as one and cannot be removed or given another role (only taken out of ADMIN_OWNERS). Empty or not set:
+   no one, and nothing changes. It never opens /admin to anyone Access (and ADMIN_EMAILS, which owners pass) does
+   not let in. */
+const ownersOf = (env) => new Set(String((env && env.ADMIN_OWNERS) || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test(x)));
+export const isOwner = (env, email) => !!email && ownersOf(env).has(String(email).toLowerCase());
+/* the roles from what is kept: null (nothing kept) is roles off; anything but a roles record throws 503 */
+function rolesOf(raw) {
   let v;
   if (raw === null) v = { people: {}, roles: JSON.parse(JSON.stringify(DEFAULT_ROLES)) };
   else {
     /* every roles record written here has its people (an empty list while roles are off); without them it is not one */
-    if (!plainObj(raw.people) || (raw.roles != null && !plainObj(raw.roles))) { console.warn('[roles] the stored roles are not a roles record'); throw new MailError(503, ROLES_DOWN); }
+    if (!plainObj(raw) || !plainObj(raw.people) || (raw.roles != null && !plainObj(raw.roles))) { console.warn('[roles] the stored roles are not a roles record'); throw new MailError(503, ROLES_DOWN); }
     v = { ...raw, roles: raw.roles || JSON.parse(JSON.stringify(DEFAULT_ROLES)) };
   }
-  ROLES_MEM = { at: Date.now(), v }; return v;
+  return v;
 }
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const roleOf = (R, email) => { if (!Object.keys(R.people).length) return 'admin'; const p = own(R.people, email) ? R.people[email] : null; if (!p) return null; return p.role === 'admin' || own(R.roles, p.role) ? p.role : null; };
@@ -225,7 +253,7 @@ function permsOf(R, id) {
    roles are off (everyone signed in is an administrator), the ADMIN_EMAILS list, as no one else is known by name */
 export async function navRecipients(env) {
   const kv = env && env.STORE; if (!kv) return { list: [] };
-  const R = await readRoles(kv), people = Object.keys(R.people);
+  const R = await readRoles(env), people = Object.keys(R.people);
   if (!people.length) return { rolesOff: true, list: [...new Set(String((env && env.ADMIN_EMAILS) || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)))] };
   return { list: people.filter((e) => { const id = roleOf(R, e); return !!id && permsOf(R, id).can.includes('navdata'); }) };
 }
@@ -236,7 +264,7 @@ export async function navRecipients(env) {
    names: { role id: name } }, or null */
 export async function staffOfPilot(env, pilot) {
   const kv = env && env.STORE, P = String(pilot || '').toUpperCase(); if (!kv || !P) return null;
-  const R = await readRoles(kv);
+  const R = await readRoles(env);
   for (const [email, p] of Object.entries(R.people)) {
     if (!p || p.pilot !== P || !(p.role === 'admin' || own(R.roles, p.role))) continue;
     const names = { admin: 'Administrator', ...Object.fromEntries(Object.entries(R.roles).map(([id, r]) => [id, (r && r.name) || id])) };
@@ -247,7 +275,7 @@ export async function staffOfPilot(env, pilot) {
 /* the staff in each department (a role), and the departments' names, for the task emails (taskmail.js) */
 export async function taskStaff(env) {
   const kv = env && env.STORE; if (!kv) return { ppl: {}, names: {} };
-  const R = await readRoles(kv), ppl = {};
+  const R = await readRoles(env), ppl = {};
   for (const [e, p] of Object.entries(R.people)) if (p && (p.role === 'admin' || own(R.roles, p.role))) ppl[e] = p.role;
   return { ppl, names: { admin: 'Administrator', ...Object.fromEntries(Object.entries(R.roles).map(([id, r]) => [id, (r && r.name) || id])) } };
 }
@@ -318,25 +346,12 @@ async function markSeen(kv, who) {
   } catch (e) { /* only a convenience */ }
 }
 const lineR = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f<>]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
-async function rolesApi(req, kv, who, env) {
-  /* the roles as KV has them now, never the 10-second copy: a change is made to what is there, and a read that fails
-     (503) refuses the change rather than writing roles back from nothing */
-  const R = await readRoles(kv, true);
-  /* the request was let in by the roles as read a moment ago (mailAdmin); it must still be an administrator's */
-  if (roleOf(R, who) !== 'admin') throw new MailError(403, 'Only an administrator can see or change roles');
-  const seen = await readSeen(kv).catch(() => ({}));
-  const list = () => {
-    const n = {}; for (const p of Object.values(R.people)) n[p.role] = (n[p.role] || 0) + 1;
-    return { on: Object.keys(R.people).length > 0, me: who, mail: { ready: taskMailReady(env), from: String((env && env.MAIL_FROM) || '') },
-      people: Object.entries(R.people).filter(([, p]) => p.role === 'admin' || own(R.roles, p.role)).map(([email, p]) => ({ email, role: p.role, pilot: p.pilot || '', by: p.by || '', at: p.at || 0, seen: seen[email] || 0 }))
-        .sort((a, b) => (a.role === b.role ? a.email.localeCompare(b.email) : a.role === 'admin' ? -1 : b.role === 'admin' ? 1 : roleName(R, a.role).localeCompare(roleName(R, b.role)))),
-      roles: [{ id: 'admin', name: 'Administrator', builtin: true, ...permsOf(R, 'admin'), n: n.admin || 0 },
-        ...Object.entries(R.roles).map(([id, r]) => ({ id, name: r.name, builtin: false, ...permsOf(R, id), n: n[id] || 0, by: r.by || '', at: r.at || 0 })).sort((a, b) => a.name.localeCompare(b.name))] };
-  };
-  if (req.method === 'GET') return jsonRes(list());
-  if (req.method !== 'POST') throw new MailError(405, 'Method not allowed');
-  if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new MailError(415, 'Send JSON');
-  let b; try { b = await req.json(); } catch (e) { throw new MailError(400, 'Bad body'); }
+/* one change to the roles R (POST /admin/api/roles, body b) by who, an administrator under R: the new roles record, or
+   the error to answer (MailError). An owner (ADMIN_OWNERS) is an administrator here too, cannot be removed or given
+   another role (only a pilot ID), and counts as the administrator kept */
+const OWNER_SET = 'Owners are set in Cloudflare › Workers › polaris-efb-api › Settings › Variables and Secrets';
+function rolesChange(R, b, who, env) {
+  if (!isOwner(env, who) && roleOf(R, who) !== 'admin') throw new MailError(403, 'Only an administrator can see or change roles');
   const now = Date.now(), P = { ...R.people }, RS = JSON.parse(JSON.stringify(R.roles));
   if (b.op === 'role') {
     /* a new role, or an existing one renamed or given other pages and permissions */
@@ -360,6 +375,7 @@ async function rolesApi(req, kv, who, env) {
     /* a person: given a role, given another, or their role taken away */
     const email = String(b.email || '').trim().toLowerCase(), role = b.role == null || b.role === '' ? null : String(b.role);
     if (!/^[^@\s<>"]{1,64}@[^@\s<>"]{1,100}\.[a-z]{2,24}$/.test(email)) throw new MailError(400, 'That is not an email address');
+    if (isOwner(env, email) && role !== 'admin') throw new MailError(409, email + ' is an owner (ADMIN_OWNERS), always an administrator: not changed here. ' + OWNER_SET + '.');
     if (role && role !== 'admin' && !own(RS, role)) throw new MailError(404, 'That role no longer exists');
     if (!role && !own(P, email)) throw new MailError(404, email + ' has no role');
     /* their pilot ID (PAW0006): the EFB signed in as that pilot shows their tasks in its Calendar. Kept when only the
@@ -373,9 +389,42 @@ async function rolesApi(req, kv, who, env) {
     }
     if (!Object.keys(P).length && who && who !== 'unknown') P[who] = { role: 'admin', by: who, at: now };
     if (role) P[email] = { role, by: who, at: now, ...(pilot ? { pilot } : {}) }; else delete P[email];
-    if (!Object.values(P).some((p) => p.role === 'admin')) throw new MailError(409, 'Keep at least one administrator');
+    if (!Object.values(P).some((p) => p.role === 'admin') && !ownersOf(env).size) throw new MailError(409, 'Keep at least one administrator');
   }
-  const v = { people: P, roles: RS, at: now, by: who }; await kv.put(ROLES, JSON.stringify(v)); ROLES_MEM = { at: Date.now(), v };
+  return { people: P, roles: RS, at: now, by: who };
+}
+async function rolesApi(req, kv, who, env) {
+  /* the roles as they are now (the ledger; KV without one), never the 10-second copy; a read that fails is 503, for
+     owners too: the roles are changed only on what can be read */
+  let R = await readRoles(env, true);
+  /* the request was let in by the roles as read a moment ago (mailAdmin); it must still be an administrator's */
+  if (!isOwner(env, who) && roleOf(R, who) !== 'admin') throw new MailError(403, 'Only an administrator can see or change roles');
+  const seen = await readSeen(kv).catch(() => ({}));
+  /* the people as the roles have them, and the owners (ADMIN_OWNERS) as administrators marked owner, listed or not */
+  const people = () => {
+    const owners = ownersOf(env), m = new Map();
+    for (const [email, p] of Object.entries(R.people)) if (p.role === 'admin' || own(R.roles, p.role) || owners.has(email)) m.set(email, { email, role: owners.has(email) ? 'admin' : p.role, pilot: p.pilot || '', by: p.by || '', at: p.at || 0, seen: seen[email] || 0, ...(owners.has(email) ? { owner: true, note: OWNER_SET } : {}) });
+    for (const email of owners) if (!m.has(email)) m.set(email, { email, role: 'admin', pilot: '', by: '', at: 0, seen: seen[email] || 0, owner: true, note: OWNER_SET });
+    return [...m.values()];
+  };
+  const list = () => {
+    const ppl = people(), n = {}; for (const p of ppl) n[p.role] = (n[p.role] || 0) + 1;
+    return { on: Object.keys(R.people).length > 0, me: who, mail: { ready: taskMailReady(env), from: String((env && env.MAIL_FROM) || '') },
+      people: ppl
+        .sort((a, b) => (a.role === b.role ? a.email.localeCompare(b.email) : a.role === 'admin' ? -1 : b.role === 'admin' ? 1 : roleName(R, a.role).localeCompare(roleName(R, b.role)))),
+      roles: [{ id: 'admin', name: 'Administrator', builtin: true, ...permsOf(R, 'admin'), n: n.admin || 0 },
+        ...Object.entries(R.roles).map(([id, r]) => ({ id, name: r.name, builtin: false, ...permsOf(R, id), n: n[id] || 0, by: r.by || '', at: r.at || 0 })).sort((a, b) => a.name.localeCompare(b.name))] };
+  };
+  if (req.method === 'GET') return jsonRes(list());
+  if (req.method !== 'POST') throw new MailError(405, 'Method not allowed');
+  if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new MailError(415, 'Send JSON');
+  let b; try { b = await req.json(); } catch (e) { throw new MailError(400, 'Bad body'); }
+  /* the change, made on the roles as they are kept (rolesChange): through the ops ledger (ledger.js docEdit, Dec 2026)
+     one after another from every isolate, and made again, checks and all, on the newer roles when another change beat
+     it there, so a role change or a removed person never comes back with a save made on what it read before. A read
+     that fails refuses the change (503): never made on nothing */
+  const out = await docEdit(env, 'roles', (d) => { const R = rolesOf(d[ROLES]), v = rolesChange(R, b, who, env); return { R, v, put: { [ROLES]: v } }; }, { Err: MailError, msg: ROLES_DOWN });
+  R = out.R; const { v } = out, P = v.people, RS = v.roles; ROLES_MEM = { at: Date.now(), v };
   /* whose access changed: their Broadcast and camera WebSockets close now (they connect again, as their role has it
      now), not when they next reload. A role given other pages or permissions: its people; a person given another role
      or none: them; roles turned on: everyone not listed. Best effort: the change is saved whatever happens here */
@@ -384,7 +433,7 @@ async function rolesApi(req, kv, who, env) {
   if (b.op === 'role' && b.id && acc(R.roles[String(b.id)]) !== acc(RS[String(b.id)])) emails = Object.entries(P).filter(([, p]) => p && p.role === String(b.id)).map(([e]) => e);
   else if (b.op !== 'role' && b.op !== 'delrole') {
     const email = String(b.email || '').trim().toLowerCase(), was = own(R.people, email) ? R.people[email] : null, is = own(P, email) ? P[email] : null;
-    if (!Object.keys(R.people).length) keep = Object.keys(P);
+    if (!Object.keys(R.people).length) keep = [...Object.keys(P), ...ownersOf(env)];
     if (was && (!is || is.role !== was.role)) emails.push(email);
   }
   if (emails.length || keep) await revokeWs(env, emails, keep);
@@ -435,13 +484,16 @@ export async function mailAdmin(req, url, env, opts) {
     /* roles that cannot be read shut the admin (503), never open it: see readRoles */
     /* a WebSocket opening reads the roles as KV has them now: one closed by a change of role (revokeWs) comes back as
        the role is now, never as an isolate's 10-second copy had it */
-    try { RR = await readRoles(env.STORE, /\/ws$/.test(path)); }
+    /* an owner (ADMIN_OWNERS) is an administrator whatever the roles say, and gets in even when they cannot be read */
+    const owner = isOwner(env, who);
+    try { RR = await readRoles(env, /\/ws$/.test(path)); }
     catch (e) {
       const msg = (e && e.status && e.message) || ROLES_DOWN, hd = { 'Cache-Control': 'no-store', 'Retry-After': '10' };
-      if (path === '/admin') return new Response(denied('<div class="deny"><b>The admin is not available right now.</b> ' + msg.replace(/[<>&]/g, '') + '</div>'), { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': ADMIN_FRAME, ...hd } });
-      return jsonRes({ error: msg }, 503, hd);
+      if (!owner && path === '/admin') return new Response(denied('<div class="deny"><b>The admin is not available right now.</b> ' + msg.replace(/[<>&]/g, '') + '</div>'), { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': ADMIN_FRAME, ...hd } });
+      if (!owner) return jsonRes({ error: msg }, 503, hd);
+      console.warn('[roles] not readable: an owner let in'); RR = null;
     }
-    role = roleOf(RR, who);
+    role = owner ? 'admin' : roleOf(RR, who);
     if (!role) {
       const msg = 'Your email (' + who + ') has no role in this admin yet. Ask a Polaris administrator to add you under Settings \u203a People.';
       if (path === '/admin') return new Response(denied('<div class="deny"><b>Not given a role.</b> ' + msg.replace(/[<>&]/g, '') + '</div>'), { status: 403, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': ADMIN_FRAME } });
@@ -538,7 +590,7 @@ export async function mailAdmin(req, url, env, opts) {
   if (path === '/admin/api/navdata' || path.startsWith('/admin/api/navdata/')) return opts && opts.navdata ? opts.navdata(req, path, who) : jsonRes({ error: 'Not available' }, 503);
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503);
   try {
-    if (path === '/admin/api/me') { await markSeen(kv, who); const R = await readRoles(kv), P = permsOf(R, role); return jsonRes({ email: who, role, roleName: roleName(R, role), roles: Object.keys(R.people).length > 0, pages: P.pages, can: P.can }); }
+    if (path === '/admin/api/me') { await markSeen(kv, who); const R = (isOwner(env, who) && !RR) ? { people: {}, roles: {} } : await readRoles(env), P = permsOf(R, role); return jsonRes({ email: who, role, roleName: roleName(R, role), roles: Object.keys(R.people).length > 0, pages: P.pages, can: P.can }); }
     if (path === '/admin/api/roles') return await rolesApi(req, kv, who, env);
     /* Settings page: From names and AOC templates (written only when staff press Save) */
     if (path === '/admin/api/settings' && req.method === 'GET') return jsonRes({ settings: await readSettings(kv) });

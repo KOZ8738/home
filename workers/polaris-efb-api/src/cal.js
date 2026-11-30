@@ -7,8 +7,10 @@
 
    KV (STORE):  cal:v1:index -> [{ id, title, type, s, e, allDay, rep: '' | 'weekly', until, loc, body,
                                    to: null | { list: 1, m } | { crew: 1, cs, m }, efb, remind, t, by, ed, edBy }]
-                cal:v1:vam   -> { [vAMSYS event id]: { hide, note, at, by } } */
+                cal:v1:vam   -> { [vAMSYS event id]: { hide, note, at, by } }
+   Both are changed through the ops ledger (ledger.js, its "doc:cal" object) and copied to KV, which everyone reads. */
 import { crew, crewTo, calNext, calFor } from './crew.js';
+import { docEdit } from './ledger.js';
 
 class CalError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const IDX = 'cal:v1:index', VAM = 'cal:v1:vam', CAL_MAX = 500, BODY_MAX = 4000;
@@ -21,7 +23,26 @@ const text = (s, n) => String(s == null ? '' : s).replace(/\r\n?/g, '\n').replac
 let mem = null; // { at, list, vam } a short cache for the pilots' side
 async function readIndex(kv) { const v = await kv.get(IDX, 'json'); return Array.isArray(v) ? v : []; }
 async function readVam(kv) { const v = await kv.get(VAM, 'json'); return v && typeof v === 'object' ? v : {}; }
-async function writeIndex(kv, list) { list.sort((a, b) => a.s - b.s); await kv.put(IDX, JSON.stringify(list)); mem = null; }
+/* a change to the entries or the vAMSYS notes (Dec 2026): one after another through the ops ledger (ledger.js docEdit),
+   so two staff saving at once never write back the calendar without the other's entry; KV keeps the copy the pilots'
+   side and /admin read. fn(list, vam) -> { list?, vam?, ...answer }: made again on the newer calendar when another
+   change beat it there */
+const CAL_DOWN = 'The calendar is temporarily unavailable; please try again';
+/* how big each part may grow (Dec 2026): the ledger keeps a part as one Durable Object value (2 MB at most), and
+   CAL_MAX entries of BODY_MAX could pass that. A change that would make a part bigger than CAL_BYTES is refused before
+   it is written, with what to do; one that makes it smaller (a delete, a shorter entry) always goes */
+const CAL_BYTES = 1_500_000, CAL_FULL = 'The calendar is full: shorten or delete old entries';
+const bytes = (v) => new TextEncoder().encode(JSON.stringify(v)).length;
+async function calEdit(env, fn) {
+  const r = await docEdit(env, 'cal', async (v) => {
+    const out = await fn(v[IDX] || [], v[VAM] || {}), put = {};
+    if (out.list) put[IDX] = out.list.sort((a, b) => a.s - b.s);
+    if (out.vam) put[VAM] = out.vam;
+    for (const [k, x] of Object.entries(put)) { const n = bytes(x); if (n > CAL_BYTES && n > bytes(v[k] || null)) throw new CalError(409, CAL_FULL); }
+    return { ...out, put };
+  }, { Err: CalError, msg: CAL_DOWN });
+  mem = null; return r;
+}
 /* room for one more entry (P2, Nov 2026): at CAL_MAX, the entries that are over make way, the oldest first (one-off
    entries before weekly ones that stopped repeating); an entry still to come, or still repeating, never does. With
    none over, the new entry is refused (409): nothing is dropped without a word */
@@ -104,9 +125,11 @@ export async function calAdmin(req, url, path, env, who, events) {
       return jsonRes({ items: await readIndex(kv), vam: await readVam(kv), vamsys: ev ? [].concat(ev.current || [], ev.past || []) : [], vamsysErr: evErr, now: Date.now() });
     }
     if (req.method === 'DELETE' && path === '/admin/api/cal') {
-      const id = String(url.searchParams.get('id') || ''), list = await readIndex(kv);
-      if (!list.some((v) => v.id === id)) throw new CalError(404, 'That entry no longer exists');
-      await writeIndex(kv, list.filter((v) => v.id !== id));
+      const id = String(url.searchParams.get('id') || '');
+      await calEdit(env, (list) => {
+        if (!list.some((v) => v.id === id)) throw new CalError(404, 'That entry no longer exists');
+        return { list: list.filter((v) => v.id !== id) };
+      });
       try { await crew(env, { op: 'unjob', id: 'cal:' + id }); } catch (e) { /* no reminder to take back */ }
       return jsonRes({ ok: true });
     }
@@ -115,18 +138,22 @@ export async function calAdmin(req, url, path, env, who, events) {
     if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new CalError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new CalError(400, 'Bad body'); }
     if (path === '/admin/api/cal') {
-      const list = await readIndex(kv), old = b.id ? list.find((v) => v.id === b.id) : null;
-      if (b.id && !old) throw new CalError(404, 'That entry no longer exists');
-      const v = cleanItem(b, old, who), base = old ? list : calFit(list, Date.now());
-      await writeIndex(kv, [...base.filter((x) => x.id !== v.id), v]);
+      const { v } = await calEdit(env, (list) => {
+        const old = b.id ? list.find((x) => x.id === b.id) : null;
+        if (b.id && !old) throw new CalError(404, 'That entry no longer exists');
+        const v = cleanItem(b, old, who), base = old ? list : calFit(list, Date.now());
+        return { v, list: [...base.filter((x) => x.id !== v.id), v] };
+      });
       await remindJob(env, v);
       return jsonRes({ ok: true, item: v });
     }
     if (path === '/admin/api/cal/vam') {
       const id = Math.round(+b.id); if (!(id > 0)) throw new CalError(400, 'Not a vAMSYS event');
-      const vam = await readVam(kv), note = text(b.note, 1000);
-      if (!b.hide && !note) delete vam[id]; else vam[id] = { hide: !!b.hide, note, at: Date.now(), by: who };
-      await kv.put(VAM, JSON.stringify(vam)); mem = null;
+      const note = text(b.note, 1000);
+      const { vam } = await calEdit(env, (list, vam) => {
+        if (!b.hide && !note) delete vam[id]; else vam[id] = { hide: !!b.hide, note, at: Date.now(), by: who };
+        return { vam };
+      });
       return jsonRes({ ok: true, vam: vam[id] || null });
     }
     return jsonRes({ error: 'Not found' }, 404);

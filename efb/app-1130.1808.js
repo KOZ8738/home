@@ -10195,8 +10195,8 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 
 /* the OFP's cover in Documents: the top of its first page, as SimBrief prints it (drawn as SVG text, so a browser's
    minimum type size cannot stretch it) */
-function dkOfpCover(){try{const h=odHtml();if(!h)return"";const d=document.createElement("div");d.innerHTML=h.replace(/<br\s*\/?>/gi,"\n").replace(/<\/(p|div|tr|h\d)>/gi,"\n");
-  let L=(d.textContent||"").replace(/\r/g,"").split("\n").map(x=>x.replace(/\s+$/,""));while(L.length&&!L[0].trim())L.shift();if(L.length<4)return"";
+function dkOfpCover(){try{const h=odHtml();if(!h)return"";/* the plan's text, read in an inert document (nothing in it loads or runs) */const d=new DOMParser().parseFromString(h.replace(/<br\s*\/?>/gi,"\n").replace(/<\/(p|div|tr|h\d)>/gi,"\n"),"text/html").body;
+  let L=((d&&d.textContent)||"").replace(/\r/g,"").split("\n").map(x=>x.replace(/\s+$/,""));while(L.length&&!L[0].trim())L.shift();if(L.length<4)return"";
   L=L.slice(0,58);const w=Math.max(60,...L.map(x=>x.length)),W=Math.round(w*7.82+56),H=Math.round(W*11/8.5);
   return `<svg class="dk-ofp" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMin slice" aria-hidden="true"><rect width="${W}" height="${H}" fill="#fff"/>${L.map((t,i)=>t?`<text x="28" y="${40+i*15.4}" xml:space="preserve">${esc(t)}</text>`:"").join("")}</svg>`}catch(e){return""}}
 {const _p=dkPaper;dkPaper=function(k,x){if(k==="ofpdoc"){const c=dkOfpCover();if(c)return c}return _p.apply(this,arguments)}}
@@ -12468,7 +12468,9 @@ function calEvLoad(){const srv=(typeof vam!=="undefined"&&vam.url)||(typeof EFB_
   const cs=typeof msCs==="function"?msCs():"",url=signed?authSrv()+"/api/efb/cal"+(cs?"?cs="+encodeURIComponent(cs):""):srv.replace(/\/+$/,"")+"/api/site/events";
   fetch(url,{cache:"no-cache"}).then(r=>r.ok?r.json():Promise.reject(r.status)).then(j=>{if(signed){CALEV.list=j.vamsys||[];CALEV.pol=j.items||[];if(j.tasks!==undefined){CALEV.tasks=Array.isArray(j.tasks)?j.tasks:null;CALEV.tdept=j.dept||"";store.set("calTasks",CALEV.tasks?{t:CALEV.tasks,d:CALEV.tdept}:null)}}else{CALEV.list=[].concat(j.current||[],j.past||[]);CALEV.pol=null;CALEV.tasks=null}CALEV.at=Date.now();store.set("calPol",CALEV.pol)})
     .catch(()=>{CALEV.at=Date.now()-25*60000}).finally(()=>{CALEV.busy=false;if(cur==="calendar")render()})}
-const calTxt=h=>{const d=document.createElement("div");d.innerHTML=String(h||"");return(d.textContent||"").replace(/\s+/g," ").trim()};
+/* an event description (vAMSYS text, may hold HTML) as plain text. Parsed by DOMParser, an inert document: a <div> made
+   with createElement still loads <img src onerror=…> and runs the handler on this page */
+const calTxt=h=>{const d=new DOMParser().parseFromString(String(h||""),"text/html");return((d.body&&d.body.textContent)||"").replace(/\s+/g," ").trim()};
 const CAL_MON=["January","February","March","April","May","June","July","August","September","October","November","December"];
 const CAL_WD=["MON","TUE","WED","THU","FRI","SAT","SUN"];
 const calDay=t=>{const d=new Date(t);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())};

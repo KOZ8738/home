@@ -8,34 +8,15 @@
 // 瀏覽器照這個方向顯示（不用重新壓縮去轉正像素，轉正要嘛有損、要嘛得裁掉邊緣），
 // 拍攝時間是相簿排序用的。
 //
-// C2PA 內容憑證（Content Credentials，檔案來源紀錄）保留不刪：那是來源證明，不是拍攝地點。
-// 但相機寫的 C2PA 有可能把 EXIF（含 GPS、序號）也簽進去，簽過的內容改不了，
-// 所以裡面看得到這類欄位時，整個檔案判定不乾淨（丟出錯誤），交給人處理。
-// 另外：刪掉其他區塊後，C2PA 的雜湊會對不上，驗證工具會顯示「簽署後被修改過」，這是事實。
+// C2PA 內容憑證（Content Credentials：JPEG 的 APP11 JUMBF、PNG 的 caBX、WebP 的 C2PA 區塊）也一樣刪掉，
+// 清完的檔案裡不會留下任何 C2PA。
 //
 // cleanImage(buf) 回傳 { buf, changed }；認不得的格式、或清完檢查不通過，會丟出錯誤。
 
-// C2PA 裡出現這些字樣就表示簽進了 EXIF／位置資料
-const C2PA_PRIVATE = ['GPSLatitude', 'GPSLongitude', 'GPSPosition', 'GPSAltitude', 'stds.exif', 'c2pa.metadata',
-    'SerialNumber', 'exif:GPS'];
-function checkC2pa(seg, where) {
-    const s = seg.toString('latin1');
-    const hit = C2PA_PRIVATE.find((w) => s.includes(w));
-    if (hit) throw new Error(`${where} 的 C2PA 內容憑證裡有 ${hit}（簽過的內容不能刪，請先在本機去掉位置資料再上傳）`);
-}
-
 // ---------- JPEG ----------
 const JPEG_DROP = (m) =>
-    (m >= 0xe1 && m <= 0xef && m !== 0xe2 && m !== 0xeb && m !== 0xee) || // APP1（EXIF/XMP）、APP3–APP13、APP15
-    m === 0xfe;                                                            // COM 註解
-// APP11 只留 C2PA 用的 JUMBF（開頭 "JP"）；同一個 JUMBF 分成好幾段時，後面幾段靠「盒子編號」(En) 對回第一段
-function isC2paApp11(buf, i, end, c2paEn) {
-    if (buf.toString('latin1', i + 4, i + 6) !== 'JP') return false;
-    const en = buf.readUInt16BE(i + 6);
-    if (buf.subarray(i, end).includes('c2pa')) c2paEn.add(en);
-    return c2paEn.has(en);
-}
-
+    (m >= 0xe1 && m <= 0xef && m !== 0xe2 && m !== 0xee) || // APP1（EXIF/XMP）、APP3–APP13（含 APP11 的 C2PA/JUMBF）、APP15
+    m === 0xfe;                                               // COM 註解
 function readExifKeep(seg) {
     // seg：APP1 內容（從 "Exif\0\0" 開始）；只取方向和拍攝時間
     const t = seg.subarray(6);
@@ -125,7 +106,6 @@ function cleanJpeg(buf) {
     let wroteExif = false;
     let i = 2;
     let sawEoi = false;
-    const c2paEn = new Set();
     const insertExif = () => {
         if (wroteExif) return;
         wroteExif = true;
@@ -147,9 +127,7 @@ function cleanJpeg(buf) {
             keep = readExifKeep(buf.subarray(i + 4, end));
         }
         const app2Icc = m === 0xe2 && buf.toString('latin1', i + 4, i + 16) === 'ICC_PROFILE\0';
-        const drop = JPEG_DROP(m) ||
-            (m === 0xe2 && !app2Icc) ||                         // APP2 只留 ICC 色彩描述檔（MPF 附圖索引刪掉）
-            (m === 0xeb && !isC2paApp11(buf, i, end, c2paEn));  // APP11 只留 C2PA
+        const drop = JPEG_DROP(m) || (m === 0xe2 && !app2Icc);   // APP2 只留 ICC 色彩描述檔（MPF 附圖索引刪掉）
         // 極小 EXIF 放在 APP0（JFIF）後面、其他區塊前面
         if (m !== 0xe0 && !(m >= 0xe1 && m <= 0xef)) insertExif();
         if (m === 0xe0) {
@@ -174,7 +152,6 @@ function cleanJpeg(buf) {
 
 function checkJpeg(buf) {
     let i = 2;
-    const c2paEn = new Set();
     while (i + 1 < buf.length) {
         if (buf[i] !== 0xff) throw new Error('JPEG 結構不對');
         const m = buf[i + 1];
@@ -185,11 +162,7 @@ function checkJpeg(buf) {
         if (m === 0xff) { i++; continue; }
         if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
         const len = buf.readUInt16BE(i + 2);
-        if (m === 0xfe || (m >= 0xe3 && m <= 0xef && m !== 0xeb && m !== 0xee)) throw new Error('JPEG 還有中繼資料區塊');
-        if (m === 0xeb) {
-            if (!isC2paApp11(buf, i, i + 2 + len, c2paEn)) throw new Error('JPEG 還有 APP11 區塊');
-            checkC2pa(buf.subarray(i, i + 2 + len), 'JPEG');
-        }
+        if (m === 0xfe || (m >= 0xe3 && m <= 0xef && m !== 0xee)) throw new Error('JPEG 還有中繼資料區塊（含 C2PA）');
         if (m === 0xe0 && (len !== 16 || buf.toString('latin1', i + 4, i + 9) !== 'JFIF\0' || buf[i + 16] || buf[i + 17])) {
             throw new Error('JPEG 的 APP0 還有縮圖');
         }
@@ -225,7 +198,7 @@ const CRC_TABLE = (() => {
     return t;
 })();
 const PNG_KEEP = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'cHRM', 'gAMA', 'iCCP', 'sBIT', 'sRGB',
-    'cICP', 'mDCV', 'cLLI', 'pHYs', 'bKGD', 'acTL', 'fcTL', 'fdAT', 'caBX']);   // caBX = C2PA
+    'cICP', 'mDCV', 'cLLI', 'pHYs', 'bKGD', 'acTL', 'fcTL', 'fdAT']);   // 不含 caBX（C2PA）
 
 function pngChunks(buf) {
     if (buf.toString('latin1', 1, 4) !== 'PNG') throw new Error('不是 PNG');
@@ -253,13 +226,12 @@ function checkPng(buf) {
     const chunks = pngChunks(buf);
     for (const c of chunks) {
         if (!PNG_KEEP.has(c.type)) throw new Error(`PNG 還有 ${c.type} 區塊`);
-        if (c.type === 'caBX') checkC2pa(c.seg, 'PNG');
     }
     if (chunks.reduce((n, c) => n + c.seg.length, 8) !== buf.length) throw new Error('PNG 結尾後面還有資料');
 }
 
 // ---------- WebP（RIFF）----------
-const WEBP_KEEP = new Set(['VP8 ', 'VP8L', 'VP8X', 'ALPH', 'ANIM', 'ANMF', 'ICCP', 'C2PA']);
+const WEBP_KEEP = new Set(['VP8 ', 'VP8L', 'VP8X', 'ALPH', 'ANIM', 'ANMF', 'ICCP']);   // 不含 C2PA
 function webpChunks(buf) {
     if (buf.toString('latin1', 0, 4) !== 'RIFF' || buf.toString('latin1', 8, 12) !== 'WEBP') throw new Error('不是 WebP');
     const end = 8 + buf.readUInt32LE(4);
@@ -296,7 +268,6 @@ function checkWebp(buf) {
     for (const c of out) {
         if (!WEBP_KEEP.has(c.type)) throw new Error(`WebP 還有 ${c.type} 區塊`);
         if (c.type === 'VP8X' && (c.seg[8] & 0x0c)) throw new Error('WebP 還標著有 EXIF/XMP');
-        if (c.type === 'C2PA') checkC2pa(c.seg, 'WebP');
     }
     if (end !== buf.length) throw new Error('WebP 結尾後面還有資料');
 }

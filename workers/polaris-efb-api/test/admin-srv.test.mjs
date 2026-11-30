@@ -13,6 +13,8 @@
       the broadcast desk's settings.
    7. Calendar: /admin reads the ledger's, and an entry's ver and base/409; Flight Watch reads the ledger's.
    8. The JSON type check anchored everywhere in these modules.
+   R2 (the second review): a task's edit after its person moved or left; two uploads of one document's version; what
+      a change lets go kept while KV's copy of the index is behind (documents, charts, the AIP data set).
    The ledger runs its own code over a stand-in storage; KV, R2 and the crew object are stood in for; time is the test's. */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -33,7 +35,7 @@ async function test(name, fn) {
 function mkKv(init = {}) {
   const m = new Map(Object.entries(init).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)])), meta = new Map();
   const kv = {
-    m, meta, frozen: new Map(), fail: new Set(), failPut: new Set(), puts: [], dels: [],
+    m, meta, ttl: new Map(), frozen: new Map(), fail: new Set(), failPut: new Set(), puts: [], dels: [],
     freeze(k) { kv.frozen.set(k, m.get(k)); },
     async get(k, t) {
       const v = kv.frozen.has(k) ? kv.frozen.get(k) : m.get(k);
@@ -46,8 +48,10 @@ function mkKv(init = {}) {
       if (kv.failPut.has(k)) throw new Error('KV PUT failed (test)');
       kv.puts.push(k); m.set(k, typeof v === 'string' ? v : v instanceof ArrayBuffer || ArrayBuffer.isView(v) ? new TextDecoder().decode(v) : String(v));
       if (o && o.metadata) meta.set(k, o.metadata); else meta.delete(k);
+      if (o && o.expirationTtl) kv.ttl.set(k, o.expirationTtl); else kv.ttl.delete(k);
     },
-    async delete(k) { kv.dels.push(k); m.delete(k); meta.delete(k); },
+    async getWithMetadata(k, t) { const value = await kv.get(k, t); return { value, metadata: value == null ? null : meta.get(k) || null }; },
+    async delete(k) { kv.dels.push(k); m.delete(k); meta.delete(k); kv.ttl.delete(k); },
     async list({ prefix }) { return { keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name, ...(meta.has(name) ? { metadata: meta.get(name) } : {}) })), list_complete: true }; },
     json(k) { const v = m.get(k); return v == null ? null : JSON.parse(v); },
   };
@@ -225,20 +229,21 @@ await test('3 documents: the room is counted on every piece (a piece sent withou
   assert.equal((await piece(1, 9 * MB)).status, 200);
 });
 
-await test('3 documents: replacing a file: the old version\'s pieces go only once the index is committed (the ledger down: 503, the version in use whole); pieces of another upload fail the commit', async () => {
-  const { kv, env, L, part } = world({ [DIDX]: [{ ...D1, size: 5 }] });
+await test('3 documents: replacing a file: the old version\'s pieces go only once the index is committed, and KV\'s copy of it too (the ledger down: 503, the version in use whole); another upload\'s pieces are not this one\'s', async () => {
+  const { kv, env, L, part, settle } = world({ [DIDX]: [{ ...D1, size: 5 }] });
+  await docsCall(env, '/admin/api/docs'); await settle();   // the ledger seeded, and its KV copy caught up
   kv.m.set('docs:v1:f:doc00001:1:0', 'old!!'); kv.meta.set('docs:v1:f:doc00001:1:0', { s: 5, t: 1 });
-  kv.m.set('docs:v1:f:doc00001:2:0', 'new!!'); kv.meta.set('docs:v1:f:doc00001:2:0', { s: 5, t: NOW, up: 'upload002' });
+  kv.m.set('docs:v1:f:doc00001:2:upload002:0', 'new!!'); kv.meta.set('docs:v1:f:doc00001:2:upload002:0', { s: 5, t: NOW, up: 'upload002' });
   const fin = (up) => docsCall(env, '/admin/api/docs', { method: 'POST', body: { id: 'doc00001', title: 'SOP', file: { v: 2, size: 5, n: 1, name: 'sop.pdf', up } } });
   L.down = true;
   assert.equal((await fin('upload002')).status, 503);
   assert.ok(kv.m.has('docs:v1:f:doc00001:1:0'), 'the version in use is whole');
   L.down = false;
-  const x = await fin('upload003'); assert.equal(x.status, 409); assert.match(x.j.error, /Another upload/);
+  const x = await fin('upload003'); assert.equal(x.status, 400, 'upload003 sent no pieces: upload002\'s are not taken for it'); assert.match(x.j.error, /not complete/);
   assert.equal((await fin('upload002')).status, 200);
-  assert.equal(part('docs', DIDX)[0].v, 2); assert.equal(kv.m.has('docs:v1:f:doc00001:1:0'), false); assert.ok(kv.m.has('docs:v1:f:doc00001:2:0'));
+  assert.equal(part('docs', DIDX)[0].v, 2); assert.equal(part('docs', DIDX)[0].upId, 'upload002');
+  assert.equal(kv.m.has('docs:v1:f:doc00001:1:0'), false, 'KV\'s copy had it: deleted at once'); assert.ok(kv.m.has('docs:v1:f:doc00001:2:upload002:0'));
 });
-
 /* ================= 4. the chart and AIRAC indexes through the ledger ================= */
 await test('4 chart index: two commits of different aerodromes, each read from a KV copy behind, both stay (the ledger\'s index), and /admin shows both', async () => {
   const { kv, env, part } = world({ 'jpch:v1:idx': { at: 1, apts: { RJAA: [{ eff: '20261126', n: 1, size: 9, at: 1, by: 'x' }] } } }); env.CHARTS = mkR2();
@@ -383,6 +388,87 @@ await test('8 the JSON type check: anchored (and any case) in every module here;
   assert.equal((await cnAdmin(bad('/admin/api/navdata/cn'), '/admin/api/navdata/cn', env, 'x')).status, 415);
   assert.equal((await navdataAdmin(bad('/admin/api/navdata/check'), '/admin/api/navdata/check', env, {}, 'x')).status, 415);
   assert.equal((await aocTplAdmin(new Request(ORIGIN + '/admin/api/aoctpl/preview', { method: 'POST', headers: { 'Content-Type': 'Application/JSON; charset=utf-8' }, body: '{"kind":"gate"}' }), '/admin/api/aoctpl/preview', env, 'x')).status !== 415, true, 'any case, with a charset');
+});
+
+/* ================= the second review (Dec 2026) ================= */
+await test('R2-3 tasks: an edit that leaves who out, after the person on it moved to another role or left People, goes through with nobody on it (it was refused, 400)', async () => {
+  const call = mkBoard(), depts = ['ops', 'crew', 'admin'];
+  let ppl = { 'a@p.test': 'ops' };
+  const t = (await call({ op: 'new', title: 'Brief', dept: 'ops', who: 'a@p.test', by: 'boss@p.test', ppl, depts })).j.task;
+  assert.equal(t.who, 'a@p.test');
+  ppl = { 'a@p.test': 'crew' };   // a moved to crew
+  const x = await call({ op: 'edit', id: t.id, title: 'Brief v2', dept: 'ops', base: t.ver, by: 'boss@p.test', ppl, depts });
+  assert.equal(x.status, 200); assert.equal(x.j.task.who, ''); assert.equal(x.j.task.title, 'Brief v2');
+  const t2 = (await call({ op: 'new', title: 'Two', dept: 'ops', who: '', by: 'boss@p.test', ppl: { 'b@p.test': 'ops' }, depts })).j.task;
+  await call({ op: 'who', id: t2.id, who: 'b@p.test', by: 'b@p.test', ppl: { 'b@p.test': 'ops' } });
+  const y = await call({ op: 'edit', id: t2.id, title: 'Two v2', dept: 'ops', by: 'boss@p.test', ppl: {}, depts });   // b left People
+  assert.equal(y.status, 200); assert.equal(y.j.task.who, '');
+  const z = await call({ op: 'edit', id: t2.id, title: 'Two v3', dept: 'ops', by: 'boss@p.test', ppl: { 'c@p.test': 'ops' }, depts, who: 'c@p.test' });
+  assert.equal(z.j.task.who, 'c@p.test');
+  assert.equal((await call({ op: 'edit', id: t2.id, title: 'Two v4', dept: 'ops', by: 'boss@p.test', ppl: { 'c@p.test': 'ops' }, depts })).j.task.who, 'c@p.test', 'still in the department: kept');
+});
+
+await test('R2-4 documents: two staff replacing one document both send version 2: each upload has its own piece keys, a late piece of the one that lost never lands on the file in use, and the file opens as committed', async () => {
+  const { kv, env, part, settle } = world({ [DIDX]: [{ ...D1, size: 5 }] });
+  await docsCall(env, '/admin/api/docs'); await settle();
+  kv.m.set('docs:v1:f:doc00001:1:0', 'old!!'); kv.meta.set('docs:v1:f:doc00001:1:0', { s: 5, t: 1 });
+  const piece = (up, text) => docsCall(env, '/admin/api/docs/piece', { method: 'POST', body: new TextEncoder().encode(text), ct: 'application/octet-stream', q: '?id=doc00001&v=2&i=0&size=' + text.length + '&up=' + up });
+  assert.equal((await piece('uploadaa', '%PDF-AAAA')).status, 200);
+  assert.equal((await piece('uploadbb', '%PDF-BBBB')).status, 200, 'B, at the same time, under its own key');
+  assert.ok(kv.m.has('docs:v1:f:doc00001:2:uploadaa:0') && kv.m.has('docs:v1:f:doc00001:2:uploadbb:0'));
+  const fin = (up) => docsCall(env, '/admin/api/docs', { method: 'POST', body: { id: 'doc00001', title: 'SOP', file: { v: 2, size: 9, n: 1, name: 'sop.pdf', up } } });
+  assert.equal((await fin('uploadaa')).status, 200);
+  assert.equal(part('docs', DIDX)[0].upId, 'uploadaa');
+  assert.equal((await piece('uploadbb', '%PDF-LATE')).status, 409, 'B\'s late piece: version 2 is in');
+  assert.equal((await fin('uploadbb')).status, 409, 'B\'s finish: refused');
+  const u = new URL(ORIGIN + '/admin/api/docs/file?id=doc00001'), f = await docsAdmin(new Request(u), u, '/admin/api/docs/file', env, 'ops@example.test', null);
+  assert.equal(f.status, 200); assert.equal(await f.text(), '%PDF-AAAA', 'A\'s file, whole');
+});
+
+await test('R2-5 documents: while KV\'s copy of the index has not caught up (the ledger\'s first use), a replace keeps the old version\'s pieces (pilots are still sent to them); the sweep takes them once neither index names them', async () => {
+  const { kv, env, part, settle } = world({ [DIDX]: [{ ...D1, size: 5 }] });
+  kv.m.set('docs:v1:f:doc00001:1:0', 'old!!'); kv.meta.set('docs:v1:f:doc00001:1:0', { s: 5, t: 1 });
+  kv.m.set('docs:v1:f:doc00001:2:uploadcc:0', '%PDF-'); kv.meta.set('docs:v1:f:doc00001:2:uploadcc:0', { s: 5, t: NOW, up: 'uploadcc' });
+  const r = await docsCall(env, '/admin/api/docs', { method: 'POST', body: { id: 'doc00001', title: 'SOP', file: { v: 2, size: 5, n: 1, name: 'sop.pdf', up: 'uploadcc' } } });
+  assert.equal(r.status, 200); assert.equal(part('docs', DIDX)[0].v, 2);
+  assert.equal(kv.json(DIDX)[0].v, 1, 'KV\'s copy still has version 1 ...');
+  assert.ok(kv.m.has('docs:v1:f:doc00001:1:0'), '... so its pieces stay');
+  /* the copy catches up, and a sweep (an hour on) finds them in neither index */
+  await settle(); assert.equal(kv.json(DIDX)[0].v, 2);
+  NOW += 3600_000; assert.equal((await docsCall(env, '/admin/api/docs')).status, 200); await new Promise((res) => setTimeout(res, 20));
+  assert.equal(kv.m.has('docs:v1:f:doc00001:1:0'), false); assert.ok(kv.m.has('docs:v1:f:doc00001:2:uploadcc:0'));
+});
+
+await test('R2-5 charts: a version taken out while KV\'s copy of the index is behind keeps its PDFs (in the index\'s drop list); a commit an hour later drops them', async () => {
+  const { kv, env, part, settle } = world(); env.CHARTS = mkR2();
+  for (const eff of ['20261126', '20261201']) {
+    const path = '/admin/api/navdata/jpcharts/put';
+    await jpChartsAdmin(new Request(ORIGIN + path + '?apt=RJTT&eff=' + eff + '&i=0&up=uuuuuuuu1', { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: '%PDF-' + eff }), path, env, 'boss@p.test');
+    assert.equal((await jpChartsAdmin(post('/admin/api/navdata/jpcharts/commit', { apt: 'RJTT', eff, up: 'uuuuuuuu1', files: [{ i: 0, file: ADC, s: 9 }] }), '/admin/api/navdata/jpcharts/commit', env, 'boss@p.test')).status, 200);
+  }
+  /* 20261201 is in force: 20261126 goes, but not yet */
+  assert.deepEqual(part('jpch', 'jpch:v1:idx').apts.RJTT.map((v) => v.eff), ['20261201']);
+  assert.ok(env.CHARTS.objs.has('jp/RJTT/20261126/uuuuuuuu1/0.pdf'), 'its PDF stays while the copy is behind');
+  assert.deepEqual(part('jpch', 'jpch:v1:idx').drop.map((d) => d.eff), ['20261126']);
+  await settle(); NOW += 3600_000;
+  const path = '/admin/api/navdata/jpcharts/put';
+  await jpChartsAdmin(new Request(ORIGIN + path + '?apt=RJBB&eff=20261201&i=0&up=uuuuuuuu2', { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: '%PDF-x' }), path, env, 'boss@p.test');
+  assert.equal((await jpChartsAdmin(post('/admin/api/navdata/jpcharts/commit', { apt: 'RJBB', eff: '20261201', up: 'uuuuuuuu2', files: [{ i: 0, file: 'RJBB__ADC_20261201.pdf', s: 9 }] }), '/admin/api/navdata/jpcharts/commit', env, 'boss@p.test')).status, 200);
+  assert.equal(env.CHARTS.objs.has('jp/RJTT/20261126/uuuuuuuu1/0.pdf'), false, 'dropped an hour on');
+  assert.ok(env.CHARTS.objs.has('jp/RJTT/20261201/uuuuuuuu1/0.pdf')); assert.equal(part('jpch', 'jpch:v1:idx').drop, undefined);
+});
+
+await test('R2-5 AIP data set: a deleted AIRAC\'s keys expire within the hour while KV\'s copy of the index is behind; deleted at once once it has caught up', async () => {
+  const cell = { routes: [], fixes: [], navs: [] };
+  const { kv, env, settle } = world();
+  assert.equal((await cnUp(env, upload('202613', { '16,112': cell }))).status, 200);
+  assert.equal((await cnUp(env, upload('202701', { '16,112': cell }))).status, 200);
+  const del = async (cycle) => (await cnAdmin(post('/admin/api/navdata/cn/delete', { cycle }), '/admin/api/navdata/cn/delete', env, 'boss@p.test')).status;
+  assert.equal(await del('2613'), 200);
+  assert.ok(kv.m.has('cnaip:v1:c:2613:16,112')); assert.equal(kv.ttl.get('cnaip:v1:c:2613:16,112'), 3600, 'goes by itself within the hour');
+  await settle();
+  assert.equal(await del('2701'), 200);
+  assert.equal(kv.m.has('cnaip:v1:c:2701:16,112'), false); assert.equal(kv.m.has('cnaip:v1:asp:2701'), false);
 });
 
 Date.now = realNow; console.warn = realWarn;

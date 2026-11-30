@@ -21,7 +21,7 @@
      GET /api/efb/cn/asp, /api/efb/jp/asp      the airspace
      GET /api/efb/cn/apt?icao=ZGSZ             runways with declared distances, ILS and approach frequencies */
 import { kvJson, StoreError } from './kvread.js';
-import { docEdit, docView, hasLedger } from './ledger.js';
+import { docEdit, docView, hasLedger, kvRetire } from './ledger.js';
 
 const KEEP_PAST = 1, BODY_MAX = 12_000_000;
 /* box: lat0, lon0, lat1, lon1 of what each covers, with a margin (China's Sanya FIR reaches far south; Japan's Fukuoka
@@ -53,10 +53,17 @@ const cellOk = (k) => /^-?\d{1,2},-?\d{1,3}$/.test(k) && +k.split(',')[0] % 8 ==
 const lineS = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
 const setIdx = (rg, v) => { IDX[rg] = { v, t: Date.now() }; delete APT[rg]; };
 
-async function dropCycle(env, rg, c) {
+/* KV keys the index no longer names: deleted now once KV's copy of the index has the change (r.kvSynced, ledger.js
+   docEdit); while it has not, pilots reading that copy may still be sent to them, so KV lets them go by itself in an
+   hour (kvRetire) */
+async function dropKeys(env, r, keys) {
+  if (r && r.kvSynced === false) { await kvRetire(env.STORE, keys); return; }
+  await Promise.all(keys.map((k) => env.STORE.delete(k).catch(() => {})));
+}
+async function dropCycle(env, rg, c, r) {
   const kv = env.STORE, p = AIP_REG[rg].p, keys = [p + 'apt:' + c.cycle, p + 'asp:' + c.cycle];
   let cur; do { const l = await kv.list({ prefix: p + 'c:' + c.cycle + ':', cursor: cur }); l.keys.forEach((k) => keys.push(k.name)); cur = l.list_complete ? null : l.cursor; } while (cur);
-  await Promise.all(keys.map((k) => kv.delete(k).catch(() => {})));
+  await dropKeys(env, r, keys);
 }
 
 /* the AIRAC index as /admin sees it: the ledger's (KV can be a minute behind) */
@@ -100,8 +107,8 @@ async function cnAdminRun(req, path, env, by) {
       return { c, idx: { ...idx, cycles: idx.cycles.filter((x) => x !== c), at: now } };
     });
     if (r.missing) return jsonRes({ error: 'That AIRAC is not uploaded' }, 404);
-    /* its data, once the index no longer names it */
-    await dropCycle(env, rg, r.c);
+    /* its data, once the index no longer names it (KV's copy of the index behind: in an hour) */
+    await dropCycle(env, rg, r.c, r);
     return jsonRes({ ok: true, cycles: r.idx.cycles });
   }
   /* the size is known before the body is read: one too large is refused without reading it */
@@ -127,7 +134,7 @@ async function cnAdminRun(req, path, env, by) {
   if (bad.length) { console.warn('[' + P + '] upload', cycle, bad.length + ' parts not kept:', bad[0].reason && bad[0].reason.message); return jsonRes({ error: 'Some of the data could not be kept (' + bad.length + ' parts): nothing was changed. Send it again.' }, 503); }
   const st = {}; Object.entries(b.st || {}).forEach(([k, v]) => { if (/^[a-zA-Z]{1,12}$/.test(k) && Number.isFinite(+v)) st[k] = +v; });
   const ent = { cycle, pub: String(m.pub), eff, issue: lineS(m.issue, 40), ver: lineS(m.ver, 12), uid: lineS(m.uid, 60), file: lineS(b.file, 160), sha: /^[0-9a-f]{64}$/.test(b.sha || '') ? b.sha : '', size: +b.size || 0, st, cells, at: now, by: who };
-  const { idx: out, old, gone } = await idxEdit(env, rg, (idx0) => {
+  const r = await idxEdit(env, rg, (idx0) => {
     const idx = idx0 || { cycles: [] }, old = (idx.cycles || []).find((x) => x.cycle === cycle);
     const L = (idx.cycles || []).filter((x) => x.cycle !== cycle).concat([ent]).sort((a, c) => Date.parse(a.eff) - Date.parse(c.eff));
     /* keep what's in force now, everything uploaded for later, and the one before (to look back at); drop older ones */
@@ -135,9 +142,10 @@ async function cnAdminRun(req, path, env, by) {
     return { old, gone, idx: { at: now, cycles: keep } };
   });
   /* only now, the index committed: a re-upload of the same AIRAC drops its old cells that this one has not, and the
-     AIRACs no longer kept go */
-  if (old) { const stale = (old.cells || []).filter((k) => !cells.includes(k)); await Promise.all(stale.map((k) => kv.delete(P + 'c:' + cycle + ':' + k).catch(() => {}))); }
-  await Promise.all(gone.map((c) => dropCycle(env, rg, c).catch(() => {})));
+     AIRACs no longer kept go (KV's copy of the index behind: in an hour, dropKeys) */
+  const { idx: out, old, gone } = r;
+  if (old) await dropKeys(env, r, (old.cells || []).filter((k) => !cells.includes(k)).map((k) => P + 'c:' + cycle + ':' + k));
+  await Promise.all(gone.map((c) => dropCycle(env, rg, c, r).catch(() => {})));
   return jsonRes({ ok: true, cycle, eff, active: (cnActive(out, now) || {}).cycle || null, cycles: out.cycles });
 }
 /* one region's rows for one IFR cell: { cn: 'ok'|'none'|'outside', cycle, routes, fixes, navs } */

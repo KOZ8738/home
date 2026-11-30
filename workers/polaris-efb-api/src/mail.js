@@ -38,7 +38,7 @@ import { oooAdmin } from './ooo.js';
 import { tasksAdmin } from './tasks.js';
 import { taskMailReady } from './taskmail.js';
 import { kvJson, plainObj, queue } from './kvread.js';
-import { docEdit, docRead, hasLedger, DOCS } from './ledger.js';
+import { docEdit, docRead, hasLedger, DOCS, kvRetire } from './ledger.js';
 
 /* extra: more of the answer that goes with the error (a 409's current record) */
 class MailError extends Error { constructor(status, msg, extra) { super(msg); this.status = status; if (extra) this.extra = extra; } }
@@ -123,12 +123,15 @@ async function readIndex(kv) {
   /* newest first, as the index is kept: a mail just sent is never past the pilots' first 100 (mailPublic) */
   return out.sort((a, b) => (b.sendAt || b.t) - (a.sendAt || a.t));
 }
-/* the index, newest first: MAIL_MAX mails at most, and MAIL_BYTES (the newest is always kept). -> { keep, gone } */
+/* the index, newest first: MAIL_MAX mails at most, and MAIL_BYTES (the newest is always kept). -> { keep, gone }.
+   Counted in UTF-8 bytes, as the ledger counts what it keeps: a notice in Chinese or Japanese is up to three bytes a
+   character, so counting characters let the index pass the ledger's 1.9 MB while nothing was trimmed (every save 503) */
 const newest = (a, b) => (b.sendAt || b.t) - (a.sendAt || a.t);
-function trimIndex(list) {
+const ENC = new TextEncoder(), utf8 = (x) => ENC.encode(JSON.stringify(x)).length;
+export function trimIndex(list) {
   list.sort(newest);
-  let n = 0, i = 0;
-  for (; i < list.length && i < MAIL_MAX; i++) { n += JSON.stringify(list[i]).length + 1; if (i && n > MAIL_BYTES) break; }
+  let n = 2, i = 0;
+  for (; i < list.length && i < MAIL_MAX; i++) { n += utf8(list[i]) + 1; if (i && n > MAIL_BYTES) break; }
   return { keep: list.slice(0, i), gone: list.slice(i) };
 }
 /* the index's document in the ops ledger (ledger.js DOCS): registered here, as only this module writes it */
@@ -153,10 +156,17 @@ async function mailEdit(env, kv, fn) {
     for (const m of r.gone) {
       if (!m || !m.id) continue;
       mine.add.delete(m.id); mine.del.set(m.id, now);
-      for (let i = 0; i < (m.att || []).length; i++) { try { await kv.delete(attKey(m.id, m.att[i], i)); } catch (e) { /* best effort: KV error */ } }
+      await dropAtt(kv, r, (m.att || []).map((a, i) => attKey(m.id, a, i)));
     }
   }
   return r;
+}
+/* attachments the index no longer names: deleted now once KV's copy of the index has the change (r.kvSynced, ledger.js
+   docEdit); while it has not, pilots reading it may still open them, so KV lets them go by itself in an hour (kvRetire) */
+async function dropAtt(kv, r, keys) {
+  if (!keys.length) return;
+  if (r && r.kvSynced === false) { await kvRetire(kv, keys); return; }
+  for (const k of keys) { try { await kv.delete(k); } catch (e) { /* best effort: KV error */ } }
 }
 /* the index as it is kept now, for staff: the ledger's (KV's copy can be a minute behind it), KV's without one */
 async function adminIndex(env, kv) {
@@ -714,7 +724,7 @@ export async function mailAdmin(req, url, env, opts) {
       });
       const mine = mineOf(kv); mine.add.delete(id); mine.del.set(id, Date.now());
       /* its files once the index no longer has it, so a pilot never opens one that is gone */
-      for (let i = 0; i < (r.old.att || []).length; i++) await kv.delete(attKey(id, r.old.att[i], i)).catch(() => {});
+      await dropAtt(kv, r, (r.old.att || []).map((a, i) => attKey(id, a, i)));
       return jsonRes({ ok: true });
     }
     return jsonRes({ error: 'Not found' }, 404);
@@ -828,7 +838,7 @@ async function mailSave(b, env, kv, who) {
   /* read back as saved, even from a KV location that has not seen this write yet (one let go at once is not kept) */
   if (r.keep.includes(m)) { const mine = mineOf(kv); mine.del.delete(id); mine.add.set(id, { at: Date.now(), m }); }
   else await unput();
-  for (const k of r.dropped) await kv.delete('mail:v1:att:' + id + ':' + k).catch(() => {});
+  await dropAtt(kv, r, r.dropped.map((k) => 'mail:v1:att:' + id + ':' + k));
   const used = files.filter((f) => f.tmp).map((f) => f.tmp);
   for (const sid of used) await kv.delete(TMP + sid).catch(() => {}); // else it goes by itself within the hour
   if (used.length) { try { const L = await tmpList(kv, who); await kv.put(TMP_BY + who, JSON.stringify(L.filter((x) => !used.includes(x.id))), { expirationTtl: TMP_TTL }); } catch (e) { /* only the count */ } }

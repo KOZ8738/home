@@ -11,9 +11,15 @@
    admin lists who has and who has not, for the version now published. The receipts are kept in the crew Durable
    Object (crew.js, docAck), not in KV, so a tap is not a KV write.
 
-   KV (STORE):  docs:v1:index           -> [{ id, title, folder, rev, name, size, pages, v, n, cover, ack, t, by, up, upBy, ed, edBy, ver }]
-                docs:v1:f:<id>:<v>:<i>  -> piece i of version v of the file (KV metadata { s: bytes, t: when, up: the upload })
+   KV (STORE):  docs:v1:index           -> [{ id, title, folder, rev, name, size, pages, v, n, cover, ack, t, by, up, upBy, ed, edBy, ver, upId }]
+                docs:v1:f:<id>:<v>:<up>:<i> -> piece i of version v of the file, sent by upload up (upId on the document)
+                                           (docs:v1:f:<id>:<v>:<i>: an upload with no id, from a page from before Dec 2026)
+                                           KV metadata { s: bytes, t: when, up }
                 docs:v1:c:<id>:<v>      -> the cover (JPEG; KV metadata { t: when })
+   Two staff replacing one document at once both send version v: each upload's pieces have keys of their own, so a
+   late piece of the one that lost never lands on the pieces of the one in use. Pieces and covers no longer in the
+   index are deleted once KV's copy of the index has the change too (the pilots' side reads that copy); until then the
+   sweep takes them later, and never one that either the ledger's index or KV's still names.
    The index is changed through the ops ledger (ledger.js, its "doc:docs" object, Dec 2026), one change after another,
    so two staff saving at once, or the page's cover arriving while someone renames the document, never write the
    index back without the other's change; KV keeps the copy the pilots' side reads. /admin reads the ledger's (KV can
@@ -29,8 +35,12 @@ export const DOC_PIECE = 8 * 1024 * 1024;
 const FILE_MAX = 100 * 1024 * 1024, TOTAL_MAX = 700 * 1024 * 1024, COVER_MAX = 400 * 1024, DOCS_MAX = 300;
 const LINK_MS = 6 * 3600_000;
 const IDX = 'docs:v1:index';
-const fKey = (id, v, i) => 'docs:v1:f:' + id + ':' + v + ':' + i;
+const fKey = (id, v, i, up) => 'docs:v1:f:' + id + ':' + v + ':' + (up ? up + ':' : '') + i;
 const fPre = (id, v) => 'docs:v1:f:' + id + ':' + (v == null ? '' : v + ':');
+/* a piece's key -> { id, v, up ('' none), i } */
+const pOf = (name) => { const p = name.split(':'); return p.length >= 7 ? { id: p[3], v: +p[4], up: p[5], i: +p[6] } : { id: p[3], v: +p[4], up: '', i: +p[5] }; };
+/* which upload's pieces a document reads: id, version and upload id */
+const liveOf = (d) => d.id + ':' + d.v + ':' + (d.upId || '');
 const cKey = (id, v) => 'docs:v1:c:' + id + ':' + v;
 const okId = (s) => /^[a-z0-9]{8,24}$/.test(String(s || ''));
 /* an upload's own id (the page makes one per file it sends): its pieces carry it, so two uploads of one document at
@@ -73,15 +83,15 @@ async function keysOf(kv, prefix) {
 }
 async function dropKeys(kv, keys) { for (const k of keys) await kv.delete(k.name); }
 /* the bytes of uploads not finished (or left half way, until sweep takes them), apart from this one's own earlier try
-   (id, v: its pieces are written over): they count against TOTAL_MAX too (P2, Nov 2026), so uploads that never finish
-   cannot fill KV. -> { other, own }: own, the bytes of this upload's pieces already here other than piece i (which the
-   one now sent replaces) */
-async function pendingBytes(kv, list, id, v, i) {
-  const live = new Set(list.map((d) => d.id + ':' + d.v)); let other = 0, own = 0;
+   (id, v, up: its pieces are written over): they count against TOTAL_MAX too (P2, Nov 2026), so uploads that never
+   finish cannot fill KV. -> { other, own }: own, the bytes of this upload's pieces already here other than piece i
+   (which the one now sent replaces) */
+async function pendingBytes(kv, list, id, v, i, up) {
+  const live = new Set(list.map(liveOf)); let other = 0, own = 0;
   for (const k of await keysOf(kv, 'docs:v1:f:')) {
-    const p = k.name.split(':'), s = (k.metadata && +k.metadata.s) || 0; // docs v1 f id v i
-    if (live.has(p[3] + ':' + p[4])) continue;
-    if (p[3] === id && +p[4] === v) { if (+p[5] !== i) own += s; continue; }
+    const p = pOf(k.name), s = (k.metadata && +k.metadata.s) || 0;
+    if (live.has(p.id + ':' + p.v + ':' + p.up)) continue;
+    if (p.id === id && p.v === v && p.up === (up || '')) { if (p.i !== i) own += s; continue; }
     other += s;
   }
   return { other, own };
@@ -95,7 +105,7 @@ function fileResponse(kv, d, headers) {
   const body = new ReadableStream({
     async pull(ctl) {
       if (i >= d.n) { ctl.close(); return; }
-      const buf = await kv.get(fKey(d.id, d.v, i++), 'arrayBuffer');
+      const buf = await kv.get(fKey(d.id, d.v, i++, d.upId), 'arrayBuffer');
       if (!buf) { ctl.error(new Error('A piece of this document is missing')); return; }
       ctl.enqueue(new Uint8Array(buf));
     },
@@ -169,20 +179,21 @@ export async function docCover(url, env, h, linkSig) {
 /* ---- /admin (the caller checked Cloudflare Access; who = the staff member's email) ---- */
 let swept = 0;
 const SWEEP_AGE = 86400_000;
-/* pieces and covers that no document uses (an upload left half way), a day old or more: at most once an hour. Only on
-   the word of a fresh index (the ledger's): one read from a KV copy a minute behind would not list a document just
-   uploaded. The day's wait keeps what an upload under way wrote meanwhile (its pieces and its cover are new). A cover
-   kept before covers carried their time has none: it is given one now, and goes a day later if still unused */
+/* pieces and covers that no document uses (an upload left half way, an old version whose deletion waited for KV's
+   copy), a day old or more: at most once an hour. Only on the word of a fresh index (the ledger's), and never what
+   KV's copy of the index still names either (pilots read that one; it may not have a replace or a delete yet). The
+   day's wait keeps what an upload under way wrote meanwhile (its pieces and its cover are new). A cover kept before
+   covers carried their time has none: it is given one now, and goes a day later if still unused */
 async function sweep(kv, list, fresh) {
   if (!fresh || Date.now() - swept < 3600_000) return; swept = Date.now();
-  const live = new Set(list.map((d) => d.id + ':' + d.v)), old = Date.now() - SWEEP_AGE;
+  const both = [...list, ...(await readIndex(kv))], live = new Set(both.map(liveOf)), liveC = new Set(both.map((d) => d.id + ':' + d.v)), old = Date.now() - SWEEP_AGE;
   for (const k of await keysOf(kv, 'docs:v1:f:')) {
-    const p = k.name.split(':'); // docs v1 f id v i
-    if (!live.has(p[3] + ':' + p[4]) && (!k.metadata || !(k.metadata.t > old))) await kv.delete(k.name);
+    const p = pOf(k.name);
+    if (!live.has(p.id + ':' + p.v + ':' + p.up) && (!k.metadata || !(k.metadata.t > old))) await kv.delete(k.name);
   }
   for (const k of await keysOf(kv, 'docs:v1:c:')) {
     const p = k.name.split(':'), t = k.metadata && +k.metadata.t; // docs v1 c id v
-    if (live.has(p[3] + ':' + p[4]) || t > old) continue;
+    if (liveC.has(p[3] + ':' + p[4]) || t > old) continue;
     if (!t) { const buf = await kv.get(k.name, 'arrayBuffer'); if (buf) await kv.put(k.name, buf, { metadata: { t: Date.now() } }); continue; }
     await kv.delete(k.name);
   }
@@ -221,9 +232,10 @@ export async function docsAdmin(req, url, path, env, who, ctx) {
       if (i === 0 && new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(5, buf.byteLength))) !== '%PDF-') throw new DocError(400, 'This is not a PDF file');
       /* the room, counted for every piece (not only the first: a piece can come without one before it), with the
          uploads still under way, and this one as the larger of the size it says and what it has sent */
-      const used = list.filter((d) => d.id !== id).reduce((s, d) => s + (d.size || 0), 0), { other: pend, own } = await pendingBytes(kv, list, id, v, i);
+      const used = list.filter((d) => d.id !== id).reduce((s, d) => s + (d.size || 0), 0), { other: pend, own } = await pendingBytes(kv, list, id, v, i, up);
       if (used + pend + Math.max(size, own + buf.byteLength) > TOTAL_MAX) throw new DocError(413, 'Not enough room: ' + Math.round(used / 1048576) + ' of ' + Math.round(TOTAL_MAX / 1048576) + ' MB are used' + (pend ? ', and ' + Math.max(1, Math.round(pend / 1048576)) + ' MB by uploads not finished yet' : '') + '. Delete or replace a document first' + (pend ? ', or try again tomorrow' : '') + '.');
-      await kv.put(fKey(id, v, i), buf, { metadata: { s: buf.byteLength, t: Date.now(), ...(up ? { up } : {}) } });
+      /* under this upload's own key (up): never over the pieces of another upload of the same version */
+      await kv.put(fKey(id, v, i, up), buf, { metadata: { s: buf.byteLength, t: Date.now(), ...(up ? { up } : {}) } });
       return jsonRes({ ok: true, i, s: buf.byteLength });
     }
     /* finish an upload (file), or change the title, folder or revision of a document. base: the document's ver as the
@@ -242,16 +254,19 @@ export async function docsAdmin(req, url, path, env, who, ctx) {
         if (!Number.isInteger(v) || v < 1) throw new DocError(409, 'This document changed meanwhile. Reload the page and try again.');
         if (!(size > 0 && size <= FILE_MAX) || n !== Math.ceil(size / DOC_PIECE)) throw new DocError(400, 'Bad file size');
         if (up != null && !okUp(up)) throw new DocError(400, 'Bad upload');
-        const all = await keysOf(kv, fPre(id, v)), keys = all.filter((k) => +k.name.split(':')[5] < n), got = keys.reduce((s, k) => s + ((k.metadata && k.metadata.s) || 0), 0);
+        /* this upload's pieces only (its up; none: the keys of a page from before) */
+        const all = (await keysOf(kv, fPre(id, v))).filter((k) => pOf(k.name).up === (up || '')), keys = all.filter((k) => pOf(k.name).i < n), got = keys.reduce((s, k) => s + ((k.metadata && k.metadata.s) || 0), 0);
         if (keys.length !== n || got !== size) throw new DocError(400, 'The upload is not complete (' + keys.length + ' of ' + n + ' pieces arrived). Try again.');
-        if (up && keys.some((k) => !k.metadata || k.metadata.up !== up)) throw new DocError(409, 'Another upload of this document was sent at the same time. Reload the page and send the file again.');
+        /* another upload of this version already in: refused before its cover is written over */
+        const cur = (await adminIndex(env)).list.find((d) => d.id === id);
+        if (cur && v <= cur.v) throw new DocError(409, 'This document changed meanwhile. Reload the page and try again.');
         let cover = false;
         if (b.cover) {
           let bin; try { bin = Uint8Array.from(atob(String(b.cover).replace(/^data:image\/jpeg;base64,/, '')), (c) => c.charCodeAt(0)); } catch (e) { bin = null; }
           /* (version v is not in the index yet: no pilot sees this cover until the index says so) */
           if (bin && bin.length <= COVER_MAX && bin[0] === 0xff && bin[1] === 0xd8) { await kv.put(cKey(id, v), bin.buffer, { metadata: { t: Date.now() } }); cover = true; }
         }
-        F = { f, v, size, n, all, keys, cover };
+        F = { f, v, size, n, up: up || '', all, keys, cover };
       }
       let r;
       try {
@@ -268,16 +283,18 @@ export async function docsAdmin(req, url, path, env, who, ctx) {
             const used = list.filter((d) => d.id !== id).reduce((s, d) => s + (d.size || 0), 0);
             if (used + F.size > TOTAL_MAX) throw new DocError(413, 'Not enough room for this file. Delete or replace a document first.', { room: true });
             Object.assign(doc, { v: F.v, n: F.n, size: F.size, name: clean(F.f.name, 160) || 'document.pdf', pages: Math.max(0, Math.min(1e5, Math.round(+F.f.pages || 0))), cover: F.cover, up: Date.now(), upBy: who });
+            if (F.up) doc.upId = F.up; else delete doc.upId;   // whose pieces the file is read from
           } else { doc.ed = Date.now(); doc.edBy = who; }
           doc.ver = Math.max(Date.now(), verOf(old) + 1);
           return { doc, replaced: !!(old && F), list: [doc, ...list.filter((d) => d.id !== id)] };
         });
       } catch (e) { if (F && e && e.room) await dropKeys(kv, F.keys); throw e; }
-      /* only now, the index committed: the pieces past the end (an earlier try with the same version), and the replaced
-         versions' pieces and covers (versions before this one: a later upload under way keeps its own) */
+      /* only now, the index committed: the pieces past the end (an earlier try of this upload: no index names them),
+         and the replaced versions' pieces and covers (versions before this one: a later upload under way keeps its
+         own) once KV's copy of the index has the change too (kvSynced); until then the sweep takes them, later */
       if (F) {
-        await dropKeys(kv, F.all.filter((k) => +k.name.split(':')[5] >= F.n));
-        if (r.replaced) {
+        await dropKeys(kv, F.all.filter((k) => pOf(k.name).i >= F.n));
+        if (r.replaced && r.kvSynced !== false) {
           await dropKeys(kv, (await keysOf(kv, fPre(id))).filter((k) => vOfKey(k) < r.doc.v));
           await dropKeys(kv, (await keysOf(kv, 'docs:v1:c:' + id + ':')).filter((k) => vOfKey(k) < r.doc.v));
         }
@@ -286,13 +303,15 @@ export async function docsAdmin(req, url, path, env, who, ctx) {
     }
     if (path === '/admin/api/docs' && req.method === 'DELETE') {
       const id = String(url.searchParams.get('id') || '');
-      await idxEdit(env, (list) => {
+      const r = await idxEdit(env, (list) => {
         if (!list.some((d) => d.id === id)) throw new DocError(404, 'That document no longer exists');
         return { list: list.filter((d) => d.id !== id) };
       });
-      /* its pieces and covers, once no index lists it */
-      await dropKeys(kv, await keysOf(kv, fPre(id)));
-      await dropKeys(kv, await keysOf(kv, 'docs:v1:c:' + id + ':'));
+      /* its pieces and covers, once no index lists it, KV's copy included (else the sweep, later) */
+      if (r.kvSynced !== false) {
+        await dropKeys(kv, await keysOf(kv, fPre(id)));
+        await dropKeys(kv, await keysOf(kv, 'docs:v1:c:' + id + ':'));
+      }
       return jsonRes({ ok: true });
     }
     /* a cover for a document that has none (the admin draws the first page): POST /admin/api/docs/cover?id=&v=, a JPEG.

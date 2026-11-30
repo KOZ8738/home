@@ -117,7 +117,7 @@ export class OpsLedger {
         case 'standHolds': return J(await this.serial(() => this.holds(a)));
         case 'standHold': return J(await this.serial(() => this.hold(a)));
         case 'docGet': return J(await this.serial(() => this.docGet(a)));
-        case 'docPut': case 'oooPut': { const r = await this.serial(() => (a.op === 'docPut' ? this.docPut(a) : this.oooPut(a))); if (r.ok) await this.copyDoc(); return J(r); }
+        case 'docPut': case 'oooPut': { const r = await this.serial(() => (a.op === 'docPut' ? this.docPut(a) : this.oooPut(a))); if (r.ok) r.kvSynced = (await this.copyDoc()) === true; return J(r); }
         default: return J({ error: 'Unknown call' }, 400);
       }
     } catch (e) { return J({ error: (e && e.message) || 'Error' }, (e && e.status) || 500); }
@@ -269,13 +269,14 @@ export class OpsLedger {
     return { ok: true, ver: await this.docCommit(v, put, !!put[OOO_LIVE]) };
   }
   /* each part that changed to KV, one copy after another, as copy() does for the AOC list. The first after the seed's
-     SEED_WAIT merges KV in first (docMerge); until then nothing is written to KV */
+     SEED_WAIT merges KV in first (docMerge); until then nothing is written to KV. -> true once KV has every part as
+     this object has it (docPut answers it as kvSynced: until then a caller deletes nothing the KV copy still names) */
   copyDoc() { const p = this.kvTail.then(() => this.copyDocNow()); this.kvTail = p.then(() => {}, () => {}); return p; }
   async copyDocNow() {
-    const st = this.ctx.storage, D = docOf(await st.get('doc')); if (!D) return;
+    const st = this.ctx.storage, D = docOf(await st.get('doc')); if (!D) return false;
     try {
       const seed = (await st.get('seedAt')) || 0;
-      if (Date.now() - seed < SEED_WAIT) { await st.setAlarm(seed + SEED_WAIT); return; }
+      if (Date.now() - seed < SEED_WAIT) { await st.setAlarm(seed + SEED_WAIT); return false; }
       if ((await st.get('b:' + Object.keys(D)[0])) !== undefined) {
         const t = {}; for (const [k, sp] of Object.entries(D)) t[k] = await kvJson(this.env.STORE, k, { shape: shapeOf(sp), msg: DOC_DOWN, Err: LedgerError });
         await this.serial(() => this.docMerge(t));
@@ -289,7 +290,8 @@ export class OpsLedger {
       }
       await this.copyOk('fail');
       if (((await st.get('ver')) || 0) > ver) await st.setAlarm(Date.now() + 500);   // changed meanwhile: copy again
-    } catch (e) { await this.later('fail', e); }
+      return true;
+    } catch (e) { await this.later('fail', e); return false; }
   }
   /* t: KV's parts now, read once the seed's KV cache has run out (merge3); the seed is then let go */
   async docMerge(t) {
@@ -341,18 +343,22 @@ export async function ledger(env, a) {
    change beat it there, so it must only work out the change (send nothing, write nothing), and may throw (a 404, a
    409) as the module does. Without the ledger: KV, read and written here, one change after another in this isolate.
    A document that cannot be read or kept is o.Err (the module's error class) 503 o.msg, never a change made on an
-   empty one. */
+   empty one. A change made (put) is answered with kvSynced: whether KV's copy, which the pilots' side reads, has it
+   yet (not during the seed's SEED_WAIT, nor while a copy fails and waits for the alarm). Until it has, what the old
+   document named (a file's pieces, attachments, cells, PDFs) is not deleted at once: the KV copy still sends pilots
+   to it. The caller leaves it to a later clean-up (kvRetire, a sweep by age, a deferred list). */
 const LOCAL = new WeakMap();   // per KV binding (an isolate's): { doc: queue }
 export async function docEdit(env, doc, fn, o = {}) {
   const Err = o.Err || LedgerError, msg = o.msg || DOC_DOWN, D = docOf(doc);
   if (!D) throw new Err(500, 'No such document: ' + doc);
+  const synced = (r, s) => { if (r && typeof r === 'object' && r.put) r.kvSynced = s; return r; };
   if (!hasLedger(env)) {
     let q = LOCAL.get(env.STORE); if (!q) LOCAL.set(env.STORE, (q = Object.create(null)));
     return (q[doc] = q[doc] || queue())(async () => {
       const v = {}; for (const [k, sp] of Object.entries(D)) v[k] = await kvJson(env.STORE, k, { shape: shapeOf(sp), msg, Err });
       const r = await fn(v);
       for (const [k, x] of Object.entries((r && r.put) || {})) await env.STORE.put(k, JSON.stringify(x));
-      return r;
+      return synced(r, true);
     });
   }
   const call = async (a) => { try { return await ledger(env, a); } catch (e) { console.warn('[ledger ' + doc + ']', e && e.message); throw new Err(503, msg); } };
@@ -360,9 +366,22 @@ export async function docEdit(env, doc, fn, o = {}) {
     const { v, ver } = await call({ op: 'docGet', doc });
     const r = await fn(v);
     if (!r || !r.put) return r;
-    if ((await call({ op: 'docPut', doc, ver, v: r.put })).ok) return r;
+    const p = await call({ op: 'docPut', doc, ver, v: r.put });
+    if (p.ok) return synced(r, p.kvSynced === true);
   }
   console.warn('[ledger ' + doc + '] beaten eight times in a row'); throw new Err(503, msg);
+}
+/* KV values a document named and no longer does, let go later instead of now (docEdit's kvSynced false): each is
+   written again with an expiry, so KV deletes it by itself once the copy has long caught up (an hour). One that is
+   gone already, or that cannot be read or written, is left (a sweep, or the next clean-up, takes it) */
+export const RETIRE_S = 3600;
+export async function kvRetire(kv, keys, ttl = RETIRE_S) {
+  for (const k of keys) {
+    try {
+      const r = typeof kv.getWithMetadata === 'function' ? await kv.getWithMetadata(k, 'arrayBuffer') : { value: await kv.get(k, 'arrayBuffer'), metadata: null };
+      if (r && r.value != null) await kv.put(k, r.value, { expirationTtl: ttl, ...(r.metadata ? { metadata: r.metadata } : {}) });
+    } catch (e) { console.warn('[retire] ' + k, e && e.message); }
+  }
 }
 /* a document as the ledger has it now: { v: { KV key: value }, ver } (throws when it does not answer) */
 export const docRead = (env, doc, parts) => ledger(env, { op: 'docGet', doc, ...(parts ? { parts } : {}) });

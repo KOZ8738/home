@@ -12,6 +12,8 @@
    Page (admin.js)
    5. vAMSYS event text read with DOMParser (nothing in it runs); every editor with a version sends base and handles
       a 409; the chart uploads have an upload id and stop at the first failure; the smaller fixes.
+   6. The second review: the mail index trimmed by UTF-8 bytes; attachments let go only once KV's copy of the index
+      has the change; the AOC wording's Discard after a 409; a cover POST's network error not remembered.
    Cloudflare Access, KV and the ledger are stood in for; time is the test's (Date.now). */
 import assert from 'node:assert/strict';
 
@@ -29,7 +31,7 @@ async function test(name, fn) {
 function mkKv(init = {}) {
   const m = new Map(Object.entries(init).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
   const kv = {
-    m, meta: new Map(), puts: [], dels: [],
+    m, meta: new Map(), ttl: new Map(), puts: [], dels: [],
     async get(k, t) {
       const v = m.get(k); if (v == null) return null;
       const type = typeof t === 'string' ? t : t && t.type;
@@ -38,8 +40,8 @@ function mkKv(init = {}) {
       return type === 'json' ? JSON.parse(v) : v;
     },
     async getWithMetadata(k, t) { const value = await kv.get(k, t); return { value, metadata: value == null ? null : kv.meta.get(k) ?? null }; },
-    async put(k, v, o) { kv.puts.push(k); m.set(k, typeof v === 'string' ? v : v instanceof ArrayBuffer ? v.slice(0) : ArrayBuffer.isView(v) ? v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : String(v)); kv.meta.set(k, o && o.metadata); },
-    async delete(k) { kv.dels.push(k); m.delete(k); kv.meta.delete(k); },
+    async put(k, v, o) { kv.puts.push(k); m.set(k, typeof v === 'string' ? v : v instanceof ArrayBuffer ? v.slice(0) : ArrayBuffer.isView(v) ? v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : String(v)); kv.meta.set(k, o && o.metadata); if (o && o.expirationTtl) kv.ttl.set(k, o.expirationTtl); else kv.ttl.delete(k); },
+    async delete(k) { kv.dels.push(k); m.delete(k); kv.meta.delete(k); kv.ttl.delete(k); },
     async list({ prefix }) { return { keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; },
     json(k) { const v = m.get(k); return v == null ? null : JSON.parse(v); },
     bytes(k) { const v = m.get(k); return v instanceof ArrayBuffer ? new Uint8Array(v) : null; },
@@ -93,6 +95,9 @@ async function admin(env, email, path, { method = 'GET', body, headers = {} } = 
   const req = new Request(ORIGIN + path, { method, headers: hd, body: body === undefined ? undefined : raw ? body : JSON.stringify(body) });
   return mailAdmin(req, new URL(req.url), env, {});
 }
+/* a file the index no longer names: deleted, or (KV's copy of the index not caught up yet: the ledger's first use here)
+   left to expire within the hour (ledger.js kvRetire) */
+const gone = (W, k) => W.kv.bytes(k) === null || W.kv.ttl.get(k) > 0;
 const MIDX = 'mail:v1:index', SET = 'admin:v1:settings', ROLES = 'admin:v1:roles';
 const bytesOf = (n, x = 7) => { const u = new Uint8Array(n); u.fill(x); return u; };
 const stage = async (env, email, bytes, name = 'a.pdf') => (await (await admin(env, email, '/admin/api/mail/att', { method: 'POST', body: bytes, headers: { 'Content-Type': 'application/octet-stream', 'X-Type': 'application/pdf', 'X-Name': encodeURIComponent(name) } })).json()).att;
@@ -137,7 +142,8 @@ await test('1c attachments are kept by key: a file removed by someone else meanw
   const m1 = (await mails(W.env))[0];
   assert.deepEqual(m1.att.map((x) => x.name), ['3.pdf'], '1.pdf is gone (not brought back), 2.pdf was dropped here, 3.pdf kept');
   assert.deepEqual(W.kv.bytes('mail:v1:att:' + m0.id + ':' + K[2]), bytesOf(30, 3), 'its bytes where they were');
-  assert.equal(W.kv.bytes('mail:v1:att:' + m0.id + ':' + K[0]), null); assert.equal(W.kv.bytes('mail:v1:att:' + m0.id + ':' + K[1]), null, 'the files no longer in it are deleted');
+  assert.ok(gone(W, 'mail:v1:att:' + m0.id + ':' + K[0])); assert.ok(gone(W, 'mail:v1:att:' + m0.id + ':' + K[1]), 'the files no longer in it are deleted (or expire)');
+  assert.equal(W.kv.ttl.has('mail:v1:att:' + m0.id + ':' + K[2]), false, 'the file kept does not expire');
   /* the pilots' link (by place) opens the file kept */
   const { mailAttachment } = await import('../src/mail.js'), sig = async (env, s) => 'sig:' + s, e = NOW + 3600_000;
   const r = await mailAttachment(new URL(ORIGIN + '/api/efb/mail-att?id=' + m0.id + '&n=0&e=' + e + '&k=' + encodeURIComponent('sig:' + m0.id + ':0:' + e)), W.env, {}, sig);
@@ -150,7 +156,7 @@ await test('1d a mail saved before keys: its files (at their places) are kept by
   const m0 = (await mails(W.env))[0]; assert.deepEqual(m0.att.map((x) => x.key), ['0', '1']);
   assert.equal((await admin(W.env, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: newMail('Legacy', { id, base: m0.ver, keepAtt: ['1'] }) })).status, 200);
   const m1 = (await mails(W.env))[0]; assert.deepEqual(m1.att.map((x) => [x.name, x.key]), [['b.pdf', '1']]);
-  assert.deepEqual(W.kv.bytes('mail:v1:att:' + id + ':1'), bytesOf(3, 2)); assert.equal(W.kv.bytes('mail:v1:att:' + id + ':0'), null);
+  assert.deepEqual(W.kv.bytes('mail:v1:att:' + id + ':1'), bytesOf(3, 2)); assert.ok(gone(W, 'mail:v1:att:' + id + ':0'));
   const W2 = world({ [MIDX]: [{ id, t: NOW, sendAt: NOW, from: 'Fleet', subject: 'L', body: 'b', att: [{ name: 'a.pdf', type: 'application/pdf', size: 3 }, { name: 'b.pdf', type: 'application/pdf', size: 3 }], to: null, by: 'x' }] });
   assert.equal((await admin(W2.env, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: newMail('L', { id, keepAtt: [0] }) })).status, 200);
   assert.deepEqual((await mails(W2.env))[0].att.map((x) => x.name), ['a.pdf'], 'a number is a place (an old page)');
@@ -176,7 +182,7 @@ await test('1f a delete goes through the ledger too, and its files go once the i
   await admin(W.env, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: newMail('Del', { attIds: [a.id] }) });
   const m = (await mails(W.env))[0], key = 'mail:v1:att:' + m.id + ':' + m.att[0].key; assert.ok(W.kv.bytes(key));
   assert.equal((await admin(W.env, 'boss@p.test', '/admin/api/mail?id=' + m.id, { method: 'DELETE' })).status, 200);
-  assert.deepEqual(await mails(W.env), []); assert.equal(W.kv.bytes(key), null);
+  assert.deepEqual(await mails(W.env), []); assert.ok(gone(W, key));
   assert.equal((await admin(W.env, 'boss@p.test', '/admin/api/mail?id=' + m.id, { method: 'DELETE' })).status, 404);
 });
 
@@ -316,6 +322,57 @@ await test('5d the smaller fixes: CSV formulas, the calendar start date, covers,
   assert.equal(xu('&#xD800;&#1114112;'), '&#xD800;&#1114112;', 'not a character: left as it was');
   assert.equal((ADMIN_HTML.match(/const unx=(xmlUnx|s=>xmlUnx\()/g) || []).length, 2);
   assert.match(ADMIN_HTML, /for\(const p of ptsOf\(x\)\)out\.push\(p\)/); assert.doesNotMatch(ADMIN_HTML, /out\.push\(\.\.\.ptsOf\(/);
+});
+
+/* ================= 6. the second review (Dec 2026) ================= */
+await test('6a the mail index is trimmed by its UTF-8 bytes: forty long notices in Chinese stay under the ledger\'s 1.9 MB (counting characters kept them all, and every save was refused)', async () => {
+  const { trimIndex } = await import('../src/mail.js');
+  const zh = '航班延誤通知請注意'.repeat(2200);   // about 20 000 characters, 60 KB in UTF-8
+  const list = Array.from({ length: 40 }, (_, i) => ({ id: 'm' + i, t: NOW - i * 1000, sendAt: NOW - i * 1000, from: 'Fleet', subject: '通知 ' + i, body: zh, att: [], to: null, by: 'x' }));
+  const { keep, gone } = trimIndex(list), bytes = new TextEncoder().encode(JSON.stringify(keep)).length;
+  assert.ok(bytes <= 1_500_000 + 2, bytes + ' bytes kept'); assert.ok(bytes < 1_900_000);
+  assert.ok(gone.length > 0 && keep.length + gone.length === 40); assert.equal(keep[0].id, 'm0', 'the newest stay');
+  /* and a save of a long notice still goes through the ledger */
+  const W = world({ [MIDX]: list.slice(0, 30) });
+  const r = await admin(W.env, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: newMail('最新', { body: zh.slice(0, 19000) }) });
+  assert.equal(r.status, 200);
+});
+
+await test('6b attachments a change let go are deleted at once when KV\'s copy of the index has the change, else left to expire within the hour (pilots read that copy)', async () => {
+  const W = world(), a = await stage(W.env, 'boss@p.test', bytesOf(5, 5)), b = await stage(W.env, 'boss@p.test', bytesOf(6, 6));
+  await admin(W.env, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: newMail('One', { attIds: [a.id] }) });
+  const m = (await mails(W.env))[0], k1 = 'mail:v1:att:' + m.id + ':' + m.att[0].key;
+  /* the ledger's first use: its KV copy waits (the seed) */
+  assert.equal((await admin(W.env, 'boss@p.test', '/admin/api/mail?id=' + m.id, { method: 'DELETE' })).status, 200);
+  assert.ok(W.kv.bytes(k1), 'kept for now'); assert.equal(W.kv.ttl.get(k1), 3600, 'goes by itself in an hour');
+  /* later, the copy caught up: deleted at once */
+  later(91_000); await W.L.obj('doc:mail').o.alarm();
+  await admin(W.env, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: newMail('Two', { attIds: [b.id] }) });
+  const m2 = (await mails(W.env))[0], k2 = 'mail:v1:att:' + m2.id + ':' + m2.att[0].key;
+  assert.equal((await admin(W.env, 'boss@p.test', '/admin/api/mail?id=' + m2.id, { method: 'DELETE' })).status, 200);
+  assert.equal(W.kv.bytes(k2), null);
+});
+
+/* the page's code, run in a stand-in (the functions it needs given) */
+const vm = await import('node:vm');
+const SCRIPT2 = [...ADMIN_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n');
+await test('6c AOC wording: Discard after a 409 takes their wording as the one saved against (text and ver agree), so the next save cannot replace theirs unseen; Load theirs the same', async () => {
+  const fn = SCRIPT2.match(/function atTheirs\(k\)\{[^\r\n]*?return true\}/); assert.ok(fn, 'atTheirs is there');
+  const discard = 'if(AT.cur[AT.open])atTheirs(AT.open);else AT.ed[AT.open]={...AT.v.tpl[AT.open]};delete AT.dirty[AT.open]';
+  assert.ok(SCRIPT2.includes(discard), 'Discard uses it');
+  const ctx = { AT: { open: 'rel', cur: { rel: { kind: 'rel', fields: { title: 'THEIRS', body: 'B', ver: 9 }, changed: true } }, ed: { rel: { title: 'MINE' } }, v: { tpl: { rel: { title: 'OLD', ver: 3 } } }, ver: { rel: 9 }, dirty: { rel: true } },
+    K: { changed: false }, auKind() { return ctx.K; }, atVerOf: (c, f) => f.ver };
+  vm.createContext(ctx); vm.runInContext(fn[0] + ';' + discard, ctx);
+  assert.equal(ctx.AT.ed.rel.title, 'THEIRS'); assert.equal(ctx.AT.v.tpl.rel.title, 'THEIRS'); assert.equal(ctx.AT.ver.rel, 9); assert.equal(ctx.AT.cur.rel, undefined); assert.equal(ctx.K.changed, true);
+  assert.equal(ctx.AT.ed.rel.ver, undefined, 'ver is not a field');
+  /* no 409 before: Discard brings back the saved wording, as before */
+  vm.runInContext('AT.cur={};AT.ed.rel={title:"MINE2"};AT.dirty.rel=true;' + discard, ctx); assert.equal(ctx.AT.ed.rel.title, 'THEIRS');
+});
+
+await test('6d covers: a cover POST that fails on the network is not remembered as "no cover can be made" (got is false before it)', async () => {
+  const f = SCRIPT2.match(/async function dcCovFill\(\)\{[\s\S]*?\r?\n\{const _l=dcLoad/); assert.ok(f);
+  assert.match(f[0], /if\(!blob\)\{dcCovFail\.add\(key\);continue\}got=false;const p=await fetch\("\/admin\/api\/docs\/cover/);
+  assert.match(f[0], /catch\(e\)\{if\(got\)dcCovFail\.add\(key\)\}/, 'only a failure reading or drawing the PDF is remembered');
 });
 
 console.log(passed + ' passed');

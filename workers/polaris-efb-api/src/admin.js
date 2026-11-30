@@ -3139,7 +3139,7 @@ async function dcCovFill(){if(DCC.busy||!DC.list||!Array.isArray(DC.list.docs)||
     task=lib.getDocument({data:ab,isEvalSupported:false});const doc=await task.promise,pg=await doc.getPage(1),v=pg.getViewport({scale:1}),vp=pg.getViewport({scale:Math.min(480/v.width,640/v.height)}),c=document.createElement("canvas");
     c.width=Math.round(vp.width);c.height=Math.round(vp.height);const g=c.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,c.width,c.height);await pg.render({canvasContext:g,viewport:vp}).promise;
     let q=.82,blob=null;for(;;){blob=await new Promise(res=>c.toBlob(res,"image/jpeg",q));if(!blob||blob.size<=380000||q<=.4)break;q-=.15}
-    if(!blob){dcCovFail.add(key);continue}const p=await fetch("/admin/api/docs/cover?id="+encodeURIComponent(d.id)+"&v="+d.v,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"image/jpeg"},body:blob});
+    if(!blob){dcCovFail.add(key);continue}got=false;const p=await fetch("/admin/api/docs/cover?id="+encodeURIComponent(d.id)+"&v="+d.v,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"image/jpeg"},body:blob});
     if(p.ok)made++;else if([400,413,415,422].includes(p.status))dcCovFail.add(key)}
    catch(e){if(got)dcCovFail.add(key)}finally{try{if(task)task.destroy()}catch(e){}}}}
  catch(e){}DCC.busy=false;if(made){try{DC.list=await api("/admin/api/docs")}catch(e){}dcUi()}}
@@ -3255,7 +3255,7 @@ document.addEventListener("change",e=>{const t=e.target;if(!t||!t.dataset||t.dat
 document.addEventListener("focusin",e=>{const t=e.target;if(t&&t.dataset&&t.dataset.atf)AT.foc=t.dataset.atf});
 document.addEventListener("toggle",e=>{const d=e.target;if(d&&d.dataset&&d.dataset.aumore)AT.more[d.dataset.aumore]=d.open},true);
 document.addEventListener("click",async e=>{const t=e.target.closest&&e.target.closest("#auto [data-aued],#auto [data-attk],#auto [data-ausave],#auto [data-aureset],#auto [data-auconv]");if(!t||t.disabled)return;const d=t.dataset;
- if(d.aued){const k=d.aued;if(AT.open&&AT.dirty[AT.open]){if(!confirm("Discard the changes to the wording of “"+auKind(AT.open).name+"”?"))return;AT.ed[AT.open]={...AT.v.tpl[AT.open]};delete AT.dirty[AT.open]}
+ if(d.aued){const k=d.aued;if(AT.open&&AT.dirty[AT.open]){if(!confirm("Discard the changes to the wording of “"+auKind(AT.open).name+"”?"))return;if(AT.cur[AT.open])atTheirs(AT.open);else AT.ed[AT.open]={...AT.v.tpl[AT.open]};delete AT.dirty[AT.open]}
   AT.open=AT.open===k?"":k;AT.foc=null;AT.emp="";auTop("");auUi();if(AT.open){const r=$('[data-auk="'+k+'"]');if(r)r.scrollIntoView({block:"nearest",behavior:"smooth"})}return}
  const k=AT.open,K=auKind(k);if(!K)return;
  if(d.attk){const f=AT.foc&&K.fields.some(x=>x[0]===AT.foc)?AT.foc:(K.fields.find(x=>x[2]>1)||K.fields[0])[0],el=document.querySelector('#auto [data-atf="'+f+'"]');if(!el)return;
@@ -3286,8 +3286,10 @@ async function atapi(u,o){const b=JSON.parse(o.body),k=b.kind;if(AT.ver[k]!=null
  try{const r=await api(u,{...o,body:JSON.stringify(b)});delete AT.cur[k];return r}
  catch(er){if(!stale(er))throw er;const c=er.data.current;AT.cur[k]=c;AT.ver[k]=atVerOf(c,c.fields);const m=$("#auEdMsg")||$("#auMsg");if(m)m.innerHTML=staleHtml(er,'data-autheirs="'+esc(k)+'"');return null}}
 /* their wording (the 409 above), into the editor in place of what was typed */
+/* the wording someone else saved (a 409's current) becomes the one shown and saved against: Load theirs, and Discard after a 409 (else the next save sends the newer base with the older wording, replacing theirs unseen) */
+function atTheirs(k){const c=AT.cur[k],K=auKind(k);if(!c||!K)return false;const f=c.fields||(c.tpl&&c.tpl[k])||c;AT.ed[k]={...f};delete AT.ed[k].ver;AT.v.tpl[k]={...AT.ed[k]};AT.ver[k]=atVerOf(c,f);if(typeof c.changed==="boolean")K.changed=c.changed;if(c.preview)K.preview=c.preview;delete AT.cur[k];delete AT.dirty[k];return true}
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("#auto [data-autheirs]");if(!t)return;const k=t.dataset.autheirs,c=AT.cur[k],K=auKind(k);if(!c||!K||AT.open!==k)return;
- const f=c.fields||(c.tpl&&c.tpl[k])||c;AT.ed[k]={...f};delete AT.ed[k].ver;AT.v.tpl[k]={...AT.ed[k]};AT.ver[k]=atVerOf(c,f);if(typeof c.changed==="boolean")K.changed=c.changed;if(c.preview)K.preview=c.preview;delete AT.cur[k];delete AT.dirty[k];auUi();auSay("Their wording is loaded.",true)});
+ atTheirs(k);auUi();auSay("Their wording is loaded.",true)});
 window.addEventListener("beforeunload",e=>{if(Object.keys(AT.dirty).length){e.preventDefault();e.returnValue=""}});
 PG_LOAD.auto=()=>{auUi();stLoad();atLoad();dpLoad()};
 

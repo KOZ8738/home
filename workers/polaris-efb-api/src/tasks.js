@@ -130,11 +130,12 @@ export class Taskboard {
   }
   /* base: the task's ver as the form opened it; changed since (an edit, or someone taking it or passing it on): 409,
      with the task as it is now, and nothing changed. who changes only when the form sends it: left out, the person
-     on it stays (unless the task moves to a department they are not in) */
+     on it stays while they are still in People in the task's department (as it is after the edit); one who has moved
+     to another role or left is taken off it, so the edit goes through (nobody on it) instead of being refused */
   edit(a) {
     const r = this.task(a.id), now = Date.now();
     if (a.base != null && +a.base !== (r.ver || 0)) throw Object.assign(new TaskError(409, 'Someone else changed this task since you opened it. Reload it to see their change, then make yours again.'), { current: this.full(r.id).task });
-    const dept = String(a.dept || ''), keepWho = r.who && (dept === r.dept || (own(a.ppl, r.who) && a.ppl[r.who] === dept)) ? r.who : '';
+    const dept = String(a.dept || ''), keepWho = r.who && own(a.ppl, r.who) && a.ppl[r.who] === dept ? r.who : '';
     const f = this.fields(a.who === undefined ? { ...a, who: keepWho } : a, r.dept);
     const ch = ['title', 'body', 'pri', 'due'].filter((k) => f[k] !== r[k]);
     if (!ch.length && f.dept === r.dept && f.who === r.who) return { ok: true, ...this.full(r.id) };

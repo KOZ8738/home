@@ -128,6 +128,23 @@ function mk(R) {
     const r = await docEdit(env, R.p, async (v) => { const out = await fn(idxOf(v[IDXK])); if (out && out.idx) out.put = { [IDXK]: out.idx }; return out; }, { Err: StoreError, msg: DOWN });
     MEM = null; return r;
   }
+  /* versions taken out of the index while KV's copy of it had not caught up (docEdit's kvSynced false): pilots read
+     that copy, so their PDFs stay. They wait in the index's drop list ({ apt, eff, at }) and go with a later commit or
+     delete once RETIRE_MS old (by then the copy has long caught up), unless that version was uploaded again meanwhile */
+  const dropsOf = (idx) => (Array.isArray(idx.drop) ? idx.drop.filter((d) => d && aptOk(d.apt) && effOk(d.eff)) : []);
+  function takeDue(idx, now) {
+    const L = dropsOf(idx), inUse = (d) => (idx.apts[d.apt] || []).some((v) => v.eff === d.eff);
+    const due = L.filter((d) => now - (+d.at || 0) >= RETIRE_MS && !inUse(d)), keep = L.filter((d) => !due.includes(d) && !inUse(d));
+    if (keep.length) idx.drop = keep; else delete idx.drop;
+    return due;
+  }
+  /* the versions a change took out: their files now, or (KV's copy behind) later */
+  async function dropOrRetire(env, r, apt, vers, now) {
+    if (!vers.length) return;
+    if (r.kvSynced !== false) { for (const v of vers) await dropVersion(env, apt, v.eff).catch(() => {}); return; }
+    await idxEdit(env, (idx) => { const L = dropsOf(idx).filter((d) => !(d.apt === apt && vers.some((v) => v.eff === d.eff))); idx.drop = [...L, ...vers.map((v) => ({ apt, eff: v.eff, at: now }))]; return { idx }; })
+      .catch((e) => console.warn('[' + R.p + '] retire', e && e.message));
+  }
   async function dropVersion(env, apt, eff) {
     const pre = R.r2 + '/' + apt + '/' + eff + '/';
     let cur; do { const l = await env.CHARTS.list({ prefix: pre, cursor: cur }); if (l.objects.length) await env.CHARTS.delete(l.objects.map((o) => o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
@@ -183,8 +200,9 @@ function mk(R) {
     if (!aptOk(apt)) return jsonRes({ error: 'Bad aerodrome' }, 400);
     if (path === B + '/delete') {
       /* the index first (no pilot is sent to the PDFs any more), then the files */
-      const { vers } = await idxEdit(env, (idx) => { const vers = idx.apts[apt] || []; delete idx.apts[apt]; idx.at = now; return { vers, idx }; });
-      for (const v of vers) await dropVersion(env, apt, v.eff);
+      const r = await idxEdit(env, (idx) => { const vers = idx.apts[apt] || []; delete idx.apts[apt]; idx.at = now; return { vers, due: takeDue(idx, now), idx }; });
+      for (const d of r.due) await dropVersion(env, d.apt, d.eff).catch(() => {});
+      await dropOrRetire(env, r, apt, r.vers, now);
       return jsonRes({ ok: true });
     }
     if (path !== B + '/commit') return jsonRes({ error: 'Not found' }, 404);
@@ -213,15 +231,17 @@ function mk(R) {
     const old = was.filter((o) => now - (+o.at || 0) < RETIRE_MS), expired = new Set(was.filter((o) => !old.includes(o)).map((o) => o.up));
     await env.STORE.put(LK(apt, eff), JSON.stringify({ eff, ...(up ? { up } : {}), files: out, ...(old.length ? { old } : {}) }));
     const size = out.reduce((s, f) => s + f.s, 0);
-    const { vers, gone } = await idxEdit(env, (idx) => {
+    const r = await idxEdit(env, (idx) => {
       let vers = (idx.apts[apt] || []).filter((v) => v.eff !== eff).concat([{ eff, n: out.length, size, at: now, by: who }]);
       /* keep the version in force and the ones to come; older ones go */
       const { act } = pick(vers, now), gone = vers.filter((v) => act && effT(v.eff) < effT(act.eff));
       vers = vers.filter((v) => !gone.includes(v)).sort((a, c) => effT(a.eff) - effT(c.eff));
       idx.apts[apt] = vers; idx.at = now;
-      return { vers, gone, idx };
+      return { vers, gone, due: takeDue(idx, now), idx };
     });
-    for (const v of gone) await dropVersion(env, apt, v.eff).catch(() => {});
+    const { vers } = r;
+    for (const d of r.due) await dropVersion(env, d.apt, d.eff).catch(() => {});
+    await dropOrRetire(env, r, apt, r.gone, now);
     await dropFolders(env, apt, eff, new Set([up, ...old.map((o) => o.up)]), expired).catch((e) => console.warn('[' + R.p + '] old folders', e && e.message));
     return jsonRes({ ok: true, apt, versions: vers });
   }

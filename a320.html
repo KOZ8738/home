@@ -237,11 +237,13 @@
                         <button class="ck-mw-b ck-mw-warn" id="mwWarn" type="button" aria-pressed="false"><span>MASTER</span><b>WARN</b></button>
                         <button class="ck-mw-b ck-mw-caut" id="mwCaut" type="button" aria-pressed="false"><span>MASTER</span><b>CAUT</b></button>
                     </div>
-                    <div class="ck-ecam">
-                        <div class="ck-ewd" id="ewd" aria-label="警告與備忘"></div>
-                        <div class="ck-sd" id="sd" aria-label="系統頁"></div>
+                    <!-- ECM：E/WD（發動機儀表＋警告備忘）、SD、ECAM 控制面板（a320-ecam.js 產生內容） -->
+                    <div class="ck-ecam ecm-ecam">
+                        <div class="ck-ewd ecm-du" id="ewd" aria-label="E/WD：發動機儀表、警告與備忘"></div>
+                        <div class="ck-sd ecm-du" id="sd" aria-label="SD：系統頁與 STATUS"></div>
                     </div>
-                    <div class="ck-ecam-btns" id="ecamPages" role="group" aria-label="ECAM 系統頁"></div>
+                    <div class="ck-ecam-btns" id="ecamPages" role="group" aria-label="ECAM 控制面板"></div>
+                    <!-- /ECM -->
                 </div>
                 <div class="ck-card">
                     <h2 class="title-4">冷艙啟動流程</h2>

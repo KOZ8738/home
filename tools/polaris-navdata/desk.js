@@ -67,7 +67,7 @@ class Desk {
       const w = new WebSocket(this.o.server().replace(/^http/i, 'ws') + '/api/nav/desk/ws?ticket=' + encodeURIComponent(j.ticket));
       this.ws = w;
       w.on('open', () => { if (this.ws !== w) return; this.o.log('On the broadcast desk: the director sees OBS from here.'); this.hello(); this.loops(); this.o.changed(); });
-      w.on('message', (m) => { if (this.ws === w) this.msg(m); });
+      w.on('message', (m) => { if (this.ws === w) this.msg(m).catch((e) => this.o.log('The broadcast desk: ' + ((e && e.message) || e))); });
       w.on('close', (code) => {
         if (this.ws !== w) return; this.ws = null; this.stopLoops(); this.watch = 0; this.o.changed();
         /* 4001: the desk is not set to this flight (any more); 4000: another simulator PC of this pilot took over */
@@ -187,7 +187,8 @@ class Desk {
       if (on && !was) { this.rot = {}; this.auto(true); }
       return;
     }
-    if (typeof j.pvw === 'string') { this.pvw = j.pvw; if (this.watch) this.shot('pvw', this.pvw); return; }
+    /* the director's preview: a picture of it only if it is one of OBS's scenes (not any source OBS has by that name) */
+    if (typeof j.pvw === 'string') { this.pvw = j.pvw.slice(0, 200); if (this.watch && this.scenes.includes(this.pvw)) this.shot('pvw', this.pvw); return; }
     if (!j.cmd || typeof j.cmd !== 'object') return;
     const c = j.cmd, id = String(c.id || '').slice(0, 40), ack = (err) => this.send({ t: 'ack', id, ok: !err, err: err || '' });
     const op = String(c.op || '');

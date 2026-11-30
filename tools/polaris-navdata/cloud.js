@@ -29,16 +29,29 @@ const okServer = (s) => /^https:\/\/([a-z0-9-]+\.)*koz8738\.com$/i.test(String(s
 const nm = (a, b) => { const R = Math.PI / 180, x = Math.sin((b[0] - a[0]) * R / 2) ** 2 + Math.cos(a[0] * R) * Math.cos(b[0] * R) * Math.sin((b[1] - a[1]) * R / 2) ** 2; return 2 * 3440.065 * Math.asin(Math.min(1, Math.sqrt(x))); };
 const hhmm = (t) => { const d = new Date(t); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
 
+/* Windows's own programs by their full path (a bare name is looked for in the current folder first) */
+const SYSTEM32 = path.win32.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32');
+const POWERSHELL = path.win32.join(SYSTEM32, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 /* the key at rest: Windows keeps it for this user only (DPAPI, through PowerShell; the key goes in by the environment,
-   not on the command line); elsewhere (the tests) a file only this user can read */
+   not on the command line). Both ways as base64 of its UTF-8 bytes, so text that is not ASCII (an OBS password) comes
+   through PowerShell's console output unchanged; what is kept is the same as before (UTF-8, protected). Elsewhere
+   (the tests) a file only this user can read */
 function dpapi(mode, text) {
   return new Promise((res) => {
     const ps = mode === 'in'
-      ? "Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($env:PN_SECRET), $null, 'CurrentUser'))"
-      : "Add-Type -AssemblyName System.Security; [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($env:PN_SECRET), $null, 'CurrentUser'))";
-    require('child_process').execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, env: { ...process.env, PN_SECRET: text } }, (e, out) => res(e ? '' : String(out).trim()));
+      ? "Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Convert]::FromBase64String($env:PN_SECRET), $null, 'CurrentUser'))"
+      : "Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($env:PN_SECRET), $null, 'CurrentUser'))";
+    const secret = mode === 'in' ? Buffer.from(String(text), 'utf8').toString('base64') : String(text);
+    require('child_process').execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, env: { ...process.env, PN_SECRET: secret } }, (e, out) => {
+      const b = e ? '' : String(out).trim();
+      if (!b) return res('');
+      res(mode === 'in' ? b : Buffer.from(b, 'base64').toString('utf8'));
+    });
   });
 }
+/* a 401 with no word that the key is gone (a server from before that word, or something in between): unpaired only
+   after this long of nothing but those, and this many of them */
+const LOST_MS = 3 * 86400_000, LOST_N = 20;
 
 class Cloud {
   /* o = { dir, server (only this one, for the tests), log(), sim() -> 'msfs' | 'xp' | '', localEfb() -> bool,
@@ -47,12 +60,12 @@ class Cloud {
            with no simulator), desk(on) (the server's answer: on the broadcast desk or not) } */
   constructor(o) {
     this.o = o; this.file = path.join(o.dir, 'cloud.json'); this.fixed = o.server || ''; this.server = o.server || DEFAULT_SERVER;
-    this.poll = o.pollMs || 30000; this.key = ''; this.kid = ''; this.auto = true; this.cal = [1, 1]; this.timer = null; this.wantLive = false; this.wantGsx = false;
+    this.poll = o.pollMs || 30000; this.key = ''; this.kid = ''; this.err = ''; this.lost = null; this.auto = true; this.cal = [1, 1]; this.timer = null; this.wantLive = false; this.wantGsx = false;
     this.want = []; this.answered = {}; this.clear();
   }
   get on() { return !!this.key; }
   clear() {
-    this.flight = null; this.flightAt = 0; this.oo = {}; this.sim = null; this.psim = null; this.v = null; this.ac = ''; this.land = null; this.lprev = null; this.landPend = null;
+    this.flight = null; this.flightAt = 0; this.oo = {}; this.sim = null; this.psim = null; this.v = null; this.ac = ''; this.land = null; this.lprev = null; this.landPend = null; this.tdSeen = 0;
     this.park = 0; this.gsAt = 0; this.subs = 0; this.rtt = null; this.posted = ''; this.postAt = 0; this.urgent = false; this.posting = false; this.np = {}; this.origin = null; this.busyFlight = false;
     this.closePub();
   }
@@ -86,7 +99,7 @@ class Cloud {
     if (typeof j.key === 'string') {
       if (j.key && !/^nk\.[\w-]+\.[\w-]+$/.test(j.key)) return 'Not a Polaris Navdata key';
       if (j.key && !this.fixed) { if (j.server && !okServer(j.server)) return 'Not the Polaris EFB server'; this.server = j.server || DEFAULT_SERVER; }
-      const was = this.key; this.key = j.key; this.kid = j.key ? String(j.kid || '') : '';
+      const was = this.key; this.key = j.key; this.kid = j.key ? String(j.kid || '') : ''; this.lost = null; this.err = '';
       if (!(await this.save())) { this.key = ''; this.kid = ''; this.stop(); this.o.paired(); return 'Could not keep the key on this PC'; }
       if (this.key && this.key !== was) { this.stop(); this.start(); this.o.log('Paired with the EFB server: sends to your iPad by itself when no EFB is open on this PC.'); }
       if (!this.key && was) { this.stop(); this.o.log('No longer sends by itself: the EFB on this PC does it, as before.'); }
@@ -102,10 +115,30 @@ class Cloud {
     const ac = new AbortController(), t = setTimeout(() => ac.abort(), 10000);
     try {
       const r = await fetch(this.server + p, { method, headers: { Authorization: 'Bearer ' + this.key, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: ac.signal });
-      if (r.status === 401) { if (!this.key) return null; this.o.log('The EFB server no longer takes this PC’s key (removed on the EFB, or you were signed out): turn it on again on the EFB, Ground › Simulator PC.'); this.key = ''; this.kid = ''; await this.save(); this.stop(); this.o.paired(); return null; }
-      return r.ok ? await r.json() : null;
+      if (r.status === 401) { let j = null; try { j = await r.json(); } catch (e) { /* not JSON */ } return this.refused(j && j.unpaired === true); }
+      if (r.ok) { this.authOk(); return await r.json(); }
+      return null;
     } catch (e) { return null; } finally { clearTimeout(t); }
   }
+  /* the server refused the key: unpaired here only when it says the key is gone for good (removed on the EFB, or the
+     pilot signed out by staff), or after nothing but refusals for days; otherwise the pilot is told and it goes on
+     asking (a server that could not check the key just now answers 503, not this) */
+  async refused(gone) {
+    if (!this.key) return null;
+    const now = Date.now();
+    if (!this.lost) this.lost = { at: now, n: 0 };
+    this.lost.n++;
+    if (gone || (now - this.lost.at > (this.o.lostMs || LOST_MS) && this.lost.n >= LOST_N)) {
+      this.o.log('The EFB server no longer takes this PC’s key (removed on the EFB, or you were signed out): turn it on again on the EFB, Ground › Simulator PC.');
+      this.lost = null; this.err = ''; this.key = ''; this.kid = ''; await this.save(); this.stop(); this.o.paired(); return null;
+    }
+    if (!this.err) {
+      this.err = 'The EFB server refused this PC’s key just now; still paired, asking again. If this goes on, turn it on again on the EFB, Ground › Simulator PC.';
+      this.o.log(this.err); this.o.paired();
+    }
+    return null;
+  }
+  authOk() { if (this.lost || this.err) { const was = this.err; this.lost = null; this.err = ''; if (was) { this.o.log('The EFB server takes this PC’s key again.'); this.o.paired(); } } }
   closePub() { clearInterval(this.pingT); const w = this.pub; this.pub = null; this.subs = 0; if (w) try { w.close(); } catch (e) { /* closed */ } }
   async openPub() {
     if (this.pub || this.pubBusy || Date.now() - (this.pubAt || 0) < 15000) return; this.pubBusy = true; this.pubAt = Date.now();
@@ -113,7 +146,7 @@ class Cloud {
       const j = await this.api('POST', '/api/nav/ticket'); if (!j || !j.ticket || !this.timer) return;
       const w = new WebSocket(this.server.replace(/^http/i, 'ws') + '/api/efb/pfd/ws?nav=1&role=pub&ticket=' + encodeURIComponent(j.ticket)); this.pub = w;
       w.on('open', () => { clearInterval(this.pingT); this.pingT = setInterval(() => { if (w.readyState === 1) w.send(JSON.stringify({ ping: Date.now() })); }, 25000); });
-      w.on('message', (m) => { let x; try { x = JSON.parse(String(m)); } catch (e) { return; } if (x.subs != null) this.subs = +x.subs || 0; if (x.pong != null) this.rtt = Date.now() - x.pong; });
+      w.on('message', (m) => { let x; try { x = JSON.parse(String(m)); } catch (e) { return; } if (!x || typeof x !== 'object') return; if (x.subs != null) this.subs = +x.subs || 0; if (x.pong != null) this.rtt = Date.now() - x.pong; });
       w.on('error', () => {});
       w.on('close', (code) => { if (this.pub === w) { this.pub = null; this.subs = 0; clearInterval(this.pingT); if (code === 4000) this.pubAt = Date.now() + 45000; } });
     } finally { this.pubBusy = false; }
@@ -151,7 +184,13 @@ class Cloud {
     if (!sim) return;
     if (this.want.length) this.answer();
     if (!this.key || !this.active()) return;
-    const fl = this.flying(), air = fl && !!this.oo.OFF && !this.oo.ON;
+    /* a touchdown measured to its end even if the fast values stopped meanwhile */
+    this.landEnd(Date.now());
+    /* in the air: between OFF and ON, or the ground values say so (the times not stamped here: auto off); and for 5 s
+       after the wheels touched (as the ground values saw it) or while the touchdown is measured, as MSFS's once-a-second
+       ground values see the wheels on the ground, and ON is stamped, before the 1.5 s after contact are over */
+    const fl = this.flying(), landing = !!this.landPend || (this.tdSeen && Date.now() - this.tdSeen < 5000);
+    const air = fl && ((!!this.oo.OFF && !this.oo.ON) || (!!this.sim && this.sim.gnd === 0) || landing);
     /* the fast values: a device watches the PFD; in flight, for the touchdown; X-Plane, the whole flight */
     this.setWant(this.subs > 0 || (fl && (sim === 'xp' || air)), !!this.flight && sim === 'msfs' && Date.now() - (this.flight.at || 0) < 24 * 3600_000);
     if (this.flight) { this.procs(); this.post(); }
@@ -205,6 +244,7 @@ class Cloud {
   }
   simIn(s) {
     const p = this.sim; this.psim = p; this.sim = s; if (s.ac) this.ac = s.ac;
+    if (p && p.gnd === 0 && s.gnd === 1) this.tdSeen = Date.now();
     if (!p || !this.flying()) return;
     if (p.gnd === 1 && s.gnd === 1 && s.kt > 3 && !this.oo.ON) this.stamp('OUT', 'moving');
     if (p.gnd === 1 && s.gnd === 0 && s.kt > 40) this.stamp('OFF', 'airborne', ['OUT']);
@@ -237,11 +277,16 @@ class Cloud {
     const p = this.lprev; this.lprev = f;
     if (p) {
       if (p.g === 0 && f.g === 1 && p.ias > 40 && (!this.land || now - this.land.t > 20000)) this.landPend = { t: now, fpm: f.tdv || p.vs, g: Math.max(f.gf || 1, p.gf || 1), ias: Math.round(p.ias), pitch: +p.p.toFixed(1), fl: this.flight ? this.flight.flight : '', fid: this.flight ? this.flight.fid : '' };
-      if (this.landPend) { const L = this.landPend; L.g = Math.max(L.g, f.gf || 0); if (!L.fpm && f.tdv) L.fpm = f.tdv; if (now - L.t > 1500) { this.landPend = null; L.g = +L.g.toFixed(2); this.land = L; this.urgent = true; this.o.log('Touchdown ' + Math.round(L.fpm) + ' fpm, ' + L.g.toFixed(2) + ' G'); } }
+      if (this.landPend) { const L = this.landPend; L.g = Math.max(L.g, f.gf || 0); if (!L.fpm && f.tdv) L.fpm = f.tdv; this.landEnd(now); }
     }
     if (this.land && now - this.land.t < 60000) f.ld = this.land;
     const w = this.pub;
     if (w && w.readyState === 1 && this.subs > 0) { f.l = this.rtt != null ? Math.round(this.rtt / 2) : null; try { w.send(JSON.stringify(f)); } catch (e) { /* closed */ } }
+  }
+  /* the touchdown, 1.5 s after contact: kept and sent */
+  landEnd(now) {
+    const L = this.landPend; if (!L || now - L.t <= 1500) return;
+    this.landPend = null; L.g = +L.g.toFixed(2); this.land = L; this.urgent = true; this.o.log('Touchdown ' + Math.round(L.fpm) + ' fpm, ' + L.g.toFixed(2) + ' G');
   }
   /* Ground's record on the server: at a change (at most once a second for a service's state or a time, every 4 s for
      counts), and every 30 s so the devices see it is live */

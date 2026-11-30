@@ -24,6 +24,7 @@ async function test(name, fn) {
 }
 const KIND = Object.fromEntries(AOC_KINDS.map((K) => [K.k, K]));
 const S2 = (K) => ({ v: 2, fig: K.fig });
+const SCRIPT = [...ADMIN_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n');
 
 /* ---- the old renderer, as it was before the simple format (aoctpl.js at 146e2fa), and the old defaults ---- */
 const val0 = (v) => String(v == null ? '' : v).replace(/[{}]/g, '').replace(/\[\[|\]\]/g, '');
@@ -223,28 +224,41 @@ await test('wording saved before the simple format (no v: 2) reads exactly as it
 });
 
 /* ---- 4. saving, the format flag, converting ---- */
-await test('saving: the editor (v: 2) keeps the simple format; a page from before (no v) the old one; a field can stay in the old format', async () => {
+await test('saving: the editor (v: 2) keeps the simple format, a field can stay in the old format; a page from before (no v) is refused, 409 "reload"', async () => {
   const env = { STORE: mkKv({ [TPL]: { at: 1, by: 'x', m: {} } }) }, R = KIND.rel;
   const body = 'REL {RELNO}\nTRIP  {TRIP}\nCONT  {CONT}';
   let r = await call(env, '/admin/api/aoctpl', { kind: 'rel', fields: { title: 'RELEASE', body }, v: 2 });
   assert.equal(r.status, 200); assert.equal(r.j.fields.old, undefined);
   assert.deepEqual(env.STORE.json(TPL).m.rel, { title: 'RELEASE', body, v: 2 });
   assert.equal(aocMsg(await aocTpl(env, true), 'rel', { ...R.sample, CONT: '' }).body, 'REL PAW703/23NOV/R1\nTRIP     3,950', 'the simple rules: the CONT line is left out, TRIP still set in the table');
-  r = await call(env, '/admin/api/aoctpl', { kind: 'rel', fields: { title: 'RELEASE', body } });
-  assert.deepEqual(env.STORE.json(TPL).m.rel, { title: 'RELEASE', body }, 'no v: kept in the old format, as a page from before wrote it');
-  assert.deepEqual(r.j.fields.old, ['title', 'body']);
-  assert.equal(aocMsg(await aocTpl(env, true), 'rel', { ...R.sample, CONT: '' }).body, 'REL PAW703/23NOV/R1\nTRIP  3,950\nCONT');
+  /* a page loaded before the simple format shows the wording it read (here the simple one) and saves it with no v:
+     saved for the old rules it would print "CONT" with no figure. Refused, nothing written, the wording kept as it is */
+  const before = env.STORE.m.get(TPL);
+  for (const b of [{ kind: 'rel', fields: { title: 'RELEASE', body } }, { kind: 'gate', fields: KIND.gate.def }, { kind: 'rel', fields: { title: 'RELEASE', body }, v: 1 }]) {
+    r = await call(env, '/admin/api/aoctpl', b);
+    assert.equal(r.status, 409); assert.equal(r.j.error, 'This page is out of date: reload it, then save again');
+  }
+  assert.equal(env.STORE.m.get(TPL), before, 'nothing written');
+  assert.equal(aocMsg(await aocTpl(env, true), 'rel', { ...R.sample, CONT: '' }).body, 'REL PAW703/23NOV/R1\nTRIP     3,950');
+  /* the page from before shows the error under the wording: its api() throws the answer's error, its Save shows it (the
+     same lines in this page) */
+  assert.match(SCRIPT, /if\(!r\.ok\)throw Object\.assign\(new Error\(\(j&&j\.error\)\|\|\("HTTP "\+r\.status\)\)/);
+  assert.match(SCRIPT, /catch\(er\)\{t\.disabled=false;if\(er\.status===409\)auUi\(\);auSay\(er\.message\)\}\}\}\);/);
+  assert.match(SCRIPT, /api\("\/admin\/api\/aoctpl",\{method:"POST",headers:\{"Content-Type":"application\/json"\},body:JSON\.stringify\(\{kind:k,fields:AT\.ed\[k\],v:2,old:AT\.ed\[k\]\.old\|\|\[\]\}\)\}\)/, 'this page saves with v: 2');
   r = await call(env, '/admin/api/aoctpl', { kind: 'rel', fields: { title: 'RELEASE', body }, v: 2, old: ['body', 'nope'] });
   assert.deepEqual(env.STORE.json(TPL).m.rel, { title: 'RELEASE', body, v: 2, old: ['body'] });
   assert.deepEqual((await aocTpl(env, true)).rel.old, ['body']);
+  assert.equal(aocMsg(await aocTpl(env, true), 'rel', { ...R.sample, CONT: '' }).body, 'REL PAW703/23NOV/R1\nTRIP  3,950\nCONT', 'the body kept in the old format');
+  /* a reset reads the same from either page: it goes through without v */
   r = await call(env, '/admin/api/aoctpl', { kind: 'rel', reset: true });
-  assert.equal(env.STORE.json(TPL).m.rel, undefined); assert.equal(r.j.fields.old, undefined); assert.equal(r.j.fields.body, R.def.body);
-  /* the GET says which fields are old, and hands the groups and figures to the editor */
-  await call(env, '/admin/api/aoctpl', { kind: 'ls', fields: { title: 'LS', body: 'ZFW {ZFW:9}' } });
+  assert.equal(r.status, 200); assert.equal(env.STORE.json(TPL).m.rel, undefined); assert.equal(r.j.fields.old, undefined); assert.equal(r.j.fields.body, R.def.body);
+  /* the GET says which fields are old (wording saved before: no v), and hands the groups and figures to the editor */
+  env.STORE.m.set(TPL, JSON.stringify({ at: 1, by: 'x', m: { ls: { title: 'LS', body: 'ZFW {ZFW:9}' } } }));
   const g = await call(env, '/admin/api/aoctpl');
   assert.deepEqual(g.j.tpl.ls.old, ['title', 'body']); assert.deepEqual(g.j.groups, AOC_GROUPS);
   const L = g.j.kinds.find((x) => x.k === 'ls'); assert.deepEqual(L.fig, KIND.ls.fig); assert.ok(L.tokens.every((t) => t.length === 4 && AOC_GROUPS.includes(t[2]) && t[3]), 'every field has a group and a label');
 });
+
 
 await test('convert: the old wording in the simple format, checked against the old rules; what still reads differently is listed; nothing is saved', async () => {
   const env = { STORE: mkKv({ [TPL]: { at: 1, by: 'x', m: {} } }) };
@@ -304,7 +318,6 @@ await test('preview: the body line by line, with the lines and parts left out an
   assert.ok((await call(env, '/admin/api/aoctpl')).j.kinds.every((K) => Array.isArray(K.preview.rows)));
 });
 
-const SCRIPT = [...ADMIN_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n');
 const slice = (a, b) => { const i = SCRIPT.indexOf(a), j = SCRIPT.indexOf(b, i + a.length); assert.ok(i >= 0 && j > i, a); return SCRIPT.slice(i, j); };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 

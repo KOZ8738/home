@@ -34,13 +34,15 @@
    {X:n} and [[ … ]] as above, a line that had fields and comes out empty is left out, and anything else is printed as
    written, blanks and all. The editor can convert it (…/convert), which checks the result against the old rules with
    the sample values, with each field left empty in turn and with all of them empty, keeps a line as it was where
-   that alone reads the same, and lists what still reads differently; nothing is saved until staff save it. A page
-   loaded before this change saves without v and so in the old format, as it was written for.
+   that alone reads the same, and lists what still reads differently; nothing is saved until staff save it. A save
+   without v (a page loaded before this change) is refused with 409 "reload the page": it would save the wording it
+   shows, by then in the simple format, for the old rules.
    Kept in KV: aoc:v1:tpl -> { at, by, m: { gate: { title, body, …, v: 2, old: [fields still in the old format] } } }
 
    Admin: GET  /admin/api/aoctpl          -> { kinds, groups, tpl, at, by, last: { kind: { t, cs } } (the last one sent) }
                                              tpl[kind].old: its fields in the old format (none: all simple)
-          POST /admin/api/aoctpl          { kind, fields, v: 2, old } saves one message ({ kind, reset: true } back to the default)
+          POST /admin/api/aoctpl          { kind, fields, v: 2, old } saves one message ({ kind, reset: true } back to the default;
+                                             without v: 409, the page is out of date)
           POST /admin/api/aoctpl/preview  { kind, fields, v, old, empty } -> { title, body, rows } with the sample values,
                                              the fields in empty left empty to try the rules. rows: the body line by line,
                                              { t } a line, { t, gone: [empty fields] } one left out (t: its template),
@@ -52,6 +54,7 @@ import { docEdit } from './ledger.js';
 
 const KEY = 'aoc:v1:tpl';
 const TPL_DOWN = 'The message wording is temporarily unavailable; please try again';
+const STALE = 'This page is out of date: reload it, then save again';
 /* what staff saved, as kept: {} when nothing is; a storage error or a record that is not one throws (503), so a save of
    one message never writes the others back from an empty read (kvread.js) */
 async function readSaved(kv) { return savedOf(await kvJson(kv, KEY, { shape: 'object', msg: TPL_DOWN })); }
@@ -330,8 +333,8 @@ function clean(K, fields) {
   }
   return out;
 }
-/* the fields sent in the old format: with v: 2 those listed in old, else all of them (a page from before the simple
-   format sends no v, and wrote its wording for the old rules) */
+/* the fields sent in the old format: with v: 2 those listed in old, else all of them (a preview from a page loaded
+   before the simple format, which sends no v) */
 const oldOf = (K, b) => (b && b.v === 2 ? (Array.isArray(b.old) ? K.fields.map((f) => f[0]).filter((f) => b.old.includes(f)) : []) : K.fields.map((f) => f[0]));
 const withOld = (fields, old) => (old.length ? { ...fields, old } : fields);
 /* the preview: the sample values (those in empty left empty), and the body's rows */
@@ -424,11 +427,15 @@ export async function aocTplAdmin(req, path, env, who) {
     /* the other messages' wording is kept as it is: a read that fails refuses the save (503). Through the ops ledger
        (ledger.js docEdit, Dec 2026), one save after another, so two at once never write back each other's message as
        it was; KV keeps the copy the automatic messages read. Saved in the simple format (v: 2, old: the fields still in
-       the old one) when the page says so; without, as the page from before wrote it, in the old format */
+       the old one). A save without v comes from a page loaded before the simple format: it shows the wording it read
+       (by then the simple defaults, or wording saved since) but would save it for the old rules, so the crews' messages
+       would print empty labels and figures out of their columns. Refused (409, the old page shows the error under the
+       wording); a reset is the same on either page and goes through */
+    if (!b.reset && b.v !== 2) return jsonRes({ error: STALE }, 409);
     const fields = b.reset ? null : clean(K, b.fields), old = b.reset ? [] : oldOf(K, b);
     const { raw } = await docEdit(env, 'aoctpl', (v) => {
       const raw = savedOf(v[KEY]); raw.m = raw.m || {};
-      if (b.reset) delete raw.m[K.k]; else raw.m[K.k] = b.v === 2 ? { ...fields, v: 2, ...(old.length ? { old } : {}) } : fields;
+      if (b.reset) delete raw.m[K.k]; else raw.m[K.k] = { ...fields, v: 2, ...(old.length ? { old } : {}) };
       raw.at = Date.now(); raw.by = String(typeof who === 'string' ? who : (who && who.email) || '').slice(0, 120);
       return { raw, put: { [KEY]: raw } };
     }, { msg: TPL_DOWN });

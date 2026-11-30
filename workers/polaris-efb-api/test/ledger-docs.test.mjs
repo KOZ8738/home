@@ -350,7 +350,7 @@ await test('owners: ADMIN_OWNERS empty (or not emails) widens nothing; an owner 
 /* ================= 4. The wording of the automatic AOC messages ================= */
 const { aocTplAdmin } = await import('../src/aoctpl.js');
 const TPL = 'aoc:v1:tpl';
-const tplSave = (env, b) => aocTplAdmin(post('/admin/api/aoctpl', b), '/admin/api/aoctpl', env, 'ops@example.test');
+const tplSave = (env, b) => aocTplAdmin(post('/admin/api/aoctpl', { v: 2, ...b }), '/admin/api/aoctpl', env, 'ops@example.test');
 const lsSave = { kind: 'ls', fields: { title: 'LOADSHEET', body: 'LOADSHEET {FLIGHT} {ZFW:9}' } };
 const inrSave = { kind: 'inr', fields: { title: 'IN REPORT', body: '{CALLSIGN} IN {IN}' } };
 

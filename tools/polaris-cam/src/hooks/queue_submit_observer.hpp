@@ -152,6 +152,14 @@ Result register_queue(ID3D12CommandQueue* queue, const Callbacks& callbacks) noe
 // tool's hook holds the slot: the call being discovered came through it.
 using UnknownQueueObserver = void (*)(ID3D12CommandQueue*) noexcept;
 bool set_unknown_queue_observer(UnknownQueueObserver) noexcept;
+// Called by the observer for a queue it will not register (another type or
+// device, a refused registration): its submits stop offering it to the
+// observer, which otherwise ran again on every submit of that queue. Raw
+// addresses, no reference; the list is forgotten every kDeclinedRetryMs, so
+// a queue created later at a released queue's address is offered again then.
+inline constexpr unsigned kDeclinedQueues = 32;
+inline constexpr std::uint64_t kDeclinedRetryMs = 10000;
+void decline_queue(ID3D12CommandQueue* queue) noexcept;
 
 // Disables notifications and waits only for an observed wrapper that still holds
 // this queue's submit lock. Contended and unrelated forwards do not hold it.

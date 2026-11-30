@@ -375,6 +375,13 @@ std::wstring default_navdata_cloud_path() {
   return std::wstring(local) + L"\\Polaris Navdata\\cloud.json";
 }
 
+namespace {
+std::atomic<bool> plain_local_navdata{false};
+}  // namespace
+void allow_plain_local_navdata(bool allow) noexcept {
+  plain_local_navdata.store(allow, std::memory_order_relaxed);
+}
+
 bool parse_navdata_server(std::wstring_view text, Endpoint& out) {
   while (!text.empty() && space(text.front()))
     text.remove_prefix(1);
@@ -420,6 +427,9 @@ bool parse_navdata_server(std::wstring_view text, Endpoint& out) {
       return false;
   }
   const bool local = name == L"127.0.0.1" || name == L"localhost";
+  // The key over plain http would be readable by whatever holds that port.
+  if (local && !https && !plain_local_navdata.load(std::memory_order_relaxed))
+    return false;
   if (!local) {
     // https://koz8738.com or https://<name>.koz8738.com, as Polaris Navdata's okServer, and nothing else.
     constexpr std::wstring_view Domain = L"koz8738.com";
@@ -1796,7 +1806,7 @@ std::wstring RemoteStream::status_text(std::uint64_t now) {
     case State::off:
       return L"遠端：未開啟";
     case State::no_url:
-      return L"遠端：請貼上後台連線連結";
+      return L"遠端：請貼上後台連結";
     case State::not_paired:
       return L"遠端：未配對 Polaris Navdata（請於 EFB 配對，或貼上手動連結）";
     case State::invalid_url:

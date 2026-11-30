@@ -634,6 +634,17 @@ void log_render_target_shapes(const win::Status& status, std::uint64_t now) noex
 // the worker takes there, which simulator threads wait on within budgets, so
 // it is marked as the worker is (lock_holder_priority.hpp).
 std::atomic<bool> cast_pump_on{};
+// The block shared with the window, mapped once for the life of the process
+// and never unmapped: the pump and the graphics runtime hold its address, and
+// a worker that ended in an exception must not leave them writing into a
+// released view. The DLL is pinned, so this outlives every thread using it.
+polaris_cam::LinkMapping& process_cast_link() noexcept {
+  static auto* const mapping = new polaris_cam::LinkMapping;
+  return *mapping;
+}
+// A worker started again after an exception (TaxiCameraStart) reuses these
+// threads rather than starting second copies.
+std::atomic<bool> cast_pump_started{}, watchdog_started{};
 DWORD WINAPI cast_pump_run(void*) noexcept {
   lock_holder_priority::mark_worker_thread();
   for (;;) {
@@ -850,15 +861,19 @@ DWORD run_impl() {
   win::set_graphics_diagnostics_enabled(graphics_diagnostics);
   win::set_graphics_observation_demand(false);
   worker_heartbeat_ms.store(GetTickCount64(), std::memory_order_release);
-  if (HANDLE watchdog = CreateThread(nullptr, 0, watchdog_run, nullptr, 0, nullptr)) {
+  if (watchdog_started.exchange(true)) {
+    log_status(status, "Presentation watchdog already running.");
+  } else if (HANDLE watchdog = CreateThread(nullptr, 0, watchdog_run, nullptr, 0, nullptr)) {
     CloseHandle(watchdog);
     log_status(status, "Presentation watchdog started.");
-  } else
+  } else {
+    watchdog_started = false;
     log_status(status, "Presentation watchdog unavailable.");
+  }
   // Polaris Cam: the block shared with its window (broadcast_link.hpp). What
   // the window asks for is read at the top of every pass; without the block,
   // or without a window, this is Taxi Cam as it comes.
-  polaris_cam::LinkMapping cast_link;
+  auto& cast_link = process_cast_link();
   polaris_cam::Request cast;
   std::uint64_t cast_read_ms{};
   bool cast_was_on = false;
@@ -871,8 +886,12 @@ DWORD run_impl() {
   if (cast_link.open()) {
     std::snprintf(cast_link.get()->status.version, sizeof(cast_link.get()->status.version), "%s", POLARIS_CAM_VERSION);
     scene_runtime::set_broadcast_link(cast_link.get());
-    if (HANDLE pump = CreateThread(nullptr, 0, cast_pump_run, nullptr, 0, nullptr))
-      CloseHandle(pump);
+    if (!cast_pump_started.exchange(true)) {
+      if (HANDLE pump = CreateThread(nullptr, 0, cast_pump_run, nullptr, 0, nullptr))
+        CloseHandle(pump);
+      else
+        cast_pump_started = false;
+    }
     log_status(status, "Polaris Cam " POLARIS_CAM_VERSION " link opened.");
   } else
     log_status(status, "Polaris Cam link unavailable; broadcast pictures are off.");
@@ -2284,6 +2303,7 @@ DWORD run_impl() {
     // Polaris Cam: the window's draw distance for the camera views while
     // broadcasting; the main view's, as Taxi Cam's own, otherwise. From the
     // views' next update on, whatever they are doing.
+    native_camera::request_scene_far_fallback(cast.on);
     if (const std::uint32_t distance = cast.on ? cast.draw_distance_m : 0; distance != cast_draw_distance) {
       cast_draw_distance = distance;
       native_camera::request_scene_draw_distance(static_cast<float>(distance));
@@ -2991,15 +3011,18 @@ DWORD run_impl() {
           scene.output_slots[1], scene.rt_record_refusals, static_cast<unsigned long long>(scene.rt_record_holds));
       log_status(status, retention_detail);
       // Per camera and for the main view: near plane / culling far / default far, metres.
-      char clip_detail[448];
+      char clip_detail[640];
       std::snprintf(clip_detail, sizeof(clip_detail),
                     "Camera draw distance: pose_proven=%d writes=%llu limit=%u "
-                    "error=%s main=%.3g/%.6g/%.6g feed0=%.3g/%.6g/%.6g feed1=%.3g/%.6g/%.6g feed2=%.3g/%.6g/%.6g",
+                    "error=%s main=%.3g/%.6g/%.6g feed0=%.3g/%.6g/%.6g feed1=%.3g/%.6g/%.6g feed2=%.3g/%.6g/%.6g "
+                    "main_reads=%llu main_read=%s main_seen=%.3g/%.6g/%.6g body=%d fallback=%d",
                     scene.pose_session_proven ? 1 : 0, static_cast<unsigned long long>(scene.draw_clip_writes), cast_draw_distance,
                     scene.draw_clip_error && *scene.draw_clip_error ? scene.draw_clip_error : "none", scene.main_clip[0],
                     scene.main_clip[1], scene.main_clip[2], scene.draw_clip[0][0], scene.draw_clip[0][1], scene.draw_clip[0][2],
                     scene.draw_clip[1][0], scene.draw_clip[1][1], scene.draw_clip[1][2], scene.draw_clip[2][0], scene.draw_clip[2][1],
-                    scene.draw_clip[2][2]);
+                    scene.draw_clip[2][2], static_cast<unsigned long long>(scene.main_clip_notes), scene.main_clip_note,
+                    scene.main_clip_seen[0], scene.main_clip_seen[1], scene.main_clip_seen[2],
+                    native_camera::sample_body_pose(GetTickCount64()).valid ? 1 : 0, scene.far_fallback ? 1 : 0);
       log_status(status, clip_detail);
       char cascades_detail[256];
       std::snprintf(cascades_detail, sizeof(cascades_detail),
@@ -3223,11 +3246,18 @@ DWORD WINAPI run(void*) noexcept {
   try {
     return run_impl();
   } catch (...) {
+    // Polaris Cam: the pump stops and the graphics runtime lets the link go
+    // before anything else, so that nothing writes broadcast state for a
+    // worker that is gone; the mapping itself stays (process_cast_link).
+    cast_pump_on.store(false, std::memory_order_release);
+    scene_runtime::set_broadcast_link(nullptr);
     win::set_target_mask(0);
     win::set_calibration(0, 4096);
     win::set_graphics_observation_demand(false);
     scene_runtime::manager().stop_source_tracking();
     native_camera::request_scene_stop(true);
+    // A later Connect starts the worker again (TaxiCameraStart).
+    started.store(false, std::memory_order_release);
     return ERROR_NOT_ENOUGH_MEMORY;
   }
 }

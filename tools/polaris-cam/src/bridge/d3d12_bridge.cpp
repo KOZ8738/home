@@ -3460,17 +3460,28 @@ const char* queue_registration_error(queue_hook::Status status) noexcept {
       return "queue_registration_failed";
   }
 }
+// A queue that will not be registered is declined (queue_hook::decline_queue),
+// so its later submits skip this discovery: past the table's queues each one
+// otherwise ran it, with its lock and memory queries, on every submit. Our own
+// work and the time before graphics are ready decline nothing.
 void unknown_queue(ID3D12CommandQueue* queue) noexcept {
-  if (owned_depth || !registry().ready || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
+  if (owned_depth || !registry().ready)
     return;
+  if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
+    queue_hook::decline_queue(queue);
+    return;
+  }
   const OwnedWork guard;
   if (!same_native_device(queue, registry().device)) {
     error("queue_device_mismatch");
+    queue_hook::decline_queue(queue);
     return;
   }
   auto status = queue_hook::Status::registered;
-  if (!runtime::init_queue(registry().key, queue, &status))
+  if (!runtime::init_queue(registry().key, queue, &status)) {
     error(queue_registration_error(status));
+    queue_hook::decline_queue(queue);
+  }
 }
 std::array<NativeSlot, 10> creations;
 constexpr std::array<unsigned, 10> CreationSlots{27, 29, 30, 53, 55, 69, 70, 76, 77, 78};

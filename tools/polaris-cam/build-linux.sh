@@ -48,6 +48,11 @@ LIBS=(-ld3d12 -ldxgi -ldxguid -ld3dcompiler)
 # Media Foundation, for the back office's H.264 (src/viewer/h264_encoder.cpp). The viewer and remotetest also take
 # crypt32: CryptUnprotectData, for Polaris Navdata's pairing in the automatic mode (src/viewer/remote_stream.cpp).
 MEDIA=(-lmfplat -lmfuuid -lmf)
+# Every program and the bridge: a reproducible image, and the DLLs they import
+# at load time (version, winhttp, dxgi, ...) only from System32
+# (LOAD_LIBRARY_SEARCH_SYSTEM32), never from the folder the download was
+# unzipped into, where a planted copy would otherwise be loaded first.
+LINK=(-Wl,--no-insert-timestamp -Wl,--dependent-load-flag=0x800)
 JOBS=${JOBS:-$(nproc)}
 wants() { [[ " $TARGETS " == *" $1 "* ]]; }
 # Objects are rebuilt when their source or any header is newer.
@@ -71,7 +76,7 @@ if wants bridge; then
   "$WINDRES" -I "$OUT/generated" -I "$ROOT/src/bridge" -i "$ROOT/src/bridge/bridge.rc" -O coff -o "$OUT/obj/bridge.res.o"
   # shellcheck disable=SC2046
   "$CXX" "${COMMON[@]}" -shared "$ROOT/src/bridge/bridge_main.cpp" $(paths "${GRAPHICS[@]}" "${ENGINE[@]}") "$OUT/obj/bridge.res.o" \
-    "${LIBS[@]}" -Wl,--no-insert-timestamp -o "$OUT/taxi-camera-bridge.dll"
+    "${LIBS[@]}" "${LINK[@]}" -o "$OUT/taxi-camera-bridge.dll"
   echo "built taxi-camera-bridge.dll"
 fi
 if wants companion; then
@@ -81,26 +86,26 @@ if wants companion; then
     -lshlwapi -lmsxml6 -lwindowscodecs -lgdiplus)
   "$WINDRES" -I "$OUT/generated" -I "$ROOT/src/app" -i "$ROOT/src/app/app.rc" -O coff -o "$OUT/obj/app.res.o"
   "$CXX" "${COMMON[@]}" -municode -mwindows "$ROOT/src/app/companion.cpp" "$ROOT/src/app/updater.cpp" "${SETUP[@]/#/$ROOT/}" \
-    "$OUT/obj/app.res.o" "${CLIBS[@]}" -Wl,--no-insert-timestamp -o "$OUT/taxi-cam.exe"
+    "$OUT/obj/app.res.o" "${CLIBS[@]}" "${LINK[@]}" -o "$OUT/taxi-cam.exe"
   echo "built taxi-cam.exe"
 fi
 if wants viewer; then
   "$WINDRES" -I "$OUT/generated" -I "$ROOT/src/viewer" -i "$ROOT/src/viewer/viewer.rc" -O coff -o "$OUT/obj/viewer.res.o"
   "$CXX" "${COMMON[@]}" -municode -mwindows "$ROOT/src/viewer/viewer.cpp" "$ROOT/src/viewer/remote_stream.cpp" \
     "$ROOT/src/viewer/h264_encoder.cpp" "$OUT/obj/viewer.res.o" -ld3d11 -ldxgi -ldxguid -lcomctl32 -lshell32 -lole32 -loleaut32 -lgdi32 \
-    -lwinhttp -lwindowscodecs -lcrypt32 "${MEDIA[@]}" -Wl,--no-insert-timestamp -o "$OUT/polaris-cam.exe"
+    -lwinhttp -lwindowscodecs -lcrypt32 -ldwmapi -luxtheme -lgdiplus "${MEDIA[@]}" "${LINK[@]}" -o "$OUT/polaris-cam.exe"
   echo "built polaris-cam.exe"
 fi
 if wants selftest; then
   objects src/graphics/broadcast_output.cpp
   # shellcheck disable=SC2046
-  "$CXX" "${COMMON[@]}" -municode "$ROOT/test/selftest.cpp" $(paths src/graphics/broadcast_output.cpp) "${LIBS[@]}" -Wl,--no-insert-timestamp \
+  "$CXX" "${COMMON[@]}" -municode "$ROOT/test/selftest.cpp" $(paths src/graphics/broadcast_output.cpp) "${LIBS[@]}" "${LINK[@]}" \
     -o "$OUT/polaris-cam-selftest.exe"
   echo "built polaris-cam-selftest.exe"
 fi
 if wants remotetest; then
   "$CXX" "${COMMON[@]}" "$ROOT/test/remote_stream_test.cpp" "$ROOT/src/viewer/remote_stream.cpp" "$ROOT/src/viewer/h264_encoder.cpp" \
-    -ld3d11 -ldxgi -ldxguid -lole32 -loleaut32 -lwinhttp -lwindowscodecs -lcrypt32 "${MEDIA[@]}" -Wl,--no-insert-timestamp \
+    -ld3d11 -ldxgi -ldxguid -lole32 -loleaut32 -lwinhttp -lwindowscodecs -lcrypt32 "${MEDIA[@]}" "${LINK[@]}" \
     -o "$OUT/polaris-cam-remote-test.exe"
   echo "built polaris-cam-remote-test.exe"
 fi

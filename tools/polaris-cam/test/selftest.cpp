@@ -405,6 +405,14 @@ void verify_request() {
     expect(limit_camera_far({0.05f, -1.f, 356700.f}, 5000.f) == CameraClip{0.05f, -1.f, 5000.f},
            "a culling far that falls back to the default stays so, the default capped");
     expect(limit_camera_far(main, 0.01f) == main, "a cap inside the near plane is refused");
+    // Broadcasting before the main view's far is known (camera_far_target then takes this pair as the main view's).
+    using taxi_camera::native_camera::fallback_main_clip;
+    using taxi_camera::native_camera::plausible_camera_clip;
+    const CameraClip own{0.05f, 1000.f, 1000.f};  // a camera view as created
+    const auto fallback = fallback_main_clip(own);
+    expect(fallback == CameraClip{0.05f, 356700.f, 356700.f} && plausible_camera_clip(fallback),
+           "main view not known, broadcasting: MSFS 2024's main-view far, the view's own near plane");
+    expect(limit_camera_far(fallback, 50000.f) == CameraClip{0.05f, 50000.f, 50000.f}, "and capped by the draw distance");
   }
 
   std::printf("-- the memory guard\n");

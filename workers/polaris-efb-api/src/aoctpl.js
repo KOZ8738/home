@@ -14,13 +14,16 @@
         {REG}  {TYPE}  STD {STD}              no registration:          A21N  STD 0945Z
         TAKEOFF ALTN {TOALT}                  no takeoff alternate:     (no line)
         {CALLSIGN} {DEP}-{ARR}                no departure airport:     PAW703 -KLAX   (the part has a value: kept)
-   2. Figures line up. On two or more lines in a row that have a weight or fuel figure (the kind's fig) ending a
-      part, as "TRIP  {TRIP}" or "MAX {MZFW}", the figures are set to the right: each column of figures ends under
-      the furthest } in that column, or further right when a figure needs the room (one space at least after the
-      text before it, so a column stays straight). A row whose first figure is empty is left out.
-        TRIP     {TRIP}                       TRIP      3,950
-        FINAL   {FINAL}             ->        FINAL     1,150
-        BLOCK   {BLOCK}                       BLOCK     7,850
+   2. Figures line up, whatever the spaces typed. Two or more lines that have a weight or fuel figure (the kind's
+      fig) ending a part, as "TRIP  {TRIP}" or "MAX {MZFW}", in a row or with only empty lines between them, are a
+      table. In each column the labels (the text before the figure, in its part or the label part before it) are
+      padded to the longest and a space, the figures right-aligned 9 wide (wider when one needs it, for the whole
+      column), and the columns and any text after them are three spaces apart. A row whose first figure is empty is
+      left out.
+        TRIP  {TRIP}                          TRIP      3,950
+        FINAL  {FINAL}              ->        FINAL     1,150
+        BLOCK  {BLOCK}                        BLOCK     7,850
+        ZFW  {ZFW}  MAX {MZFW}                ZFW      68,420   MAX    75,600   (with UNDLD in the table: 6 wide)
       A single line of figures is left as written; so is every other field.
 
    The old syntax still works in it, exactly as before: {ZFW:9} a value right-aligned in 9 characters (never lined up
@@ -102,8 +105,8 @@ export const AOC_KINDS = [
       ['PAX', 'Passengers', 'Load', 'Passengers'], ['SEATS', 'Seats', 'Load', 'Seats'], ['LOAD', 'Passengers, bags and cargo', 'Load', 'Load'], ['CHANGES', 'What changed from the OFP, or NO CHANGES FROM THE OFP', 'Text', 'Changes']],
     fig: ['ZFW', 'MZFW', 'TOF', 'TOW', 'MTOW', 'TIF', 'LAW', 'MLW', 'UNDLD', 'PAX', 'SEATS', 'LOAD'],
     def: { title: 'LOADSHEET FINAL', body: ['LOADSHEET FINAL {TIME}  EDNO 1', '{FLIGHT}/{DATE}  {FROM}-{TO}', '{REG}  {TYPE}  STD {STD}', 'ALL WEIGHTS IN {UNITS}', '',
-      'ZFW       {ZFW}   MAX    {MZFW}', 'TOF       {TOF}', 'TOW       {TOW}   MAX    {MTOW}', 'TIF       {TIF}', 'LAW       {LAW}   MAX     {MLW}', 'UNDLD   {UNDLD}   ({LIMIT} LIMITING)', '',
-      'PAX       {PAX}   OF {SEATS} SEATS', 'LOAD     {LOAD}   PAX, BAGS AND CARGO', '', '{CHANGES}', 'UPDATE THE FMS ZFW IF IT HAS CHANGED.', 'LMC NIL', 'PREPARED BY POLARIS LOAD CONTROL'].join('\n') },
+      'ZFW  {ZFW}  MAX {MZFW}', 'TOF  {TOF}', 'TOW  {TOW}  MAX {MTOW}', 'TIF  {TIF}', 'LAW  {LAW}  MAX {MLW}', 'UNDLD  {UNDLD}  ({LIMIT} LIMITING)', '',
+      'PAX  {PAX}  OF {SEATS} SEATS', 'LOAD  {LOAD}  PAX, BAGS AND CARGO', '', '{CHANGES}', 'UPDATE THE FMS ZFW IF IT HAS CHANGED.', 'LMC NIL', 'PREPARED BY POLARIS LOAD CONTROL'].join('\n') },
     sample: { TIME: '0930Z', FLIGHT: 'PAW703', DATE: '22NOV', FROM: 'KSFO', TO: 'KLAX', REG: 'N785PL', TYPE: 'A21N', STD: '0945Z', UNITS: 'KG', ZFW: '68,420', MZFW: '75,600', TOF: '10,500', TOW: '78,920', MTOW: '97,000', TIF: '3,950',
       LAW: '74,970', MLW: '79,200', UNDLD: '4,230', LIMIT: 'LAW', PAX: '182', SEATS: '194', LOAD: '18,340', CHANGES: 'CHANGES FROM THE OFP: PAX -2, ZFW -180 KG' } },
   { k: 'sig', name: 'SIGMET on route', when: 'To a flight in the air with a SIGMET ahead on its route',
@@ -134,7 +137,7 @@ export const AOC_KINDS = [
       ['FINAL', 'Final reserve', 'Fuel', 'Final reserve'], ['EXTRA', 'Extra fuel', 'Fuel', 'Extra fuel'], ['REMARKS', 'CAPT DISCRETION and remarks, or REMARKS NIL', 'Text', 'Remarks']],
     fig: ['BLOCK', 'TAXI', 'TRIP', 'CONT', 'ALTNF', 'FINAL', 'EXTRA'],
     def: { title: 'DISPATCH RELEASE', body: ['DISPATCH RELEASE {RELNO}', '{FLIGHT}/{DATE}  {FROM}-{TO}  ALTN {ALTN}', '{REG}  {TYPE}  STD {STD}  ETA {ETA}', 'TAKEOFF ALTN {TOALT}', '',
-      'FUEL ({UNITS})', 'TRIP     {TRIP}', 'CONT     {CONT}', 'ALTN    {ALTNF}', 'FINAL   {FINAL}', 'EXTRA   {EXTRA}', 'TAXI     {TAXI}', 'BLOCK   {BLOCK}', '',
+      'FUEL ({UNITS})', 'TRIP  {TRIP}', 'CONT  {CONT}', 'ALTN  {ALTNF}', 'FINAL  {FINAL}', 'EXTRA  {EXTRA}', 'TAXI  {TAXI}', 'BLOCK  {BLOCK}', '',
       '{REMARKS}', '', 'RELEASED BY POLARIS DISPATCH (AUTOMATIC) {TIME}'].join('\n') },
     sample: { RELNO: 'PAW703/23NOV/R1', TIME: '0850Z', FLIGHT: 'PAW703', DATE: '23NOV', FROM: 'KSFO', TO: 'KLAX', ALTN: 'KONT', TOALT: '', REG: 'N785PL', TYPE: 'A21N', STD: '0945Z', ETA: '1102Z', UNITS: 'KG',
       BLOCK: '7,850', TAXI: '200', TRIP: '3,950', CONT: '200', ALTNF: '1,250', FINAL: '1,150', EXTRA: '1,100',
@@ -180,23 +183,27 @@ function lex(line) {
   if (s) out.push({ s });
   return out;
 }
-/* a line's parts (rule 1): { ind, P: [{ sep, x: pieces, f: fields, lab, cell }], f: all its fields, cells: the parts
-   that are figure cells (rule 2: text, then a figure without a width, ending the part); cell.end: the template
-   column just after its } */
+/* a line's parts (rule 1): { ind, P: [{ sep, x: pieces, f: fields, lab, cell, lt, of }], f: all its fields, cells: the
+   parts that are figure cells (rule 2: text, then a figure without a width, ending the part). A cell's label (lt) is
+   the text before the figure in its part ("MAX {MZFW}"), or else a label part just before it ("TRIP  {TRIP}"; that
+   part's of: the cell it labels) */
 function partsOf(line, fig) {
-  const P = []; let ind = '', cur = null, col = 0;
+  const P = []; let ind = '', cur = null;
   const part = (sep) => { cur = { sep, x: [], f: [] }; P.push(cur); };
   for (const it of lex(line)) {
-    if (it.k || it.g) { if (!cur) part(''); cur.x.push(it); if (it.k) cur.f.push(it.k); else cur.f.push(...it.f); col += it.s.length; if (it.k) it.end = col; continue; }
+    if (it.k || it.g) { if (!cur) part(''); cur.x.push(it); if (it.k) cur.f.push(it.k); else cur.f.push(...it.f); continue; }
     let s = it.s;
-    if (!cur) { ind = s.match(/^ */)[0]; col += ind.length; s = s.slice(ind.length); if (!s) continue; part(''); }
-    s.split(/( {2,})/).forEach((b, i) => { if (i % 2) part(b); else if (b) cur.x.push({ s: b }); col += b.length; });
+    if (!cur) { ind = s.match(/^ */)[0]; s = s.slice(ind.length); if (!s) continue; part(''); }
+    s.split(/( {2,})/).forEach((b, i) => { if (i % 2) part(b); else if (b) cur.x.push({ s: b }); });
   }
   const Q = P.filter((q) => q.x.length), cells = [], f = [];
   Q.forEach((q, n) => {
     q.lab = !q.f.length; f.push(...q.f);
     const z = q.x[q.x.length - 1];
-    if (z.k && !z.w && fig.has(z.k) && q.x.slice(0, -1).every((y) => !y.k && !y.g)) { q.cell = z; cells.push(n); }
+    if (z.k && !z.w && fig.has(z.k) && q.x.slice(0, -1).every((y) => !y.k && !y.g)) {
+      q.cell = z; cells.push(n); q.lt = tplOf({ x: q.x.slice(0, -1) }).trim();
+      if (!q.lt && n && Q[n - 1].lab && Q[n - 1].of == null) { q.lt = tplOf(Q[n - 1]).trim(); Q[n - 1].of = n; }
+    }
   });
   return { ind, P: Q, f, cells };
 }
@@ -208,52 +215,52 @@ const tplOf = (q) => q.x.map((y) => y.s).join('');
 function fill2(tpl, vars, fig, tr) {
   const T = String(tpl == null ? '' : tpl).replace(/\r/g, '').split('\n'), F = new Set(fig || []), emp = (k) => !val(vars[k]);
   const L = T.map((l) => (l.trim() ? partsOf(l, F) : null));
-  /* rule 2's blocks: two or more lines in a row with figure cells */
+  /* rule 2's blocks: two or more lines with figure cells, in a row or with only empty lines between them */
   const blk = T.map(() => null), B = [];
   for (let i = 0; i < T.length;) {
     if (!(L[i] && L[i].cells.length)) { i++; continue; }
-    let j = i; while (j < T.length && L[j] && L[j].cells.length) j++;
-    if (j - i >= 2) { const b = { rows: [], E: [] }; for (let r = i; r < j; r++) { blk[r] = b; b.rows.push(r); } B.push(b); }
+    const rows = [i]; let j = i + 1;
+    for (;;) { let n = j; while (n < T.length && !L[n]) n++; if (n < T.length && L[n].cells.length) { rows.push(n); j = n + 1; } else break; }
+    if (rows.length >= 2) { const b = { rows, K: [] }; for (const r of rows) blk[r] = b; B.push(b); }
     i = j;
   }
   /* rule 1: the parts left out (a label goes with the part after it), and the lines */
   const drop = L.map((p) => (p && p.f.length ? p.P.map((q) => q.f.length > 0 && q.f.every(emp)) : null));
   drop.forEach((d, i) => { if (d) for (let n = 1; n < d.length; n++) if (d[n] && L[i].P[n - 1].lab) d[n - 1] = true; });
   const gone = L.map((p, i) => !!(p && p.f.length && (p.f.every(emp) || (blk[i] && emp(p.P[p.cells[0]].cell.k)))));
-  /* a line, the figures set at the columns E; stop: the cell to stop before ({ pre, min }: what is before its value) */
-  const render = (i, E, stop) => {
+  /* a line; in a block, its cells set in the columns K: [{ S: where the label starts, L: the label's width, V: the
+     figures' }], and the parts after its first cell three spaces apart. stop: the cell to stop before (the text
+     before its label) */
+  const render = (i, K, stop) => {
     const p = L[i], d = drop[i]; let o = p.ind, first = true, c = -1;
     for (let n = 0; n < p.P.length; n++) {
       const q = p.P[n]; if (q.cell) c++;
-      if (d[n]) continue;
-      const sep = first ? '' : q.sep;
-      if (q.cell && E) {
-        const lab = q.x.slice(0, -1).map((y) => y.s).join(''), pre = lab ? o + sep + lab : o, min = lab || first ? 0 : 1;
-        if (c === stop) return { pre, min };
-        const v = val(vars[q.cell.k]); o = pre + ' '.repeat(Math.max(min, E[c] - pre.length - v.length)) + v;
+      if (d[n] || (K && q.of != null)) continue;
+      const sep = first ? '' : K && c >= 0 ? '   ' : q.sep;
+      if (q.cell && K) {
+        const pre = o + sep; if (c === stop) return pre;
+        o = pre.padEnd(K[c].S) + q.lt.padEnd(K[c].L) + val(vars[q.cell.k]).padStart(K[c].V);
       } else o += sep + q.x.map((y) => piece(y, vars)).join('');
       first = false;
     }
     return o;
   };
-  /* rule 2's columns: each ends under the furthest } (taken from the column before it), or where a figure needs it */
+  /* rule 2's columns, whatever the spaces in the template: the labels as wide as the longest and a space, the
+     figures right-aligned, 9 wide or as wide as the widest; each column starts where its furthest row reaches */
   for (const b of B) {
     const C = Math.max(...b.rows.map((r) => L[r].cells.length));
     for (let c = 0; c < C; c++) {
-      let e = 0;
-      for (const r of b.rows) {
-        const cs = L[r].cells; if (c >= cs.length) continue;
-        const end = L[r].P[cs[c]].cell.end; e = Math.max(e, c ? b.E[c - 1] + end - L[r].P[cs[c - 1]].cell.end : end);
-        if (!gone[r] && !drop[r][cs[c]]) { const x = render(r, b.E, c); e = Math.max(e, x.pre.length + x.min + val(vars[L[r].P[cs[c]].cell.k]).length); }
-      }
-      b.E[c] = e;
+      const cell = (r) => L[r].P[L[r].cells[c]], has = b.rows.filter((r) => c < L[r].cells.length), on = has.filter((r) => !gone[r] && !drop[r][L[r].cells[c]]);
+      const lw = Math.max(0, ...has.map((r) => cell(r).lt.length));
+      b.K[c] = { S: 0, L: lw ? lw + 1 : 0, V: Math.max(9, ...on.map((r) => val(vars[cell(r).cell.k]).length)) };
+      b.K[c].S = Math.max(0, ...on.map((r) => render(r, b.K, c).length));
     }
   }
   const out = T.map((l, i) => {
     if (!l.trim()) return '';
     if (!L[i].f.length) return fillLine(l, vars);
     if (gone[i]) return null;
-    const s = render(i, blk[i] ? blk[i].E : null, -1).replace(/\[\[|\]\]/g, '').replace(/\s+$/, '');
+    const s = render(i, blk[i] ? blk[i].K : null, -1).replace(/\[\[|\]\]/g, '').replace(/\s+$/, '');
     return s.trim() ? s : null;
   });
   return { out, rows: tr ? out.map((s, i) => {
@@ -349,18 +356,15 @@ function unwrap(s) {
   });
   return o;
 }
-/* a figure {X:n} ending a part, with only text and such figures before it, becomes {X} with its } where the figure
-   ended: rule 2 then sets it there */
+/* a figure {X:n} ending a part becomes {X}, two spaces after its label ("TRIP  {TRIP}"; one in a later column with
+   its label in its part, "MAX {MZFW}"), and the wider gaps after it two spaces: rule 2 sets the columns whatever the
+   spaces (the check that follows keeps a line as it was where that reads differently) */
 function widthOff(s, F) {
-  const L = lex(s); let o = '', sh = 0, ok = true, n = 0;
+  const L = lex(s); let o = '', n = 0;
   L.forEach((y, i) => {
     const nx = L[i + 1];
-    if (ok && y.k && y.w && F.has(y.k) && (!nx || (!nx.k && !nx.g && /^( {2,}| *$)/.test(nx.s)))) {
-      const T = o.length + sh + y.w, lab = o.replace(/ +$/, ''), sp = T - lab.length - y.k.length - 2;
-      if (sp >= (lab ? 1 : 0)) { o = lab + ' '.repeat(sp) + '{' + y.k + '}'; sh = 0; n++; return; }
-    }
-    if (y.k && y.w) sh += y.w - y.s.length; else if (y.k || y.g) ok = false;
-    o += y.s;
+    if (y.k && y.w && F.has(y.k) && (!nx || (!nx.k && !nx.g && /^( {2,}| *$)/.test(nx.s)))) { const lab = o.replace(/ +$/, ''); o = lab + (!lab ? o : n && /  \S+ $/.test(o) ? ' ' : '  ') + '{' + y.k + '}'; n++; return; }
+    o += !y.k && !y.g && n ? y.s.replace(/ {3,}/g, '  ') : y.s;
   });
   return n ? o : s;
 }
@@ -371,9 +375,7 @@ const checks = (K) => [['with the sample values', K.sample]].concat(K.tokens.fil
 function convText(K, text) {
   const F = new Set(K.fig), src = String(text).replace(/\r/g, '').split('\n'), C = checks(K);
   const nat = src.map((l) => (/[{[]/.test(l) ? unwrap(l) : l)), wo = nat.map((l) => widthOff(l, F));
-  /* a figure line taken out of its widths only where rule 2 will line it up: two or more figure lines in a row */
-  const cellsAt = (i) => !!wo[i].trim() && partsOf(wo[i], F).cells.length > 0;
-  const cur = nat.map((l, i) => (wo[i] !== l && ((i > 0 && cellsAt(i - 1)) || (i + 1 < wo.length && cellsAt(i + 1))) ? wo[i] : l));
+  const cur = wo.slice();
   const bad = (lines) => { const b = new Set(); for (const [, v] of C) { const a = fill1(src.join('\n'), v, 1).rows, z = fill2(lines.join('\n'), v, K.fig, 1).rows; a.forEach((r, i) => { if (outOf(r) !== outOf(z[i])) b.add(i); }); } return b; };
   /* a line that reads differently goes back to what it was, if that alone reads the same */
   const tried = new Set();
@@ -381,6 +383,14 @@ function convText(K, text) {
     const B = [...bad(cur)].filter((i) => cur[i] !== src[i] && !tried.has(i)); if (!B.length) break;
     const keep = cur.slice(); for (const i of B) { tried.add(i); cur[i] = src[i]; }
     const still = bad(cur); for (const i of B) if (still.has(i)) cur[i] = keep[i];
+  }
+  /* lines of one table hang together (a line kept as it was leaves the table): those still reading differently go
+     back together, when that reads differently in fewer cases */
+  const score = (lines) => { let n = 0; for (const [, v] of C) { const a = fill1(src.join('\n'), v, 1).rows, z = fill2(lines.join('\n'), v, K.fig, 1).rows; a.forEach((r, i) => { if (outOf(r) !== outOf(z[i])) n++; }); } return n; };
+  for (let round = 0; round < 3; round++) {
+    const B = [...bad(cur)].filter((i) => cur[i] !== src[i]); if (!B.length) break;
+    const alt = cur.map((l, i) => (B.includes(i) ? src[i] : l)); if (score(alt) >= score(cur)) break;
+    for (const i of B) cur[i] = src[i];
   }
   return cur.join('\n');
 }

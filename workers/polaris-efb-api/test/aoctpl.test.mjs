@@ -75,25 +75,26 @@ await test('rule 1: parts are cut at two or more spaces; a part whose fields are
   assert.equal(f('A\n\nB', {}), 'A\n\nB', 'an empty line stays');
 });
 
-await test('rule 2: figures on two or more lines in a row line up on the right, under the furthest }; text and single lines stay as written', () => {
-  const R = KIND.rel, f = (t, v) => aocFill(t, v, S2(R));
-  assert.equal(f('TRIP  {TRIP}\nFINAL  {FINAL}\nBLOCK  {BLOCK}', { TRIP: '3,950', FINAL: '1,150', BLOCK: '17,850' }), 'TRIP     3,950\nFINAL    1,150\nBLOCK   17,850', 'under the furthest } (FINAL\'s and BLOCK\'s, column 14)');
-  assert.equal(f('TRIP     {TRIP}\nBLOCK   {BLOCK}', { TRIP: '3,950', BLOCK: '7,850' }), 'TRIP      3,950\nBLOCK     7,850', 'the } as far right as the figures should end');
-  assert.equal(f('TRIP {TRIP}\nBLOCK {BLOCK}', { TRIP: '3,950', BLOCK: '123,456,789' }), 'TRIP        3,950\nBLOCK 123,456,789', 'a figure that needs more room moves the whole column, so it stays straight');
-  assert.equal(f('TRIP {TRIP}\nBLOCK {BLOCK}', { TRIP: '3,950', BLOCK: '7,850' }), 'TRIP    3,950\nBLOCK   7,850', 'a label inside the part ("TRIP {TRIP}") works the same: each figure ends under BLOCK\'s }');
+
+await test('rule 2: figures on two or more lines form a table, whatever the spaces in the template: labels padded to the longest and a space, figures right-aligned 9 wide (or the widest), columns 3 spaces apart', () => {
+  const R = KIND.rel, f = (t, v) => aocFill(t, v, S2(R)), V = { TRIP: '3,950', FINAL: '1,150', BLOCK: '17,850' };
+  const want = 'TRIP      3,950\nFINAL     1,150\nBLOCK    17,850';
+  assert.equal(f('TRIP  {TRIP}\nFINAL  {FINAL}\nBLOCK  {BLOCK}', V), want);
+  assert.equal(f('TRIP {TRIP}\nFINAL       {FINAL}\nBLOCK   {BLOCK}', V), want, 'any number of spaces (and a label in the part, "TRIP {TRIP}") gives the same');
+  assert.equal(f('TRIP  {TRIP}\nBLOCK  {BLOCK}', { TRIP: '3,950', BLOCK: '1,123,456,789' }), 'TRIP          3,950\nBLOCK 1,123,456,789', 'a figure wider than 9 widens its column, so it stays straight');
   assert.equal(f('TRIP  {TRIP}', { TRIP: '3,950' }), 'TRIP  3,950', 'a single line of figures is left as written');
-  assert.equal(f('TRIP  {TRIP}\n\nBLOCK   {BLOCK}', { TRIP: '3,950', BLOCK: '7,850' }), 'TRIP  3,950\n\nBLOCK   7,850', 'an empty line ends a block');
+  assert.equal(f('TRIP  {TRIP}\n\nBLOCK  {BLOCK}', { TRIP: '3,950', BLOCK: '7,850' }), 'TRIP      3,950\n\nBLOCK     7,850', 'empty lines between keep one table');
+  assert.equal(f('TRIP  {TRIP}\nFUEL\nBLOCK  {BLOCK}', { TRIP: '3,950', BLOCK: '7,850' }), 'TRIP  3,950\nFUEL\nBLOCK  7,850', 'a line of other text ends it');
   assert.equal(f('FROM  {FROM}\nTO  {TO}', { FROM: 'KSFO', TO: 'KLAX' }), 'FROM  KSFO\nTO  KLAX', 'only figures (the kind\'s fig) line up');
   assert.equal(f('TRIP  {TRIP:9}\nBLOCK  {BLOCK}', { TRIP: '3,950', BLOCK: '7,850' }), 'TRIP      3,950\nBLOCK  7,850', 'a figure with a width keeps it, and is not lined up');
   /* a row whose first figure is empty is left out, whatever follows it */
-  assert.equal(f('TRIP  {TRIP}  OF {CONT} CONT\nBLOCK  {BLOCK}', { TRIP: '', CONT: '200', BLOCK: '7,850' }), 'BLOCK    7,850', 'BLOCK still ends under its own }');
-  /* columns: the second ends where its } is, counted from the first; figures wider than their } push the column
-     (one space at least after the text before them) */
-  const L = KIND.ls, g = (t, v) => aocFill(t, v, S2(L));
-  assert.equal(g('ZFW  {ZFW}  MAX {MZFW}\nTOW  {TOW}  MAX {MTOW}', { ZFW: '68,420', MZFW: '75,600', TOW: '178,920', MTOW: '297,000' }), 'ZFW  68,420  MAX  75,600\nTOW 178,920  MAX 297,000');
-  assert.equal(g('ZFW      {ZFW}   MAX     {MZFW}\nTOW      {TOW}   MAX     {MTOW}', { ZFW: '68,420', MZFW: '75,600', TOW: '178,920', MTOW: '297,000' }), 'ZFW     68,420   MAX     75,600\nTOW    178,920   MAX    297,000', 'room enough: each figure ends under its }, columns 14 and 31');
-  assert.equal(g('ZFW   {ZFW}  MAX    {MZFW}\nTOW   {TOW}', { ZFW: '68,420', MZFW: '', TOW: '78,920' }), 'ZFW  68,420\nTOW  78,920', 'a cell left out takes its label');
-  assert.equal(g('ZFW  {ZFW}\nTOW  {TOW}', { ZFW: '68,420', TOW: '78,920' }), 'ZFW 68,420\nTOW 78,920', 'a figure wider than its {} takes the room before it, down to one space');
+  assert.equal(f('TRIP  {TRIP}  OF {CONT} CONT\nBLOCK  {BLOCK}', { TRIP: '', CONT: '200', BLOCK: '7,850' }), 'BLOCK     7,850');
+  /* a second column ("MAX {MZFW}", or "MAX  {MZFW}"), and text after the figures: three spaces apart */
+  const L = KIND.ls, g = (t, v) => aocFill(t, v, S2(L)), W = { ZFW: '68,420', MZFW: '75,600', TOW: '178,920', MTOW: '297,000' };
+  assert.equal(g('ZFW  {ZFW}  MAX {MZFW}\nTOW  {TOW}  MAX {MTOW}', W), 'ZFW    68,420   MAX    75,600\nTOW   178,920   MAX   297,000');
+  assert.equal(g('ZFW {ZFW}        MAX     {MZFW}\nTOW  {TOW}  MAX {MTOW}', W), 'ZFW    68,420   MAX    75,600\nTOW   178,920   MAX   297,000', 'the spaces do not matter');
+  assert.equal(g('ZFW  {ZFW}\nUNDLD {UNDLD}      ({LIMIT} LIMITING)', { ZFW: '68,420', UNDLD: '4,230', LIMIT: 'LAW' }), 'ZFW      68,420\nUNDLD     4,230   (LAW LIMITING)');
+  assert.equal(g('ZFW  {ZFW}  MAX    {MZFW}\nTOW  {TOW}', { ZFW: '68,420', MZFW: '', TOW: '78,920' }), 'ZFW    68,420\nTOW    78,920', 'a cell left out takes its label');
 });
 
 await test('the old syntax inside the simple format works as before: [[ ]] parts and {X:n}', () => {
@@ -152,6 +153,16 @@ await test('golden: every new default reads byte for byte as the old default did
   assert.deepEqual([...diff].sort(), EXPECTED);
   /* with the sample values, the titles too, nothing differs at all */
   for (const K of AOC_KINDS) for (const o of OPTS[K.k] || [{}]) assert.deepEqual(K.k === 'sig' ? aocSigMsg(null, K.sample, [K.sample]) : aocMsg(null, K.k, K.sample, o), K.k === 'sig' ? sig0(OLD.sig, K.sample, [K.sample]) : msg0(OLD[K.k], K.k, K.sample, o), K.k);
+});
+
+await test('golden: the release\'s and the loadsheet\'s tables are written plainly, and any number of spaces in them reads the same', () => {
+  assert.deepEqual(KIND.rel.def.body.split('\n').slice(6, 13), ['TRIP  {TRIP}', 'CONT  {CONT}', 'ALTN  {ALTNF}', 'FINAL  {FINAL}', 'EXTRA  {EXTRA}', 'TAXI  {TAXI}', 'BLOCK  {BLOCK}']);
+  assert.equal(KIND.ls.def.body.split('\n')[5], 'ZFW  {ZFW}  MAX {MZFW}');
+  for (const k of ['rel', 'ls']) {
+    const K = KIND[k], wide = K.def.body.split('\n').map((l) => (/^[A-Z]+  \{/.test(l) ? l.replace(/ {2}/g, '      ').replace(/MAX \{/, 'MAX    {') : l)).join('\n');
+    assert.notEqual(wide, K.def.body);
+    for (const [w, v] of cases(K)) assert.equal(aocMsg({ [k]: { ...K.def, body: wide } }, k, v).body, aocMsg(null, k, v).body, k + ' ' + w);
+  }
 });
 
 await test('golden: the EXPECTED differences read as the report says (a required field empty, the type\'s double gap)', () => {
@@ -218,7 +229,7 @@ await test('saving: the editor (v: 2) keeps the simple format; a page from befor
   let r = await call(env, '/admin/api/aoctpl', { kind: 'rel', fields: { title: 'RELEASE', body }, v: 2 });
   assert.equal(r.status, 200); assert.equal(r.j.fields.old, undefined);
   assert.deepEqual(env.STORE.json(TPL).m.rel, { title: 'RELEASE', body, v: 2 });
-  assert.equal(aocMsg(await aocTpl(env, true), 'rel', { ...R.sample, CONT: '' }).body, 'REL PAW703/23NOV/R1\nTRIP   3,950', 'the simple rules: the CONT line is left out (and TRIP ends under its })');
+  assert.equal(aocMsg(await aocTpl(env, true), 'rel', { ...R.sample, CONT: '' }).body, 'REL PAW703/23NOV/R1\nTRIP     3,950', 'the simple rules: the CONT line is left out, TRIP still set in the table');
   r = await call(env, '/admin/api/aoctpl', { kind: 'rel', fields: { title: 'RELEASE', body } });
   assert.deepEqual(env.STORE.json(TPL).m.rel, { title: 'RELEASE', body }, 'no v: kept in the old format, as a page from before wrote it');
   assert.deepEqual(r.j.fields.old, ['title', 'body']);
@@ -251,14 +262,18 @@ await test('convert: the old wording in the simple format, checked against the o
   /* the release: the fuel lines lose their widths and brackets, and read the same */
   const r = await call(env, '/admin/api/aoctpl/convert', { kind: 'rel', fields: OLD.rel });
   const lines = r.j.fields.body.split('\n');
-  assert.deepEqual(lines.slice(6, 13), ['TRIP     {TRIP}', 'CONT     {CONT}', 'ALTN    {ALTNF}', 'FINAL   {FINAL}', 'EXTRA   {EXTRA}', 'TAXI     {TAXI}', 'BLOCK   {BLOCK}']);
+  assert.deepEqual(lines.slice(6, 13), ['TRIP  {TRIP}', 'CONT  {CONT}', 'ALTN  {ALTNF}', 'FINAL  {FINAL}', 'EXTRA  {EXTRA}', 'TAXI  {TAXI}', 'BLOCK  {BLOCK}']);
   assert.equal(lines[1], '{FLIGHT}/{DATE}  {FROM}-{TO}  ALTN {ALTN}'); assert.equal(lines[3], 'TAKEOFF ALTN {TOALT}');
   assert.equal(lines[2], OLD.rel.body.split('\n')[2], 'kept as it was: without its brackets it would read differently with no aircraft type');
   assert.equal(r.j.diffs.filter((d) => d.when === 'with the sample values').length, 0);
   assert.ok(r.j.diffs.some((d) => d.when === 'with TRIP empty' && d.was === 'TRIP' && d.now === null));
-  /* the loadsheet's columns */
-  const ls = (await call(env, '/admin/api/aoctpl/convert', { kind: 'ls', fields: OLD.ls })).j.fields.body.split('\n');
-  assert.equal(ls[5], 'ZFW       {ZFW}   MAX    {MZFW}'); assert.equal(ls[12], 'PAX       {PAX}   OF {SEATS} SEATS');
+  /* the loadsheet: its underload line must keep its brackets (LIMIT alone empty would read differently), and without
+     it the table's label column would be narrower: so its table stays as it was, and reads the same */
+  const ls = await call(env, '/admin/api/aoctpl/convert', { kind: 'ls', fields: OLD.ls });
+  assert.equal(ls.j.fields.body.split('\n')[10], OLD.ls.body.split('\n')[10]); assert.equal(ls.j.diffs.filter((d) => d.when === 'with the sample values').length, 0);
+  /* a table that converts: widths and brackets go, two spaces after each label, "MAX {MZFW}" */
+  const t = (await call(env, '/admin/api/aoctpl/convert', { kind: 'ls', fields: { title: 'LS', body: 'ZFW   {ZFW:9}[[   MAX {MZFW:9}]]\nTOF   {TOF:9}\n[[UNDLD {UNDLD:9}]]' } })).j;
+  assert.equal(t.fields.body, 'ZFW  {ZFW}  MAX {MZFW}\nTOF  {TOF}\nUNDLD  {UNDLD}'); assert.equal(t.diffs.filter((d) => !/^with (TOF|ZFW|UNDLD) empty|every field/.test(d.when)).length, 0, JSON.stringify(t.diffs));
   /* staff then save it as the simple format */
   const s = await call(env, '/admin/api/aoctpl', { kind: 'rel', fields: r.j.fields, v: 2 });
   assert.equal(s.status, 200); assert.equal(aocMsg(await aocTpl(env, true), 'rel', KIND.rel.sample).body, msg0(OLD.rel, 'rel', KIND.rel.sample).body);
@@ -274,10 +289,10 @@ await test('preview: the body line by line, with the lines and parts left out an
   let r = (await call(env, '/admin/api/aoctpl/preview', { kind: 'rel', fields: KIND.rel.def, v: 2, empty: ['CONT', 'ALTN', 'NOPE'] })).j;
   assert.equal(r.body, r.rows.filter((x) => !x.gone).map((x) => x.t).join('\n'), 'the rows kept are the body');
   assert.deepEqual(r.rows.find((x) => x.gone && /TOALT/.test(x.t)), { t: 'TAKEOFF ALTN {TOALT}', gone: ['TOALT'] });
-  assert.deepEqual(r.rows.find((x) => x.gone && /CONT/.test(x.t)), { t: 'CONT     {CONT}', gone: ['CONT'] });
+  assert.deepEqual(r.rows.find((x) => x.gone && /CONT/.test(x.t)), { t: 'CONT  {CONT}', gone: ['CONT'] });
   assert.deepEqual(r.rows[1], { t: 'PAW703/23NOV  KSFO-KLAX', cut: [{ t: 'ALTN {ALTN}', why: ['ALTN'] }] });
   r = (await call(env, '/admin/api/aoctpl/preview', { kind: 'ls', fields: KIND.ls.def, v: 2, empty: ['MZFW'] })).j;
-  assert.deepEqual(r.rows[5].cut, [{ t: 'MAX    {MZFW}', why: ['MZFW'] }], 'a label left out with its figure');
+  assert.deepEqual(r.rows[5].cut, [{ t: 'MAX {MZFW}', why: ['MZFW'] }], 'a label left out with its figure');
   /* the old format: lines left out, and [[ parts ]] */
   r = (await call(env, '/admin/api/aoctpl/preview', { kind: 'rel', fields: OLD.rel, empty: ['ETA'] })).j;
   assert.deepEqual(r.rows.find((x) => x.gone), { t: '[[TAKEOFF ALTN {TOALT}]]', gone: ['TOALT'] });

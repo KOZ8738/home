@@ -166,6 +166,7 @@ class XpLink {
       });
       w.on('message', (raw) => {
         let j; try { j = JSON.parse(String(raw)); } catch (e) { return; }
+        if (!j || typeof j !== 'object') return;
         if (j.type === 'dataref_update_values' && j.data && typeof j.data === 'object' && this.wantLive) {
           /* touchdown: the vertical speed X-Plane last gave in the air (at most a tenth of a second before the wheels touch) */
           const air = this.vals.gnd != null && !Number(this.vals.gnd), vs = this.vals.vs;
@@ -223,10 +224,16 @@ const APP_T = { I: ['ILS', 'I'], L: ['LOC', 'L'], B: ['LOC BC', 'B'], R: ['RNAV'
   V: ['VOR', 'V'], N: ['NDB', 'N'], Q: ['NDB/DME', 'Q'], X: ['LDA', 'X'], U: ['SDF', 'U'], G: ['IGS', 'X'], J: ['GLS', 'J'], T: ['TACAN', 'T'], M: ['MLS', 'M'], W: ['MLS', 'M'], Y: ['MLS', 'M'] };
 
 class CifpReader {
-  constructor(xp) { this.xp = xp; this.fix = null; this.nav = null; this.apt = null; this.cycle = ''; }
-  /* earth_fix.dat and earth_nav.dat, once: ident -> [[lat, lon, airport or ENRT, region]] */
+  constructor(xp) { this.xp = xp; this.fix = null; this.nav = null; this.apt = null; this.cycle = ''; this.sig = ''; }
+  /* which data files there are, and when each was written (Navigraph's new cycle in Custom Data, or X-Plane updated) */
+  dataSig() {
+    return ['earth_fix.dat', 'earth_nav.dat', 'earth_aptmeta.dat'].map((n) => { const f = dataFile(this.xp, n); let m = 0; try { if (f) m = fs.statSync(f).mtimeMs; } catch (e) { /* gone */ } return f + '@' + m; }).join('|');
+  }
+  /* earth_fix.dat and earth_nav.dat, once, and again when those files change: ident -> [[lat, lon, airport or ENRT, region]] */
   load() {
-    if (this.fix) return;
+    const sig = this.dataSig();
+    if (this.fix && sig === this.sig) return;
+    this.sig = sig; this.cycle = '';
     this.fix = new Map(); this.nav = new Map();
     const each = (f, fn) => { if (!f) return; const t = fs.readFileSync(f, 'latin1'); let i = 0; while (i < t.length) { let j = t.indexOf('\n', i); if (j < 0) j = t.length; fn(t.slice(i, j)); i = j + 1; } };
     each(dataFile(this.xp, 'earth_fix.dat'), (l) => {

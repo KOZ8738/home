@@ -47,7 +47,8 @@ class ObsLink {
   later() { if (this.on) { clearTimeout(this.timer); this.timer = setTimeout(() => this.connect(), 5000); } }
   msg(w, raw) {
     let j; try { j = JSON.parse(String(raw)); } catch (e) { return; }
-    const d = (j && j.d) || {};
+    if (!j || typeof j !== 'object') return;
+    const d = j.d && typeof j.d === 'object' ? j.d : {};
     if (j.op === 0) {
       this.v = String(d.obsWebSocketVersion || '');
       const id = { rpcVersion: 1, eventSubscriptions: EVENTS };

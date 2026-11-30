@@ -5,8 +5,12 @@
 # 2. test: on Windows, without a simulator, on the software Direct3D adapter: the pictures the bridge makes are
 #    checked against the same arithmetic, and the real Polaris Cam window is run against a stand-in for the bridge;
 #    what it shows is kept as screenshots with the run.
-# 3. publish (main only, after the test): PolarisCam.zip goes on the repository's "polaris-cam" release, replacing the
-#    one before, so https://github.com/KOZ8738/home/releases/download/polaris-cam/PolarisCam.zip is the newest build.
+# 3. screenshots (main only, after the test, pass or fail): the test's screenshots go on the "polaris-cam-test" release.
+# 4. publish (main only, after the test): PolarisCam.zip and SHA256SUMS (its SHA-256, made where the zip was made)
+#    go on the repository's "polaris-cam" release, replacing the ones before, so
+#    https://github.com/KOZ8738/home/releases/download/polaris-cam/PolarisCam.zip is the newest build.
+# The token may only read the repository, except in the two jobs that write a release (screenshots, publish): the
+# test job, which runs what was built, cannot change the repository or its releases.
 name: Build Polaris Cam
 
 on:
@@ -18,7 +22,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-polaris-cam
@@ -69,11 +73,16 @@ jobs:
           PY
           cp "$RUNNER_TEMP/out/"*.exe "$RUNNER_TEMP/out/"*.dll bin/
           cp tools/polaris-cam/test/window-test.ps1 bin/
-          ls -la bin PolarisCam.zip
+          # its checksum, made here, checked again before it is published
+          sha256sum PolarisCam.zip > SHA256SUMS
+          cat SHA256SUMS
+          ls -la bin PolarisCam.zip SHA256SUMS
       - uses: actions/upload-artifact@v6
         with:
           name: PolarisCam-${{ steps.v.outputs.v }}
-          path: PolarisCam.zip
+          path: |
+            PolarisCam.zip
+            SHA256SUMS
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@v6
@@ -104,10 +113,22 @@ jobs:
           name: window-test
           path: window-test
           retention-days: 30
-      # also as files of a release of their own, where they can be opened without signing in
+
+  # the test's screenshots also as files of a release of their own, where they can be opened without signing in;
+  # a job of its own, so the job that runs what was built never holds a token that can write
+  screenshots:
+    needs: test
+    if: always() && github.ref == 'refs/heads/main' && (needs.test.result == 'success' || needs.test.result == 'failure')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: window-test
+          path: window-test
       - name: Keep the screenshots on the polaris-cam-test release
-        if: always() && github.ref == 'refs/heads/main'
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -123,6 +144,8 @@ jobs:
     needs: [build, test]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
@@ -134,6 +157,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.build.outputs.version }}
         run: |
+          # the zip as the build made it (its checksum, made there, uploaded beside it)
+          sha256sum -c SHA256SUMS
           notes="Polaris Cam $V (prototype), built from ${GITHUB_SHA::7}: broadcast cameras for MSFS 2024. Up to four camera views placed anywhere on the aircraft, at 1080p or 720p and 5 to 60 pictures a second, each in a window of its own for OBS to capture. It is a changed copy of Taxi Cam 1.4.2 (https://github.com/rthoms334/taxi-cam, GPL-3.0-only) and is under the same licence; its source is tools/polaris-cam in this repository at that commit. Unzip, close Taxi Cam if it is installed, then open taxi-cam.exe and polaris-cam.exe from the folder; 使用說明.txt has the steps."
           git tag -f polaris-cam "$GITHUB_SHA" && git push -f origin refs/tags/polaris-cam
           if gh release view polaris-cam >/dev/null 2>&1; then
@@ -141,4 +166,4 @@ jobs:
           else
             gh release create polaris-cam --title "Polaris Cam $V" --notes "$notes" --latest=false
           fi
-          gh release upload polaris-cam PolarisCam.zip --clobber
+          gh release upload polaris-cam PolarisCam.zip SHA256SUMS --clobber

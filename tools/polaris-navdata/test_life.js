@@ -38,9 +38,13 @@ const within = (p, ms) => Promise.race([p.then(() => true), sleep(ms).then(() =>
     efb.w.send(JSON.stringify({ cmd: 'autostart', on: true }));
     const an = await Promise.race([ans, sleep(3000).then(() => null)]);
     ck('asked to: says it cannot', an && an.ok === false && an.on === null && /Windows/.test(an.error), an);
+    const sub = await open(port, { origin: 'https://efb-api.koz8738.com' });
+    ck('another page under koz8738.com (not the EFB’s own address): refused', sub.refused === 401, sub);
+    const www = await open(port, { origin: 'https://www.koz8738.com' });
+    ck('the EFB at www.koz8738.com: connects', !!www.w); if (www.w) www.w.close();
     const local = await open(port, { origin: 'http://127.0.0.1:8796' }), prog = await open(port);
-    ck('a page on this PC, and a program on this PC: connect', local.w && prog.w);
-    local.w.close(); prog.w.close();
+    ck('a page on this PC: refused without --dev; a program on this PC: connects', local.refused === 401 && prog.w, local);
+    prog.w.close();
     /* a page that stops answering is let go (the others stay) */
     const dead = await open(port, { origin: 'https://koz8738.com', autoPong: false });
     const gone = new Promise((r) => dead.w.on('close', r));
@@ -59,9 +63,21 @@ const within = (p, ms) => Promise.race([p.then(() => true), sleep(ms).then(() =>
     ck('no EFB left: closes by itself after the wait', await within(a.exited, 9000) && a.code === 0 && Date.now() - t0 >= 3500, { code: a.code, after: Date.now() - t0 });
     ck('and says why', /No EFB on this PC for 4 s: closing/.test(a.out), a.out.split('\n').filter((l) => /closing/.test(l)));
     /* --stay keeps it open */
-    const port2 = port + 1, s = run(port2, ['--idle-sec', '1', '--stay']);
+    const port2 = port + 1, s = run(port2, ['--idle-sec', '1', '--stay', '--dev']);
     await upBy(port2, 15000); await sleep(3000);
     ck('--stay: stays open with no EFB', s.exitCode === null);
+    /* --dev: a test copy of the EFB on this PC may connect */
+    const dev = await open(port2, { origin: 'http://localhost:8796' });
+    ck('--dev: a page on this PC connects', !!dev.w, dev.w ? undefined : dev); if (dev.w) dev.w.close();
+    /* messages that are not commands (null, a number, a list, no cmd): ignored, and it keeps running */
+    const junk = await open(port2, { origin: 'https://koz8738.com' });
+    for (const m of ['null', '3', '[]', '"x"', '{}', '{"cmd":null}', '{"cmd":"procs","icao":"AB\\nCD' + 'X'.repeat(300) + '"}']) junk.w.send(m);
+    await sleep(800);
+    const again = await new Promise((r) => { junk.w.once('message', (m) => r(JSON.parse(String(m)))); junk.w.send(JSON.stringify({ cmd: 'hello' })); setTimeout(() => r(null), 3000); });
+    ck('null, a number, a list, no command: ignored; still answers', s.exitCode === null && junk.w.readyState === 1 && again && again.cmd === 'hello', again);
+    const logLine = s.out.split('\n').find((l) => /ABCDXXXX - /.test(l)) || '';
+    ck('a bad airport code from a page: logged short and on one line', !!logLine && logLine.length < 300 && !/X{20}/.test(logLine), logLine.slice(0, 120));
+    junk.w.close();
     /* closed from the EFB */
     const q = await open(port2, { origin: 'https://koz8738.com' }); q.w.send(JSON.stringify({ cmd: 'quit' }));
     ck('quit (from the EFB): closes', await within(s.exited, 4000) && s.code === 0 && /Closed from the EFB/.test(s.out), { code: s.code });

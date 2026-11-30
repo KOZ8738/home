@@ -11,7 +11,8 @@
    The pilot's other devices (an iPad), for an airport whose procedures are not here yet:
      POST /api/efb/nav/want    { icao }  -> { ok, paired }  asks the paired simulator PCs to read it (10 minutes)
      GET  /api/efb/nav/want?icao=        -> { want: { st: 'ask' | 'done' | 'error', err, t } | null }
-   Polaris Navdata, with that key (Authorization: Bearer); it is good for nothing else:
+   Polaris Navdata, with that key (Authorization: Bearer); it is good for nothing else. A key that is no good for good
+   is answered 401 { unpaired: true } (Navdata then unpairs itself); the pilot's record not readable just now, 503:
      POST /api/nav/ticket                -> { ticket }     for /api/efb/pfd/ws?nav=1&ticket= (it only ever sends)
      GET  /api/nav/flight[?desk=1]       -> { flight: { fid, flight, from, to, at } | null, oo: { OUT, OFF, ON, IN },
                                               want: [ICAO], desk: bool }
@@ -28,7 +29,18 @@ import { sessionOf, navPair, navList, navUnpair, navUser, navWsTicket } from './
 import { crew } from './crew.js';
 import { deskOn, deskNav } from './desk.js';
 
+/* The pilot's record could not be read just now (auth.js, RecUnavailable): 503, so Navdata keeps its key and asks
+   again, instead of taking a 401 for a key removed on the EFB. A 401 to Navdata carries unpaired: true only when its
+   key is no good for good (Navdata unpairs itself on that alone). */
 export async function navRoute(req, url, env, h) {
+  try { return await navRoute1(req, url, env, h); }
+  catch (e) {
+    if (!(e && e.unavailable)) throw e;
+    console.warn('[nav]', e.message);
+    return new Response(JSON.stringify({ error: 'The EFB server could not check this just now: try again in a moment', retry: true }), { status: 503, headers: { ...h, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '30' } });
+  }
+}
+async function navRoute1(req, url, env, h) {
   const res = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...h, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
   const path = url.pathname.replace(/\/+$/, '');
   const body = async (max) => { const t = await req.text(); if (t.length > max) return null; try { return JSON.parse(t) || {}; } catch (e) { return null; } };
@@ -53,9 +65,9 @@ export async function navRoute(req, url, env, h) {
   /* the broadcast desk: a WebSocket, with a ticket (from /api/nav/ticket) as the PFD relay's */
   if (path === '/api/nav/desk/ws') return deskNav(req, url, env);
   const nav = await navUser(req, env);
-  if (!nav) return res({ error: 'Not paired (pair Polaris Navdata again on the EFB, Ground > Simulator PC)' }, 401);
+  if (!nav) return res({ error: 'Not paired (pair Polaris Navdata again on the EFB, Ground > Simulator PC)', unpaired: true }, 401);
   const u = nav.u;
-  if (path === '/api/nav/ticket' && req.method === 'POST') return res({ ticket: await navWsTicket(env, u) });
+  if (path === '/api/nav/ticket' && req.method === 'POST') return res({ ticket: await navWsTicket(env, u, nav.kid) });
   if (path === '/api/nav/flight' && req.method === 'GET') {
     const [s, g, w, desk] = await Promise.all([crew(env, { op: 'syncGet', u }), crew(env, { op: 'gsxGet', u }), crew(env, { op: 'navWant', u, get: true }), url.searchParams.get('desk') === '1' ? deskOn(env, u) : false]);
     const o = s && s.sync && s.sync.ofp, fl = o && !o.cleared && o.id ? { fid: String(o.id), flight: o.flight || '', from: o.from || '', to: o.to || '', at: o.at || 0 } : null;

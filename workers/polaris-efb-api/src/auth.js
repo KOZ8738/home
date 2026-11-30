@@ -15,7 +15,11 @@
    Token: v1.<payload>.<HMAC-SHA256>, payload { u, pid, n, r, c, sid, iat, exp }. It is only good while the pilot's
    record still lists its sid, so signing out (here or by staff on /admin) ends it at once.
    Signing key: the SESSION_KEY secret, or else derived from VAMSYS_CLIENT_SECRET.
-   KV (STORE):  auth:p:<USERNAME>   -> { u, pid, name, rank, cid, first, last, s: [{ sid, t, exp }] }
+   KV (STORE):  auth:p:<USERNAME>   -> { u, pid, name, rank, cid, first, last, s: [{ sid, t, exp }], nk: [...] } (a sign-in
+                                       rewrites only its own fields: nk, Polaris Navdata's keys, and any other field stay)
+                auth:nkl:<kid>      -> when that Navdata key was last used (ms), to the hour; its own key, so using it
+                                       never rewrites the pilot's record
+                auth:wnu:<n>        -> a Navdata WebSocket ticket already used (2 minutes)
                 auth:pend:<nonce>   -> { p, pc, token, tries } for 5 minutes, until the code is typed (the nonce is
                                        a cookie in the browser that signed in, so only that browser can confirm)
                 auth:pair:<pair>    -> the token, for 5 minutes, until the waiting EFB takes it
@@ -63,9 +67,22 @@ async function unsign(env, kind, tok) {
 /** a ticket for one WebSocket connection (browsers cannot send the Authorization header with one): pilot u, 60 s */
 export async function wsTicket(env, u) { return sign(env, 'wt', { u, exp: Date.now() + 60_000 }); }
 export async function wsTicketUser(env, t) { const o = await unsign(env, 'wt', t); return o && o.u ? String(o.u) : null; }
-/** the same for Polaris Navdata on the pilot's simulator PC (not a browser: no Origin to check, so its own kind) */
-export async function navWsTicket(env, u) { return sign(env, 'wn', { u, exp: Date.now() + 60_000 }); }
-export async function navWsTicketUser(env, t) { const o = await unsign(env, 'wn', t); return o && o.u ? String(o.u) : null; }
+/** the same for Polaris Navdata on the pilot's simulator PC (not a browser: no Origin to check, so its own kind).
+   Good for one connection: its id is noted once used (in KV, for 2 minutes; KV is only eventually consistent across
+   Cloudflare's locations, so this is best effort against a ticket replayed elsewhere within its 60 s, not a guarantee). */
+export async function navWsTicket(env, u, kid) { return sign(env, 'wn', { u, ...(kid ? { kid: String(kid) } : {}), n: rand(12), exp: Date.now() + 60_000 }); }
+/** a Navdata ticket, used up: { u, kid } (kid: the Navdata key it was bought with; '' for a ticket from before), or null */
+export async function navWsTicketInfo(env, t) {
+  const o = await unsign(env, 'wn', t); if (!o || !o.u) return null;
+  if (o.n && env && env.STORE) {
+    const k = 'auth:wnu:' + String(o.n).slice(0, 40);
+    let used = null; try { used = await env.STORE.get(k); } catch (e) { used = null; /* the store away: the signature and the 60 s still hold */ }
+    if (used) return null;
+    try { await env.STORE.put(k, '1', { expirationTtl: 120 }); } catch (e) { /* as above */ }
+  }
+  return { u: String(o.u), kid: o.kid ? String(o.kid) : '' };
+}
+export async function navWsTicketUser(env, t) { const o = await navWsTicketInfo(env, t); return o ? o.u : null; }
 /** short signature for a link that must work without the sign-in header (a mail attachment opened in a new tab) */
 export async function linkSig(env, text) {
   return b64u(await crypto.subtle.sign('HMAC', await signKey(env), enc.encode('link.' + text))).slice(0, 32);
@@ -74,13 +91,19 @@ export async function linkSig(env, text) {
 /* ---- pilot records ---- */
 const recKey = (u) => 'auth:p:' + String(u).toUpperCase();
 const recMem = new Map(); // username -> { at, rec }
-async function readRec(env, u, fresh) {
+/** the store could not be read just now (not the same as no record): the caller answers 503, and nothing is decided */
+export class RecUnavailable extends Error { constructor(e) { super('The pilot record could not be read just now' + (e && e.message ? ' (' + e.message + ')' : '')); this.unavailable = true; } }
+/* the pilot's record, or null when there is none; throws RecUnavailable when KV fails (a failure is never kept) */
+async function loadRec(env, u, fresh) {
   const k = String(u).toUpperCase(), hit = recMem.get(k);
   if (!fresh && hit && Date.now() - hit.at < 30_000) return hit.rec;
-  const rec = await env.STORE.get(recKey(k), 'json').catch(() => null);
+  let rec;
+  try { rec = await env.STORE.get(recKey(k), 'json'); } catch (e) { throw new RecUnavailable(e); }
   recMem.set(k, { at: Date.now(), rec });
   return rec;
 }
+/* the same, null also when KV fails (a sign-in check: refused this once) */
+async function readRec(env, u, fresh) { try { return await loadRec(env, u, fresh); } catch (e) { return null; } }
 async function writeRec(env, rec) {
   rec.s = (rec.s || []).filter((x) => x.exp > Date.now());
   await env.STORE.put(recKey(rec.u), JSON.stringify(rec));
@@ -90,33 +113,81 @@ async function writeRec(env, rec) {
 /* ---- Polaris Navdata on the pilot's simulator PC (see nav.js) ----
    A key the pilot's EFB asks for and hands to Navdata on that PC. It is good only for /api/nav/* (the simulator's
    values in, the pilot's current flight out), and only while the pilot's record lists it: the pilot removes it on the
-   EFB, and staff signing the pilot out removes them all. Record: nk: [{ kid, name, t, last }], 4 at most. */
-const NAV_MS = 2 * 365 * 86400_000;
+   EFB, and staff signing the pilot out removes them all. Record: nk: [{ kid, name, t }], 4 at most; when each was
+   last used is under its own key (auth:nkl:<kid>), so using a key never rewrites the record (a read-modify-write
+   there could bring back a key just removed, or drop a sign-in just added, on another device).
+   These throw RecUnavailable when the record cannot be read (the caller answers 503). */
+const NAV_MS = 2 * 365 * 86400_000, NAV_FRESH_MS = 120_000;
+const nklKey = (kid) => 'auth:nkl:' + kid;
+const nklMem = new Map(); // kid -> when it was last noted (written, or read back) by this copy of the Worker
 export async function navPair(env, u, name) {
-  const rec = await readRec(env, u, true); if (!rec) return null;
+  const rec = await loadRec(env, u, true); if (!rec) return null;
   const kid = rand(9), now = Date.now();
-  rec.nk = [{ kid, name: String(name || 'Simulator PC').slice(0, 40), t: now, last: 0 }, ...(rec.nk || [])].slice(0, 4);
+  const all = [{ kid, name: String(name || 'Simulator PC').slice(0, 40), t: now }, ...(rec.nk || [])];
+  rec.nk = all.slice(0, 4);
   await writeRec(env, rec);
-  return { kid, key: await sign(env, 'nk', { u: rec.u, kid, exp: now + NAV_MS }) };
+  /* a fifth PC pushes out the oldest: its last use and its Polaris Cam sockets go with it (best effort) */
+  for (const x of all.slice(4)) { if (!x || !x.kid) continue; nklMem.delete(x.kid); await env.STORE.delete(nklKey(x.kid)).catch(() => {}); await camNavRevoke(env, rec.u, x.kid); }
+  return { kid, key: await sign(env, 'nk', { u: rec.u, kid, iat: now, exp: now + NAV_MS }) };
 }
-export async function navList(env, u) { const rec = await readRec(env, u, true); return ((rec && rec.nk) || []).map((x) => ({ kid: x.kid, name: x.name, t: x.t, last: x.last || 0 })); }
+export async function navList(env, u) {
+  const rec = await loadRec(env, u, true), nk = (rec && rec.nk) || [];
+  const lasts = await Promise.all(nk.map((x) => env.STORE.get(nklKey(x.kid)).catch(() => null)));
+  /* (x.last: where records from before auth:nkl kept it) */
+  return nk.map((x, i) => ({ kid: x.kid, name: x.name, t: x.t, last: Math.max(+lasts[i] || 0, x.last || 0) }));
+}
 export async function navUnpair(env, u, kid) {
-  const rec = await readRec(env, u, true); if (!rec) return false;
+  const rec = await loadRec(env, u, true); if (!rec) return false;
   const n = (rec.nk || []).length; rec.nk = (rec.nk || []).filter((x) => x.kid !== kid);
-  if (rec.nk.length !== n) await writeRec(env, rec);
+  if (rec.nk.length !== n) { await writeRec(env, rec); nklMem.delete(kid); await env.STORE.delete(nklKey(kid)).catch(() => {}); await camNavRevoke(env, rec.u, kid); }
   return rec.nk.length !== n;
 }
-/** Which pilot's Navdata sent this request: { u, kid } or null. */
+/* Polaris Cam sockets opened with a ticket from a Navdata key that is gone are closed on the pilot's Cam channel
+   (CamRelay in cam.js; kid left out: every such socket of the pilot). Best effort: an error there never fails the
+   unpairing or the sign-out (the ticket itself lasts 60 s; a socket already open is what this closes).
+   (env.CAM directly, not through cam.js, which imports this file.)
+   The call is cam.js's POST https://cam/revoke-pub?pilot=PILOT { pilot, kid? } on the pilot's channel
+   env.CAM.get(env.CAM.idFromName('pilot:' + PILOT)) (see cam.js camRevokePub; made here rather than imported, as cam.js
+   imports auth.js). Its own /revoke is the staff-roles one ({ emails, keep }). */
+async function camNavRevoke(env, pilot, kid) {
+  try {
+    const C = env && env.CAM; if (!C || typeof C.idFromName !== 'function' || typeof C.get !== 'function') return;
+    const p = String(pilot == null ? '' : pilot).trim().toUpperCase(); if (!/^[A-Z0-9]{2,16}$/.test(p)) return;
+    await C.get(C.idFromName('pilot:' + p)).fetch('https://cam/revoke-pub?pilot=' + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(kid ? { pilot: p, kid } : { pilot: p }) });
+  } catch (e) { console.warn('[auth] Polaris Cam revoke', e && e.message); }
+}
+/** Which pilot's Navdata sent this request: { u, kid }, or null when its key is no good for good (not one, not
+   signed with this server's key, expired, or no longer in the pilot's record). Throws RecUnavailable when that
+   cannot be told just now (the store failed): never to be taken for a key that was removed. */
 export async function navUser(req, env) {
-  if (!env || !env.STORE) return null;
+  if (!env || !env.STORE) throw new RecUnavailable();
   const m = (req.headers.get('Authorization') || '').match(/^Bearer\s+(\S+)$/i);
-  const t = m && await unsign(env, 'nk', m[1]);
+  if (!m) return null;
+  /* (the signing key first, outside unsign, which takes any failure for a bad signature) */
+  try { await signKey(env); } catch (e) { throw new RecUnavailable(e); }
+  const t = await unsign(env, 'nk', m[1]);
   if (!t || !t.u || !t.kid) return null;
-  const rec = await readRec(env, t.u), k = rec && (rec.nk || []).find((x) => x.kid === t.kid);
-  if (!k) return null;
-  /* when it was last used, to the hour */
-  if (Date.now() - (k.last || 0) > 3600_000) { const fr = await readRec(env, t.u, true), fk = fr && (fr.nk || []).find((x) => x.kid === t.kid); if (!fk) return null; fk.last = Date.now(); await writeRec(env, fr); }
+  const has = (r) => !!r && (r.nk || []).some((x) => x.kid === t.kid);
+  let rec = await loadRec(env, t.u);
+  /* not in the record as kept here (up to 30 s old): read afresh before saying it is gone */
+  if (!has(rec)) rec = await loadRec(env, t.u, true);
+  if (!has(rec)) {
+    /* a key made in the last 2 minutes may not have reached this copy of KV yet (its edge copy lags up to ~60 s):
+       ask again later, never "unpaired" */
+    const made = +t.iat || (+t.exp - NAV_MS);
+    if (Date.now() - made < NAV_FRESH_MS) throw new RecUnavailable(new Error('a key just made, not in the record here yet'));
+    return null;
+  }
+  await navTouch(env, t.kid);
   return { u: String(rec.u), kid: t.kid };
+}
+/* when a key was last used, to the hour, under its own key (not noting it is no failure of the request) */
+async function navTouch(env, kid) {
+  const now = Date.now();
+  if (!nklMem.has(kid)) { let v; try { v = +(await env.STORE.get(nklKey(kid))) || 0; } catch (e) { return; } nklMem.set(kid, v); }
+  if (now - nklMem.get(kid) <= 3600_000) return;
+  nklMem.set(kid, now);
+  try { await env.STORE.put(nklKey(kid), String(now), { expirationTtl: Math.round(NAV_MS / 1000) }); } catch (e) { /* next time */ }
 }
 
 /** Who is signed in on this request: { u, pid, n, r, c, sid, exp } or null. */
@@ -216,9 +287,12 @@ export async function authRoute(req, url, env, deps) {
     let shown = { name: '', rank: '' };
     try { shown = (await deps.display(env, u)) || shown; } catch (e) { /* first name only */ }
     const cid = user.networks && user.networks.vatsim_id ? String(user.networks.vatsim_id) : '';
-    const old = await readRec(env, u, true);
+    /* the record as it is (a store that fails here must not be taken for no record: that would drop the pilot's other
+       sign-ins and Polaris Navdata's keys); a sign-in sets only its own fields, the rest (nk, ...) stay */
+    let old;
+    try { old = await loadRec(env, u, true); } catch (e) { console.warn('[auth]', e.message); return fail('Sign-in failed', 'The EFB server could not read your sign-in record just now. Please try again in a moment.', 503); }
     const sid = rand(12), exp = now + SESSION_MS;
-    const rec = { u, pid: p.id, name: shown.name || String(user.first_name || '').slice(0, 40), rank: shown.rank || '', cid, first: (old && old.first) || now, last: now,
+    const rec = { ...(old && typeof old === 'object' ? old : {}), u, pid: p.id, name: shown.name || String(user.first_name || '').slice(0, 40), rank: shown.rank || '', cid, first: (old && old.first) || now, last: now,
       s: [{ sid, t: now, exp }, ...((old && old.s) || [])].slice(0, MAX_DEVICES) };
     await writeRec(env, rec);
     const token = await sign(env, 'v1', { u, pid: p.id, n: rec.name, r: rec.rank, c: cid, sid, iat: now, exp });
@@ -296,7 +370,10 @@ export async function signedInPilots(env) {
 export async function signOutPilot(env, username) {
   const rec = await readRec(env, username, true);
   if (!rec) return false;
+  const kids = (rec.nk || []).map((x) => x.kid);
   rec.s = []; rec.nk = [];
   await writeRec(env, rec);
+  for (const kid of kids) { nklMem.delete(kid); await env.STORE.delete(nklKey(kid)).catch(() => {}); }
+  await camNavRevoke(env, rec.u || username);
   return true;
 }

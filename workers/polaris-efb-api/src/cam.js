@@ -36,17 +36,22 @@
    below: Polaris Cam then waits until Navdata is paired again, as for a link that stopped).
    What one Polaris Cam may cost the relay (Dec 2026): its hellos are taken at most once a second (one sooner waits,
    and only the latest of those is taken, when the second is up; one that says nothing new changes nothing); a
-   pilot's channel tells the 'cam' object at most once every 10 s, and only something new (a page opening the channel
-   may put the list right sooner, at most once every 10 s with nothing new); and each camera's pictures go through a
+   pilot's channel tells the 'cam' object at most once every 10 s, and only something new (the first hello after a PC
+   connected goes at once; a page opening the channel may put the list right sooner, at most once every 10 s with
+   nothing new); and each camera's pictures go through a
    bucket (H.264 45 a second, 60 at once; JPEG 10 a second, 20 at once: Polaris Cam sends at most 30 and 5, and up to
    a second's queue at once after the network stalled). Pictures past it are dropped without a word (counted, and
    logged at most once a minute and as Polaris Cam goes); past a dropped H.264 frame every frame until the next key
    frame goes too (so no page gets a broken GOP), and Polaris Cam is asked for one.
      POST https://cam/revoke-pub?pilot=ID { pilot, kid? }   (internal: camRevokePub, for auth.js / nav.js) on a pilot's
           channel: closes (4004, CAM_UNPAIRED) its Polaris Cams signed in with a Navdata ticket of that pairing (kid),
-          or of any pairing when kid is left out (signed out); a socket whose ticket carried no kid is closed either
-          way. Tickets made before then are refused for 2 minutes after (a ticket is good for 60 s). PCs that came
-          with the channel's own link are left alone (a new link stops those). -> { ok: true, closed }
+          or of any pairing when kid is left out (signed out). A socket whose ticket carried no kid (made before
+          tickets did) may be another PC still paired: on a single unpairing (kid given) it is closed 4001
+          (CAM_TICKET) instead, so Polaris Cam asks Navdata for a new ticket (a PC still paired gets one, with its kid,
+          and is back; the unpaired one is refused, 401, and stops); on a sign-out, 4004 as the rest. Tickets made
+          before then are refused for 2 minutes after (a ticket is good for 60 s), by the same rule: 4004 for that
+          kid's or after a sign-out, 4001 for one without a kid. PCs that came with the channel's own link are left
+          alone (a new link stops those). -> { ok: true, closed }
    Binary messages are a picture, the same from Polaris Cam to here as from here to the admin: a 16-byte header,
    little-endian, then the picture:
      0 'P' (0x50) · 1 version 1 · 2 camera 0..3 · 3 codec (1 JPEG, 2 H.264 Annex-B) · 4 flags (bit 0: key frame;
@@ -250,7 +255,7 @@ export class CamRelay {
     this.keyAt = new Array(CAMS).fill(0);    /* when Polaris Cam was last asked for a key frame of each camera */
     this.flow = new Map();                   /* each page: per camera { ring (sent, not acked), acked, sent, pausedAt, needKey, codec } */
     this.hel = new Map();                    /* each Polaris Cam socket: { at (its last hello taken), pend (one waiting), timer } */
-    this.pres = { at: 0, key: '', timer: 0 }; /* the last presence told the 'cam' object: when, what; one waiting */
+    this.pres = { at: 0, key: '', timer: 0, empty: false }; /* the last presence told the 'cam' object: when, what, one waiting, whether it was a PC just connected (nothing said yet) */
     this.bucket = this.buckets();            /* each camera's pictures: { tok, at, codec, skip (to the next H.264 key frame) } */
     this.drops = { n: 0, logged: 0, at: 0 }; /* pictures dropped over the rate, since Polaris Cam connected */
     /* the keep-alive, answered without waking the relay */
@@ -294,7 +299,7 @@ export class CamRelay {
      every PRES_MS, and only something new: something new sooner waits for the rest of the PRES_MS (the state as it is
      then is sent); fix sends the same again once PRES_MS is up (the 'cam' object writes only what is new). Best
      effort: never in the way */
-  presence(on, ws, fix = false) {
+  presence(on, ws, fix = false, conn = false) {
     const p = this.pilotOf(ws), C = this.env && this.env.CAM;
     if (!p || !C || typeof C.idFromName !== 'function' || typeof C.get !== 'function') return null;
     let body = { pilot: p, on: false, pub: null };
@@ -302,12 +307,15 @@ export class CamRelay {
     if (this.watchers()) body.watch = 1;   /* staff are watching this channel (for /revoke) */
     const G = this.pres, key = JSON.stringify(body), now = Date.now(), soon = now - G.at < PRES_MS;
     if (key === G.key && (!fix || soon)) return null;
-    if (key !== G.key && soon && !fix) {
+    /* what was sent last was only the placeholder of a PC just connected (conn: nothing said yet): the first thing it
+       says goes at once, not 10 s on. Once: the placeholder itself is sent at most once a PRES_MS */
+    const first = on && G.empty && !fix && !conn;
+    if (key !== G.key && soon && !fix && !first) {
       if (!G.timer) G.timer = this.later(() => { G.timer = 0; this.presence(!!this.pubSock(), null); }, PRES_MS - (now - G.at));
       return null;
     }
     if (G.timer) { this.cancel(G.timer); G.timer = 0; }
-    G.at = now; G.key = key;
+    G.at = now; G.key = key; G.empty = !!(conn && on);
     let pr = null;
     try {
       pr = Promise.resolve(C.get(C.idFromName('cam')).fetch('https://cam/presence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).catch(() => null);
@@ -474,14 +482,16 @@ export class CamRelay {
     this.to(this.viewers(), { t: 'pub', pub: this.pubOut(), watchers: this.watchers() });
     if (pilot) this.presence(true, ws);
   }
-  /* on a pilot's channel: a ticket made before /revoke-pub closed its pairing (or all of them), within UNPAIRED_MS */
+  /* on a pilot's channel: was this ticket made before /revoke-pub (within UNPAIRED_MS)? 4004 (CAM_UNPAIRED) for a
+     ticket of the pairing closed, or of any after a sign-out; 4001 (CAM_TICKET) for one that names no pairing made
+     before a single unpairing (it may be another PC's, still paired: a new ticket says); 0 when it may connect */
   async unpairedTicket(kid, iat) {
     let o = null; try { o = await this.ctx.storage.get('unpaired'); } catch (e) { o = null; }
-    if (!o || typeof o !== 'object') return false;
-    /* a ticket that names no pairing counts as any pairing's */
-    const now = Date.now(), live = (k) => (+o[k] > now - UNPAIRED_MS ? +o[k] : 0);
-    const t = Math.max(live('*'), ...(kid ? [live(kid)] : Object.keys(o).map(live)));
-    return t > 0 && !(iat > t);
+    if (!o || typeof o !== 'object') return 0;
+    const now = Date.now(), live = (k) => (+o[k] > now - UNPAIRED_MS ? +o[k] : 0), before = (t) => t > 0 && !(iat > t);
+    if (before(live('*')) || (kid && before(live(kid)))) return 4004;
+    if (!kid && Object.keys(o).some((k) => k !== '*' && before(live(k)))) return 4001;
+    return 0;
   }
   /* a Polaris Cam socket that went: its waiting hello with it */
   forget(ws) { const s = this.hel.get(ws); if (s && s.timer) this.cancel(s.timer); this.hel.delete(ws); }
@@ -620,8 +630,15 @@ export class CamRelay {
       if (o && typeof o === 'object') for (const [k, t] of Object.entries(o)) if ((k === '*' || kidOk(k) === k) && +t > now - UNPAIRED_MS) keep[k] = +t;
       keep[kid || '*'] = now;
       await this.ctx.storage.put('unpaired', Object.fromEntries(Object.entries(keep).sort((x, y) => y[1] - x[1]).slice(0, 20)));
-      const hit = this.socks('pub').filter((w) => { const a = this.att(w) || {}; return a.auth === 'ticket' && (!kid || !kidOk(a.kid) || a.kid === kid); });
-      for (const w of hit) { try { w.close(4004, CAM_UNPAIRED); } catch (e) { /* gone */ } this.forget(w); }
+      /* that pairing's (or, signed out, every ticket's): 4004; one whose ticket named no pairing, on a single
+         unpairing: 4001, so it asks for a new ticket (still paired: back at once with its kid; unpaired: refused) */
+      const hit = [];
+      for (const w of this.socks('pub')) {
+        const a = this.att(w) || {}; if (a.auth !== 'ticket') continue;
+        const k = kidOk(a.kid), code = !kid || k === kid ? 4004 : !k ? 4001 : 0; if (!code) continue;
+        try { w.close(code, code === 4004 ? CAM_UNPAIRED : CAM_TICKET); } catch (e) { /* gone */ }
+        this.forget(w); hit.push(w);
+      }
       if (hit.length) this.dropPub(hit[0]);
       return json({ ok: true, closed: hit.length });
     }
@@ -663,7 +680,8 @@ export class CamRelay {
       const pilot = qp && qp === this.pilot ? qp : '', byTicket = !!pilot && url.searchParams.get('auth') === 'ticket';
       if (!byTicket && url.searchParams.get('t') !== cfg.token) { server.accept(); server.close(4004, CAM_GONE); return ok(); }
       const kid = byTicket ? kidOk(url.searchParams.get('kid') || '') : '';
-      if (byTicket && await this.unpairedTicket(kid, +url.searchParams.get('iat') || 0)) { server.accept(); server.close(4004, CAM_UNPAIRED); return ok(); }
+      const un = byTicket ? await this.unpairedTicket(kid, +url.searchParams.get('iat') || 0) : 0;
+      if (un) { server.accept(); server.close(un, un === 4004 ? CAM_UNPAIRED : CAM_TICKET); return ok(); }
       /* one Polaris Cam a channel: a new one replaces the old */
       for (const w of this.socks('pub')) { try { w.close(4000, 'Another Polaris Cam took over'); } catch (e) { /* gone */ } this.forget(w); }
       this.ctx.acceptWebSocket(server, ['pub']);
@@ -671,7 +689,7 @@ export class CamRelay {
       try { server.serializeAttachment({ at, pub: this.pub, pilot, auth: byTicket ? 'ticket' : 'token', kid }); } catch (e) { /* kept in memory only */ }
       if (pilot) this.send(server, { t: 'id', pilot });
       this.tellAll();
-      if (pilot) this.presence(true, server);
+      if (pilot) this.presence(true, server, false, true);   /* just connected: its first hello may follow at once */
       return ok();
     }
     if (p === '/ws') {

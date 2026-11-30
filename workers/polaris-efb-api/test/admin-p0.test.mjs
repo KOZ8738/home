@@ -204,7 +204,7 @@ const { aocTplAdmin, aocTpl } = await import('../src/aoctpl.js');
 const TPL = 'aoc:v1:tpl';
 const SAVED = { at: 5, by: 'boss@p.test', m: { gate: { title: 'STAND ALLOCATION', titleChg: 'STAND CHANGE', body: '{CALLSIGN} GATE {GATE}', bodyNone: '{CALLSIGN} CONTACT GROUND' }, dep: { title: 'DEP STAND', titleChg: 'DEP STAND CHANGE', body: '{CALLSIGN} STAND {GATE}', bodyNone: '{CALLSIGN} ANY STAND' } } };
 const tplReq = (path, method = 'GET', body) => new Request(ORIGIN + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
-const lsSave = { kind: 'ls', fields: { title: 'LOADSHEET', body: 'LOADSHEET {FLIGHT} {ZFW:9}' } };
+const lsSave = { kind: 'ls', fields: { title: 'LOADSHEET', body: 'LOADSHEET {FLIGHT} {ZFW:9}' }, v: 2 };   /* v: 2, as the editor saves (aoctpl.js) */
 
 await test("P0-2 aoctpl: a KV error on the saved wording refuses a save or a reset (503) and keeps every other message's wording", async () => {
   const kv = mkKv({ [TPL]: SAVED }), env = { STORE: kv };

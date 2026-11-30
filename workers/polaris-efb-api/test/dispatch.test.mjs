@@ -396,7 +396,7 @@ await test('two devices sending the same plan at once, and the captain accepting
 await test('the release wording (aoctpl.js "rel") saved through the ledger at the same moment as another message\'s: both stand, and the release is written with it', async () => {
   const { aocTplAdmin, aocTpl, aocMsg, AOC_KINDS } = await import('../src/aoctpl.js');
   const TPL = 'aoc:v1:tpl', W = world({ [TPL]: { at: 1, by: 'x', m: {} } }, { lag: 5 });
-  const save = async (e, b) => (await aocTplAdmin(jreq('/admin/api/aoctpl', b), '/admin/api/aoctpl', e, 'ops@example.test')).status;
+  const save = async (e, b) => (await aocTplAdmin(jreq('/admin/api/aoctpl', { v: 2, ...b }), '/admin/api/aoctpl', e, 'ops@example.test')).status;
   assert.deepEqual(await Promise.all([save(W.env, { kind: 'rel', fields: { title: 'RELEASE', body: 'REL {RELNO} {FLIGHT}\n{REMARKS}' } }), save(twin(W.env), { kind: 'ls', fields: { title: 'LOADSHEET', body: 'LS {FLIGHT}' } })]), [200, 200]);
   for (const m of [W.kv.json(TPL).m, W.part('aoctpl', TPL).m]) assert.deepEqual(Object.keys(m).sort(), ['ls', 'rel']);
   const m = releaseMsg(ci, plan(), { rel: { no: 'PAW102/29NOV/R1' }, items: [] }, T0 * 1000, await aocTpl(W.env, true));

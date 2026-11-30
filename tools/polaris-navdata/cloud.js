@@ -116,7 +116,9 @@ class Cloud {
     try {
       const r = await fetch(this.server + p, { method, headers: { Authorization: 'Bearer ' + this.key, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: ac.signal });
       if (r.status === 401) { let j = null; try { j = await r.json(); } catch (e) { /* not JSON */ } return this.refused(j && j.unpaired === true); }
-      if (r.ok) { this.authOk(); return await r.json(); }
+      /* the key counts as taken again only on the server's own answer (JSON), not a page in between (a captive
+         portal's HTML 200) */
+      if (r.ok) { let j; try { j = await r.json(); } catch (e) { return null; } if (!j || typeof j !== 'object') return null; this.authOk(); return j; }
       return null;
     } catch (e) { return null; } finally { clearTimeout(t); }
   }

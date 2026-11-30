@@ -36,6 +36,7 @@ const esrv = http.createServer((q, r) => { let b = ''; q.on('data', (d) => { b +
   const p = q.url.split('?')[0]; SV.calls.push(q.method + ' ' + p); SV.auth.add(q.headers.authorization || '');
   const send = (o, s = 200) => { r.statusCode = s; r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(o)); };
   if (SV.down) return send({ error: 'down' }, 503);
+  if (SV.portal) { r.statusCode = 200; r.setHeader('Content-Type', 'text/html'); return r.end('<!doctype html><title>Sign in to the Wi-Fi</title>'); }
   /* a 401 that says the key is gone (removed on the EFB); one that does not (a server from before, or a slip) */
   if (SV.deny || q.headers.authorization !== 'Bearer ' + KEY) return send({ error: 'Not paired', unpaired: true }, 401);
   if (SV.refuse) return send({ error: 'Not paired' }, 401);
@@ -147,7 +148,11 @@ const lastG = () => SV.gsx[SV.gsx.length - 1];
     x = await efb(); const hr = hello(x);
     ck('a 401 that does not say the key is gone: still paired, the file kept, the pilot told', fs.existsSync(file) && hr.cloud === true && /refused/.test(hr.cloudErr || '') && /refused this PC’s key just now/.test(nav.out), hr);
     x.w.close();
-    SV.refuse = false; await until(() => /takes this PC’s key again/.test(nav.out), 15000);
+    /* a page in between (a captive portal's HTML, 200): not the server taking the key again */
+    SV.refuse = false; SV.portal = true; const p0 = SV.calls.length;
+    await until(() => SV.calls.length >= p0 + 3, 15000);
+    ck('an HTML page with 200 (a captive portal): the refusal stands, not "taken again"', !/takes this PC’s key again/.test(nav.out) && fs.existsSync(file), SV.calls.length - p0);
+    SV.portal = false; await until(() => /takes this PC’s key again/.test(nav.out), 15000);
     ck('the server takes it again: said so', /takes this PC’s key again/.test(nav.out));
     /* the key removed on the EFB */
     SV.deny = true; await until(() => !fs.existsSync(file), 15000); x = await efb();

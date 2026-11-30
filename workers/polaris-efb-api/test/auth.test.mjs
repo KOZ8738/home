@@ -126,7 +126,8 @@ await test('a removed or bad Navdata key: 401 with unpaired:true; the store fail
   const k = await navPair(env, 'PAW0006', 'Sim PC 3');
   assert.equal(await navUnpair(env, 'PAW0006', k.kid), true);
   assert.equal(kv.get('auth:nkl:' + k.kid), undefined);
-  let r = await navCall(k.key);
+  /* (a key made less than 2 minutes ago is given the benefit of the doubt: see the next test; this one is older) */
+  let r; { const n0 = Date.now; Date.now = () => n0() + 3 * 60_000; try { r = await navCall(k.key); } finally { Date.now = n0; } }
   assert.equal(r.status, 401); assert.equal(r.body.unpaired, true, 'a removed key');
   r = await navCall('nk.e30.AAAA');
   assert.equal(r.status, 401); assert.equal(r.body.unpaired, true, 'a key that is not signed');
@@ -143,6 +144,48 @@ await test('a removed or bad Navdata key: 401 with unpaired:true; the store fail
     assert.equal(cb.status, 503); assert.equal(kv.get('auth:p:PAW0006'), before, 'nothing written');
   } finally { failGet = false; Date.now = now0; }
   assert.equal((await navCall(good.key)).status, 200, 'back: the key works again');
+});
+
+await test('just paired on another copy of the Worker: a stale record here is read afresh; a key not there yet is 503, not unpaired', async () => {
+  const old = await navPair(env, 'PAW0006', 'Sim PC A');
+  const n0 = Date.now; let at = n0(); Date.now = () => at;
+  try {
+    const before = kv.get('auth:p:PAW0006');
+    const k = await navPair(env, 'PAW0006', 'Sim PC B');   /* (as if on another copy: kept here below as before) */
+    const after = kv.get('auth:p:PAW0006');
+    /* this copy keeps the record from before the pairing (read 31 s later, KV still giving the old one) */
+    kv.set('auth:p:PAW0006', before); at += 31_000;
+    assert.equal((await navCall(old.key)).status, 200);
+    /* KV here has caught up, the record kept in memory not: read afresh, found */
+    kv.set('auth:p:PAW0006', after);
+    assert.equal((await navCall(k.key)).status, 200, 'a stale record in memory: read afresh');
+    /* KV here still has the old one too: a key made 1 minute ago is "ask again", never unpaired */
+    kv.set('auth:p:PAW0006', before); at += 30_000;
+    let r = await navCall(k.key);
+    assert.equal(r.status, 503); assert.ok(!r.body.unpaired); assert.equal(r.body.retry, true);
+    /* still not there 3 minutes after it was made: it is gone */
+    at += 120_000; r = await navCall(k.key);
+    assert.equal(r.status, 401); assert.equal(r.body.unpaired, true);
+    kv.set('auth:p:PAW0006', after);
+  } finally { Date.now = n0; }
+});
+
+await test('a fifth PC pushes out the oldest key: its last use removed and its Polaris Cam sockets closed', async () => {
+  const calls = [];
+  env.CAM = { idFromName: (nm) => 'id:' + nm, get: (id) => ({ fetch: async (u, init) => { calls.push({ id, u: String(u), body: JSON.parse(init.body) }); return new Response('{"ok":true}'); } }) };
+  try {
+    const rec = recOf('PAW0006'); rec.nk = []; kv.set('auth:p:PAW0006', JSON.stringify(rec));
+    const ks = []; for (let i = 0; i < 4; i++) ks.push(await navPair(env, 'PAW0006', 'PC ' + i));
+    kv.set('auth:nkl:' + ks[0].kid, '123');
+    assert.equal(calls.length, 0, 'four: nobody pushed out');
+    const k5 = await navPair(env, 'PAW0006', 'PC 4');
+    assert.deepEqual(recOf('PAW0006').nk.map((x) => x.kid), [k5.kid, ks[3].kid, ks[2].kid, ks[1].kid]);
+    assert.equal(kv.get('auth:nkl:' + ks[0].kid), undefined, 'its last use removed');
+    assert.deepEqual(calls, [{ id: 'id:pilot:PAW0006', u: 'https://cam/revoke-pub?pilot=PAW0006', body: { pilot: 'PAW0006', kid: ks[0].kid } }]);
+    /* Cam failing: the pairing still done */
+    env.CAM.get = () => ({ fetch: async () => { throw new Error('DO away'); } });
+    assert.ok((await navPair(env, 'PAW0006', 'PC 5')).key);
+  } finally { delete env.CAM; }
 });
 
 await test('a Navdata WebSocket ticket is good for one connection', async () => {
@@ -163,6 +206,7 @@ await test('unpairing a Navdata key, or staff signing the pilot out: Polaris Cam
   env.CAM = { idFromName: (nm) => 'id:' + nm, get: (id) => ({ fetch: async (u, init) => { calls.push({ id, u: String(u), method: init.method, body: JSON.parse(init.body) }); if (fail) throw new Error('DO away'); return new Response('{"ok":true}'); } }) };
   try {
     const k = await navPair(env, 'PAW0006', 'Sim PC 6');
+    calls.length = 0; /* (an older key this pairing pushed out was told about: the next test) */
     assert.equal(await navUnpair(env, 'PAW0006', k.kid), true);
     assert.deepEqual(calls.pop(), { id: 'id:pilot:PAW0006', u: 'https://cam/revoke-pub?pilot=PAW0006', method: 'POST', body: { pilot: 'PAW0006', kid: k.kid } });
     assert.equal(await navUnpair(env, 'PAW0006', k.kid), false); assert.equal(calls.length, 0, 'nothing removed: nothing told');

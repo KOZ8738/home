@@ -117,15 +117,18 @@ async function writeRec(env, rec) {
    last used is under its own key (auth:nkl:<kid>), so using a key never rewrites the record (a read-modify-write
    there could bring back a key just removed, or drop a sign-in just added, on another device).
    These throw RecUnavailable when the record cannot be read (the caller answers 503). */
-const NAV_MS = 2 * 365 * 86400_000;
+const NAV_MS = 2 * 365 * 86400_000, NAV_FRESH_MS = 120_000;
 const nklKey = (kid) => 'auth:nkl:' + kid;
 const nklMem = new Map(); // kid -> when it was last noted (written, or read back) by this copy of the Worker
 export async function navPair(env, u, name) {
   const rec = await loadRec(env, u, true); if (!rec) return null;
   const kid = rand(9), now = Date.now();
-  rec.nk = [{ kid, name: String(name || 'Simulator PC').slice(0, 40), t: now }, ...(rec.nk || [])].slice(0, 4);
+  const all = [{ kid, name: String(name || 'Simulator PC').slice(0, 40), t: now }, ...(rec.nk || [])];
+  rec.nk = all.slice(0, 4);
   await writeRec(env, rec);
-  return { kid, key: await sign(env, 'nk', { u: rec.u, kid, exp: now + NAV_MS }) };
+  /* a fifth PC pushes out the oldest: its last use and its Polaris Cam sockets go with it (best effort) */
+  for (const x of all.slice(4)) { if (!x || !x.kid) continue; nklMem.delete(x.kid); await env.STORE.delete(nklKey(x.kid)).catch(() => {}); await camNavRevoke(env, rec.u, x.kid); }
+  return { kid, key: await sign(env, 'nk', { u: rec.u, kid, iat: now, exp: now + NAV_MS }) };
 }
 export async function navList(env, u) {
   const rec = await loadRec(env, u, true), nk = (rec && rec.nk) || [];
@@ -164,8 +167,17 @@ export async function navUser(req, env) {
   try { await signKey(env); } catch (e) { throw new RecUnavailable(e); }
   const t = await unsign(env, 'nk', m[1]);
   if (!t || !t.u || !t.kid) return null;
-  const rec = await loadRec(env, t.u), k = rec && (rec.nk || []).find((x) => x.kid === t.kid);
-  if (!k) return null;
+  const has = (r) => !!r && (r.nk || []).some((x) => x.kid === t.kid);
+  let rec = await loadRec(env, t.u);
+  /* not in the record as kept here (up to 30 s old): read afresh before saying it is gone */
+  if (!has(rec)) rec = await loadRec(env, t.u, true);
+  if (!has(rec)) {
+    /* a key made in the last 2 minutes may not have reached this copy of KV yet (its edge copy lags up to ~60 s):
+       ask again later, never "unpaired" */
+    const made = +t.iat || (+t.exp - NAV_MS);
+    if (Date.now() - made < NAV_FRESH_MS) throw new RecUnavailable(new Error('a key just made, not in the record here yet'));
+    return null;
+  }
   await navTouch(env, t.kid);
   return { u: String(rec.u), kid: t.kid };
 }

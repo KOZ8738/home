@@ -37,11 +37,13 @@
    that alone reads the same, and lists what still reads differently; nothing is saved until staff save it. A save
    without v (a page loaded before this change) is refused with 409 "reload the page": it would save the wording it
    shows, by then in the simple format, for the old rules.
-   Kept in KV: aoc:v1:tpl -> { at, by, m: { gate: { title, body, …, v: 2, old: [fields still in the old format] } } }
+   Kept in KV: aoc:v1:tpl -> { at, by, m: { gate: { title, body, …, v: 2, old: [fields still in the old format], at } } }
 
    Admin: GET  /admin/api/aoctpl          -> { kinds, groups, tpl, at, by, last: { kind: { t, cs } } (the last one sent) }
                                              tpl[kind].old: its fields in the old format (none: all simple)
-          POST /admin/api/aoctpl          { kind, fields, v: 2, old } saves one message ({ kind, reset: true } back to the default;
+                                             tpl[kind].ver: when that message was last saved (0: the default)
+          POST /admin/api/aoctpl          { kind, fields, v: 2, old, base } saves one message ({ kind, reset: true, base } back to the default;
+                                             base: the ver it opened; changed since: 409 { error, current: { kind, fields, changed, preview } };
                                              without v: 409, the page is out of date)
           POST /admin/api/aoctpl/preview  { kind, fields, v, old, empty } -> { title, body, rows } with the sample values,
                                              the fields in empty left empty to try the rules. rows: the body line by line,
@@ -50,7 +52,7 @@
           POST /admin/api/aoctpl/convert  { kind, fields, old } -> { fields, old: [], diffs: [{ f, line, when, was, now }] } */
 import { aocAutoLast } from './aoc.js';
 import { kvJson, plainObj } from './kvread.js';
-import { docEdit } from './ledger.js';
+import { docEdit, docView, hasLedger } from './ledger.js';
 
 const KEY = 'aoc:v1:tpl';
 const TPL_DOWN = 'The message wording is temporarily unavailable; please try again';
@@ -58,6 +60,12 @@ const STALE = 'This page is out of date: reload it, then save again';
 /* what staff saved, as kept: {} when nothing is; a storage error or a record that is not one throws (503), so a save of
    one message never writes the others back from an empty read (kvread.js) */
 async function readSaved(kv) { return savedOf(await kvJson(kv, KEY, { shape: 'object', msg: TPL_DOWN })); }
+/* the same as /admin is shown it: the ledger's (KV can be a minute behind another location's save) */
+async function adminSaved(env) { return hasLedger(env) ? savedOf((await docView(env, 'aoctpl', { msg: TPL_DOWN })).v[KEY]) : readSaved(env.STORE); }
+/* a message's version for the editor (Dec 2026): when its wording was last saved (0: the default, or saved before) */
+const verOf = (raw, k) => +(raw && raw.m && plainObj(raw.m[k]) && raw.m[k].at) || 0;
+const withVers = (raw, tpl) => Object.fromEntries(Object.entries(tpl).map(([k, t]) => [k, { ...t, ver: verOf(raw, k) }]));
+const CHANGED = 'Someone else saved this message’s wording since you opened it. Reload it to see theirs, then make your change again.';
 function savedOf(raw) {
   if (raw && raw.m != null && !plainObj(raw.m)) { console.warn('[aoctpl] the stored wording is not a wording record'); throw Object.assign(new Error(TPL_DOWN), { status: 503 }); }
   return raw || {};
@@ -411,16 +419,18 @@ export async function aocTplAdmin(req, path, env, who) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503);
   try {
     if (req.method === 'GET' && path === '/admin/api/aoctpl') {
-      /* what is kept, or an error (503): never the defaults shown as if they were what staff saved */
-      const raw = await readSaved(kv), tpl = tplFrom(raw); MEM = { v: tpl, t: Date.now() };
+      /* what is kept (the ledger's: KV can be a minute behind), or an error (503): never the defaults shown as if they
+         were what staff saved. tpl[kind].ver: what a save of that message sends back as base */
+      const raw = await adminSaved(env), tpl = tplFrom(raw); MEM = { v: tpl, t: Date.now() };
       const titles = Object.fromEntries(AOC_KINDS.map((K) => [K.k, [...new Set([tpl[K.k].title, tpl[K.k].titleChg, K.def.title, K.def.titleChg].filter(Boolean).map((x) => String(x).toUpperCase()))]]));
       let last = {}; try { last = await aocAutoLast(env, titles); } catch (e) { last = {}; }
-      return jsonRes({ kinds: AOC_KINDS.map((K) => ({ k: K.k, name: K.name, when: K.when, fields: K.fields, tokens: K.tokens, fig: K.fig, def: K.def, sample: K.sample, changed: !!(raw.m && raw.m[K.k]), preview: preview(K, tpl[K.k]) })), groups: AOC_GROUPS, tpl, at: raw.at || 0, by: raw.by || '', last });
+      return jsonRes({ kinds: AOC_KINDS.map((K) => ({ k: K.k, name: K.name, when: K.when, fields: K.fields, tokens: K.tokens, fig: K.fig, def: K.def, sample: K.sample, changed: !!(raw.m && raw.m[K.k]), preview: preview(K, tpl[K.k]) })), groups: AOC_GROUPS, tpl: withVers(raw, tpl), at: raw.at || 0, by: raw.by || '', last });
     }
     if (req.method !== 'POST') return jsonRes({ error: 'Method not allowed' }, 405);
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
     let b = {}; try { b = await req.json(); } catch (e) {}
-    const K = KIND[String(b.kind || '')]; if (!K) return jsonRes({ error: 'No such message' }, 400);
+    /* (only a message's own name: "constructor" is none) */
+    const kind = String(b.kind || ''), K = Object.hasOwn(KIND, kind) ? KIND[kind] : null; if (!K) return jsonRes({ error: 'No such message' }, 400);
     if (path === '/admin/api/aoctpl/preview') return jsonRes(preview(K, withOld(clean(K, b.fields), oldOf(K, b)), b.empty));
     if (path === '/admin/api/aoctpl/convert') { const fields = clean(K, b.fields), old = Array.isArray(b.old) ? oldOf(K, { v: 2, old: b.old }) : oldOf(K, {}); return jsonRes(convert(K, fields, old)); }
     if (path !== '/admin/api/aoctpl') return jsonRes({ error: 'Not found' }, 404);
@@ -430,16 +440,20 @@ export async function aocTplAdmin(req, path, env, who) {
        the old one). A save without v comes from a page loaded before the simple format: it shows the wording it read
        (by then the simple defaults, or wording saved since) but would save it for the old rules, so the crews' messages
        would print empty labels and figures out of their columns. Refused (409, the old page shows the error under the
-       wording); a reset is the same on either page and goes through */
+       wording); a reset is the same on either page and goes through. base (Dec 2026): the message's ver as the page
+       opened it; another save of the same message since is refused (409, with the wording as it is now), so two staff
+       never save over each other's wording unseen */
     if (!b.reset && b.v !== 2) return jsonRes({ error: STALE }, 409);
-    const fields = b.reset ? null : clean(K, b.fields), old = b.reset ? [] : oldOf(K, b);
-    const { raw } = await docEdit(env, 'aoctpl', (v) => {
+    const fields = b.reset ? null : clean(K, b.fields), old = b.reset ? [] : oldOf(K, b), base = b.base == null ? null : +b.base;
+    const r = await docEdit(env, 'aoctpl', (v) => {
       const raw = savedOf(v[KEY]); raw.m = raw.m || {};
-      if (b.reset) delete raw.m[K.k]; else raw.m[K.k] = { ...fields, v: 2, ...(old.length ? { old } : {}) };
+      if (base != null && base !== verOf(raw, K.k)) { const tpl = tplFrom(raw); return { stale: true, current: { kind: K.k, fields: { ...tpl[K.k], ver: verOf(raw, K.k) }, changed: !!raw.m[K.k], preview: preview(K, tpl[K.k]) } }; }
+      if (b.reset) delete raw.m[K.k]; else raw.m[K.k] = { ...fields, v: 2, ...(old.length ? { old } : {}), at: Math.max(Date.now(), verOf(raw, K.k) + 1) };
       raw.at = Date.now(); raw.by = String(typeof who === 'string' ? who : (who && who.email) || '').slice(0, 120);
       return { raw, put: { [KEY]: raw } };
     }, { msg: TPL_DOWN });
-    const tpl = tplFrom(raw); MEM = { v: tpl, t: Date.now() };
-    return jsonRes({ ok: true, kind: K.k, fields: tpl[K.k], changed: !b.reset, preview: preview(K, tpl[K.k]) });
+    if (r.stale) return jsonRes({ error: CHANGED, current: r.current }, 409);
+    const raw = r.raw, tpl = tplFrom(raw); MEM = { v: tpl, t: Date.now() };
+    return jsonRes({ ok: true, kind: K.k, fields: { ...tpl[K.k], ver: verOf(raw, K.k) }, changed: !b.reset, preview: preview(K, tpl[K.k]) });
   } catch (e) { return jsonRes({ error: e.message || 'Error' }, e.status || 500); }
 }

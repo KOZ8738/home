@@ -7,7 +7,8 @@
    Storage: one Durable Object (SQLite), so two people changing tasks at the same moment both count.
      task  id, t (published), at (last change), by (publisher's email), title, body, dept (role id), who (email of
            the person on it; '' = anyone in the department), pri (0 normal, 1 high, 2 urgent), due (ms, 0 = none),
-           state (todo | doing | done), started, done (ms)
+           state (todo | doing | done), started, done (ms), ver (Dec 2026: counts the changes to what the edit form
+           holds, its details and who is on it; a note or a state change that leaves who alone does not count)
      ev    what happened to a task: id, t, by, k (made | edit | dept | who | state | note), v
    A finished task goes 90 days after it was finished. The Worker decides who may do what (roles live in KV, see
    mail.js); it tells the object which department a member is in (only) and who is in which department (ppl).
@@ -38,6 +39,8 @@ export class Taskboard {
     this.sql.exec('CREATE INDEX IF NOT EXISTS ev_id ON ev (id, t)');
     /* (Nov 2026: the due-soon email) */
     try { this.sql.exec('ALTER TABLE task ADD COLUMN rem INTEGER NOT NULL DEFAULT 0'); } catch (e) { /* there already */ }
+    /* (Dec 2026: an edit made on a form opened before another change is refused) */
+    try { this.sql.exec('ALTER TABLE task ADD COLUMN ver INTEGER NOT NULL DEFAULT 0'); } catch (e) { /* there already */ }
   }
   rows(q, ...b) { return this.sql.exec(q, ...b).toArray(); }
   one(q, ...b) { return this.rows(q, ...b)[0] || null; }
@@ -45,7 +48,7 @@ export class Taskboard {
   async fetch(req) {
     let a; try { a = await req.json(); } catch (e) { return J({ error: 'Bad call' }, 400); }
     try { return J(await this.call(a)); }
-    catch (e) { return J({ error: e.message || 'Error' }, e.status || 500); }
+    catch (e) { return J({ error: e.message || 'Error', ...(e.current ? { current: e.current } : {}) }, e.status || 500); }
   }
 
   call(a) {
@@ -65,7 +68,7 @@ export class Taskboard {
     }
   }
 
-  view(r) { return { id: r.id, t: r.t, at: r.at, by: r.by, title: r.title, body: r.body, dept: r.dept, who: r.who, pri: r.pri, due: r.due, state: r.state, started: r.started, done: r.done, notes: r.notes || 0 }; }
+  view(r) { return { id: r.id, t: r.t, at: r.at, by: r.by, title: r.title, body: r.body, dept: r.dept, who: r.who, pri: r.pri, due: r.due, state: r.state, started: r.started, done: r.done, notes: r.notes || 0, ver: r.ver || 0 }; }
   /* one task, and for a member only one of their department's */
   task(id, only) {
     const r = this.one('SELECT * FROM task WHERE id = ?', String(id || ''));
@@ -125,11 +128,17 @@ export class Taskboard {
     if (f.who) this.ev(id, a.by, 'who', f.who, now);
     return { ok: true, ...this.full(id) };
   }
+  /* base: the task's ver as the form opened it; changed since (an edit, or someone taking it or passing it on): 409,
+     with the task as it is now, and nothing changed. who changes only when the form sends it: left out, the person
+     on it stays (unless the task moves to a department they are not in) */
   edit(a) {
-    const r = this.task(a.id), now = Date.now(), f = this.fields(a, r.dept);
+    const r = this.task(a.id), now = Date.now();
+    if (a.base != null && +a.base !== (r.ver || 0)) throw Object.assign(new TaskError(409, 'Someone else changed this task since you opened it. Reload it to see their change, then make yours again.'), { current: this.full(r.id).task });
+    const dept = String(a.dept || ''), keepWho = r.who && (dept === r.dept || (own(a.ppl, r.who) && a.ppl[r.who] === dept)) ? r.who : '';
+    const f = this.fields(a.who === undefined ? { ...a, who: keepWho } : a, r.dept);
     const ch = ['title', 'body', 'pri', 'due'].filter((k) => f[k] !== r[k]);
     if (!ch.length && f.dept === r.dept && f.who === r.who) return { ok: true, ...this.full(r.id) };
-    this.sql.exec('UPDATE task SET title = ?, body = ?, dept = ?, who = ?, pri = ?, due = ?, at = ?, rem = ? WHERE id = ?', f.title, f.body, f.dept, f.who, f.pri, f.due, now, f.due === r.due ? r.rem || 0 : 0, r.id);
+    this.sql.exec('UPDATE task SET title = ?, body = ?, dept = ?, who = ?, pri = ?, due = ?, at = ?, rem = ?, ver = ver + 1 WHERE id = ?', f.title, f.body, f.dept, f.who, f.pri, f.due, now, f.due === r.due ? r.rem || 0 : 0, r.id);
     if (ch.length) this.ev(r.id, a.by, 'edit', ch.join(','), now);
     if (f.dept !== r.dept) this.ev(r.id, a.by, 'dept', f.dept, now);
     if (f.who !== r.who) this.ev(r.id, a.by, 'who', f.who, now);
@@ -148,7 +157,7 @@ export class Taskboard {
     const now = Date.now(), me = String(a.by || '');
     const who = st === 'doing' && !r.who && own(a.ppl, me) && a.ppl[me] === r.dept ? me : r.who;
     const started = st === 'todo' ? 0 : r.started || now, done = st === 'done' ? now : 0;
-    this.sql.exec('UPDATE task SET state = ?, who = ?, started = ?, done = ?, at = ? WHERE id = ?', st, who, started, done, now, r.id);
+    this.sql.exec('UPDATE task SET state = ?, who = ?, started = ?, done = ?, at = ?, ver = ver + ? WHERE id = ?', st, who, started, done, now, who !== r.who ? 1 : 0, r.id);
     this.ev(r.id, me, 'state', st, now);
     if (who !== r.who) this.ev(r.id, me, 'who', who, now);
     this.prune(now);
@@ -160,7 +169,7 @@ export class Taskboard {
     if (who && !(own(a.ppl, who) && a.ppl[who] === r.dept)) throw new TaskError(400, who + ' is not in that department');
     if (who === r.who) return { ok: true, ...this.full(r.id) };
     const now = Date.now();
-    this.sql.exec('UPDATE task SET who = ?, at = ? WHERE id = ?', who, now, r.id);
+    this.sql.exec('UPDATE task SET who = ?, at = ?, ver = ver + 1 WHERE id = ?', who, now, r.id);
     this.ev(r.id, a.by, 'who', who, now);
     return { ok: true, ...this.full(r.id) };
   }
@@ -195,7 +204,7 @@ export async function board(env, a) {
   const stub = env.TASKS.get(env.TASKS.idFromName('polaris'));
   const r = await stub.fetch('https://tasks/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new TaskError(r.status, j.error || 'Tasks are not available right now');
+  if (!r.ok) throw Object.assign(new TaskError(r.status, j.error || 'Tasks are not available right now'), j.current ? { current: j.current } : {});
   return j;
 }
 
@@ -221,7 +230,7 @@ export async function tasksAdmin(req, url, env, who, ctx) {
         mail: { ready: taskMailReady(env), on: !(await mailOffList(env)).includes(String(who || '').toLowerCase()), from: String(env.MAIL_FROM || '') } });
     }
     if (req.method !== 'POST') throw new TaskError(405, 'Method not allowed');
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new TaskError(415, 'Send JSON');
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new TaskError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new TaskError(400, 'Bad body'); }
     const op = String(b.op || '');
     /* my task emails, on or off */
@@ -229,7 +238,7 @@ export async function tasksAdmin(req, url, env, who, ctx) {
     if (['new', 'edit', 'del'].includes(op)) { if (!ctx.pub) throw new TaskError(403, 'Your role (' + (ctx.roleName || ctx.role) + ') cannot publish tasks. An administrator can change that under Settings › Roles.'); }
     else if (!['state', 'who', 'note'].includes(op)) throw new TaskError(400, 'Unknown change');
     const a = { op, by: who, only, ppl, depts: depts.map((d) => d.id) };
-    for (const k of ['id', 'title', 'body', 'dept', 'who', 'pri', 'due', 'state', 'text']) if (b[k] !== undefined) a[k] = b[k];
+    for (const k of ['id', 'title', 'body', 'dept', 'who', 'pri', 'due', 'state', 'text', 'base']) if (b[k] !== undefined) a[k] = b[k];
     const out = await board(env, a);
     /* the emails this change means (after the answer, when the Worker lets them finish then) */
     if (taskMailReady(env)) {
@@ -238,5 +247,5 @@ export async function tasksAdmin(req, url, env, who, ctx) {
       if (N.length) { if (typeof ctx.wait === 'function') ctx.wait(go); else await go; }
     }
     return res(out);
-  } catch (e) { return res({ error: e.message || 'Error' }, e.status || 500); }
+  } catch (e) { return res({ error: e.message || 'Error', ...(e.current ? { current: e.current } : {}) }, e.status || 500); }
 }

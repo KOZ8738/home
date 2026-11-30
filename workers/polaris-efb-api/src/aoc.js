@@ -97,7 +97,7 @@ export async function aocAckPublic(req, env, h, sess, csOk) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503, h);
   if (!sess) return jsonRes({ error: 'Sign in first' }, 401, h);
   try {
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new AocError(415, 'Send JSON');
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new AocError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new AocError(400, 'Bad body'); }
     const id = String(b.id || ''); let cs = String(b.cs || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
     if (cs && !(csOk && (await csOk(sess, cs)))) cs = '';
@@ -136,7 +136,7 @@ export function hoppieParse(s) {
 export async function hoppiePeek(req, env, h, sess) {
   if (!sess) return jsonRes({ error: "Sign in to read Hoppie's ACARS" }, 401, h);
   if (req.method !== 'POST') return jsonRes({ error: 'Method not allowed' }, 405, h);
-  if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415, h);
+  if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415, h);
   let b; try { b = await req.json(); } catch (e) { return jsonRes({ error: 'Bad body' }, 400, h); }
   const logon = String((b && b.logon) || '').trim(), cs = String((b && b.cs) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!/^[A-Za-z0-9]{4,32}$/.test(logon)) return jsonRes({ error: 'Add your Hoppie logon code' }, 400, h);
@@ -212,7 +212,7 @@ export async function aocAdmin(req, url, env, who) {
     }
     if (req.method === 'POST') {
       /* same-origin only: the admin page posts as JSON, which a form on another site cannot send */
-      if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new AocError(415, 'Send JSON');
+      if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new AocError(415, 'Send JSON');
       let b; try { b = await req.json(); } catch (e) { throw new AocError(400, 'Bad body'); }
       const title = line(b.title, 40).toUpperCase() || 'CREW MESSAGE', body = text(b.body, BODY_MAX).toUpperCase();
       if (!body) throw new AocError(400, 'Write the message');

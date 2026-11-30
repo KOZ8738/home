@@ -200,7 +200,7 @@ export async function pmPublic(req, url, env, h, me, deps) {
     const path = url.pathname.replace(/\/+$/, '');
     if (path === '/api/efb/pm' && req.method === 'GET') return res({ ...(await box(env, { op: 'list', u: me.u, cid: me.c ? String(me.c) : '' })), depts: PM_DEPTS });
     if (req.method !== 'POST') throw new PmError(405, 'Method not allowed');
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new PmError(415, 'Send JSON');
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new PmError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new PmError(400, 'Bad body'); }
     if (path === '/api/efb/pm/state') return res(await box(env, { op: 'state', who: me.u, ids: b.ids, set: { read: b.read, del: b.del } }));
     if (path === '/api/efb/pm') {
@@ -225,7 +225,7 @@ export async function pmAdmin(req, path, env, who) {
   try {
     if (path === '/admin/api/inbox' && req.method === 'GET') return res(await box(env, { op: 'staffList' }));
     if (req.method !== 'POST') throw new PmError(405, 'Method not allowed');
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new PmError(415, 'Send JSON');
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new PmError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new PmError(400, 'Bad body'); }
     if (path === '/admin/api/inbox/reply') { const r = await box(env, { op: 'staffReply', th: b.th, dept: b.dept, body: b.body, by: who }), n = r.notify; delete r.notify; await pmPush(env, n, 'pm-' + b.th); return res(r); }
     if (path === '/admin/api/inbox/state') return res(await box(env, { op: 'staffState', th: b.th, set: { read: b.read, done: b.done } }));

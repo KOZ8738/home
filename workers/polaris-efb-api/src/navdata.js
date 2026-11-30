@@ -16,7 +16,7 @@
    each have a card "ea-<region>": the edition in force on the State's own site and the next one, and one aerodrome's
    chart list read the way pilots get it (ESSA, EHAM…), so a site that changes its layout or turns the server away shows. */
 
-import { cnAdmin } from './cnaip.js';
+import { cnAdmin, aipIndex } from './cnaip.js';
 import { AIPCH } from './jpcharts.js';
 import { remindStatus, remindTest } from './airacmail.js';
 import { EA, eaStatus } from './eaip.js';
@@ -47,8 +47,12 @@ const SRC = [
   { id: 'navproc', area: 'Worldwide', region: 'Pilots’ simulators', name: 'Procedures', by: 'Polaris Navdata', link: '', what: 'SIDs, STARs and approaches read from each pilot’s own MSFS (Set departure / arrival / approach)', how: 'From each pilot’s simulator, kept 90 days, for that pilot only' },
 ];
 
-/* ---- the checks (each returns what the page needs from it) ---- */
-const CHECKS = {
+/* ---- the checks (each returns what the page needs from it) ----
+   A source id comes from the page (POST …/check): it is looked up only among CHECKS' own names (isCheck), and CHECKS
+   has no prototype, so "constructor" or "__proto__" is no check. (Before Dec 2026 CHECKS[id] took "constructor":
+   Object(env) answered, and every variable and secret of the Worker was kept in nav:v1:chk. readChk keeps only the
+   real sources' answers, so such a record is cleaned on the next write.) */
+const CHECKS = Object.assign(Object.create(null), {
   async 'us-charts'(env, d) {
     const c = d.airac(), n = d.airac(Date.parse(c.to) + 60_000);
     const has = async (cy) => { const r = await fetchT(`https://aeronav.faa.gov/d-tpp/${cy}/xml_data/d-TPP_Metafile.xml`, 15000, { method: 'HEAD', headers: UA }); return r.ok; };
@@ -89,11 +93,19 @@ const CHECKS = {
     }
     return { n, apts: apts.size, pilots: pilots.size, last, top: [...apts].sort().slice(0, 40) };
   },
-};
+});
 
 for (const k of Object.keys(EA)) CHECKS['ea-' + k.toLowerCase()] = (env, d) => eaStatus(k, d.ea);
 
-async function readChk(kv) { try { return (await kv.get(CHK, 'json')) || { at: 0, r: {} }; } catch (e) { return { at: 0, r: {} }; } }
+export const isCheck = (id) => typeof id === 'string' && Object.hasOwn(CHECKS, id);
+/* what is kept: { at, r: { source id: its answer } }, the real sources' only (anything else in the record is
+   dropped, and so is an answer that is not a plain record) */
+function cleanChk(v) {
+  const r = {}, src = v && typeof v === 'object' && v.r && typeof v.r === 'object' && !Array.isArray(v.r) ? v.r : {};
+  for (const id of Object.keys(src)) if (isCheck(id) && src[id] && typeof src[id] === 'object' && !Array.isArray(src[id])) r[id] = src[id];
+  return { at: Math.max(0, +(v && v.at) || 0), r };
+}
+async function readChk(kv) { try { return cleanChk(await kv.get(CHK, 'json')); } catch (e) { return { at: 0, r: {} }; } }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /* the sources most in need of a check: never checked first, then the oldest */
 const stalest = (chk, n, older = 0, now = Date.now()) => Object.keys(CHECKS).filter((i) => !chk.r[i] || now - (chk.r[i].at || 0) > older)
@@ -106,14 +118,15 @@ const CRON_BATCH = Math.max(NAV_BATCH, Math.ceil(Object.keys(CHECKS).length / 5)
    50 requests an invocation set this; on Workers Paid it is the sites' own load that matters). The answers are merged into what is stored at the end, read again
    just before the write, so a page and the cron checking at the same time keep each other's answers. */
 export async function navCheck(env, d, only) {
-  const kv = env.STORE, ids = (Array.isArray(only) ? only : only ? [only] : stalest(await readChk(kv), NAV_BATCH)).filter((id) => CHECKS[id]), got = {};
+  const kv = env.STORE, ids = (Array.isArray(only) ? only : only ? [only] : stalest(await readChk(kv), NAV_BATCH)).filter(isCheck), got = {};
   for (let i = 0; i < ids.length; i += NAV_BATCH) await Promise.all(ids.slice(i, i + NAV_BATCH).map(async (id) => {
     const t = Date.now(); let v;
     try { v = await CHECKS[id](env, d); } catch (e) { v = { err: errMsg(e) }; }
     got[id] = { ...v, at: Date.now(), ms: Date.now() - t };
   }));
   const chk = await readChk(kv);
-  Object.assign(chk.r, got); chk.at = Math.max(chk.at || 0, ...Object.values(got).map((x) => x.at));
+  for (const id of Object.keys(got)) if (isCheck(id)) chk.r[id] = got[id];
+  chk.at = Math.max(chk.at || 0, ...Object.values(got).map((x) => x.at));
   /* KV takes one write a second to the same key */
   for (let i = 0; i < 3; i++) { try { await kv.put(CHK, JSON.stringify(chk)); break; } catch (e) { if (i === 2) throw e; await sleep(1100 * (i + 1)); } }
   return chk;
@@ -169,8 +182,8 @@ function chartsCard(o, st, S, now, fail) {
 }
 async function navStatus(env, d) {
   const kv = env.STORE, now = Date.now(), cur = d.airac(now), next = d.airac(Date.parse(cur.to) + 60_000), chk = await readChk(kv);
-  const [fir, aptsT, cn] = await Promise.all([kv.get('fir:v2b', 'json').catch(() => null), kv.get('apts:v1:t').catch(() => null), kv.get('cnaip:v1:idx', 'json').catch(() => null)]);
-  const [jp, jpc, cnc] = await Promise.all([kv.get('jpaip:v1:idx', 'json').catch(() => null), env.CHARTS ? AIPCH.jp.status(env).catch(() => null) : null, env.CHARTS ? AIPCH.cn.status(env).catch(() => null) : null]);
+  const [fir, aptsT, cn] = await Promise.all([kv.get('fir:v2b', 'json').catch(() => null), kv.get('apts:v1:t').catch(() => null), aipIndex(env, 'cn').catch(() => null)]);
+  const [jp, jpc, cnc] = await Promise.all([aipIndex(env, 'jp').catch(() => null), env.CHARTS ? AIPCH.jp.status(env).catch(() => null) : null, env.CHARTS ? AIPCH.cn.status(env).catch(() => null) : null]);
   const soon = Date.parse(cur.to) - now < 7 * DAY;
   const out = SRC.map((s) => {
     const r = chk.r[s.id] || null, o = { ...s, state: 'ok', line: '', rows: [], at: r ? r.at : 0 };
@@ -270,18 +283,18 @@ export async function navdataAdmin(req, path, env, d, who) {
     if (path === '/admin/api/navdata' && req.method === 'GET') return jsonRes(await navStatus(env, d));
     /* the AIRAC reminder, as a test, to the person asking */
     if (path === '/admin/api/navdata/remind-test' && req.method === 'POST') {
-      if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
+      if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
       const email = typeof who === 'string' ? who : (who && who.email) || '';
       if (!email) return jsonRes({ error: 'Who you are is not known' }, 400);
       return jsonRes({ ...(await remindTest(env, d, email)), status: await navStatus(env, d) });
     }
     if (path === '/admin/api/navdata/check' && req.method === 'POST') {
-      if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
+      if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
       let b = {}; try { b = await req.json(); } catch (e) { b = {}; }
       /* {id}, or {ids: [up to three]}; without either, the three checked longest ago */
       const ids = Array.isArray(b && b.ids) ? b.ids.map(String) : b && b.id ? [String(b.id)] : [];
       if (ids.length > NAV_BATCH) return jsonRes({ error: 'At most ' + NAV_BATCH + ' sources at a time' }, 400);
-      if (ids.some((id) => !CHECKS[id])) return jsonRes({ error: 'That source is not checked from here' }, 400);
+      if (ids.some((id) => !isCheck(id))) return jsonRes({ error: 'That source is not checked from here' }, 400);
       await navCheck(env, d, ids.length ? ids : null);
       return jsonRes(await navStatus(env, d));
     }

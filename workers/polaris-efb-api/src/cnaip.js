@@ -12,6 +12,8 @@
      <p>apt:<cycle> -> { ZGSZ: { i, ia, n, c, p, el, mv, rw: [{ d, len, wid, sfc, ends: [...] }], ils, fq } } (China only)
      <p>asp:<cycle> -> GeoJSON airspace with its limits
      <p>c:<cycle>:<lat>,<lon> -> one 8-degree cell of airways, fixes and navaids, as the IFR map's rows
+   <p>idx is changed through the ops ledger (ledger.js, "doc:cnaip" / "doc:jpaip", Dec 2026), one change after another,
+   and only once every part of an upload is kept; /admin reads the ledger's (KV can be a minute behind).
 
    The pilots' side is for signed-in pilots only, because the data comes from AIPs that need an account:
      GET /api/efb/aip/ifr?lv=H|L&cell=lat,lon  airways, fixes and navaids of every region in one IFR cell
@@ -19,6 +21,7 @@
      GET /api/efb/cn/asp, /api/efb/jp/asp      the airspace
      GET /api/efb/cn/apt?icao=ZGSZ             runways with declared distances, ILS and approach frequencies */
 import { kvJson, StoreError } from './kvread.js';
+import { docEdit, docView, hasLedger } from './ledger.js';
 
 const KEEP_PAST = 1, BODY_MAX = 12_000_000;
 /* box: lat0, lon0, lat1, lon1 of what each covers, with a margin (China's Sanya FIR reaches far south; Japan's Fukuoka
@@ -56,6 +59,26 @@ async function dropCycle(env, rg, c) {
   await Promise.all(keys.map((k) => kv.delete(k).catch(() => {})));
 }
 
+/* the AIRAC index as /admin sees it: the ledger's (KV can be a minute behind) */
+export async function aipIndex(env, rg) {
+  if (!hasLedger(env)) return cnIndex(env, true, rg);
+  return idxOf(rg, (await docView(env, rg + 'aip', { Err: StoreError, msg: down(rg) })).v[AIP_REG[rg].p + 'idx']);
+}
+function idxOf(rg, v) {
+  if (v != null && (!v || typeof v !== 'object' || Array.isArray(v) || (v.cycles != null && !Array.isArray(v.cycles)))) { console.warn('[' + AIP_REG[rg].p + 'idx] not an AIRAC index'); throw new StoreError(503, down(rg)); }
+  return v;
+}
+/* a change to the index, one after another through the ops ledger ("doc:cnaip" / "doc:jpaip"): fn(idx or null) ->
+   { idx?, ...answer }, made again on the newer index when another change beat it there */
+async function idxEdit(env, rg, fn) {
+  const K = AIP_REG[rg].p + 'idx';
+  const r = await docEdit(env, rg + 'aip', async (v) => { const out = await fn(idxOf(rg, v[K])); if (out && out.idx) out.put = { [K]: out.idx }; return out; }, { Err: StoreError, msg: down(rg) });
+  if (r && r.idx) setIdx(rg, r.idx);
+  return r;
+}
+/* an 8-degree cell that touches the region's box (what regionCell can ever serve) */
+const inBox = (rg, k) => { const b = AIP_REG[rg].box, [la, lo] = k.split(',').map(Number); return !(la + 8 <= b[0] || la >= b[2] || lo + 8 <= b[1] || lo >= b[3]); };
+
 /* admin: POST /admin/api/navdata/cn|jp (an upload), POST /admin/api/navdata/cn|jp/delete { cycle }. A storage error
    answers as itself (503), not as navdata.js's catch-all 500 */
 export async function cnAdmin(req, path, env, by) {
@@ -67,45 +90,56 @@ async function cnAdminRun(req, path, env, by) {
   const rg = pm[1], R = AIP_REG[rg], P = R.p;
   const kv = env.STORE, who = lineS(typeof by === 'string' ? by : (by && by.email) || '', 120), now = Date.now();
   if (req.method !== 'POST') return jsonRes({ error: 'Method not allowed' }, 405);
-  if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
+  if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
   if (pm[2]) {
     let b = {}; try { b = await req.json(); } catch (e) {}
-    const idx = structuredClone((await cnIndex(env, true, rg)) || { cycles: [] }), c = (idx.cycles || []).find((x) => x.cycle === String(b.cycle || ''));
-    if (!c) return jsonRes({ error: 'That AIRAC is not uploaded' }, 404);
-    idx.cycles = idx.cycles.filter((x) => x !== c); idx.at = now;
-    await kv.put(P + 'idx', JSON.stringify(idx)); setIdx(rg, idx);
-    await dropCycle(env, rg, c);
-    return jsonRes({ ok: true, cycles: idx.cycles });
+    const cy = String(b.cycle || '');
+    const r = await idxEdit(env, rg, (idx0) => {
+      const idx = idx0 || { cycles: [] }, c = (idx.cycles || []).find((x) => x.cycle === cy);
+      if (!c) return { missing: true };
+      return { c, idx: { ...idx, cycles: idx.cycles.filter((x) => x !== c), at: now } };
+    });
+    if (r.missing) return jsonRes({ error: 'That AIRAC is not uploaded' }, 404);
+    /* its data, once the index no longer names it */
+    await dropCycle(env, rg, r.c);
+    return jsonRes({ ok: true, cycles: r.idx.cycles });
   }
+  /* the size is known before the body is read: one too large is refused without reading it */
+  if (+(req.headers.get('Content-Length') || 0) > BODY_MAX) return jsonRes({ error: 'The data is too large' }, 413);
   const t = await req.text();
   if (t.length > BODY_MAX) return jsonRes({ error: 'The data is too large' }, 413);
   let b; try { b = JSON.parse(t); } catch (e) { return jsonRes({ error: 'That is not JSON' }, 400); }
   const m = (b && b.meta) || {};
   if (!/^\d{6}$/.test(String(m.pub || '')) || !Date.parse(m.eff) || !R.product.test(String(m.product || ''))) return jsonRes({ error: 'The data set details are missing or wrong' }, 400);
   if (!b.apt || typeof b.apt !== 'object' || !b.asp || b.asp.type !== 'FeatureCollection' || !Array.isArray(b.asp.features) || !b.cells || typeof b.cells !== 'object') return jsonRes({ error: 'The data is incomplete' }, 400);
-  const cells = Object.keys(b.cells).filter(cellOk);
+  /* only cells of the region's own box: one outside is never served (regionCell), and is not kept */
+  const cells = Object.keys(b.cells).filter((k) => cellOk(k) && inBox(rg, k));
   if ((R.apt && !Object.keys(b.apt).length) || !cells.length) return jsonRes({ error: R.apt ? 'The data set has no airports or airways' : 'The data set has no airways' }, 400);
   const cycle = String(m.pub).slice(2), eff = new Date(Date.parse(m.eff)).toISOString();
   /* the index must be readable before anything is written: a failed read stops here (503), nothing half-uploaded */
-  await cnIndex(env, true, rg);
-  await Promise.all([
+  await aipIndex(env, rg);
+  /* every part kept before the index names the upload: one that fails stops here, and the index stays as it was */
+  const puts = await Promise.allSettled([
     R.apt ? kv.put(P + 'apt:' + cycle, JSON.stringify(b.apt)) : null,
     kv.put(P + 'asp:' + cycle, JSON.stringify(b.asp)),
     ...cells.map((k) => { const c = b.cells[k] || {}; return kv.put(P + 'c:' + cycle + ':' + k, JSON.stringify({ routes: Array.isArray(c.routes) ? c.routes : [], fixes: Array.isArray(c.fixes) ? c.fixes : [], navs: Array.isArray(c.navs) ? c.navs : [] })); })]);
-  /* a re-upload of the same AIRAC drops its old cells first, in case they differ (the index read again, as it is now) */
-  const idx = (await cnIndex(env, true, rg)) || { cycles: [] }, old = (idx.cycles || []).find((x) => x.cycle === cycle);
-  if (old) { const stale = (old.cells || []).filter((k) => !cells.includes(k)); await Promise.all(stale.map((k) => kv.delete(P + 'c:' + cycle + ':' + k).catch(() => {}))); }
+  const bad = puts.filter((x) => x.status === 'rejected');
+  if (bad.length) { console.warn('[' + P + '] upload', cycle, bad.length + ' parts not kept:', bad[0].reason && bad[0].reason.message); return jsonRes({ error: 'Some of the data could not be kept (' + bad.length + ' parts): nothing was changed. Send it again.' }, 503); }
   const st = {}; Object.entries(b.st || {}).forEach(([k, v]) => { if (/^[a-zA-Z]{1,12}$/.test(k) && Number.isFinite(+v)) st[k] = +v; });
   const ent = { cycle, pub: String(m.pub), eff, issue: lineS(m.issue, 40), ver: lineS(m.ver, 12), uid: lineS(m.uid, 60), file: lineS(b.file, 160), sha: /^[0-9a-f]{64}$/.test(b.sha || '') ? b.sha : '', size: +b.size || 0, st, cells, at: now, by: who };
-  const L = (idx.cycles || []).filter((x) => x.cycle !== cycle).concat([ent]).sort((a, c) => Date.parse(a.eff) - Date.parse(c.eff));
-  /* keep what's in force now, everything uploaded for later, and the one before (to look back at); drop older ones */
-  const act = cnActive({ cycles: L }, now), ai = act ? L.indexOf(act) : -1, keep = L.filter((x, i) => ai < 0 || i >= ai - KEEP_PAST), gone = L.filter((x) => !keep.includes(x));
-  const out = { at: now, cycles: keep };
-  await kv.put(P + 'idx', JSON.stringify(out)); setIdx(rg, out);
+  const { idx: out, old, gone } = await idxEdit(env, rg, (idx0) => {
+    const idx = idx0 || { cycles: [] }, old = (idx.cycles || []).find((x) => x.cycle === cycle);
+    const L = (idx.cycles || []).filter((x) => x.cycle !== cycle).concat([ent]).sort((a, c) => Date.parse(a.eff) - Date.parse(c.eff));
+    /* keep what's in force now, everything uploaded for later, and the one before (to look back at); drop older ones */
+    const act = cnActive({ cycles: L }, now), ai = act ? L.indexOf(act) : -1, keep = L.filter((x, i) => ai < 0 || i >= ai - KEEP_PAST), gone = L.filter((x) => !keep.includes(x));
+    return { old, gone, idx: { at: now, cycles: keep } };
+  });
+  /* only now, the index committed: a re-upload of the same AIRAC drops its old cells that this one has not, and the
+     AIRACs no longer kept go */
+  if (old) { const stale = (old.cells || []).filter((k) => !cells.includes(k)); await Promise.all(stale.map((k) => kv.delete(P + 'c:' + cycle + ':' + k).catch(() => {}))); }
   await Promise.all(gone.map((c) => dropCycle(env, rg, c).catch(() => {})));
-  return jsonRes({ ok: true, cycle, eff, active: (cnActive(out, now) || {}).cycle || null, cycles: keep });
+  return jsonRes({ ok: true, cycle, eff, active: (cnActive(out, now) || {}).cycle || null, cycles: out.cycles });
 }
-
 /* one region's rows for one IFR cell: { cn: 'ok'|'none'|'outside', cycle, routes, fixes, navs } */
 async function regionCell(env, rg, la, lo, sz) {
   const R = AIP_REG[rg], b = R.box, none = (why, cy) => ({ cn: why, cycle: cy || null, routes: [], fixes: [], navs: [] });

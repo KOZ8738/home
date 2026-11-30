@@ -11,13 +11,20 @@
    admin lists who has and who has not, for the version now published. The receipts are kept in the crew Durable
    Object (crew.js, docAck), not in KV, so a tap is not a KV write.
 
-   KV (STORE):  docs:v1:index           -> [{ id, title, folder, rev, name, size, pages, v, n, cover, ack, t, by, up, upBy, ed, edBy }]
-                docs:v1:f:<id>:<v>:<i>  -> piece i of version v of the file (KV metadata { s: bytes, t: when })
-                docs:v1:c:<id>:<v>      -> the cover (JPEG) */
+   KV (STORE):  docs:v1:index           -> [{ id, title, folder, rev, name, size, pages, v, n, cover, ack, t, by, up, upBy, ed, edBy, ver }]
+                docs:v1:f:<id>:<v>:<i>  -> piece i of version v of the file (KV metadata { s: bytes, t: when, up: the upload })
+                docs:v1:c:<id>:<v>      -> the cover (JPEG; KV metadata { t: when })
+   The index is changed through the ops ledger (ledger.js, its "doc:docs" object, Dec 2026), one change after another,
+   so two staff saving at once, or the page's cover arriving while someone renames the document, never write the
+   index back without the other's change; KV keeps the copy the pilots' side reads. /admin reads the ledger's (KV can
+   be a minute behind). ver (a document's last change, ms) is what the editor opened: a save that sends it as base
+   while the document has changed since is refused (409, with the document as it is now), so nobody saves over a
+   change they never saw. A cover added later (the page draws it after the upload) is not a change of that kind. */
 
 import { crew } from './crew.js';
+import { docEdit, docView, hasLedger } from './ledger.js';
 
-class DocError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+class DocError extends Error { constructor(status, msg, extra) { super(msg); this.status = status; if (extra) Object.assign(this, extra); } }
 export const DOC_PIECE = 8 * 1024 * 1024;
 const FILE_MAX = 100 * 1024 * 1024, TOTAL_MAX = 700 * 1024 * 1024, COVER_MAX = 400 * 1024, DOCS_MAX = 300;
 const LINK_MS = 6 * 3600_000;
@@ -26,6 +33,14 @@ const fKey = (id, v, i) => 'docs:v1:f:' + id + ':' + v + ':' + i;
 const fPre = (id, v) => 'docs:v1:f:' + id + ':' + (v == null ? '' : v + ':');
 const cKey = (id, v) => 'docs:v1:c:' + id + ':' + v;
 const okId = (s) => /^[a-z0-9]{8,24}$/.test(String(s || ''));
+/* an upload's own id (the page makes one per file it sends): its pieces carry it, so two uploads of one document at
+   once cannot finish with each other's pieces */
+const okUp = (s) => /^[a-z0-9]{8,24}$/.test(String(s || ''));
+const DOCS_DOWN = 'Polaris documents are temporarily unavailable; please try again';
+const STALE = 'Someone else changed this document since you opened it. Reload it to see their change, then make yours again.';
+/* a document's version for the editor: its last change (one saved before Dec 2026 has none: the time of its last one) */
+const verOf = (d) => +(d && (d.ver || d.ed || d.up || d.t)) || 0;
+const withVer = (d) => ({ ...d, ver: verOf(d) });
 const clean = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const jsonRes = (body, status, headers) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers } });
 const fileName = (s) => String(s || 'document.pdf').replace(/[^\w.\- ]+/g, '_').slice(0, 120) || 'document.pdf';
@@ -35,9 +50,21 @@ let mem = null; // { at, list } a short cache for the pilots' list
 const coll = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 /* a storage error is an error (500), never an empty list: an empty list would take the documents off every pilot's device */
 async function readIndex(kv) { const v = await kv.get(IDX, 'json'); return Array.isArray(v) ? v : []; }
-async function writeIndex(kv, list) {
-  list.sort((a, b) => coll.compare(a.folder || '', b.folder || '') || coll.compare(a.title || '', b.title || ''));
-  await kv.put(IDX, JSON.stringify(list)); mem = null;
+/* the index as /admin sees it: the ledger's (fresh), else KV's (fresh only without the ledger, where KV is all there is) */
+async function adminIndex(env) {
+  if (!hasLedger(env)) return { list: await readIndex(env.STORE), fresh: true };
+  const { v, fresh } = await docView(env, 'docs', { Err: DocError, msg: DOCS_DOWN });
+  return { list: Array.isArray(v[IDX]) ? v[IDX] : [], fresh };
+}
+/* a change to the index, through the ledger: fn(list) -> { list?, ...answer } (no list: nothing to change), made again
+   on the newer index when another change beat it there, so it only works out the change (writes nothing itself) */
+async function idxEdit(env, fn) {
+  const r = await docEdit(env, 'docs', async (v) => {
+    const out = await fn((v[IDX] || []).slice());
+    if (out && out.list) out.put = { [IDX]: out.list.sort((a, b) => coll.compare(a.folder || '', b.folder || '') || coll.compare(a.title || '', b.title || '')) };
+    return out;
+  }, { Err: DocError, msg: DOCS_DOWN });
+  mem = null; return r;
 }
 async function keysOf(kv, prefix) {
   const out = []; let cursor;
@@ -47,15 +74,17 @@ async function keysOf(kv, prefix) {
 async function dropKeys(kv, keys) { for (const k of keys) await kv.delete(k.name); }
 /* the bytes of uploads not finished (or left half way, until sweep takes them), apart from this one's own earlier try
    (id, v: its pieces are written over): they count against TOTAL_MAX too (P2, Nov 2026), so uploads that never finish
-   cannot fill KV */
-async function pendingBytes(kv, list, id, v) {
-  const live = new Set(list.map((d) => d.id + ':' + d.v)); let n = 0;
+   cannot fill KV. -> { other, own }: own, the bytes of this upload's pieces already here other than piece i (which the
+   one now sent replaces) */
+async function pendingBytes(kv, list, id, v, i) {
+  const live = new Set(list.map((d) => d.id + ':' + d.v)); let other = 0, own = 0;
   for (const k of await keysOf(kv, 'docs:v1:f:')) {
-    const p = k.name.split(':'); // docs v1 f id v i
-    if (live.has(p[3] + ':' + p[4]) || (p[3] === id && +p[4] === v)) continue;
-    n += (k.metadata && +k.metadata.s) || 0;
+    const p = k.name.split(':'), s = (k.metadata && +k.metadata.s) || 0; // docs v1 f id v i
+    if (live.has(p[3] + ':' + p[4])) continue;
+    if (p[3] === id && +p[4] === v) { if (+p[5] !== i) own += s; continue; }
+    other += s;
   }
-  return n;
+  return { other, own };
 }
 /* an error's message: one of ours as it is; anything else (a bug) logged and said in plain words */
 const errMsg = (e) => { if (e && e.status && e.message) return e.message; console.warn('[docs]', (e && e.stack) || e); return 'Something went wrong on the server. Please try again.'; };
@@ -139,115 +168,155 @@ export async function docCover(url, env, h, linkSig) {
 
 /* ---- /admin (the caller checked Cloudflare Access; who = the staff member's email) ---- */
 let swept = 0;
-/* pieces and covers that no document uses (an upload left half way), a day old or more: at most once an hour */
-async function sweep(kv, list) {
-  if (Date.now() - swept < 3600_000) return; swept = Date.now();
-  const live = new Set(list.map((d) => d.id + ':' + d.v)), old = Date.now() - 86400_000;
+const SWEEP_AGE = 86400_000;
+/* pieces and covers that no document uses (an upload left half way), a day old or more: at most once an hour. Only on
+   the word of a fresh index (the ledger's): one read from a KV copy a minute behind would not list a document just
+   uploaded. The day's wait keeps what an upload under way wrote meanwhile (its pieces and its cover are new). A cover
+   kept before covers carried their time has none: it is given one now, and goes a day later if still unused */
+async function sweep(kv, list, fresh) {
+  if (!fresh || Date.now() - swept < 3600_000) return; swept = Date.now();
+  const live = new Set(list.map((d) => d.id + ':' + d.v)), old = Date.now() - SWEEP_AGE;
   for (const k of await keysOf(kv, 'docs:v1:f:')) {
     const p = k.name.split(':'); // docs v1 f id v i
     if (!live.has(p[3] + ':' + p[4]) && (!k.metadata || !(k.metadata.t > old))) await kv.delete(k.name);
   }
-  for (const k of await keysOf(kv, 'docs:v1:c:')) { const p = k.name.split(':'); if (!live.has(p[3] + ':' + p[4])) await kv.delete(k.name); }
+  for (const k of await keysOf(kv, 'docs:v1:c:')) {
+    const p = k.name.split(':'), t = k.metadata && +k.metadata.t; // docs v1 c id v
+    if (live.has(p[3] + ':' + p[4]) || t > old) continue;
+    if (!t) { const buf = await kv.get(k.name, 'arrayBuffer'); if (buf) await kv.put(k.name, buf, { metadata: { t: Date.now() } }); continue; }
+    await kv.delete(k.name);
+  }
 }
+const vOfKey = (k) => +k.name.split(':')[4];   // docs v1 f|c id v …
 export async function docsAdmin(req, url, path, env, who, ctx) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503);
   try {
-    /* the list, with how much room is used */
+    /* the list, with how much room is used; each document with its ver (what an edit sends back as base) */
     if (path === '/admin/api/docs' && req.method === 'GET') {
-      const list = await readIndex(kv), used = list.reduce((s, d) => s + (d.size || 0), 0);
-      const p = sweep(kv, list).catch(() => {}); if (ctx && ctx.waitUntil) ctx.waitUntil(p);
+      const { list, fresh } = await adminIndex(env), used = list.reduce((s, d) => s + (d.size || 0), 0);
+      const p = sweep(kv, list, fresh).catch(() => {}); if (ctx && ctx.waitUntil) ctx.waitUntil(p);
       /* who confirmed reading which version ({ [id]: { [pilot]: { v, t } } }) */
       let acks = {}, acksErr = '';
       if (list.some((d) => d.ack)) { try { acks = (await crew(env, { op: 'docAcks' })).acks || {}; } catch (er) { acksErr = 'Read confirmations are not available right now: ' + er.message; } }
-      return jsonRes({ docs: list, used, max: TOTAL_MAX, fileMax: FILE_MAX, piece: DOC_PIECE, count: list.length, countMax: DOCS_MAX, acks, acksErr });
+      return jsonRes({ docs: list.map(withVer), used, max: TOTAL_MAX, fileMax: FILE_MAX, piece: DOC_PIECE, count: list.length, countMax: DOCS_MAX, acks, acksErr });
     }
-    /* one piece of a file being uploaded: raw bytes (a form on another site cannot send this type) */
+    /* one piece of a file being uploaded: raw bytes (a form on another site cannot send this type). ?id=&v=&i=&size=
+       and up= (the upload's own id, optional for a page from before Dec 2026) */
     if (path === '/admin/api/docs/piece' && req.method === 'POST') {
       if (!/^application\/octet-stream\b/i.test(req.headers.get('Content-Type') || '')) throw new DocError(415, 'Send the file as application/octet-stream');
-      const id = String(url.searchParams.get('id') || ''), v = +url.searchParams.get('v'), i = +url.searchParams.get('i'), size = +url.searchParams.get('size');
-      if (!okId(id) || !Number.isInteger(v) || v < 1 || v > 1e6 || !Number.isInteger(i) || i < 0 || i >= Math.ceil(FILE_MAX / DOC_PIECE)) throw new DocError(400, 'Bad upload');
+      const id = String(url.searchParams.get('id') || ''), v = +url.searchParams.get('v'), i = +url.searchParams.get('i'), size = +url.searchParams.get('size'), up = url.searchParams.get('up');
+      if (!okId(id) || !Number.isInteger(v) || v < 1 || v > 1e6 || !Number.isInteger(i) || i < 0 || i >= Math.ceil(FILE_MAX / DOC_PIECE) || (up != null && !okUp(up))) throw new DocError(400, 'Bad upload');
       if (!(size > 0)) throw new DocError(400, 'Bad upload: the file size is missing');
       if (size > FILE_MAX) throw new DocError(413, 'This file is larger than ' + Math.round(FILE_MAX / 1048576) + ' MB');
-      const list = await readIndex(kv), old = list.find((d) => d.id === id);
+      if (i >= Math.ceil(size / DOC_PIECE)) throw new DocError(400, 'Bad upload: this file has fewer pieces');
+      if (+(req.headers.get('Content-Length') || 0) > DOC_PIECE) throw new DocError(413, 'This piece is too large');
+      const { list, fresh } = await adminIndex(env), old = list.find((d) => d.id === id);
       if (old && v <= old.v) throw new DocError(409, 'This document changed meanwhile. Reload the page and try again.');
       if (!old && list.length >= DOCS_MAX) throw new DocError(400, 'There are already ' + DOCS_MAX + ' documents. Delete some first.');
-      if (i === 0) {
-        /* an upload starting: the pieces left half way a day ago or more go first (at most once an hour), then the room
-           is counted with the uploads still under way */
-        await sweep(kv, list).catch((e) => console.warn('[docs sweep]', e && e.message));
-        const used = list.filter((d) => d.id !== id).reduce((s, d) => s + (d.size || 0), 0), pend = await pendingBytes(kv, list, id, v);
-        if (used + pend + size > TOTAL_MAX) throw new DocError(413, 'Not enough room: ' + Math.round(used / 1048576) + ' of ' + Math.round(TOTAL_MAX / 1048576) + ' MB are used' + (pend ? ', and ' + Math.max(1, Math.round(pend / 1048576)) + ' MB by uploads not finished yet' : '') + '. Delete or replace a document first' + (pend ? ', or try again tomorrow' : '') + '.');
-      }
+      /* an upload starting: the pieces left half way a day ago or more go first (at most once an hour) */
+      if (i === 0) await sweep(kv, list, fresh).catch((e) => console.warn('[docs sweep]', e && e.message));
       const buf = await req.arrayBuffer();
       if (!buf.byteLength) throw new DocError(400, 'This piece is empty');
       if (buf.byteLength > DOC_PIECE) throw new DocError(413, 'This piece is too large');
       if (i === 0 && new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(5, buf.byteLength))) !== '%PDF-') throw new DocError(400, 'This is not a PDF file');
-      await kv.put(fKey(id, v, i), buf, { metadata: { s: buf.byteLength, t: Date.now() } });
+      /* the room, counted for every piece (not only the first: a piece can come without one before it), with the
+         uploads still under way, and this one as the larger of the size it says and what it has sent */
+      const used = list.filter((d) => d.id !== id).reduce((s, d) => s + (d.size || 0), 0), { other: pend, own } = await pendingBytes(kv, list, id, v, i);
+      if (used + pend + Math.max(size, own + buf.byteLength) > TOTAL_MAX) throw new DocError(413, 'Not enough room: ' + Math.round(used / 1048576) + ' of ' + Math.round(TOTAL_MAX / 1048576) + ' MB are used' + (pend ? ', and ' + Math.max(1, Math.round(pend / 1048576)) + ' MB by uploads not finished yet' : '') + '. Delete or replace a document first' + (pend ? ', or try again tomorrow' : '') + '.');
+      await kv.put(fKey(id, v, i), buf, { metadata: { s: buf.byteLength, t: Date.now(), ...(up ? { up } : {}) } });
       return jsonRes({ ok: true, i, s: buf.byteLength });
     }
-    /* finish an upload (file), or change the title, folder or revision of a document */
+    /* finish an upload (file), or change the title, folder or revision of a document. base: the document's ver as the
+       page opened it (409 with current when it has changed since) */
     if (path === '/admin/api/docs' && req.method === 'POST') {
       if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new DocError(415, 'Send JSON');
       let b; try { b = await req.json(); } catch (e) { throw new DocError(400, 'Bad body'); }
       const id = String(b.id || '');
       if (!okId(id)) throw new DocError(400, 'Bad document id');
-      const list = await readIndex(kv), old = list.find((d) => d.id === id);
-      if (!old && !b.file) throw new DocError(404, 'That document no longer exists');
-      if (!old && list.length >= DOCS_MAX) throw new DocError(400, 'There are already ' + DOCS_MAX + ' documents. Delete some first.');
       const title = clean(b.title, 120); if (!title) throw new DocError(400, 'Give the document a title');
-      const doc = old ? { ...old } : { id, t: Date.now(), by: who };
-      doc.title = title; doc.folder = clean(b.folder, 60); doc.rev = clean(b.rev, 40);
-      if (b.ack != null) { if (b.ack) doc.ack = true; else delete doc.ack; }
-      let gone = null;
+      const base = b.base == null ? null : +b.base;
+      /* the file's pieces, checked before the index is changed (KV only: nothing in the index yet points at them) */
+      let F = null;
       if (b.file) {
-        const f = b.file, v = +f.v, size = +f.size, n = +f.n;
-        if (!Number.isInteger(v) || v < 1 || (old && v <= old.v)) throw new DocError(409, 'This document changed meanwhile. Reload the page and try again.');
+        const f = b.file, v = +f.v, size = +f.size, n = +f.n, up = f.up == null ? null : String(f.up);
+        if (!Number.isInteger(v) || v < 1) throw new DocError(409, 'This document changed meanwhile. Reload the page and try again.');
         if (!(size > 0 && size <= FILE_MAX) || n !== Math.ceil(size / DOC_PIECE)) throw new DocError(400, 'Bad file size');
-        /* pieces past the end are left from an earlier try with the same version: they go */
+        if (up != null && !okUp(up)) throw new DocError(400, 'Bad upload');
         const all = await keysOf(kv, fPre(id, v)), keys = all.filter((k) => +k.name.split(':')[5] < n), got = keys.reduce((s, k) => s + ((k.metadata && k.metadata.s) || 0), 0);
         if (keys.length !== n || got !== size) throw new DocError(400, 'The upload is not complete (' + keys.length + ' of ' + n + ' pieces arrived). Try again.');
-        await dropKeys(kv, all.filter((k) => +k.name.split(':')[5] >= n));
-        const used = list.filter((d) => d.id !== id).reduce((s, d) => s + (d.size || 0), 0);
-        if (used + size > TOTAL_MAX) { await dropKeys(kv, keys); throw new DocError(413, 'Not enough room for this file. Delete or replace a document first.'); }
+        if (up && keys.some((k) => !k.metadata || k.metadata.up !== up)) throw new DocError(409, 'Another upload of this document was sent at the same time. Reload the page and send the file again.');
         let cover = false;
         if (b.cover) {
           let bin; try { bin = Uint8Array.from(atob(String(b.cover).replace(/^data:image\/jpeg;base64,/, '')), (c) => c.charCodeAt(0)); } catch (e) { bin = null; }
-          if (bin && bin.length <= COVER_MAX && bin[0] === 0xff && bin[1] === 0xd8) { await kv.put(cKey(id, v), bin.buffer); cover = true; }
+          /* (version v is not in the index yet: no pilot sees this cover until the index says so) */
+          if (bin && bin.length <= COVER_MAX && bin[0] === 0xff && bin[1] === 0xd8) { await kv.put(cKey(id, v), bin.buffer, { metadata: { t: Date.now() } }); cover = true; }
         }
-        if (old) gone = old.v;
-        Object.assign(doc, { v, n, size, name: clean(f.name, 160) || 'document.pdf', pages: Math.max(0, Math.min(1e5, Math.round(+f.pages || 0))), cover, up: Date.now(), upBy: who });
-      } else { doc.ed = Date.now(); doc.edBy = who; }
-      await writeIndex(kv, [doc, ...list.filter((d) => d.id !== id)]);
-      /* the replaced version goes */
-      if (gone != null) { await dropKeys(kv, (await keysOf(kv, fPre(id))).filter((k) => !k.name.startsWith(fPre(id, doc.v)))); await kv.delete(cKey(id, gone)); }
-      return jsonRes({ ok: true, doc });
+        F = { f, v, size, n, all, keys, cover };
+      }
+      let r;
+      try {
+        r = await idxEdit(env, (list) => {
+          const old = list.find((d) => d.id === id);
+          if (!old && !b.file) throw new DocError(404, 'That document no longer exists');
+          if (old && base != null && base !== verOf(old)) throw new DocError(409, STALE, { current: withVer(old) });
+          if (!old && list.length >= DOCS_MAX) throw new DocError(400, 'There are already ' + DOCS_MAX + ' documents. Delete some first.');
+          const doc = old ? { ...old } : { id, t: Date.now(), by: who };
+          doc.title = title; doc.folder = clean(b.folder, 60); doc.rev = clean(b.rev, 40);
+          if (b.ack != null) { if (b.ack) doc.ack = true; else delete doc.ack; }
+          if (F) {
+            if (old && F.v <= old.v) throw new DocError(409, 'This document changed meanwhile. Reload the page and try again.');
+            const used = list.filter((d) => d.id !== id).reduce((s, d) => s + (d.size || 0), 0);
+            if (used + F.size > TOTAL_MAX) throw new DocError(413, 'Not enough room for this file. Delete or replace a document first.', { room: true });
+            Object.assign(doc, { v: F.v, n: F.n, size: F.size, name: clean(F.f.name, 160) || 'document.pdf', pages: Math.max(0, Math.min(1e5, Math.round(+F.f.pages || 0))), cover: F.cover, up: Date.now(), upBy: who });
+          } else { doc.ed = Date.now(); doc.edBy = who; }
+          doc.ver = Math.max(Date.now(), verOf(old) + 1);
+          return { doc, replaced: !!(old && F), list: [doc, ...list.filter((d) => d.id !== id)] };
+        });
+      } catch (e) { if (F && e && e.room) await dropKeys(kv, F.keys); throw e; }
+      /* only now, the index committed: the pieces past the end (an earlier try with the same version), and the replaced
+         versions' pieces and covers (versions before this one: a later upload under way keeps its own) */
+      if (F) {
+        await dropKeys(kv, F.all.filter((k) => +k.name.split(':')[5] >= F.n));
+        if (r.replaced) {
+          await dropKeys(kv, (await keysOf(kv, fPre(id))).filter((k) => vOfKey(k) < r.doc.v));
+          await dropKeys(kv, (await keysOf(kv, 'docs:v1:c:' + id + ':')).filter((k) => vOfKey(k) < r.doc.v));
+        }
+      }
+      return jsonRes({ ok: true, doc: withVer(r.doc) });
     }
     if (path === '/admin/api/docs' && req.method === 'DELETE') {
-      const id = String(url.searchParams.get('id') || ''), list = await readIndex(kv), old = list.find((d) => d.id === id);
-      if (!old) throw new DocError(404, 'That document no longer exists');
-      await writeIndex(kv, list.filter((d) => d.id !== id));
+      const id = String(url.searchParams.get('id') || '');
+      await idxEdit(env, (list) => {
+        if (!list.some((d) => d.id === id)) throw new DocError(404, 'That document no longer exists');
+        return { list: list.filter((d) => d.id !== id) };
+      });
+      /* its pieces and covers, once no index lists it */
       await dropKeys(kv, await keysOf(kv, fPre(id)));
       await dropKeys(kv, await keysOf(kv, 'docs:v1:c:' + id + ':'));
       return jsonRes({ ok: true });
     }
-    /* a cover for a document that has none (the admin draws the first page): POST /admin/api/docs/cover?id=&v=, a JPEG */
+    /* a cover for a document that has none (the admin draws the first page): POST /admin/api/docs/cover?id=&v=, a JPEG.
+       Only that document's cover flag changes in the index (through the ledger, on the index as it is then); the
+       picture is kept first, so the flag never says there is one that is not */
     if (path === '/admin/api/docs/cover' && req.method === 'POST') {
       /* the picture itself, as the admin page sends it (a form on another site cannot send this type) */
       if (!/^(image\/jpeg|application\/octet-stream)\b/i.test(req.headers.get('Content-Type') || '')) throw new DocError(415, 'Send the cover as image/jpeg');
-      const id = String(url.searchParams.get('id') || ''), v = +url.searchParams.get('v'), list = await readIndex(kv), d = list.find((x) => x.id === id);
+      const id = String(url.searchParams.get('id') || ''), v = +url.searchParams.get('v'), d = (await adminIndex(env)).list.find((x) => x.id === id);
       if (!d) throw new DocError(404, 'That document no longer exists');
       if (d.v !== v) throw new DocError(409, 'This document changed meanwhile');
       const bin = new Uint8Array(await req.arrayBuffer());
       if (!bin.length || bin.length > COVER_MAX || bin[0] !== 0xff || bin[1] !== 0xd8) throw new DocError(400, 'The cover must be a JPEG of at most ' + Math.round(COVER_MAX / 1024) + ' KB');
-      await kv.put(cKey(id, v), bin.buffer);
-      /* the index is read again: it may have changed while the picture came */
-      const now = await readIndex(kv), cur = now.find((x) => x.id === id && x.v === v);
-      if (cur && !cur.cover) { cur.cover = true; await writeIndex(kv, now); }
+      await kv.put(cKey(id, v), bin.buffer, { metadata: { t: Date.now() } });
+      await idxEdit(env, (list) => {
+        const cur = list.find((x) => x.id === id && x.v === v);
+        if (!cur || cur.cover) return null;   // replaced or deleted meanwhile (the sweep takes this cover), or has one
+        return { list: list.map((x) => (x === cur ? { ...x, cover: true } : x)) };
+      });
       return jsonRes({ ok: true });
     }
     /* staff can look at what pilots get */
     if ((path === '/admin/api/docs/file' || path === '/admin/api/docs/cover') && req.method === 'GET') {
-      const id = String(url.searchParams.get('id') || ''), d = (await readIndex(kv)).find((x) => x.id === id);
+      const id = String(url.searchParams.get('id') || ''), d = (await adminIndex(env)).list.find((x) => x.id === id);
       if (!d) throw new DocError(404, 'That document no longer exists');
       if (path.endsWith('/file')) return fileResponse(kv, d, { 'Cache-Control': 'no-store' });
       const buf = d.cover ? await kv.get(cKey(d.id, d.v), 'arrayBuffer') : null;
@@ -255,6 +324,6 @@ export async function docsAdmin(req, url, path, env, who, ctx) {
       return new Response(buf, { status: 200, headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff' } });
     }
     return jsonRes({ error: 'Not found' }, 404);
-  } catch (e) { return jsonRes({ error: errMsg(e) }, (e && e.status) || 500); }
+  } catch (e) { return jsonRes({ error: errMsg(e), ...(e && e.current ? { current: e.current } : {}) }, (e && e.status) || 500); }
 }
 export { DocError };

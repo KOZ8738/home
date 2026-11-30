@@ -18,7 +18,9 @@
      - "doc:<name>" (Dec 2026): one instance for each document that is read, changed and written back whole (DOCS
        below): "ooo" the OOOI watch and log, "cal" the calendar, "roles" the admin's roles, "aoctpl" the wording of
        the automatic AOC messages, "plan" the gate plan, "disp" the dispatch release's policy and the log of its
-       checks (dispatch.js, written by staff and by every check in the crew object). A change is made on the document as this object has it, never
+       checks (dispatch.js, written by staff and by every check in the crew object), and since the admin review "docs"
+       the documents' index, "jpch" / "cnch" the AIP charts' indexes, "cnaip" / "jpaip" the AIP data sets' AIRAC
+       indexes, "mail" Polaris Mail's index and "settings" its settings. A change is made on the document as this object has it, never
        on a KV copy: docEdit reads it (docGet: { v, ver }), changes it and hands it back with the version it read
        (docPut). One that another change beat to it is refused (stale), and docEdit makes it again on the newer
        document, so every change is made on the last one and none is lost; a check made in the change (the gate
@@ -46,13 +48,25 @@ const AOC_DOWN = 'AOC messages are temporarily unavailable; please try again', D
 
 /* the documents (doc:<name>): their KV keys, and how each part is split into items for the seed's merge: a list by its
    items' id (kept in its order), an object by its keys (deep: those keys' own keys too, a person or a role each) */
-const OOO_LIVE = 'ooo:v1:live', OOO_LOG = 'ooo:v1:log';
+const OOO_LIVE = 'ooo:v1:live', OOO_LOG = 'ooo:v1:log', COLL = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+/* a document's name, or a part's KV key, is looked up among the table's own names only ("constructor" is none) */
+const docOf = (name) => (typeof name === 'string' && Object.hasOwn(DOCS, name) ? DOCS[name] : null);
 export const DOCS = {
   ooo: { [OOO_LIVE]: {}, [OOO_LOG]: { id: (x) => x.k + '|' + x.first, sort: (a, b) => (b.done || 0) - (a.done || 0) } },
   cal: { 'cal:v1:index': { id: (x) => x.id, sort: (a, b) => a.s - b.s }, 'cal:v1:vam': {} },
   roles: { 'admin:v1:roles': { deep: ['people', 'roles'] } },
   aoctpl: { 'aoc:v1:tpl': { deep: ['m'] } },
   plan: { 'stands:v1:plan': {} },
+  /* (Dec 2026, the admin review) Polaris documents' index (docs.js), in its order: folder, then title */
+  docs: { 'docs:v1:index': { id: (x) => x.id, sort: (a, b) => COLL.compare(a.folder || '', b.folder || '') || COLL.compare(a.title || '', b.title || '') } },
+  /* the AIP charts' indexes (jpcharts.js: an aerodrome each) and the AIP data sets' AIRAC indexes (cnaip.js) */
+  jpch: { 'jpch:v1:idx': { deep: ['apts'] } },
+  cnch: { 'cnch:v1:idx': { deep: ['apts'] } },
+  cnaip: { 'cnaip:v1:idx': {} },
+  jpaip: { 'jpaip:v1:idx': {} },
+  /* Polaris Mail's index and the mail settings (mail.js), newest first */
+  mail: { 'mail:v1:index': { id: (x) => x.id, sort: (a, b) => (b.sendAt || b.t || 0) - (a.sendAt || a.t || 0) } },
+  settings: { 'admin:v1:settings': {} },
   /* the dispatch release's policy and its log of checks (dispatch.js); an entry from before the ledger has no id */
   disp: { 'disp:v1:policy': {}, 'disp:v1:log': { id: (x) => x.id || [x.t, x.u, x.bid, x.key, x.res].join('|'), sort: (a, b) => (b.t || 0) - (a.t || 0) } },
 };
@@ -192,7 +206,7 @@ export class OpsLedger {
   /* the document's parts as kept here, { KV key: value }; the first time, seeded from KV. A read that fails is an
      error and nothing is kept: never an empty document written back over what KV has (kvread.js) */
   async docLoad(name) {
-    const D = DOCS[name], st = this.ctx.storage, v = {}; if (!D) throw new LedgerError(400, 'No such document');
+    const D = docOf(name), st = this.ctx.storage, v = {}; if (!D) throw new LedgerError(400, 'No such document');
     const have = await st.get('doc');
     if (have && have !== name) throw new LedgerError(400, 'Not this document');
     if (have) {
@@ -214,16 +228,16 @@ export class OpsLedger {
   }
   /* { doc, parts? } -> { v: { KV key: value }, ver } */
   async docGet(a) {
-    const v = await this.docLoad(a.doc), ks = Array.isArray(a.parts) ? a.parts.filter((k) => k in v) : Object.keys(v);
+    const v = await this.docLoad(a.doc), ks = Array.isArray(a.parts) ? a.parts.filter((k) => typeof k === 'string' && Object.hasOwn(v, k)) : Object.keys(v);
     return { v: Object.fromEntries(ks.map((k) => [k, v[k]])), ver: await this.ctx.storage.get('ver') };
   }
   /* { doc, ver (as docGet gave it), v: { KV key: value } } -> { ok, ver } | { stale: true } (changed since ver) */
   async docPut(a) {
-    const v = await this.docLoad(a.doc), D = DOCS[a.doc];
+    const v = await this.docLoad(a.doc), D = docOf(a.doc);
     if (+a.ver !== (await this.ctx.storage.get('ver'))) return { stale: true };
     const put = {};
     for (const [k, x] of Object.entries(plainObj(a.v) ? a.v : {})) {
-      if (!D[k] || !(D[k].id ? Array.isArray(x) : plainObj(x))) throw new LedgerError(400, 'Not a part of ' + a.doc + ': ' + k);
+      if (!Object.hasOwn(D, k) || !(D[k].id ? Array.isArray(x) : plainObj(x))) throw new LedgerError(400, 'Not a part of ' + a.doc + ': ' + k);
       put[k] = x;
     }
     return { ok: true, ver: await this.docCommit(v, put, false) };
@@ -258,7 +272,7 @@ export class OpsLedger {
      SEED_WAIT merges KV in first (docMerge); until then nothing is written to KV */
   copyDoc() { const p = this.kvTail.then(() => this.copyDocNow()); this.kvTail = p.then(() => {}, () => {}); return p; }
   async copyDocNow() {
-    const st = this.ctx.storage, D = DOCS[await st.get('doc')]; if (!D) return;
+    const st = this.ctx.storage, D = docOf(await st.get('doc')); if (!D) return;
     try {
       const seed = (await st.get('seedAt')) || 0;
       if (Date.now() - seed < SEED_WAIT) { await st.setAlarm(seed + SEED_WAIT); return; }
@@ -279,7 +293,7 @@ export class OpsLedger {
   }
   /* t: KV's parts now, read once the seed's KV cache has run out (merge3); the seed is then let go */
   async docMerge(t) {
-    const st = this.ctx.storage, name = await st.get('doc'), D = DOCS[name], v = await this.docLoad(name), put = {};
+    const st = this.ctx.storage, name = await st.get('doc'), D = docOf(name), v = await this.docLoad(name), put = {};
     for (const [k, sp] of Object.entries(D)) {
       const b = await st.get('b:' + k); if (b === undefined) return;   // merged already
       const m = merge3(sp, b, v[k], t[k]); if (m.took) put[k] = m.v;
@@ -313,7 +327,7 @@ export class OpsLedger {
    "aoc" ---- */
 export const hasLedger = (env) => !!(env && env.LEDGER && typeof env.LEDGER.idFromName === 'function');
 export async function ledger(env, a) {
-  if (a.doc && !DOCS[a.doc]) throw new LedgerError(400, 'No such document');
+  if (a.doc && !docOf(a.doc)) throw new LedgerError(400, 'No such document');
   const name = a.doc ? 'doc:' + a.doc : /^stand/.test(String(a.op)) ? 'stands' : 'aoc';
   const r = await env.LEDGER.get(env.LEDGER.idFromName(name)).fetch('https://ledger/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a) });
   const j = await r.json().catch(() => ({}));
@@ -330,9 +344,10 @@ export async function ledger(env, a) {
    empty one. */
 const LOCAL = new WeakMap();   // per KV binding (an isolate's): { doc: queue }
 export async function docEdit(env, doc, fn, o = {}) {
-  const Err = o.Err || LedgerError, msg = o.msg || DOC_DOWN, D = DOCS[doc];
+  const Err = o.Err || LedgerError, msg = o.msg || DOC_DOWN, D = docOf(doc);
+  if (!D) throw new Err(500, 'No such document: ' + doc);
   if (!hasLedger(env)) {
-    let q = LOCAL.get(env.STORE); if (!q) LOCAL.set(env.STORE, (q = {}));
+    let q = LOCAL.get(env.STORE); if (!q) LOCAL.set(env.STORE, (q = Object.create(null)));
     return (q[doc] = q[doc] || queue())(async () => {
       const v = {}; for (const [k, sp] of Object.entries(D)) v[k] = await kvJson(env.STORE, k, { shape: shapeOf(sp), msg, Err });
       const r = await fn(v);
@@ -351,3 +366,17 @@ export async function docEdit(env, doc, fn, o = {}) {
 }
 /* a document as the ledger has it now: { v: { KV key: value }, ver } (throws when it does not answer) */
 export const docRead = (env, doc, parts) => ledger(env, { op: 'docGet', doc, ...(parts ? { parts } : {}) });
+/* what an admin page is shown of a document (Dec 2026): the ledger's, which is the latest (KV can be a minute behind
+   another location's change); without the ledger, or while it does not answer, KV's (fresh: false then, so nothing
+   is deleted on its word: docs.js's sweep). -> { v: { KV key: value, null while there is none }, fresh }. A KV read
+   that fails is o.Err 503 o.msg (kvread.js), never an empty document shown */
+export async function docView(env, doc, o = {}) {
+  const Err = o.Err || LedgerError, msg = o.msg || DOC_DOWN, D = docOf(doc);
+  if (!D) throw new Err(500, 'No such document: ' + doc);
+  if (hasLedger(env)) {
+    try { const r = await docRead(env, doc); return { v: r.v || {}, fresh: true }; }
+    catch (e) { console.warn('[ledger ' + doc + '] read', e && e.message); }
+  }
+  const v = {}; for (const [k, sp] of Object.entries(D)) v[k] = await kvJson(env.STORE, k, { shape: shapeOf(sp), msg, Err });
+  return { v, fresh: !hasLedger(env) };
+}

@@ -12,7 +12,7 @@
    readers (/admin, the queued arrival report): the cron reads the watch list from there and hands back what it made of
    it (oooPut), and a delay reason staff give goes in there too (docEdit), so neither writes the other's change back
    as it was before, even for another flight. Without the ledger, KV as before. */
-import { docEdit, docRead, hasLedger, ledger } from './ledger.js';
+import { docEdit, docRead, docView, hasLedger, ledger } from './ledger.js';
 import { plainObj } from './kvread.js';
 const LIVE = 'ooo:v1:live', LOG = 'ooo:v1:log', KEEP_MS = 90 * 86400_000, GONE_MS = 10 * 60_000;
 /* arrival reports not handed over yet (deps.arrived said no, or failed): one KV key each, so runs that overlap never
@@ -157,9 +157,15 @@ export async function oooWatch(env, live, deps, now = Date.now()) {
 export async function oooAdmin(req, url, path, env, who) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503);
   try {
-    if (req.method === 'GET' && path === '/admin/api/ooo') return jsonRes({ live: Object.values(await readLive(kv)).filter((r) => !r.tomb && !r.pend), log: await readLog(kv), reasons: DELAY_REASONS, now: Date.now() });
+    if (req.method === 'GET' && path === '/admin/api/ooo') {
+      /* the ledger's (a delay reason given a moment ago in another location is in it); without the ledger, KV's */
+      let live, log;
+      if (hasLedger(env)) { const { v } = await docView(env, 'ooo', { msg: 'Flight times are temporarily unavailable; please try again' }); live = plainObj(v[LIVE]) ? v[LIVE] : {}; log = Array.isArray(v[LOG]) ? v[LOG] : []; }
+      else { live = await readLive(kv); log = await readLog(kv); }
+      return jsonRes({ live: Object.values(live).filter((r) => r && !r.tomb && !r.pend), log, reasons: DELAY_REASONS, now: Date.now() });
+    }
     if (req.method === 'POST' && path === '/admin/api/ooo/reason') {
-      if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
+      if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
       let b; try { b = await req.json(); } catch (e) { return jsonRes({ error: 'Bad body' }, 400); }
       if (!DELAY_REASONS.some((x) => x[0] === b.reason)) return jsonRes({ error: 'Not a delay reason' }, 400);
       /* one change after another with the cron's (docEdit); reasonAt tells the cron's write the reason is newer than
@@ -169,7 +175,7 @@ export async function oooAdmin(req, url, path, env, who) {
         const log = v[LOG] || [], r = log.find((x) => x && x.k === b.k && x.first === +b.first);
         if (r) { Object.assign(r, why); return { put: { [LOG]: log } }; }
         /* a flight still in progress (Flight Watch): the reason goes with it into the log when it parks */
-        const L = v[LIVE] || {}, x = L[b.k];
+        const L = v[LIVE] || {}, x = typeof b.k === 'string' && Object.hasOwn(L, b.k) ? L[b.k] : null;
         if (!x || x.tomb || x.first !== +b.first) return { gone: true };
         Object.assign(x, why); return { live: true, put: { [LIVE]: L } };
       }, { msg: 'Flight times are temporarily unavailable; please try again' });

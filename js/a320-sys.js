@@ -56,7 +56,6 @@
             idgDisc: [false, false],   // IDG 已斷開（不可逆，換情境才重設）
             // FIRE 按鈕按下、滅火瓶放出的時間（st.t 秒），給程序計時用；放開 FIRE 按鈕時 pushedAt 變回 null
             fire: { 1: { pushedAt: null, agent1At: null, agent2At: null }, 2: { pushedAt: null, agent1At: null, agent2At: null }, apu: { pushedAt: null, agentAt: null } },
-            edge: {},
             eng: [{ s: 'off', n2: 0, n1: 0, egt: 20, ff: 0 }, { s: 'off', n2: 0, n1: 0, egt: 20, ff: 0 }],
             apu: { s: 'off', n: 0, egt: 20 },
             ir: [{ p: 0 }, { p: 0 }, { p: 0 }],
@@ -259,12 +258,16 @@
 
         // 液壓
         const h = st.hyd;
-        let g = e[0].n2 >= 50 && p.hydEng1 && !p.fire1 && !st.flt.hydG ? 3000 : 0;
-        let y = ((e[1].n2 >= 50 && p.hydEng2 && !p.fire2) || (p.hydYel && b.ac2)) && !st.flt.hydY ? 3000 : 0;
+        // 液壓故障（a320-fault.js）：kind 'pump' 只有發動機泵失效；其他（油箱漏油）整個系統沒油
+        const fG = st.flt.hydG, fY = st.flt.hydY;
+        const leakG = !!fG && fG.kind !== 'pump', leakY = !!fY && fY.kind !== 'pump';
+        let g = e[0].n2 >= 50 && p.hydEng1 && !p.fire1 && !fG ? 3000 : 0;
+        let y = (e[1].n2 >= 50 && p.hydEng2 && !p.fire2 && !fY) || (p.hydYel && b.ac2 && !leakY) ? 3000 : 0;
         const bl = p.hydBlue && b.ac2 && (e[0].n2 >= 50 || e[1].n2 >= 50) ? 3000 : (st.rat && air && ias >= 100 ? 2600 : 0);
-        if (p.ptu) {
-            if (g < 500 && y > 2000 && b.dcbat && !st.flt.hydG) g = 2500;
-            else if (y < 500 && g > 2000 && b.dcbat && !st.flt.hydY) y = 2500;
+        // PTU 只傳遞液壓「動力」，兩個系統的油不相通：沒油的那一側它救不回來；空轉過熱後就失效（ptuOvht）
+        if (p.ptu && !st.flt.ptuOvht) {
+            if (g < 500 && y > 2000 && b.dcbat && !leakG) g = 2500;
+            else if (y < 500 && g > 2000 && b.dcbat && !leakY) y = 2500;
         }
         h.g = approach(h.g, g, 1500, dt);
         h.b = approach(h.b, bl, 1500, dt);
@@ -314,13 +317,7 @@
         }
         st.cabExcess = air && st.cabAlt > (st.cabExcess ? CAB_WARN - 100 : CAB_WARN);
 
-        // 新出現的紅色警告：亮 MASTER WARN（注入的故障自己會亮，不重複）
-        const edge = (k, on) => {
-            if (on && !st.edge[k] && A.fault && A.fault.master) A.fault.master.warn = true;
-            st.edge[k] = on;
-        };
-        edge('emer', st.emer && air && !st.flt.elecEmer);
-        edge('cab', st.cabExcess && !st.flt.decomp);
+        // MASTER WARN 和連續重複鈴聲由 a320-fault.js 的警告迴圈依 sys.emerConfig()／sys.cabExcess() 處理
     };
 
     // ---------- 燈號邏輯 ----------
@@ -987,9 +984,8 @@
             if (name === 'ils') { st.sel.landl = st.sel.landr = 'ON'; st.sel.nose = 'TAXI'; }
         }
         sys.step(0.05);
-        // 這一步用的還是上一個情境的飛行狀態（A.fcu.apply 在後面）：不要留下 RAT 放出、警告邊緣和客艙高度
+        // 這一步用的還是上一個情境的飛行狀態（A.fcu.apply 在後面）：不要留下 RAT 放出和客艙高度
         st.rat = false;
-        st.edge = {};
         st.cabAlt = null;
         sys.refresh();
     };
@@ -999,4 +995,7 @@
     sys.extAvailNow = extAvailNow;
     sys.cabAlt = () => (st.cabAlt === null ? 0 : st.cabAlt);
     sys.pumpsOK = pumpsOK;
+    // 和頂板按鈕、選擇開關一樣的操作（自動測試用）
+    sys.press = press;
+    sys.setSel = setSel;
 })(window);

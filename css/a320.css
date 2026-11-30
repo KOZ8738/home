@@ -1024,6 +1024,15 @@
     .ck-tab { flex: 1; text-align: center; }
 }
 
+/* 擬真模式（a320.js 在 .ck-wrap 加上 ck-real）：只留駕駛艙本身的提示，教學說明和操作提示都藏起來 */
+.ck-real-only { display: none; }
+.ck-real .ck-real-only { display: inline; }
+.ck-real .ck-tut,
+.ck-real .ck-hint,
+.ck-real .ck-steps-sub { display: none; }
+.ck-real .ck-pfd.off::after,
+.ck-real .ck-nd.off::after { content: ""; }
+
 @media (prefers-reduced-motion: reduce) {
     .ck-mw-b.on { animation: none; }
     .ck-gcover, .ck-dk-head { transition: none; }

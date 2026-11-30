@@ -30,8 +30,9 @@
         if (f && f.apOffWarn) L.push({ t: 'AUTO FLT AP OFF', c: 'r' });
         if (A.sys.emerConfig() && !shown('elecEmer')) L.push({ t: 'ELEC EMER CONFIG', c: 'r' });
         if (A.sys.cabExcess() && !shown('decomp')) L.push({ t: 'CAB PR EXCESS CAB ALT', c: 'r' });
-        // ENG n SHUT DOWN 是琥珀色警戒（a320-fault.js 目前用綠色送來，這裡改色）
-        if (A.fault) A.fault.ewd().forEach((x) => L.push(/^ENG \d SHUT DOWN$/.test(x.t) ? { t: x.t, c: 'a' } : x));
+        if (A.fault) A.fault.ewd().forEach((x) => L.push(x));
+        // 非正常斷開 A/THR（FCU 鈕、失效）：琥珀色警戒，按 MASTER CAUT 清除（a320-fault.js 設定）
+        if (f && f.athrOffWarn) L.push({ t: 'AUTO FLT A/THR OFF', c: 'a' });
         if (!s.pb.fac1 && !s.pb.fac2) L.push({ t: 'AUTO FLT FAC 1+2 FAULT', c: 'a' });
         if (s.eng[0].s === 'run' && s.eng[1].s === 'run') {
             if (s.hyd.g < 1500 && !shown('hydG')) L.push({ t: 'HYD G SYS LO PR', c: 'a' });
@@ -43,7 +44,9 @@
             if (s.eng[i].s === 'run' && !s.pb[`f${k}1`] && !s.pb[`f${k}2`]) L.push({ t: `FUEL ${k} TK PUMP 1+2 LO PR`, c: 'a' });
         });
         if (L.length) L.push({ t: '', c: '' });
-        // 備忘區
+        // 備忘區（特殊備忘排最前面）：takeover pb 斷開 AP 的紅色 AP OFF、instinctive pb 斷開 A/THR 的琥珀色 A/THR OFF
+        if (f && f.apOffMemo) L.push({ t: 'AP OFF', c: 'r' });
+        if (f && f.athrOffMemo) L.push({ t: 'A/THR OFF', c: 'a' });
         const aligning = s.ir.map((r, i) => ({ r, m: s.sel['ir' + (i + 1)] })).filter((x) => x.m === 'NAV' && x.r.p < 1);
         if (aligning.length) {
             // 對準時間是壓縮過的（25 秒），備忘照實機約 10 分鐘換算成剩幾分鐘（無條件進位）
@@ -65,6 +68,8 @@
     // ---------- 系統頁 ----------
     function sdHtml() {
         const s = S();
+        // 擬真模式：沒電的螢幕就是黑的，不放說明
+        if (A.realistic && (!s.buses.dcbat || !A.sys.dispPower('sd'))) return '<p class="ec-off"></p>';
         if (!s.buses.dcbat) return '<p class="ec-off">ECAM 沒有電。先到頂板打開 BAT 1 和 BAT 2。</p>';
         // 顯示器要交流電：只有電池時不亮；SD 在 AC BUS 2（ELEC EMER CONFIG 時也不亮）
         if (!A.sys.dispPower('sd')) return '<p class="ec-off">SD 沒有交流電，顯示器不亮（電池只供直流）。接上 EXT PWR，或啟動 APU 再開 APU GEN。</p>';
@@ -176,7 +181,11 @@
         const clr = el('button', 'ec-btn ec-clr', 'CLR');
         clr.type = 'button';
         clr.setAttribute('aria-label', '清除警告訊息');
-        clr.addEventListener('click', () => { if (A.fcu) A.fcu.state.apOffWarn = false; ecam.render(true); });
+        // CLR：先確認沒有感測的程序動作（例如 CREW OXY MASKS USE），沒有的話清掉 AUTO FLT AP OFF
+        clr.addEventListener('click', () => {
+            if (!(A.fault && A.fault.clr && A.fault.clr()) && A.fcu) A.fcu.state.apOffWarn = false;
+            ecam.render(true);
+        });
         h.pages.append(clr);
     };
 
@@ -196,7 +205,9 @@
         if (force || sd !== lastSd) { hosts.sd.innerHTML = sd; lastSd = sd; }
         if (A.sys.dispPower('ewd')) {
             const lines = ewdLines();
-            const eh = `<p class="ec-fob">FOB ${Math.round(s.fuel.L + s.fuel.C + s.fuel.R)} KG</p>` + lines.map((l) => `<p class="ec-line ${l.c}">${l.t || '&nbsp;'}</p>`).join('');
+            // 擬真模式：拿掉行內的中文說明（全形括號裡的字）
+            const txt = (t) => (A.realistic && t ? t.replace(/（[^）]*）/g, '') : t);
+            const eh = `<p class="ec-fob">FOB ${Math.round(s.fuel.L + s.fuel.C + s.fuel.R)} KG</p>` + lines.map((l) => `<p class="ec-line ${l.c}">${txt(l.t) || '&nbsp;'}</p>`).join('');
             if (force || eh !== lastEwd) { hosts.ewd.innerHTML = eh; lastEwd = eh; }
         } else if (lastEwd !== 'off') { hosts.ewd.innerHTML = ''; lastEwd = 'off'; }
         const li = listHtml();

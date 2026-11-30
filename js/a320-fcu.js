@@ -112,7 +112,9 @@
             hdgMgd: false, hdgSel: 90, hdgPreset: false,
             altSel: 5000, altStep: 100, vsSel: 0, vsPreset: false,
             expedite: false, locArm: false, apprArm: false,
-            lat: '', vert: '', holdAlt: 0, thrust: 0, apOffWarn: false, gearDown: false,
+            lat: '', vert: '', holdAlt: 0, thrust: 0, gearDown: false,
+            // 斷開警告（由 a320-fault.js 設定）：AUTO FLT AP OFF（紅）、AP OFF 備忘（紅）、AUTO FLT A/THR OFF、A/THR OFF 備忘（琥珀）
+            apOffWarn: false, apOffMemo: false, athrOffWarn: false, athrOffMemo: false,
             route: (ROUTES[name] || []).map((w) => Object.assign({}, w)), wp: 0, trail: [], scenario: name,
             range: 40, touchdownMsg: '', dh: null, mda: null, vr: null, iasTr: 0, fdBank: 0, fdVs: 0,
             off: runway().hdg - 90, elev: runway().elev, apprType: cfg.type, ga: false, gaTrk: 90,
@@ -204,7 +206,8 @@
 
     // 給聲音／ECAM 用的事件：window 上的 'a320:fcu'，detail.type 是
     // apOff（detail.voluntary：機長自己斷開）、tripleClick（模式退回，detail.why）、
-    // lvrClb（過了推力減小高度）、minimum、hundredAbove。
+    // lvrClb（過了推力減小高度）、minimum、hundredAbove、athrOff（detail.voluntary：用 instinctive pb 斷開）、
+    // takeoverPb／athrPb（AP、A/THR 已經斷開後再按一次側桿 takeover pb／推力桿按鈕：清除警告）。
     function emit(type, detail) {
         try { root.dispatchEvent(new CustomEvent('a320:fcu', { detail: Object.assign({ type }, detail || {}) })); } catch (e) { /* 舊瀏覽器沒有 CustomEvent */ }
     }
@@ -337,14 +340,25 @@
         }
     }
 
-    // why：fcuButton（按 FCU 的 AP 鈕）、power、att、minimum、rollout 等
-    function disengageAll(warn, why) {
+    // why：takeover（側桿 takeover pb）、fcuButton（按 FCU 的 AP 鈕）、power、att、minimum、rollout、touchdown。
+    // 斷開後的警告（AP OFF 備忘／AUTO FLT AP OFF、衝鋒號、MASTER WARN）由 a320-fault.js 依這個事件處理：
+    // takeover pb（minimum、rollout 是機長在最低高度／滑行時按 takeover pb）是正常斷開，其他方式都算非正常斷開。
+    const TAKEOVER = ['takeover', 'minimum', 'rollout'];
+    function apOffEvent(why) {
+        emit('apOff', { why, voluntary: why === 'fcuButton' || TAKEOVER.includes(why), takeover: TAKEOVER.includes(why), phase: F.phase });
+    }
+    function disengageAll(why) {
         const was = apOn();
         F.ap1 = F.ap2 = false;
         F.lat = ''; F.vert = '';
         F.locArm = F.apprArm = false; F.expedite = false;
-        if (warn && F.phase === 'AIR') F.apOffWarn = true;
-        if (was) emit('apOff', { why: why || '', voluntary: why === 'fcuButton' || why === 'minimum' || why === 'rollout', phase: F.phase });
+        if (was) apOffEvent(why || '');
+    }
+    // A/THR 斷開：voluntary = 推力桿上的 instinctive disconnect pb（正常斷開）；FCU 的 A/THR 鈕、失去電源等是非正常斷開
+    function athrOff(why) {
+        if (!F.athr) return;
+        F.athr = false;
+        emit('athrOff', { why, voluntary: why === 'instinctive', phase: F.phase });
     }
 
     // 可以同時接上 AP1 和 AP2：LOC 或 APPR 已武裝或已接上，或在 LAND、FLARE、ROLL OUT；重飛 SRS 時兩具 AP 也保持接上
@@ -355,13 +369,17 @@
         const key = 'ap' + n;
         if (!F.power) return;
         if (F[key]) {
-            F[key] = false;
-            if (!apOn()) { disengageAll(true, 'fcuButton'); A.toast('AP 已斷開。飛機會維持目前的航向和垂直速度，不再自動修正。'); }
+            if (F[n === 1 ? 'ap2' : 'ap1']) F[key] = false;   // 另一具還接著：只斷開這一具
+            else {
+                disengageAll('fcuButton');
+                A.toast('AP 已斷開（用 FCU 的 AP 鈕斷開算非正常斷開：衝鋒號會一直響，按 MASTER WARN 或 takeover pb 停止）。飛機會維持目前的航向和垂直速度。');
+            }
             fcu.invalidate();
             return;
         }
         if (F.phase === 'ROLL') { A.toast('著陸滾行中不能再接上 AP。'); return; }
         if (F.phase !== 'AIR') { A.toast('AP 只能在空中接上：先按「起飛」。'); return; }
+        if (!A.sys.apPower()) { A.toast('AP 接不上：自動駕駛電腦（FMGC）需要交流電（AC BUS 1 或 2），只有電池時不能用。地面接 EXT PWR 或開 APU GEN，空中要讓發電機或 APU GEN 恢復供電。'); return; }
         if (A.sys.attOK() < 1) { A.toast('AP 接不上：沒有有效的姿態資料（ADIRS 還沒對準）。'); return; }
         if (!A.sys.flightCtlOK()) { A.toast('AP 接不上：FAC 或 ELAC 被關掉了（頂板 FLT CTL）。'); return; }
         const other = n === 1 ? 'ap2' : 'ap1';
@@ -378,10 +396,35 @@
 
     function pressATHR() {
         if (!F.power) return;
-        F.athr = !F.athr;
-        A.toast(F.athr ? 'A/THR 接上：自動推力開始控制速度。' : 'A/THR 斷開：速度維持不變，不再自動調整推力。');
+        if (F.athr) {
+            athrOff('fcuButton');
+            A.toast('A/THR 斷開（用 FCU 的 A/THR 鈕算非正常斷開：ECAM 出現 AUTO FLT A/THR OFF，按 MASTER CAUT 清除）。速度不再自動調整。');
+        } else if (!A.sys.apPower()) {
+            A.toast('A/THR 接不上：自動駕駛電腦（FMGC）需要交流電，只有電池時不能用。');
+            return;
+        } else {
+            F.athr = true;
+            A.toast('A/THR 接上：自動推力開始控制速度。');
+        }
         fcu.invalidate();
     }
+
+    // 側桿上的 takeover pb（AP 斷開）和推力桿上的 A/THR instinctive disconnect pb。
+    // 第一次按斷開；斷開後再按一次是確認、清掉警告（交給 a320-fault.js）。
+    fcu.takeover = function () {
+        if (!F.power || !apOn()) { emit('takeoverPb'); return false; }
+        disengageAll('takeover');
+        A.toast('AP 已用 takeover pb 斷開：紅色 AP OFF、衝鋒號、MASTER WARN。再按一次 takeover pb（或按 MASTER WARN）確認、清除警告。');
+        fcu.invalidate();
+        return true;
+    };
+    fcu.athrDisc = function () {
+        if (!F.power || !F.athr) { emit('athrPb'); return false; }
+        athrOff('instinctive');
+        A.toast('A/THR 已用推力桿上的按鈕斷開：琥珀色 A/THR OFF 和 MASTER CAUT 幾秒後自己消失。');
+        fcu.invalidate();
+        return true;
+    };
 
     function needAP(msg) {
         if (!F.power) return false;
@@ -518,7 +561,7 @@
         F.phase = 'TO'; F.x = 0.05; F.y = 0; F.hdg = RWY_HDG; F.lat = 'RWY'; F.vert = 'SRS'; F.vs = 0; F.alt = F.elev;
         F.ga = false; F.minDone = false; F.handFly = false;
         F.touchdownMsg = '';
-        F.athr = true;
+        F.athr = A.sys.apPower();
         // 推力桿在 TOGA（或 FLX／MCT，MCDU 有輸入 FLEX 溫度時）：A/THR 只是武裝，FMA 顯示 MAN TOGA／MAN FLX
         F.toThr = typeof F.flex === 'number' ? 'FLX' : 'TOGA'; F.lvrT = 0;
         A.toast(`${F.toThr === 'FLX' ? `FLEX 推力（${F.flex}°）` : '起飛推力（TOGA）'}。到 ${F.vr || 150} 節自動抬輪，正爬升後收起落架；離地後按 AP1，到 1500 呎推力收回 CLB、轉成爬升。`);
@@ -531,7 +574,7 @@
         const auto = F.lat === 'LAND' || F.vert === 'FLARE';
         F.alt = F.elev; F.vs = 0; F.bank = 0; F.pitch = 0;
         // 接地時推力桿收到慢車／反推，A/THR 斷開；自動降落時 AP 保持接上（ROLL OUT），減速到約 30 節才斷開
-        if (!auto) F.ap1 = F.ap2 = false;
+        if (!auto && apOn()) { F.ap1 = F.ap2 = false; apOffEvent('touchdown'); }
         F.athr = false; F.handFly = false; F.toThr = ''; F.lvrT = 0;
         F.lat = 'ROLL OUT'; F.vert = ''; F.locArm = F.apprArm = false; F.expedite = false;
         const wc = fcu.windComp();
@@ -557,7 +600,7 @@
         F.vert = 'SRS';
         F.lat = 'GA TRK';
         F.locArm = F.apprArm = false; F.expedite = false;
-        F.athr = true;
+        F.athr = A.sys.apPower();
         F.toThr = 'TOGA'; F.lvrT = 0;
         F.hdgMgd = false; F.hdgSel = Math.round(toReal(F.hdg)) % 360 || 360;
         F.spdMgd = true; F.spdPreset = false;
@@ -672,7 +715,7 @@
             return;
         }
         if (cap === 'RNAV' || F.noAutoland) {
-            disengageAll(false, 'minimum');
+            disengageAll('minimum');
             F.handFly = true;
             A.toast(cap === 'RNAV'
                 ? 'MINIMUM：看到跑道了。RNAV 進場不能自動降落，AP 斷開，機長目視手動落地（模擬）。'
@@ -685,7 +728,10 @@
     // ---------- 飛行模型 ----------
     fcu.step = function (dt) {
         F.power = A.sys.power();
-        if (!F.power && apOn()) disengageAll(true, 'power');
+        if (!F.power && apOn()) disengageAll('power');
+        // AP 和 A/THR 要交流電（FMGC）：只剩電池或 ELEC EMER CONFIG 時斷開（非正常斷開）
+        if (apOn() && !A.sys.apPower()) disengageAll('power');
+        if (F.athr && (!F.power || !A.sys.apPower())) athrOff('power');
         if (F.phase === 'GND') { F.thrust = approach(F.thrust, 0, 1, dt); F.ias = 0; return; }
 
         const engines = A.sys.enginesRunning();
@@ -706,7 +752,7 @@
             // 自動降落的 ROLL OUT：AP 一直接著，減速到 30 節以下由機長斷開（FMA 的 ROLL OUT 留著）
             if (apOn() && F.ias < 30) {
                 F.ap1 = F.ap2 = false;
-                emit('apOff', { why: 'rollout', voluntary: true, phase: F.phase });
+                apOffEvent('rollout');
                 A.toast('減速到 30 節以下：機長斷開 AP，接手滑行。');
             }
             if (F.ias < 3) { F.phase = 'GND'; F.ias = 0; F.lat = ''; F.gearDown = true; A.toast('已停止。可以再按「起飛」，或換一個情境。'); }
@@ -714,7 +760,7 @@
         }
 
         // ---- 空中 ----
-        if (apOn() && A.sys.attOK() < 1) { disengageAll(true, 'att'); A.toast('AP 斷開：姿態資料消失。'); }
+        if (apOn() && A.sys.attOK() < 1) { disengageAll('att'); A.toast('AP 斷開：姿態資料消失。'); }
         checkArmed();
         checkFailure();
         checkMinimums();
@@ -764,7 +810,7 @@
         if (engines === 1) { if (F.alt >= 20450 && F.vs > -700) F.vs = -700; else F.vs = Math.min(F.vs, 900); }
 
         // 速度
-        if (engines === 0) { F.athr = false; F.ias = Math.max(170, F.ias - 1.2 * dt); }
+        if (engines === 0) { athrOff('engines'); F.ias = Math.max(170, F.ias - 1.2 * dt); }
         else if (F.athr || F.vert === 'SRS') F.ias = approach(F.ias, tgt, F.ias < tgt ? 1.6 : 2.2, dt);
 
         // 推力（只是顯示用）
@@ -1022,7 +1068,7 @@
     }
     function renderFMA() {
         if (!fmaEls) return;
-        if (!F.power) { fmaSpan(false); for (let i = 0; i < 5; i++) fmaSet(i, '', '', '', ''); return; }
+        if (!F.power || !A.sys.dispPower('pfd1')) { fmaSpan(false); for (let i = 0; i < 5; i++) fmaSet(i, '', '', '', ''); return; }
         // 推力
         // 推力：推力桿在 TOGA／FLX 時是 MAN TOGA／MAN FLX（白色），過了 THR RED 閃 LVR CLB，之後才是 A/THR 的模式
         const toThr = F.toThr && (F.phase === 'TO' || F.phase === 'AIR');
@@ -1263,7 +1309,8 @@
 
     function renderPFD() {
         if (!pfd) return;
-        const on = F.power;
+        // PFD/ND 是顯示器，要交流電（機長側 PFD1/ND1 在 AC ESS）；FCU 面板本身只要直流電（F.power）
+        const on = F.power && A.sys.dispPower('pfd1');
         pfd.host.classList.toggle('off', !on);
         if (!on) return;
         const air = F.phase === 'AIR';
@@ -1523,8 +1570,9 @@
 
     function renderND() {
         if (!nd) return;
-        nd.host.classList.toggle('off', !F.power);
-        if (!F.power) return;
+        const ndOn = F.power && A.sys.dispPower('nd1');
+        nd.host.classList.toggle('off', !ndOn);
+        if (!ndOn) return;
         const mode = fcu.ndMode, range = F.range;
         if (nd.mode !== mode || nd.range !== range) ndRebuild(mode, range);
         const g = ND_GEOM[mode];
@@ -1637,7 +1685,8 @@
     fcu.renderSlow = function () {
         renderPanel();
         renderFMA();
-        const txt = F.power ? modeHelp() : 'FCU 沒有電：到頂板打開 BAT 1、BAT 2，或接上地面電源。';
+        const txt = !F.power ? 'FCU 沒有電：到頂板打開 BAT 1、BAT 2。'
+            : !A.sys.dispPower('pfd1') ? 'PFD、ND 和 MCDU 是顯示器，要交流電：只開電池時不會亮，AP 和 A/THR 也不能接上。接上 EXT PWR，或啟動 APU 再開 APU GEN（空中要讓發電機恢復供電）。' : modeHelp();
         set1(help, txt);
         if (readout) {
             const r = F.power && F.phase !== 'GND' ? `速度 ${Math.round(F.ias)} 節（M${machOf(Math.max(1, F.ias), F.alt).toFixed(2)}）　高度 ${Math.round(F.alt)} 呎（離地 ${Math.round(agl())}）　航向 ${pad(toReal(F.hdg), 3)}°　垂直速度 ${Math.round(F.vs / 10) * 10} 呎／分` : '';

@@ -423,7 +423,7 @@
     function current() { pageCache = (PAGES[M.page] || PAGES.MENU)(); return pageCache; }
 
     function press(key) {
-        if (!A.fcu.state.power) return;
+        if (!A.fcu.state.power || !A.sys.dispPower('mcdu1')) return;
         if (A.snd && A.snd.tick) A.snd.tick();
         if (FUNC[key]) {
             if (key === 'DIR') M.dirPick = null;
@@ -498,7 +498,7 @@
     function render(force) {
         if (!scr) return;
         const fl = A.fcu.state;
-        const on = !!fl.power;
+        const on = !!fl.power && A.sys.dispPower('mcdu1');   // MCDU1 是顯示器，要交流電（AC ESS）
         scr.classList.toggle('off', !on);
         const all = [];
         // 開始起飛滾行時 V1／VR／V2 還沒輸入完：暫存列提示 CHECK TAKE OFF DATA（飛行程式會用預設的 VR 150、V2）

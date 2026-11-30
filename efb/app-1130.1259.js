@@ -11354,7 +11354,9 @@ function dispGot(j){if(!j||!RS.ci)return;if(j.dispErr)DISP.err=j.dispErr;if(j.di
   RS.ci.disp=j.disp;store.set("checkin",RS.ci);if(cur==="roster"||cur==="simbrief")render()}
 function ciOfpSync(force){try{
   const ci=RS.ci;if(!ci||!ci.bookingId||ofp._sample||typeof authOn!=="function"||!authOn()||!authSrv())return;
-  if(ci.std&&Date.now()>ci.std+3600e3)return;
+  /* by itself not later than an hour after STD; a Check again the pilot asks for still goes (flights leave late, and
+     the server checks a late one for when it can still leave) */
+  if(ci.std&&Date.now()>ci.std+3600e3&&force!=="re")return;
   const x=O();if(S(x.o.icao_code)!==ci.from||S(x.d.icao_code)!==ci.to)return;
   const wt=ofp.weights||{},fu=ofp.fuel||{},ac=ofp.aircraft||{},pa=ofp.params||{};
   const w={units:/^lb/i.test(S(pa.units))?"lbs":"kgs",zfw:N(wt.est_zfw),mzfw:N(wt.max_zfw),tow:N(wt.est_tow),mtow:N(wt.max_tow),ldw:N(wt.est_ldw),mlw:N(wt.max_ldw),oew:N(wt.oew),
@@ -11398,7 +11400,7 @@ document.addEventListener("click",async e=>{const t=e.target.closest&&e.target.c
     finally{DISP.busy="";render()}return}
   if(d.dispok!=null){const why=DISP.why.trim();if(why.length<4){DISP.err="Write why the flight can go as planned.";render();return}
     DISP.busy="capt";DISP.err="";render();
-    try{const j=await pmPost("/api/efb/crew/release",{bookingId:ci.bookingId,reason:why});DISP.capt=false;DISP.why="";dispGot(j);toast("Released · "+(j.disp&&j.disp.rel?j.disp.rel.no:ci.callsign||ci.flight||""))}
+    try{const j=await pmPost("/api/efb/crew/release",{bookingId:ci.bookingId,reason:why,keys:((ci.disp&&ci.disp.items)||[]).filter(i=>i.sev==="soft").map(i=>i.k)});DISP.capt=false;DISP.why="";dispGot(j);toast("Released · "+(j.disp&&j.disp.rel?j.disp.rel.no:ci.callsign||ci.flight||""))}
     catch(er){DISP.err=/fetch|network/i.test(er.message)?"Can’t reach the EFB server":er.message}
     finally{DISP.busy="";render()}}});
 document.head.insertAdjacentHTML("beforeend",`<style>

@@ -135,17 +135,37 @@ export function hazards(wx) {
   for (const t of String(wx || '').toUpperCase().split(/\s+/)) { if (!t || /^VC/.test(t) && !/TS/.test(t)) continue; for (const [re, name] of HZ) if (re.test(t)) out.add(name); }
   return out;
 }
-/* the worst forecast in a time window (ms): prevailing (the TAF's base, FM and BECMG groups; BECMG counted from its
-   start, so a change is counted on both sides of it) and temporary (TEMPO, PROB) apart. null when the TAF does not
-   reach the window. */
+/* the worst forecast in a time window (ms): prevailing (the TAF's base, FM and BECMG groups) and temporary (TEMPO,
+   PROB) apart. null when the TAF does not reach the window.
+   A BECMG group (aviationweather.gov: timeFrom the start of the change, timeBec its end, timeTo the end of the group)
+   gives only what changes: what it leaves out (no visibility, no clouds, no weather) stays as it was. While it is
+   becoming (timeFrom to timeBec, or timeTo without one) the conditions before it may still hold, so the worse of
+   before and after counts: "0600 FG OVC000 BECMG 3011/3014 6000 NSW NSC" is still fog at 12Z. */
+const isTemp = (f) => /TEMPO|PROB/i.test(String(f.fcstChange || '')) || (f.probability != null && f.probability !== '');
+const has = (v) => v != null && v !== '';
 export function tafWindow(taf, t0, t1) {
   if (!taf || !Array.isArray(taf.fcsts)) return null;
   const a = t0 / 1000, b = t1 / 1000, out = { cig: Infinity, vis: Infinity, hz: new Set(), tCig: Infinity, tVis: Infinity, tHz: new Set(), n: 0 };
+  const over = (x, y) => +x < b && +y > a;
+  const take = (s) => { out.n++; out.cig = Math.min(out.cig, s.cig); if (s.vis != null) out.vis = Math.min(out.vis, s.vis); s.hz.forEach((x) => out.hz.add(x)); };
+  let prev = null;   // the prevailing conditions as the last group left them: { cig, vis, hz }
   for (const f of taf.fcsts) {
-    if (!f || !(+f.timeFrom < b && +f.timeTo > a)) continue;
-    const temp = /TEMPO|PROB/i.test(String(f.fcstChange || '')) || (f.probability != null && f.probability !== ''), c = cigFt(f), v = visM(f.visib), hz = hazards(f.wxString);
-    if (temp) { out.tCig = Math.min(out.tCig, c); if (v != null) out.tVis = Math.min(out.tVis, v); hz.forEach((x) => out.tHz.add(x)); }
-    else { out.n++; out.cig = Math.min(out.cig, c); if (v != null) out.vis = Math.min(out.vis, v); hz.forEach((x) => out.hz.add(x)); }
+    if (!f) continue;
+    if (isTemp(f)) {
+      if (!over(f.timeFrom, f.timeTo)) continue;
+      const v = visM(f.visib); out.tCig = Math.min(out.tCig, cigFt(f)); if (v != null) out.tVis = Math.min(out.tVis, v); hazards(f.wxString).forEach((x) => out.tHz.add(x));
+      continue;
+    }
+    const becmg = /BECMG/i.test(String(f.fcstChange || '')) && prev;
+    const s = becmg
+      ? { cig: (Array.isArray(f.clouds) && f.clouds.length) || has(f.vertVis) ? cigFt(f) : prev.cig, vis: has(f.visib) ? visM(f.visib) : prev.vis, hz: has(f.wxString) ? hazards(f.wxString) : prev.hz }
+      : { cig: cigFt(f), vis: visM(f.visib), hz: hazards(f.wxString) };
+    if (becmg) {
+      const end = has(f.timeBec) ? Math.min(+f.timeBec, +f.timeTo) : +f.timeTo;
+      if (over(f.timeFrom, end)) { take(prev); take(s); }
+      if (over(end, f.timeTo)) take(s);
+    } else if (over(f.timeFrom, f.timeTo)) take(s);
+    prev = s;
   }
   return out.n ? out : null;
 }
@@ -165,20 +185,22 @@ export async function fetchTafs(ids, fetcher = fetch) {
 const ft = (v) => (v === Infinity ? 'none' : Math.round(v) + ' ft'), m = (v) => (v === Infinity ? '10 km+' : v >= 9999 ? '10 km+' : Math.round(v) + ' m');
 const hm = (t) => new Date(t).toISOString().slice(11, 16).replace(':', '') + 'Z';
 const list = (s) => [...s].join(', ');
-/* when the flight leaves and lands (ms): the booking's STD, else the plan's; landing from the plan's times */
-export function flightTimes(ci, p) {
-  const etd = (ci && ci.std) || (p.out ? p.out * 1000 : null);
-  let eta = null;
+/* when the flight leaves and lands (ms): the booking's STD, else the plan's; landing from the plan's times. With now:
+   a departure time already past is now (the flight is late: a check made then is for when it can still leave), and
+   the landing moves with it */
+export function flightTimes(ci, p, now) {
+  let etd = (ci && ci.std) || (p.out ? p.out * 1000 : null), eta = null;
   if (etd && p.ete) eta = etd + ((p.txo != null ? p.txo : 900) + p.ete) * 1000;
   else if (p.on) eta = p.on * 1000;
   else if (ci && ci.sta) eta = ci.sta;
+  if (now && etd && etd < now) { const late = now - etd; etd = now; if (eta) eta += late; }
   return { etd, eta };
 }
 /* -> { res: 'ok' | 'remarks' | 'hold' | 'fail', items: [{ k, sev: 'hard' | 'soft' | 'warn', t }], etd, eta }.
    wx: { ICAO: taf } or null (the weather could not be read) */
 export function checkPlan(ci, p, wx, P, now = Date.now()) {
   const items = [], add = (k, sev, t) => items.push({ k, sev, t }), U = p.units === 'lbs' ? 'lb' : 'kg', n = (v) => Math.round(v).toLocaleString('en-US') + ' ' + U;
-  const { etd, eta } = flightTimes(ci, p);
+  const { etd, eta } = flightTimes(ci, p, now);
   /* the plan is the booking's */
   if (ci) {
     const fl = String(ci.callsign || ci.flight || '').replace(/\s+/g, '').toUpperCase(), fls = [ci.callsign, ci.flight].map((x) => String(x || '').replace(/\s+/g, '').toUpperCase()).filter(Boolean);
@@ -219,28 +241,46 @@ export function checkPlan(ci, p, wx, P, now = Date.now()) {
     if (dest && eta) {
       const d = at(dest, eta);
       if (!wx[dest]) { if (alts.length < 2) add('desttaf', 'soft', 'No TAF for the destination ' + dest + ': plan a second alternate'); }
-      else if (!d) add('desttaf', 'warn', 'The TAF for ' + dest + ' does not reach the ETA of ' + hm(eta) + ' yet: check again before departure');
-      else {
+      /* a TAF that does not reach the ETA: within 30 h it will not before departure, so it is as good as none (a
+         second alternate, or the captain's word); further out a remark, to check again */
+      else if (!d) {
+        if (!soon(eta)) add('desttaf', 'warn', 'The TAF for ' + dest + ' does not reach the ETA of ' + hm(eta) + ' yet: check again before departure');
+        else if (alts.length < 2) add('desttaf', 'soft', 'The TAF for ' + dest + ' does not cover the ETA of ' + hm(eta) + ': plan a second alternate');
+      } else {
         if ((d.cig < P.destCig || d.vis < P.destVis) && alts.length < 2) add('destwx', 'soft', dest + ' forecast below the destination minima around ' + hm(eta) + ' (ceiling ' + ft(d.cig) + ', visibility ' + m(d.vis) + '): plan a second alternate');
         else if (d.tCig < P.destCig || d.tVis < P.destVis) add('desttempo', 'warn', dest + ': TEMPO or PROB below minima around ' + hm(eta) + ' (ceiling ' + ft(d.tCig) + ', visibility ' + m(d.tVis) + ')');
         const hz = new Set([...d.hz, ...d.tHz]);
         if (hz.size) add('desthz', 'warn', dest + ': ' + list(hz) + ' forecast around ' + hm(eta) + (extraT != null && extraT < 15 * 60 ? ': consider extra fuel' : ''));
       }
     }
-    /* alternates: at least one at or above the alternate minima */
+    /* alternates: at least one at or above the alternate minima. With none, each is judged and named (keys carry the
+       airport, so a captain who accepted one alternate's weather has not accepted another's): no TAF or below the
+       minima is soft; a TAF that does not reach yet is a remark only while the ETA is more than 30 h away */
     if (alts.length && eta) {
-      const res = alts.map((id) => ({ id, taf: wx[id], d: at(id, eta + 45 * MIN) }));
+      const ta = eta + 45 * MIN, res = alts.map((id) => ({ id, taf: wx[id], d: at(id, ta) }));
       const good = res.filter((r) => r.d && r.d.cig >= P.altnCig && r.d.vis >= P.altnVis);
       if (!good.length) {
-        const r = res[0];
-        if (!r.taf) add('altntaf', 'soft', 'No TAF for the alternate ' + r.id + ': choose an alternate with a TAF');
-        else if (!r.d) add('altntaf', soon(eta) ? 'soft' : 'warn', 'The TAF for ' + r.id + ' does not reach the time you could get there' + (soon(eta) ? '' : ' yet: check again before departure'));
-        else add('altnwx', 'soft', r.id + ' forecast below the alternate minima (ceiling ' + ft(r.d.cig) + ', visibility ' + m(r.d.vis) + '; the policy is ' + P.altnCig + ' ft and ' + P.altnVis + ' m)');
-      } else if (good[0].d.tCig < P.altnCig || good[0].d.tVis < P.altnVis) add('altntempo', 'warn', good[0].id + ': TEMPO or PROB below the alternate minima');
+        for (const r of res) {
+          if (!r.taf) add('altntaf:' + r.id, 'soft', 'No TAF for the alternate ' + r.id + ': choose an alternate with a TAF');
+          else if (!r.d) add('altntaf:' + r.id, soon(eta) ? 'soft' : 'warn', 'The TAF for the alternate ' + r.id + ' does not reach the time you could get there' + (soon(eta) ? '' : ' yet: check again before departure'));
+          else add('altnwx:' + r.id, 'soft', r.id + ' forecast below the alternate minima (ceiling ' + ft(r.d.cig) + ', visibility ' + m(r.d.vis) + '; the policy is ' + P.altnCig + ' ft and ' + P.altnVis + ' m)');
+        }
+      } else {
+        const g = good[0];
+        if (g.d.tCig < P.altnCig || g.d.tVis < P.altnVis) add('altntempo', 'warn', g.id + ': TEMPO or PROB below the alternate minima');
+        /* the alternate counted on: its thunderstorms and the like, a remark as at the destination */
+        const hz = new Set([...g.d.hz, ...g.d.tHz]);
+        if (hz.size) add('altnhz', 'warn', g.id + ': ' + list(hz) + ' forecast around ' + hm(ta));
+      }
     }
-    /* departure: below landing minima, a takeoff alternate */
+    /* departure: below landing minima, a takeoff alternate. No TAF there, or one that does not cover the departure
+       (within 30 h it will not in time), is weather nobody knows: a takeoff alternate too, or the captain's word */
     if (ci && ci.from && etd) {
       const d = at(ci.from, etd);
+      if (!d && !p.toAlt) {
+        if (!wx[ci.from]) add('deptaf', soon(etd) ? 'soft' : 'warn', 'No TAF for the departure ' + ci.from + ': plan a takeoff alternate');
+        else add('deptaf', soon(etd) ? 'soft' : 'warn', 'The TAF for ' + ci.from + ' does not cover the departure at ' + hm(etd) + (soon(etd) ? ': plan a takeoff alternate' : ' yet: check again before departure'));
+      }
       if (d && (d.cig < P.depCig || d.vis < P.depVis) && !p.toAlt) add('toalt', 'soft', ci.from + ' forecast below landing minima around ' + hm(etd) + ' (ceiling ' + ft(d.cig) + ', visibility ' + m(d.vis) + '): plan a takeoff alternate');
       const hz = d ? new Set([...d.hz, ...d.tHz]) : new Set();
       if (hz.size) add('dephz', 'warn', ci.from + ': ' + list(hz) + ' forecast around ' + hm(etd));

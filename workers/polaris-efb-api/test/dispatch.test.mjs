@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { visM, cigFt, hazards, tafWindow, checkPlan, cleanPlan, cleanPolicy, DEF_POLICY, planKey, releaseNo, releaseMsg, fetchTafs,
+import { visM, cigFt, hazards, tafWindow, checkPlan as checkPlan0, cleanPlan, cleanPolicy, DEF_POLICY, planKey, releaseNo, releaseMsg, fetchTafs,
   flightTimes, readPolicy, policyOf, logCheck, logTrim, dispatchAdmin, POLICY_KEY, LOG_KEY } from '../src/dispatch.js';
 
 let n = 0;
@@ -15,6 +15,8 @@ const test = async (name, fn) => { await fn(); n++; console.log('ok', n, name); 
 
 const H = 3600, T0 = Date.UTC(2026, 10, 29, 6, 0) / 1000; // 0600Z
 const P = { ...DEF_POLICY, on: true };
+/* checked an hour before the 0600Z departure unless a test says when (a departure already past counts from now) */
+const checkPlan = (c, p, wx, PP, now = (T0 - H) * 1000) => checkPlan0(c, p, wx, PP, now);
 /* a TAF valid T0-6h .. T0+24h: base and groups as aviationweather.gov decodes them */
 const taf = (id, base, groups = []) => ({ icaoId: id, issueTime: '2026-11-29T00:00:00.000Z', validTimeFrom: T0 - 6 * H, validTimeTo: T0 + 24 * H, rawTAF: 'TAF ' + id,
   fcsts: [{ timeFrom: T0 - 6 * H, timeTo: T0 + 24 * H, fcstChange: null, probability: null, visib: '6+', wxString: null, vertVis: null, clouds: [{ cover: 'FEW', base: 3000 }], ...base }, ...groups] });
@@ -99,11 +101,11 @@ await test('destination below its minima needs a second alternate; TEMPO and thu
 
 await test('an alternate under its planning minima, or with no TAF: soft; one good alternate is enough', () => {
   const low = { ...wxAll(), RJTT: taf('RJTT', { visib: 1, clouds: [{ cover: 'BKN', base: 400 }] }) };
-  const r = checkPlan(ci, plan(), low, P); assert.equal(r.res, 'hold'); assert.deepEqual(keys(r), ['altnwx']);
+  const r = checkPlan(ci, plan(), low, P); assert.equal(r.res, 'hold'); assert.deepEqual(keys(r), ['altnwx:RJTT']);
   assert.match(r.items[0].t, /RJTT forecast below the alternate minima \(ceiling 400 ft, visibility 1609 m; the policy is 600 ft and 3000 m\)/);
   assert.equal(checkPlan(ci, plan({ alts: ['RJTT', 'RJBB'] }), low, P).res, 'ok');
   const none = wxAll(); delete none.RJTT;
-  assert.deepEqual(keys(checkPlan(ci, plan(), none, P)), ['altntaf']);
+  assert.deepEqual(keys(checkPlan(ci, plan(), none, P)), ['altntaf:RJTT']);
 });
 
 await test('no forecast for the destination: a second alternate; the weather not read: a remark only', () => {
@@ -163,9 +165,12 @@ function mkSql() {
   return { exec(q, ...b) { const st = db.prepare(q); if (/^\s*(SELECT|PRAGMA)/i.test(q)) { const rows = st.all(...b); return { toArray: () => rows }; } st.run(...b); return { toArray: () => [] }; } };
 }
 function mkKv() { const m = new Map(); return { m, async get(k, t) { const v = m.get(k); if (v == null) return null; return t === 'json' ? JSON.parse(v) : v; }, async put(k, v) { m.set(k, typeof v === 'string' ? v : String(v)); }, async delete(k) { m.delete(k); } }; }
-let WX = wxAll();
+let WX = wxAll(), TAF_HOOK = null;   // TAF_HOOK: run once while the next TAF request is out (something happening meanwhile)
 const realFetch = globalThis.fetch;
-globalThis.fetch = async (u) => { if (/aviationweather\.gov\/api\/data\/taf/.test(String(u))) return new Response(JSON.stringify(Object.values(WX))); throw new Error('no network in tests: ' + u); };
+globalThis.fetch = async (u) => {
+  if (/aviationweather\.gov\/api\/data\/taf/.test(String(u))) { if (TAF_HOOK) { const h = TAF_HOOK; TAF_HOOK = null; h(); } return new Response(JSON.stringify(Object.values(WX))); }
+  throw new Error('no network in tests: ' + u);
+};
 const realNow = Date.now; let NOW = (T0 - 2 * H) * 1000; Date.now = () => NOW;
 const { Crew } = await import('../src/crew.js');
 const env = { STORE: mkKv() };
@@ -400,6 +405,124 @@ await test('the release wording (aoctpl.js "rel") saved through the ledger at th
   /* the default wording with the page's sample values */
   const K = AOC_KINDS.find((x) => x.k === 'rel'), pv = aocMsg({ rel: K.def }, 'rel', K.sample);
   assert.equal(pv.title, 'DISPATCH RELEASE'); assert.match(pv.body, /^DISPATCH RELEASE PAW703\/23NOV\/R1\nPAW703\/23NOV  KSFO-KLAX  ALTN KONT\n/);
+});
+
+/* ---- the review of 9d6bd1d: the weather rules, the loadsheet's write and the captain's acceptance ---- */
+const D30 = Date.UTC(2026, 10, 30) / 1000;
+/* a TAF as aviationweather.gov's JSON has it, from its groups (timeFrom / timeTo / timeBec in unix s, fcstChange) */
+const tafJ = (id, fcsts) => ({ icaoId: id, issueTime: '2026-11-29T23:00:00.000Z', validTimeFrom: D30, validTimeTo: D30 + 30 * H, rawTAF: 'TAF ' + id,
+  fcsts: fcsts.map((f) => ({ timeFrom: D30, timeTo: D30 + 30 * H, timeBec: null, fcstChange: null, probability: null, visib: '6+', wxString: null, vertVis: null, clouds: [{ cover: 'FEW', base: 3000, type: null }], ...f })) });
+/* EHAM 3000/0106 0600 FG OVC000 BECMG 3011/3014 6000 NSW NSC */
+const EHAM = tafJ('EHAM', [{ timeTo: D30 + 11 * H, visib: 0.37, wxString: 'FG', clouds: [{ cover: 'OVC', base: 0, type: null }] },
+  { timeFrom: D30 + 11 * H, timeBec: D30 + 14 * H, fcstChange: 'BECMG', visib: 3.73, wxString: 'NSW', clouds: [{ cover: 'NSC', base: null, type: null }] }]);
+const ciE = { bookingId: '930', flight: 'PAW300', callsign: 'PAW300', from: 'EGLL', to: 'EHAM', std: (D30 + 10 * H) * 1000 };
+const planE = (o = {}) => plan({ flight: 'PAW300', reg: '', gen: D30 + 8 * H, out: D30 + 10 * H, ete: 2 * H - 900, alts: ['EBBR'], ...o });   // ETA 1200Z
+const wxE = () => ({ EGLL: tafJ('EGLL', [{}]), EBBR: tafJ('EBBR', [{}]), EHAM });
+const nowE = (D30 + 9 * H) * 1000;
+
+await test('review 1: an improving BECMG: the conditions before it hold until it has become (timeBec), so fog at 12Z is not released on 6 km NSC', () => {
+  const at12 = tafWindow(EHAM, (D30 + 11 * H) * 1000, (D30 + 13 * H) * 1000);
+  assert.equal(at12.cig, 0); assert.equal(at12.vis, 595);
+  const at16 = tafWindow(EHAM, (D30 + 15 * H) * 1000, (D30 + 17 * H) * 1000);
+  assert.equal(at16.cig, Infinity); assert.equal(at16.vis, 6003); assert.deepEqual([...at16.hz], []);
+  const r = checkPlan(ciE, planE(), wxE(), P, nowE); assert.equal(r.res, 'hold'); assert.deepEqual(keys(r), ['destwx']);
+  assert.match(r.items[0].t, /EHAM forecast below the destination minima around 1200Z \(ceiling 0 ft, visibility 595 m\)/);
+  assert.equal(checkPlan(ciE, planE({ ete: 6 * H - 900 }), wxE(), P, nowE).res, 'ok', 'after 14Z it has become 6 km NSC');
+  /* without timeBec the change runs to the group's timeTo; a BECMG that gives only a visibility keeps the cloud */
+  const noBec = tafJ('EHAM', [{ timeTo: D30 + 11 * H, visib: 0.37, clouds: [{ cover: 'OVC', base: 0 }] }, { timeFrom: D30 + 11 * H, timeTo: D30 + 20 * H, fcstChange: 'BECMG', visib: 3.73, wxString: null, clouds: [] }]);
+  assert.equal(tafWindow(noBec, (D30 + 18 * H) * 1000, (D30 + 19 * H) * 1000).cig, 0);
+  const visOnly = tafJ('EHAM', [{ timeTo: D30 + 11 * H, clouds: [{ cover: 'BKN', base: 300 }] }, { timeFrom: D30 + 11 * H, timeBec: D30 + 12 * H, fcstChange: 'BECMG', visib: 1, clouds: [] }]);
+  const v = tafWindow(visOnly, (D30 + 15 * H) * 1000, (D30 + 16 * H) * 1000); assert.equal(v.cig, 300); assert.equal(v.vis, 1609);
+});
+
+await test('review 2: a destination TAF that does not cover the ETA: within 30 h as good as none (soft, a second alternate); further out a remark', () => {
+  const short = { ...wxAll(), RJAA: taf('RJAA', { timeTo: T0 + 2 * H }) };
+  const r = checkPlan(ci, plan(), short, P); assert.equal(r.res, 'hold'); assert.deepEqual(keys(r), ['desttaf']); assert.match(r.items[0].t, /does not cover the ETA of 0915Z: plan a second alternate/);
+  assert.equal(checkPlan(ci, plan({ alts: ['RJTT', 'RJBB'] }), short, P).res, 'ok');
+  const far = checkPlan(ci, plan(), short, P, (T0 - 40 * H) * 1000); assert.equal(far.res, 'remarks'); assert.deepEqual(keys(far, 'warn'), ['desttaf']);
+});
+
+await test('review 3: with no good alternate each is judged and named; a remark only when every one merely does not reach yet, more than 30 h out', () => {
+  const later = (id) => taf(id, { timeTo: T0 + 2 * H }), low = (id) => taf(id, { visib: 1, clouds: [{ cover: 'BKN', base: 400 }] }), now40 = (T0 - 40 * H) * 1000;
+  const r = checkPlan(ci, plan({ alts: ['RJTT', 'RJBB'] }), { ...wxAll(), RJTT: later('RJTT'), RJBB: low('RJBB') }, P, now40);
+  assert.equal(r.res, 'hold'); assert.deepEqual(keys(r, 'soft'), ['altnwx:RJBB']); assert.deepEqual(keys(r, 'warn'), ['altntaf:RJTT']);
+  assert.match(r.items.find((x) => x.k === 'altnwx:RJBB').t, /^RJBB forecast below/); assert.match(r.items.find((x) => x.k === 'altntaf:RJTT').t, /alternate RJTT does not reach/);
+  const none = { ...wxAll(), RJTT: later('RJTT') }; delete none.RJBB;
+  assert.deepEqual(keys(checkPlan(ci, plan({ alts: ['RJTT', 'RJBB'] }), none, P, now40), 'soft'), ['altntaf:RJBB']);
+  assert.equal(checkPlan(ci, plan({ alts: ['RJTT', 'RJBB'] }), { ...wxAll(), RJTT: later('RJTT'), RJBB: later('RJBB') }, P, now40).res, 'remarks');
+  assert.deepEqual(keys(checkPlan(ci, plan({ alts: ['RJTT', 'RJBB'] }), { ...wxAll(), RJTT: later('RJTT'), RJBB: later('RJBB') }, P), 'soft'), ['altntaf:RJBB', 'altntaf:RJTT'], 'inside 30 h');
+});
+
+await test('review 6: no departure TAF, or one not covering the departure: soft unless a takeoff alternate is planned', () => {
+  const none = wxAll(); delete none.RCTP;
+  const r = checkPlan(ci, plan(), none, P); assert.equal(r.res, 'hold'); assert.deepEqual(keys(r), ['deptaf']); assert.match(r.items[0].t, /No TAF for the departure RCTP: plan a takeoff alternate/);
+  assert.equal(checkPlan(ci, plan({ toAlt: 'RCKH' }), none, P).res, 'ok');
+  assert.deepEqual(keys(checkPlan(ci, plan(), { ...wxAll(), RCTP: taf('RCTP', { timeTo: T0 - 2 * H }) }, P)), ['deptaf']);
+  /* a departure time already past counts from now: the TAFs are read for when the flight can still leave */
+  const ft0 = flightTimes(ci, plan(), (T0 + 2 * H) * 1000); assert.equal(ft0.etd, (T0 + 2 * H) * 1000); assert.equal(ft0.eta, (T0 + 2 * H + 900 + 3 * H) * 1000);
+});
+
+await test('review 7: the alternate counted on: its thunderstorms and the like are a remark, as at the destination', () => {
+  const r = checkPlan(ci, plan(), { ...wxAll(), RJTT: taf('RJTT', { wxString: 'TSRA', clouds: [{ cover: 'BKN', base: 3000, type: 'CB' }] }) }, P);
+  assert.equal(r.res, 'remarks'); assert.deepEqual(keys(r), ['altnhz']); assert.match(r.items[0].t, /^RJTT: thunderstorms forecast around 1000Z$/);
+  const t = checkPlan(ci, plan(), { ...wxAll(), RJTT: taf('RJTT', {}, [{ timeFrom: T0 + 3 * H, timeTo: T0 + 5 * H, fcstChange: 'TEMPO', visib: 4, wxString: 'FZRA', clouds: [] }]) }, P);
+  assert.deepEqual(keys(t), ['altnhz']); assert.match(t.items[0].t, /freezing precipitation/);
+});
+
+await test('review 4: the final loadsheet sent while a release is stored keeps the release (written on the check-in as it is then, not the copy read before)', async () => {
+  const W = world({ [POLICY_KEY]: ON, [LOG_KEY]: [] }); WX = wxAll();
+  const C = newCrew(W.env);
+  await C.call({ op: 'checkin', u: 'PAW0009', booking });
+  await C.call({ op: 'ciOfp', u: 'PAW0009', bookingId: '901', w });   // the weights only: nothing to check yet
+  let go; const gate = new Promise((r) => { go = r; }), get = W.kv.get;
+  W.kv.get = async (k, t) => { if (k === 'stands:v1:plan') await gate; return get(k, t); };   // the loadsheet waits while the plan comes in
+  const job = C.runJob({ kind: 'ls', u: 'PAW0009', id: 'ls:PAW0009' }, { bid: '901' });
+  const r = await C.call({ op: 'ciOfp', u: 'PAW0009', bookingId: '901', w, p: plan() }); assert.equal(r.disp.rel.no, 'PAW102/29NOV/R1');
+  go(); await job; W.kv.get = get;
+  const g = (await C.call({ op: 'ciGet', u: 'PAW0009' })).checkin;
+  assert.ok(g.lsSent, 'the loadsheet marked'); assert.equal(g.disp && g.disp.rel && g.disp.rel.no, 'PAW102/29NOV/R1', 'the release kept');
+  const again = await C.call({ op: 'ciOfp', u: 'PAW0009', bookingId: '901', w, p: plan() });
+  assert.equal(again.disp.rel.no, 'PAW102/29NOV/R1', 'no second release number'); assert.deepEqual(W.aocs().map((m) => m.auto).sort(), ['ls', 'rel']);
+});
+
+await test('review 5: the captain\'s acceptance checks the plan again under the policy as it is, against what the captain saw, and never releases a plan replaced meanwhile', async () => {
+  const W = world({ [POLICY_KEY]: ON, [LOG_KEY]: [] }); const C = newCrew(W.env);
+  WX = { ...wxAll(), RJTT: taf('RJTT', { visib: 1, clouds: [{ cover: 'BKN', base: 400 }] }) };
+  await C.call({ op: 'checkin', u: 'PAW0010', booking });
+  const h = await C.call({ op: 'ciOfp', u: 'PAW0010', bookingId: '901', w, p: plan({ finT: 35 * 60 }) }); assert.equal(h.disp.res, 'hold');
+  const accept = (keys) => C.call({ op: 'dispCapt', u: 'PAW0010', bookingId: '901', reason: 'RJTT improving', keys });
+  /* (a) staff made the final reserve 45 min after the hold: the 35-minute plan cannot go */
+  await disp(W.env, { policy: { finalMin: 45 } });
+  await assert.rejects(accept(['altnwx:RJTT']), /cannot be released as it is now \(Final reserve is 35 min; the policy is 45 min\)/);
+  await disp(W.env, { policy: { finalMin: 30 } });
+  /* the soft findings are not those the captain saw (another alternate's, or the weather changed) */
+  await assert.rejects(accept(['altnwx:RJBB']), /The check has changed since you saw it/);
+  assert.equal(W.aocs().length, 0);
+  /* (b) a new plan stored while the acceptance waits for the weather: not released, the new plan is checked by its own call */
+  let next; TAF_HOOK = () => { next = C.call({ op: 'ciOfp', u: 'PAW0010', bookingId: '901', w, p: plan({ finT: 35 * 60, gen: T0 - H }) }); };
+  await assert.rejects(accept(['altnwx:RJTT']), /A new plan came in/);
+  const n2 = await next; assert.equal(n2.disp.res, 'hold'); assert.equal(n2.disp.key, planKey(plan({ finT: 35 * 60, gen: T0 - H })));
+  assert.equal(W.aocs().length, 0, 'nothing released for the old plan');
+  /* what the captain saw, on the plan as it is: released CAPT DISCRETION, kept on the check-in */
+  const ok = await accept(['altnwx:RJTT']); assert.equal(ok.disp.res, 'capt'); assert.equal(ok.disp.rel.no, 'PAW102/29NOV/R1');
+  assert.equal((await C.call({ op: 'ciGet', u: 'PAW0010' })).checkin.disp.rel.no, 'PAW102/29NOV/R1'); assert.equal(W.aocs().length, 1);
+  WX = wxAll();
+});
+
+await test('review 8 (EFB 1130.1259): Check again still posts after STD + 1 h, with the plan; the EFB\'s own sync stops then', async () => {
+  const src = readFileSync(new URL('../../../efb/app-1130.1259.js', import.meta.url), 'utf8');
+  const a = src.indexOf('function dispPlan()'), b = src.indexOf('\nsetTimeout(()=>ciOfpSync(),6000);');
+  assert.ok(a > 0 && b > a, 'the EFB code found');
+  const code = src.slice(a, b).replace(/^function dispGot[\s\S]*?\n(?=function ciOfpSync)/m, '');
+  const posts = [], std = Date.now() - 2 * 3600e3;
+  const ofp = { general: { icao_airline: 'PAW', flight_number: '102' }, origin: { icao_code: 'RCTP' }, destination: { icao_code: 'RJAA' }, alternate: { icao_code: 'RJTT' }, params: { units: 'kgs', time_generated: '1795000000' },
+    fuel: { plan_ramp: '25900', enroute_burn: '18000', reserve: '2700' }, weights: { est_zfw: '170000', est_tow: '195300' }, times: { reserve_time: '1800' }, aircraft: {} };
+  const ciOfpSync = new Function('RS', 'ofp', 'authOn', 'authSrv', 'O', 'S', 'N', 'pmPost', 'dispGot', 'let ciOfpSent="";' + code + ';return ciOfpSync;')(
+    { ci: { bookingId: '901', from: 'RCTP', to: 'RJAA', std } }, ofp, () => true, () => 'https://efb-api.example', () => ({ o: ofp.origin, d: ofp.destination }),
+    (v) => (v == null ? '' : String(v)), (v) => (v == null || v === '' || !isFinite(+v) ? null : +v), async (u, body) => { posts.push(body); return { ok: true, disp: null }; }, () => {});
+  assert.equal(ciOfpSync(), undefined); assert.equal(posts.length, 0, 'not by itself after STD + 1 h');
+  const j = await ciOfpSync('re'); assert.deepEqual(j, { ok: true, disp: null }); assert.equal(posts.length, 1);
+  assert.equal(posts[0].recheck, true); assert.equal(posts[0].p.finT, 1800); assert.deepEqual(posts[0].p.alts, ['RJTT']);
 });
 
 await test('Flight Watch (watch.js): a checked-in flight moving without a release, and one released on the captain\'s discretion; nothing while the release is off', async () => {

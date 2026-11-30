@@ -605,6 +605,22 @@ main#auto>*+*{margin-top:20px}main#auto>#auMsg{margin-top:0}
 .au-pv{display:grid;gap:8px;align-content:start;min-width:0}
 #auto .at-f textarea,#auto .at-f input{font:13px/1.45 "IBM Plex Mono",ui-monospace,Consolas,monospace;text-transform:none;min-height:0;white-space:pre;overflow-x:auto}
 .au-foot{font-size:13.5px!important}
+.at-hl{position:relative;min-width:0}
+.at-hl>pre{position:absolute;inset:0;margin:0;font:13px/1.45 "IBM Plex Mono",ui-monospace,Consolas,monospace;padding:9px 11px;border:1px solid transparent;border-radius:4px;background:var(--field);color:var(--ink);white-space:pre;overflow:hidden;tab-size:8}
+#auto .at-hl>textarea{position:relative;display:block;background:transparent;color:transparent;caret-color:var(--ink);tab-size:8}
+#auto .at-hl>textarea::selection{background:color-mix(in srgb,var(--accent) 30%,transparent);color:transparent}
+.hl-f{color:var(--accent);background:color-mix(in srgb,var(--accent) 13%,transparent);border-radius:3px}
+.hl-o{color:var(--q);background:var(--q-bg);border-radius:3px}
+.hl-x{color:var(--red);background:var(--err-bg);border-radius:3px}
+.au-tip{position:fixed;z-index:60;max-width:260px;padding:4px 8px;border-radius:4px;background:var(--ink);color:var(--bg);font-size:12.5px;line-height:1.35;pointer-events:none}
+.at-old{display:inline-block;margin-left:6px;padding:0 6px;border-radius:8px;background:var(--q-bg);color:var(--q);font-size:10.5px;letter-spacing:.04em}
+.msg.q{background:var(--q-bg);color:var(--q)}.msg button{margin-left:6px}
+.au-oldf{margin:0!important;font-size:13.5px}.au-diff{margin:6px 0;padding-left:18px;font-size:13px}.au-diff li{margin:2px 0}
+.at-tk>.at-tg{display:grid;grid-template-columns:72px minmax(0,1fr);gap:6px 10px;align-items:start}
+.at-tg>span{font-size:12px;color:var(--label);padding-top:5px}.at-tg>div{display:flex;flex-wrap:wrap;gap:5px}
+.at-card s.pv-gone{text-decoration:line-through;color:#8A8A90;opacity:.75}
+.pv-cut{margin:0;font-size:12.5px;color:var(--label)}.pv-cut code{font:12px "IBM Plex Mono",ui-monospace,Consolas,monospace;color:var(--ink)}
+.pv-emp{display:flex;gap:8px;align-items:center;margin:0;font-weight:400;font-size:13px}.pv-emp select{width:auto;flex:1 1 auto;min-width:0;padding:5px 8px;font-size:13px}
 @media(max-width:860px){.au-ed{grid-template-columns:1fr}.au-last{min-width:0}}
 
 /* ---------- Settings (Nov 2026): People and Roles ---------- */
@@ -822,7 +838,7 @@ main#pilots.pf .pl-t th:nth-child(3),main#pilots.pf .pl-t td:nth-child(3),main#p
 .at-l{font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--label)}
 .at-tk{display:grid;gap:6px}
 .at-tk>div{display:flex;flex-wrap:wrap;gap:5px}
-.at-tk button{font:12px "IBM Plex Mono",ui-monospace,Consolas,monospace;padding:4px 7px;border:1px solid var(--line);border-radius:4px;background:var(--soft);color:var(--ink);cursor:pointer}
+.at-tk button{font:13px Jost,"Avenir Next","Segoe UI",system-ui,sans-serif;padding:3px 9px;border:1px solid var(--line);border-radius:4px;background:var(--soft);color:var(--ink);cursor:pointer}.at-tk button:hover{border-color:var(--accent);color:var(--accent)}
 .at-pv{display:grid;gap:5px;min-width:0}
 .at-card{padding:16px 18px;border-radius:14px;background:#1C1C1F;color:#F4F4F5;border:1px solid #3A3A3F;min-width:0}
 .at-card b{display:block;font:400 15px/1.3 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#E07FB2;text-transform:uppercase;margin-bottom:10px;word-break:break-word}
@@ -3056,7 +3072,7 @@ async function dcCovFill(){if(DCC.busy||!DC.list||!Array.isArray(DC.list.docs))r
 /* ---------- Automatic messages (Nov 2026): the AOC messages the server sends crews by itself. Each is on or off (kept
    with the gate plan, stands.js), the arrival gate has its timing, and each has its wording (aoctpl.js). ---------- */
 const AU_K=[["gate","on","Arrival gate","Before landing: a free gate at the destination, from the gate plan"],["dep","dep","Departure gate","When the crew check in: a free gate at the departure airport"],["ls","ls","Final loadsheet","15 minutes before STD, to crews who checked in with their SimBrief plan"],["sig","sig","SIGMET on the route","In flight: a SIGMET at their level within the next 900 nm, once per FIR and hazard"],["inr","inr","Arrival report","At the gate: OOOI times, block and air time, on time or late, the gate and the METAR"],["rel","rel","Dispatch release","When the crew’s plan is in: checked against the dispatch policy, then released, or not, with what to change"]];
-const AT={v:null,ed:{},dirty:{},pt:0,foc:null,open:"",more:{},err:""};
+const AT={v:null,ed:{},dirty:{},pt:0,foc:null,open:"",more:{},err:"",emp:"",tip:0};
 const auSay=(t,ok)=>{const m=$("#auEdMsg")||$("#auMsg");if(m)m.innerHTML=t?'<div class="msg '+(ok?"ok":"err")+'">'+esc(t)+"</div>":""};
 const auTop=(t,ok)=>{const m=$("#auMsg");if(m)m.innerHTML=t?'<div class="msg '+(ok?"ok":"err")+'">'+esc(t)+"</div>":""};
 const auKind=k=>AT.v&&AT.v.kinds.find(x=>x.k===k);
@@ -3078,15 +3094,44 @@ function auLast(l){if(!l)return"Not sent lately";const d=new Date(l.t),today=d.t
  return "Last: "+(l.cs?l.cs+" · ":"")+(today?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short",timeZone:"UTC"})+" ")+stZ(l.t)}
 async function atLoad(){if(!["gates","auto"].some(pgHas))return;if(AT.v&&Object.keys(AT.dirty).length)return;
  try{const v=await api("/admin/api/aoctpl");AT.v=v;AT.ed={};v.kinds.forEach(x=>{AT.ed[x.k]={...v.tpl[x.k]}});AT.dirty={};AT.err=""}catch(e){AT.err=e.message}if(pgNow==="auto")auUi()}
-function auFld(k,f){const F=AT.ed[k],v=F[f[0]]==null?"":F[f[0]];return '<label class="at-f"><span class="at-l">'+esc(f[1])+"</span>"+(f[2]===1?'<input type="text" data-atf="'+f[0]+'" maxlength="60" value="'+esc(v)+'" autocomplete="off" spellcheck="false">':'<textarea data-atf="'+f[0]+'" rows="'+Math.min(18,Math.max(f[2],String(v).split("\\n").length+1))+'" spellcheck="false" wrap="off">'+esc(v)+"</textarea>")+"</label>"}
-function auEdHtml(k){const K=auKind(k),v=ST.saved,sec=f=>/(Chg|None)$/.test(f[0]),main=K.fields.filter(f=>!sec(f)),more=K.fields.filter(sec),gate=k==="gate"||k==="dep";
+/* the editor's highlighting (Dec 2026): the textarea's text with its fields marked, drawn behind it. The textarea's
+   own text is transparent and it stays a plain textarea, so typing, copy and paste and undo are the browser's own; the
+   mirror follows its scrolling, and a field's description shows on hover. The old syntax ({X:9}, [[ ]]) is marked
+   apart, and a field the message does not have in red. Always the same characters as the text (and a space after,
+   for a last empty line), so the two line up */
+function auHl(s,K){const d=new Map();((K&&K.tokens)||[]).forEach(t=>d.set(t[0],t[1]));
+ return String(s==null?"":s).replace(/\\{([A-Z][A-Z0-9_]{0,20})(:\\d{1,2})?\\}|\\{[^{}\\n]{0,30}\\}|\\[\\[|\\]\\]|[^{[\\]]+|[\\s\\S]/g,(m,k,w)=>{
+  if(m==="[["||m==="]]")return '<span class="hl-o" data-tip="Old syntax: the part in [[ ]] is left out when a field in it is empty">'+m+"</span>";
+  if(m.length<2||m[0]!=="{"||m[m.length-1]!=="}")return esc(m);
+  if(!k||!d.has(k))return '<span class="hl-x" data-tip="Not a field of this message">'+esc(m)+"</span>";
+  return w?'<span class="hl-o" data-tip="'+esc(d.get(k))+" (old syntax: set to the right in "+w.slice(1)+' characters)">'+m+"</span>":'<span class="hl-f" data-tip="'+esc(d.get(k))+'">'+m+"</span>"})+" "}
+/* end of the highlighting */
+/* the preview's rows (Dec 2026): the message as it goes, the lines left out because their fields were empty faint and
+   struck through where they would be, and the parts left out of a line listed under it */
+function auRows(R){const why=w=>w&&w.length?w.join(" and ")+(w.length>1?" are":" is")+" empty":"no value",cut=[];
+ const body=R.map(r=>{if(r.gone)return '<s class="pv-gone" title="Left out: '+esc(why(r.gone))+'">'+esc(r.t)+"</s>";(r.cut||[]).forEach(c=>cut.push(c));return esc(r.t)}).join("\\n");
+ return {body,list:cut.length?'<p class="pv-cut">Left out of a line: '+cut.map(c=>"<code>"+esc(c.t)+"</code> ("+esc(why(c.why))+")").join(", ")+"</p>":""}}
+/* end of the preview's rows */
+/* the fields to insert, in groups (aoctpl.js AOC_GROUPS), each by a short label; its description and code on hover */
+function auTk(K){const G=(AT.v&&AT.v.groups)||[],by={};K.tokens.forEach(t=>{const g=t[2]||"Other";(by[g]=by[g]||[]).push(t)});
+ return '<div class="at-tk"><span class="at-l">Insert a field</span>'+G.concat(Object.keys(by).filter(g=>!G.includes(g))).filter(g=>by[g]).map(g=>'<div class="at-tg"><span>'+esc(g)+"</span><div>"
+  +by[g].map(t=>'<button type="button" data-attk="'+t[0]+'" title="'+esc(t[1]+" · {"+t[0]+"}"+((K.fig||[]).includes(t[0])?" · a figure: lines up with the figures above and below it":""))+'">'+esc(t[3]||t[0])+"</button>").join("")+"</div></div>").join("")+"</div>"}
+function auFld(k,f){const F=AT.ed[k],v=F[f[0]]==null?"":F[f[0]],old=(F.old||[]).includes(f[0]);
+ return '<label class="at-f"><span class="at-l">'+esc(f[1])+(old?'<span class="at-old" title="Saved before the simple format: read by the old rules">Old format</span>':"")+"</span>"+(f[2]===1?'<input type="text" data-atf="'+f[0]+'" maxlength="60" value="'+esc(v)+'" autocomplete="off" spellcheck="false">'
+  :'<div class="at-hl"><pre aria-hidden="true" data-hl="'+f[0]+'">'+auHl(v,auKind(k))+'</pre><textarea data-atf="'+f[0]+'" rows="'+Math.min(18,Math.max(f[2],String(v).split("\\n").length+1))+'" spellcheck="false" wrap="off">'+esc(v)+"</textarea></div>")+"</label>"}
+function auEdHtml(k){const K=auKind(k),v=ST.saved,sec=f=>/(Chg|None)$/.test(f[0]),main=K.fields.filter(f=>!sec(f)),more=K.fields.filter(sec),gate=k==="gate"||k==="dep",old=AT.ed[k].old||[];
  return '<div class="au-ed"><div class="au-ec">'
   +(k==="gate"?'<div class="au-tm"><div><label for="auLead">Send before landing</label><span class="au-n"><input type="number" id="auLead" min="10" max="90" step="5" value="'+(v.lead||30)+'"> minutes</span></div><div><label for="auMiss">No gate rule for the flight</label><select id="auMiss"><option value="skip"'+(v.miss!=="ground"?" selected":"")+'>Send nothing</option><option value="ground"'+(v.miss==="ground"?" selected":"")+'>Send “GATE: CONTACT GROUND”</option></select></div><a class="lk" href="#gates">Gate rules ›</a></div>':k==="dep"?'<div class="au-tm"><a class="lk" href="#gates">Gate rules ›</a></div>':k==="rel"?dpEdHtml():"")
-  +'<p class="hint au-when">'+esc(K.when)+".</p>"+main.map(f=>auFld(k,f)).join("")
+  +'<p class="hint au-when">'+esc(K.when)+".</p>"
+  +(old.length?'<div class="msg q au-oldf">This wording was saved before the simple format, so it keeps the old rules: <b>{ZFW:9}</b> widths, <b>[[ … ]]</b> parts, and the rest printed as written. <button type="button" data-auconv="'+k+'">Convert to the simple format</button></div>':"")
+  +main.map(f=>auFld(k,f)).join("")
   +(more.length?'<details class="au-more" data-aumore="'+k+'"'+(AT.more[k]?" open":"")+"><summary>More wording <small>("+more.map(f=>esc(f[1].replace(/^Title|^Message/,x=>x.toLowerCase()))).join("; ")+")</small></summary>"+more.map(f=>auFld(k,f)).join("")+"</details>":"")
-  +'<div class="at-tk"><span class="at-l">Insert a field</span><div>'+K.tokens.map(t=>'<button type="button" data-attk="'+t[0]+'" title="'+esc(t[1])+'">{'+t[0]+"}</button>").join("")+"</div></div>"
+  +auTk(K)
   +'<div class="actions"><button class="primary" type="button" data-ausave="'+k+'">Save</button><button type="button" data-aureset="'+k+'"'+(K.changed||AT.dirty[k]?"":" disabled")+'>Default wording</button></div><div id="auEdMsg"></div>'+(k==="rel"?dpLogHtml():"")+"</div>"
-  +'<div class="au-pv"><span class="at-l">Preview</span><div class="at-card"><b id="auPT"></b><pre id="auPB"></pre></div><p class="hint" style="margin:0">With sample values. <b>{ZFW:9}</b> sets a value to the right in 9 characters; <b>[[ TERMINAL {TERMINAL}]]</b> is left out when a field in it is empty.</p>'
+  +'<div class="au-pv"><span class="at-l">Preview</span><div class="at-card"><b id="auPT"></b><pre id="auPB"></pre></div><div id="auPL"></div>'
+  +'<label class="pv-emp">Try it with a field empty<select data-auempty="'+k+'"><option value="">None: the sample values</option>'+K.tokens.filter(t=>K.sample&&K.sample[t[0]]).map(t=>'<option value="'+t[0]+'"'+(AT.emp===t[0]?" selected":"")+">"+esc((t[3]||t[1])+" {"+t[0]+"}")+"</option>").join("")+"</select></label>"
+  +'<p class="hint" style="margin:0">With sample values; struck through: left out. <b>Left out when empty:</b> a part of a line, set off by two or more spaces, is left out when its fields are empty (with a label just before it), and so is a line with no value at all. <b>Figures line up:</b> weight and fuel figures on lines in a row line up on the right, each column ending under its furthest }.'
+  +(old.length?" The old syntax still works: <b>{ZFW:9}</b> sets a value right-aligned in 9 characters, <b>[[ … ]]</b> is left out when a field in it is empty.":"")+"</p>"
   +'<a class="lk" href="'+(gate?"#gates":"#sent")+'">'+(gate?"Gates sent ›":"AOC messages sent ›")+"</a></div></div>"}
 function auUi(){const el=$("#auList");if(!el)return;const v=ST.saved;
  if(!v||!AT.v){el.innerHTML=AT.err||ST.err?'<div class="msg err" style="margin:16px 20px">'+esc(AT.err||ST.err)+"</div>":'<p class="empty" style="padding:16px 20px">Loading…</p>';return}
@@ -3095,9 +3140,16 @@ function auUi(){const el=$("#auList");if(!el)return;const v=ST.saved;
    +'<span class="bdg '+(on?"on":"off")+'">'+(on?"On":"Off")+'</span><span class="au-last">'+esc(auLast((AT.v.last||{})[k]))+'</span><button type="button" class="lnk" data-aued="'+k+'" aria-expanded="'+open+'">'+(open?"Close":"Edit")+"</button></div>"
    +(open?auEdHtml(k):"")+"</div>"}).join("");
  if(AT.open)auPrev(AT.open)}
-function auPrev(k){const K=auKind(k);if(!K)return;if(K.preview&&!AT.dirty[k]){$("#auPT").textContent=K.preview.title;$("#auPB").textContent=K.preview.body;$("#auPB").classList.remove("err");return}
- clearTimeout(AT.pt);AT.pt=setTimeout(async()=>{const q=AT.pq=(AT.pq||0)+1;try{const r=await api("/admin/api/aoctpl/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,fields:AT.ed[k]})});if(q!==AT.pq||AT.open!==k)return;$("#auPT").textContent=r.title;$("#auPB").textContent=r.body;$("#auPB").classList.remove("err")}
-  catch(e){if(q!==AT.pq||AT.open!==k)return;$("#auPB").textContent=e.message;$("#auPB").classList.add("err")}},350)}
+/* the preview (aoctpl.js), with the sample values or one of them left empty (AT.emp) to try the rules: the fields
+   in the old format say so (old), the rest are the simple format (v: 2) */
+function auPrev(k){const K=auKind(k);if(!K)return;if(K.preview&&!AT.dirty[k]&&!AT.emp){auShow(K.preview);return}
+ clearTimeout(AT.pt);AT.pt=setTimeout(async()=>{const q=AT.pq=(AT.pq||0)+1;try{const r=await api("/admin/api/aoctpl/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,fields:AT.ed[k],v:2,old:AT.ed[k].old||[],empty:AT.emp?[AT.emp]:[]})});if(q!==AT.pq||AT.open!==k)return;auShow(r)}
+  catch(e){if(q!==AT.pq||AT.open!==k)return;$("#auPB").textContent=e.message;$("#auPB").classList.add("err");const l=$("#auPL");if(l)l.innerHTML=""}},350)}
+function auShow(r){const b=$("#auPB"),l=$("#auPL");$("#auPT").textContent=r.title;if(r.rows){const h=auRows(r.rows);b.innerHTML=h.body;if(l)l.innerHTML=h.list}else{b.textContent=r.body;if(l)l.innerHTML=""}b.classList.remove("err")}
+/* what a conversion to the simple format still reads differently (aoctpl.js checks it against the old rules) */
+function auConvSay(K,D){const m=$("#auEdMsg");if(!m)return;const w=x=>x==null?"(left out)":"“"+esc(x)+"”",fl=f=>((K.fields.find(x=>x[0]===f)||[])[1]||f);
+ m.innerHTML=!D.length?'<div class="msg ok">Converted to the simple format. It reads as before with the sample values, with each field left empty in turn and with none set. Check the preview, then Save.</div>'
+  :'<div class="msg q">Converted to the simple format. Check before you save: it reads differently in '+D.length+(D.length>1?" cases":" case")+(D.length>12?" (the first 12)":"")+':<ul class="au-diff">'+D.slice(0,12).map(x=>"<li>"+esc(fl(x.f))+", line "+x.line+", "+esc(x.when)+": "+w(x.was)+" becomes "+w(x.now)+"</li>").join("")+"</ul>Nothing is saved until you Save; Close puts the old wording back.</div>"}
 /* on and off, and the arrival gate's timing: only the switches changed are sent (part "sw"); the gates are not, so a
    switch never puts back gates as they were when this page loaded. Someone else's newer switches (409): nothing is
    saved, and the page takes theirs (the error says so) */
@@ -3113,12 +3165,20 @@ document.addEventListener("change",async e=>{const t=e.target;if(!t.dataset||t.d
  const sw=t.dataset.ausw,on=t.checked,name=AU_K.find(x=>x[1]===sw)[2];t.disabled=true;
  try{await auPlan({[sw]:on});auUi();auTop(name+(on?" is on.":" is off: it is not sent."),true)}catch(er){t.checked=!on;t.disabled=false;if(er.status===409)auUi();auTop(er.message)}});
 document.addEventListener("input",e=>{const t=e.target;if(!t.dataset||!t.dataset.atf||!AT.open||!t.closest("#auto"))return;const k=AT.open;AT.ed[k][t.dataset.atf]=t.value;
+ const m=t.previousElementSibling;if(m&&m.dataset&&m.dataset.hl){m.innerHTML=auHl(t.value,auKind(k));m.scrollTop=t.scrollTop;m.scrollLeft=t.scrollLeft}
  if(!AT.dirty[k]){AT.dirty[k]=1;const r=$('[data-aureset="'+k+'"]');if(r)r.disabled=false}auSay("");auPrev(k)});
+/* the mirror follows the textarea's scrolling; a field's description under the pointer (the mirror is under the textarea) */
+document.addEventListener("scroll",e=>{const t=e.target,m=t&&t.previousElementSibling;if(t&&t.dataset&&t.dataset.atf&&m&&m.dataset&&m.dataset.hl){m.scrollTop=t.scrollTop;m.scrollLeft=t.scrollLeft}},true);
+function auTip(s,e){let d=document.getElementById("auTip");if(!s){if(d)d.hidden=true;return}
+ if(!d){d=document.createElement("div");d.id="auTip";d.className="au-tip";document.body.appendChild(d)}d.textContent=s;d.hidden=false;d.style.left=Math.max(4,Math.min(e.clientX+12,innerWidth-270))+"px";d.style.top=(e.clientY+18)+"px"}
+document.addEventListener("mousemove",e=>{const t=e.target;if(!t||!t.dataset||!t.dataset.atf||t.tagName!=="TEXTAREA"||!t.closest("#auto")){if(AT.tip){AT.tip=0;auTip("")}return}
+ const s=document.elementsFromPoint(e.clientX,e.clientY).find(x=>x.dataset&&x.dataset.tip);AT.tip=s?1:0;auTip(s&&s.dataset.tip,e)});
+document.addEventListener("change",e=>{const t=e.target;if(!t||!t.dataset||t.dataset.auempty==null||t.dataset.auempty!==AT.open)return;AT.emp=t.value;auPrev(AT.open)});
 document.addEventListener("focusin",e=>{const t=e.target;if(t&&t.dataset&&t.dataset.atf)AT.foc=t.dataset.atf});
 document.addEventListener("toggle",e=>{const d=e.target;if(d&&d.dataset&&d.dataset.aumore)AT.more[d.dataset.aumore]=d.open},true);
-document.addEventListener("click",async e=>{const t=e.target.closest&&e.target.closest("#auto [data-aued],#auto [data-attk],#auto [data-ausave],#auto [data-aureset]");if(!t||t.disabled)return;const d=t.dataset;
+document.addEventListener("click",async e=>{const t=e.target.closest&&e.target.closest("#auto [data-aued],#auto [data-attk],#auto [data-ausave],#auto [data-aureset],#auto [data-auconv]");if(!t||t.disabled)return;const d=t.dataset;
  if(d.aued){const k=d.aued;if(AT.open&&AT.dirty[AT.open]){if(!confirm("Discard the changes to the wording of “"+auKind(AT.open).name+"”?"))return;AT.ed[AT.open]={...AT.v.tpl[AT.open]};delete AT.dirty[AT.open]}
-  AT.open=AT.open===k?"":k;AT.foc=null;auTop("");auUi();if(AT.open){const r=$('[data-auk="'+k+'"]');if(r)r.scrollIntoView({block:"nearest",behavior:"smooth"})}return}
+  AT.open=AT.open===k?"":k;AT.foc=null;AT.emp="";auTop("");auUi();if(AT.open){const r=$('[data-auk="'+k+'"]');if(r)r.scrollIntoView({block:"nearest",behavior:"smooth"})}return}
  const k=AT.open,K=auKind(k);if(!K)return;
  if(d.attk){const f=AT.foc&&K.fields.some(x=>x[0]===AT.foc)?AT.foc:(K.fields.find(x=>x[2]>1)||K.fields[0])[0],el=document.querySelector('#auto [data-atf="'+f+'"]');if(!el)return;
   const a=el.selectionStart==null?el.value.length:el.selectionStart,b=el.selectionEnd==null?a:el.selectionEnd,ins="{"+d.attk+"}";el.value=el.value.slice(0,a)+ins+el.value.slice(b);el.focus();el.setSelectionRange(a+ins.length,a+ins.length);
@@ -3126,12 +3186,17 @@ document.addEventListener("click",async e=>{const t=e.target.closest&&e.target.c
  if(d.aureset){if(!confirm("Put the original wording of “"+K.name+"” back?"))return;t.disabled=true;
   try{const r=await api("/admin/api/aoctpl",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,reset:true})});AT.ed[k]={...r.fields};AT.v.tpl[k]={...r.fields};K.changed=r.changed;K.preview=r.preview;delete AT.dirty[k];auUi();auSay("The original wording is back.",true)}
   catch(er){t.disabled=false;auSay(er.message)}return}
+ /* old wording in the simple format: into the editor to check (the preview, and what reads differently), saved only with Save */
+ if(d.auconv){t.disabled=true;
+  try{const r=await api("/admin/api/aoctpl/convert",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,fields:AT.ed[k],old:AT.ed[k].old||[]})});
+   AT.ed[k]={...AT.ed[k],...r.fields};delete AT.ed[k].old;AT.dirty[k]=1;auUi();auConvSay(K,r.diffs||[])}
+  catch(er){t.disabled=false;auSay(er.message)}return}
  if(d.ausave){t.disabled=true;const done=[];
   try{if(k==="gate"){const lead=Math.round(+$("#auLead").value),miss=$("#auMiss").value;if(!(lead>=10&&lead<=90))throw new Error("Send between 10 and 90 minutes before landing");
     if(lead!==(ST.saved.lead||30)||miss!==(ST.saved.miss||"skip")){await auPlan({lead,miss});done.push("timing")}}
    if(k==="rel"&&DP.v){const P=DP.v.policy,b={};document.querySelectorAll("#auto [data-dpf]").forEach(el=>{const v=el.type==="checkbox"?el.checked:+el.value;if(v!==P[el.dataset.dpf]||P.bad)b[el.dataset.dpf]=v});
     if(Object.keys(b).length){const r=await api("/admin/api/dispatch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({policy:b})});DP.v.policy=r.policy;done.push("policy")}}
-   if(AT.dirty[k]){const r=await api("/admin/api/aoctpl",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,fields:AT.ed[k]})});AT.ed[k]={...r.fields};AT.v.tpl[k]={...r.fields};K.changed=r.changed;K.preview=r.preview;delete AT.dirty[k];done.push("wording")}
+   if(AT.dirty[k]){const r=await api("/admin/api/aoctpl",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,fields:AT.ed[k],v:2,old:AT.ed[k].old||[]})});AT.ed[k]={...r.fields};AT.v.tpl[k]={...r.fields};K.changed=r.changed;K.preview=r.preview;delete AT.dirty[k];done.push("wording")}
    auUi();auSay(done.length?"Saved. “"+K.name+"” is sent with this "+done.join(" and ")+" from now on.":"Nothing was changed.",true)}
   catch(er){t.disabled=false;if(er.status===409)auUi();auSay(er.message)}}});
 window.addEventListener("beforeunload",e=>{if(Object.keys(AT.dirty).length){e.preventDefault();e.returnValue=""}});

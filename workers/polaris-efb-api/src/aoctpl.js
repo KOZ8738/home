@@ -1,18 +1,48 @@
 /* ---------- The wording of the automatic AOC messages, set on /admin › Automatic messages (Nov 2026) ----------
    Each automatic message (gate assignment, departure gate, final loadsheet, SIGMET on the route, arrival report,
-   dispatch release) is written from a
-   template staff can change. A template is plain text with fields in braces:
+   dispatch release) is written from a template staff can change: plain text with fields in braces, {GATE}. An empty
+   line in the template stays; what is not set keeps the default below.
 
-     {GATE}            the value
-     {ZFW:9}           the value, right-aligned in 9 characters (for columns of figures)
-     [[ TERMINAL {TERMINAL}]]   a part left out when a field inside it is empty (parts may sit inside parts)
+   The simple format (Dec 2026; the defaults, and all wording saved since) has two rules, so staff never count
+   characters or nest brackets:
 
-   A line that had fields or parts and comes out empty is left out; an empty line in the template stays. What is not
-   set keeps the default below. Kept in KV: aoc:v1:tpl -> { at, by, m: { gate: { title, body, … }, … } }
+   1. Left out when empty. A line is cut into parts where it has two or more spaces in a row (single spaces and any
+      other character keep a part together; the spaces a line starts with are its indent). A part whose fields are
+      all empty is left out, with the spaces before it; a label just before it (a part with no field) goes with it.
+      A line whose fields are all empty is left out.
+        GATE {GATE}  TERMINAL {TERMINAL}      no terminal:              GATE B12
+        {REG}  {TYPE}  STD {STD}              no registration:          A21N  STD 0945Z
+        TAKEOFF ALTN {TOALT}                  no takeoff alternate:     (no line)
+        {CALLSIGN} {DEP}-{ARR}                no departure airport:     PAW703 -KLAX   (the part has a value: kept)
+   2. Figures line up. On two or more lines in a row that have a weight or fuel figure (the kind's fig) ending a
+      part, as "TRIP  {TRIP}" or "MAX {MZFW}", the figures are set to the right: each column of figures ends under
+      the furthest } in that column, or further right when a figure needs the room (one space at least after the
+      text before it, so a column stays straight). A row whose first figure is empty is left out.
+        TRIP     {TRIP}                       TRIP      3,950
+        FINAL   {FINAL}             ->        FINAL     1,150
+        BLOCK   {BLOCK}                       BLOCK     7,850
+      A single line of figures is left as written; so is every other field.
 
-   Admin: GET  /admin/api/aoctpl          -> { kinds, tpl, def, at, by, last: { kind: { t, cs } } (the last one sent) }
-          POST /admin/api/aoctpl          { kind, fields } saves one message ({ kind, reset: true } back to the default)
-          POST /admin/api/aoctpl/preview  { kind, fields } -> { title, body } with sample values */
+   The old syntax still works in it, exactly as before: {ZFW:9} a value right-aligned in 9 characters (never lined up
+   by rule 2), [[ STD {STD}]] a part left out when any field inside it is empty (parts may sit inside parts). The
+   defaults keep it only where a part hangs on by one space, which rule 1 cannot cut: [[ STD {STD}]], [[{N}. ]].
+
+   Wording saved before Dec 2026 (no v: 2 in its record) keeps the old rules only, so it reads exactly as it did:
+   {X:n} and [[ … ]] as above, a line that had fields and comes out empty is left out, and anything else is printed as
+   written, blanks and all. The editor can convert it (…/convert), which checks the result against the old rules with
+   the sample values, with each field left empty in turn and with all of them empty, keeps a line as it was where
+   that alone reads the same, and lists what still reads differently; nothing is saved until staff save it. A page
+   loaded before this change saves without v and so in the old format, as it was written for.
+   Kept in KV: aoc:v1:tpl -> { at, by, m: { gate: { title, body, …, v: 2, old: [fields still in the old format] } } }
+
+   Admin: GET  /admin/api/aoctpl          -> { kinds, groups, tpl, at, by, last: { kind: { t, cs } } (the last one sent) }
+                                             tpl[kind].old: its fields in the old format (none: all simple)
+          POST /admin/api/aoctpl          { kind, fields, v: 2, old } saves one message ({ kind, reset: true } back to the default)
+          POST /admin/api/aoctpl/preview  { kind, fields, v, old, empty } -> { title, body, rows } with the sample values,
+                                             the fields in empty left empty to try the rules. rows: the body line by line,
+                                             { t } a line, { t, gone: [empty fields] } one left out (t: its template),
+                                             { t, cut: [{ t, why }] } one with parts left out
+          POST /admin/api/aoctpl/convert  { kind, fields, old } -> { fields, old: [], diffs: [{ f, line, when, was, now }] } */
 import { aocAutoLast } from './aoc.js';
 import { kvJson, plainObj } from './kvread.js';
 import { docEdit } from './ledger.js';
@@ -26,64 +56,85 @@ function savedOf(raw) {
   if (raw && raw.m != null && !plainObj(raw.m)) { console.warn('[aoctpl] the stored wording is not a wording record'); throw Object.assign(new Error(TPL_DOWN), { status: 503 }); }
   return raw || {};
 }
-/* the templates in use, from what staff saved: the defaults with what they wrote over them */
+/* the templates in use, from what staff saved: the defaults with what they wrote over them. A field saved without v: 2
+   (before the simple format) is listed in old, and keeps the old rules; a default never is */
 function tplFrom(raw) {
   const m = (raw && raw.m) || {}, v = {};
-  for (const K of AOC_KINDS) { v[K.k] = { ...K.def }; const s = m[K.k]; if (s && typeof s === 'object') for (const [f] of K.fields) if (typeof s[f] === 'string' && s[f].trim()) v[K.k][f] = s[f]; }
+  for (const K of AOC_KINDS) {
+    v[K.k] = { ...K.def }; const s = m[K.k], old = [];
+    if (s && typeof s === 'object') {
+      const two = s.v === 2, ol = two && Array.isArray(s.old) ? s.old : [];
+      for (const [f] of K.fields) if (typeof s[f] === 'string' && s[f].trim()) { v[K.k][f] = s[f]; if (!two || ol.includes(f)) old.push(f); }
+    }
+    if (old.length) v[K.k].old = old;
+  }
   return v;
 }
 const jsonRes = (body, status) => new Response(JSON.stringify(body), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const NOTE_GATE = 'IF ATC ASSIGNS ANOTHER GATE, FOLLOW ATC', NOTE_DEP = 'IF THE GATE IS TAKEN WHEN YOU SET UP, USE A FREE GATE NEARBY AND TELL GROUND';
 
-/* every message: its fields (what staff edit), the values it can use, the defaults and a sample for the preview */
+/* the groups the editor's "Insert a field" buttons are in, in this order */
+export const AOC_GROUPS = ['Flight', 'Airports', 'Times', 'Gate', 'Weights', 'Fuel', 'Load', 'SIGMET', 'Weather', 'Text'];
+const CS = ['CALLSIGN', 'Callsign, as PAW703', 'Flight', 'Callsign'], DEP = ['DEP', 'Departure airport', 'Airports', 'Departure'], ARR = ['ARR', 'Arrival airport', 'Airports', 'Arrival'];
+const GATE = ['GATE', 'The gate', 'Gate', 'Gate'], TERM = ['TERMINAL', 'The terminal, when the plan names one', 'Gate', 'Terminal'];
+
+/* every message: its fields (what staff edit), the values it can use ([code, description, group, label]), the figures
+   rule 2 lines up (fig), the defaults and a sample for the preview */
 export const AOC_KINDS = [
   { k: 'gate', name: 'Gate assignment', when: 'To a flight before it lands, with its arrival gate',
     fields: [['title', 'Title', 1], ['titleChg', 'Title when staff change the gate', 1], ['body', 'Message', 4], ['bodyNone', 'Message when no gate can be given', 4]],
-    tokens: [['CALLSIGN', 'Callsign'], ['DEP', 'Departure airport'], ['ARR', 'Arrival airport'], ['ETA', 'Landing time, as 0814Z'], ['GATE', 'The gate'], ['TERMINAL', 'The terminal, when the plan names one']],
-    def: { title: 'GATE ASSIGNMENT', titleChg: 'GATE CHANGE', body: '{CALLSIGN} {DEP}-{ARR} ETA {ETA}\nGATE {GATE}[[  TERMINAL {TERMINAL}]]\n' + NOTE_GATE, bodyNone: '{CALLSIGN} {DEP}-{ARR} ETA {ETA}\nGATE: CONTACT GROUND ON ARRIVAL\n' + NOTE_GATE },
+    tokens: [CS, DEP, ARR, ['ETA', 'Landing time, as 0814Z', 'Times', 'Landing time'], GATE, TERM], fig: [],
+    def: { title: 'GATE ASSIGNMENT', titleChg: 'GATE CHANGE', body: '{CALLSIGN} {DEP}-{ARR} ETA {ETA}\nGATE {GATE}  TERMINAL {TERMINAL}\n' + NOTE_GATE, bodyNone: '{CALLSIGN} {DEP}-{ARR} ETA {ETA}\nGATE: CONTACT GROUND ON ARRIVAL\n' + NOTE_GATE },
     sample: { CALLSIGN: 'PAW703', DEP: 'KSFO', ARR: 'KLAX', ETA: '1102Z', GATE: 'B12', TERMINAL: 'B' } },
   { k: 'dep', name: 'Departure gate', when: 'At check-in, with the gate to set up at',
     fields: [['title', 'Title', 1], ['titleChg', 'Title when staff change the gate', 1], ['body', 'Message', 4], ['bodyNone', 'Message when no planned gate is free', 4]],
-    tokens: [['CALLSIGN', 'Callsign'], ['DEP', 'Departure airport'], ['ARR', 'Arrival airport'], ['STD', 'Departure time, as 0945Z'], ['AIRCRAFT', 'Aircraft type'], ['GATE', 'The gate'], ['TERMINAL', 'The terminal, when the plan names one']],
-    def: { title: 'DEPARTURE GATE', titleChg: 'DEPARTURE GATE CHANGE', body: '{CALLSIGN} {DEP}-{ARR}[[ STD {STD}]][[  {AIRCRAFT}]]\nDEPARTURE GATE {GATE}[[  TERMINAL {TERMINAL}]]\n' + NOTE_DEP,
-      bodyNone: '{CALLSIGN} {DEP}-{ARR}[[ STD {STD}]][[  {AIRCRAFT}]]\nNO PLANNED GATE IS FREE AROUND YOUR DEPARTURE: USE ANY FREE GATE\n' + NOTE_DEP },
+    tokens: [CS, DEP, ARR, ['STD', 'Departure time, as 0945Z', 'Times', 'Departure time'], ['AIRCRAFT', 'Aircraft type', 'Flight', 'Aircraft type'], GATE, TERM], fig: [],
+    def: { title: 'DEPARTURE GATE', titleChg: 'DEPARTURE GATE CHANGE', body: '{CALLSIGN} {DEP}-{ARR}[[ STD {STD}]]  {AIRCRAFT}\nDEPARTURE GATE {GATE}  TERMINAL {TERMINAL}\n' + NOTE_DEP,
+      bodyNone: '{CALLSIGN} {DEP}-{ARR}[[ STD {STD}]]  {AIRCRAFT}\nNO PLANNED GATE IS FREE AROUND YOUR DEPARTURE: USE ANY FREE GATE\n' + NOTE_DEP },
     sample: { CALLSIGN: 'PAW703', DEP: 'KSFO', ARR: 'KLAX', STD: '0945Z', AIRCRAFT: 'A21N', GATE: 'B1', TERMINAL: '1' } },
   { k: 'ls', name: 'Final loadsheet', when: '15 minutes before departure, from the plan the pilot loaded',
     fields: [['title', 'Title', 1], ['body', 'Message', 20]],
-    tokens: [['TIME', 'When it is sent, as 0930Z'], ['FLIGHT', 'Callsign'], ['DATE', 'Date, as 22NOV'], ['FROM', 'Departure airport'], ['TO', 'Arrival airport'], ['REG', 'Registration'], ['TYPE', 'Aircraft type'], ['STD', 'Departure time'],
-      ['UNITS', 'KG or LB'], ['ZFW', 'Zero fuel weight'], ['MZFW', 'Its limit'], ['TOF', 'Takeoff fuel'], ['TOW', 'Takeoff weight'], ['MTOW', 'Its limit'], ['TIF', 'Trip fuel'], ['LAW', 'Landing weight'], ['MLW', 'Its limit'],
-      ['UNDLD', 'Underload'], ['LIMIT', 'The limiting weight: ZFW, TOW or LAW'], ['PAX', 'Passengers'], ['SEATS', 'Seats'], ['LOAD', 'Passengers, bags and cargo'], ['CHANGES', 'What changed from the OFP, or NO CHANGES FROM THE OFP']],
-    def: { title: 'LOADSHEET FINAL', body: ['LOADSHEET FINAL {TIME}  EDNO 1', '{FLIGHT}/{DATE}  {FROM}-{TO}', '[[{REG}  ]]{TYPE}[[  STD {STD}]]', 'ALL WEIGHTS IN {UNITS}', '',
-      'ZFW   {ZFW:9}[[   MAX {MZFW:9}]]', 'TOF   {TOF:9}', 'TOW   {TOW:9}[[   MAX {MTOW:9}]]', 'TIF   {TIF:9}', 'LAW   {LAW:9}[[   MAX {MLW:9}]]', '[[UNDLD {UNDLD:9}   ({LIMIT} LIMITING)]]', '',
-      '[[PAX   {PAX:9}[[   OF {SEATS} SEATS]]]]', '[[LOAD  {LOAD:9}   PAX, BAGS AND CARGO]]', '', '{CHANGES}', 'UPDATE THE FMS ZFW IF IT HAS CHANGED.', 'LMC NIL', 'PREPARED BY POLARIS LOAD CONTROL'].join('\n') },
+    tokens: [['TIME', 'When it is sent, as 0930Z', 'Times', 'Sent at'], ['FLIGHT', 'Callsign, as PAW703', 'Flight', 'Callsign'], ['DATE', 'Date, as 22NOV', 'Times', 'Date'], ['FROM', 'Departure airport', 'Airports', 'Departure'],
+      ['TO', 'Arrival airport', 'Airports', 'Arrival'], ['REG', 'Registration', 'Flight', 'Registration'], ['TYPE', 'Aircraft type', 'Flight', 'Aircraft type'], ['STD', 'Departure time, as 0945Z', 'Times', 'Departure time'],
+      ['UNITS', 'KG or LB', 'Weights', 'Units'], ['ZFW', 'Zero fuel weight', 'Weights', 'ZFW'], ['MZFW', 'Maximum zero fuel weight', 'Weights', 'Max ZFW'], ['TOF', 'Takeoff fuel', 'Fuel', 'Takeoff fuel'],
+      ['TOW', 'Takeoff weight', 'Weights', 'TOW'], ['MTOW', 'Maximum takeoff weight', 'Weights', 'Max TOW'], ['TIF', 'Trip fuel', 'Fuel', 'Trip fuel'], ['LAW', 'Landing weight', 'Weights', 'LAW'],
+      ['MLW', 'Maximum landing weight', 'Weights', 'Max LAW'], ['UNDLD', 'Underload: what more could be loaded', 'Weights', 'Underload'], ['LIMIT', 'The limiting weight: ZFW, TOW or LAW', 'Weights', 'Limiting weight'],
+      ['PAX', 'Passengers', 'Load', 'Passengers'], ['SEATS', 'Seats', 'Load', 'Seats'], ['LOAD', 'Passengers, bags and cargo', 'Load', 'Load'], ['CHANGES', 'What changed from the OFP, or NO CHANGES FROM THE OFP', 'Text', 'Changes']],
+    fig: ['ZFW', 'MZFW', 'TOF', 'TOW', 'MTOW', 'TIF', 'LAW', 'MLW', 'UNDLD', 'PAX', 'SEATS', 'LOAD'],
+    def: { title: 'LOADSHEET FINAL', body: ['LOADSHEET FINAL {TIME}  EDNO 1', '{FLIGHT}/{DATE}  {FROM}-{TO}', '{REG}  {TYPE}  STD {STD}', 'ALL WEIGHTS IN {UNITS}', '',
+      'ZFW       {ZFW}   MAX    {MZFW}', 'TOF       {TOF}', 'TOW       {TOW}   MAX    {MTOW}', 'TIF       {TIF}', 'LAW       {LAW}   MAX     {MLW}', 'UNDLD   {UNDLD}   ({LIMIT} LIMITING)', '',
+      'PAX       {PAX}   OF {SEATS} SEATS', 'LOAD     {LOAD}   PAX, BAGS AND CARGO', '', '{CHANGES}', 'UPDATE THE FMS ZFW IF IT HAS CHANGED.', 'LMC NIL', 'PREPARED BY POLARIS LOAD CONTROL'].join('\n') },
     sample: { TIME: '0930Z', FLIGHT: 'PAW703', DATE: '22NOV', FROM: 'KSFO', TO: 'KLAX', REG: 'N785PL', TYPE: 'A21N', STD: '0945Z', UNITS: 'KG', ZFW: '68,420', MZFW: '75,600', TOF: '10,500', TOW: '78,920', MTOW: '97,000', TIF: '3,950',
       LAW: '74,970', MLW: '79,200', UNDLD: '4,230', LIMIT: 'LAW', PAX: '182', SEATS: '194', LOAD: '18,340', CHANGES: 'CHANGES FROM THE OFP: PAX -2, ZFW -180 KG' } },
   { k: 'sig', name: 'SIGMET on route', when: 'To a flight in the air with a SIGMET ahead on its route',
     fields: [['title', 'Title', 1], ['body', 'First line', 2], ['item', 'For each SIGMET', 5], ['foot', 'Last lines', 3]],
-    tokens: [['CALLSIGN', 'Callsign'], ['DEP', 'Departure airport'], ['ARR', 'Arrival airport'], ['CRUISE', 'Cruise level, as FL370'],
-      ['N', 'Its number, when there are several'], ['SUMMARY', 'FIR, hazard, levels, validity and movement in one line'], ['FIR', 'The FIR'], ['HAZARD', 'The hazard'], ['LEVELS', 'Its levels'], ['VALID', 'Its validity'], ['MOVE', 'Its movement'],
-      ['POSITION', 'Where it is from the aircraft'], ['RAW', 'The SIGMET as issued']],
-    def: { title: 'SIGMET ON ROUTE', body: '{CALLSIGN} {DEP}-{ARR}[[  {CRUISE}]]', item: '\n[[{N}. ]]{SUMMARY}\n{POSITION}\n{RAW}', foot: '\nSEE THE SIGMET LAYER ON THE EFB MAP. COORDINATE ANY DEVIATION OR LEVEL CHANGE WITH ATC.' },
+    tokens: [CS, DEP, ARR, ['CRUISE', 'Cruise level, as FL370', 'Flight', 'Cruise level'],
+      ['N', 'Its number, when there are several', 'SIGMET', 'Number'], ['SUMMARY', 'FIR, hazard, levels, validity and movement in one line', 'SIGMET', 'Summary'], ['FIR', 'The FIR', 'SIGMET', 'FIR'], ['HAZARD', 'The hazard', 'SIGMET', 'Hazard'],
+      ['LEVELS', 'Its levels', 'SIGMET', 'Levels'], ['VALID', 'Its validity', 'SIGMET', 'Validity'], ['MOVE', 'Its movement', 'SIGMET', 'Movement'],
+      ['POSITION', 'Where it is from the aircraft', 'SIGMET', 'Position'], ['RAW', 'The SIGMET as issued', 'SIGMET', 'As issued']], fig: [],
+    def: { title: 'SIGMET ON ROUTE', body: '{CALLSIGN} {DEP}-{ARR}  {CRUISE}', item: '\n[[{N}. ]]{SUMMARY}\n{POSITION}\n{RAW}', foot: '\nSEE THE SIGMET LAYER ON THE EFB MAP. COORDINATE ANY DEVIATION OR LEVEL CHANGE WITH ATC.' },
     sample: { CALLSIGN: 'PAW703', DEP: 'KSFO', ARR: 'KLAX', CRUISE: 'FL370', N: '', SUMMARY: 'KZLA LOS ANGELES FIR  SEV TURB  FL300-FL410  VALID 0900Z-1300Z  MOV E 20KT', FIR: 'KZLA LOS ANGELES FIR', HAZARD: 'SEV TURB', LEVELS: 'FL300-FL410',
       VALID: 'VALID 0900Z-1300Z', MOVE: 'MOV E 20KT', POSITION: 'ABOUT 140 NM AHEAD, IN ABOUT 18 MIN, NEAR N3542 W12018, YOUR LEVEL ABOUT FL370', RAW: 'KZLA SIGMET B2 VALID 220900/221300 KKCI- LOS ANGELES FIR SEV TURB FCST…' } },
   { k: 'inr', name: 'Arrival report', when: 'At the gate after landing, with the flight’s times (inreport.js)',
     fields: [['title', 'Title', 1], ['body', 'Message', 8]],
-    tokens: [['CALLSIGN', 'Callsign'], ['DEP', 'Departure airport'], ['ARR', 'Arrival airport'], ['DATE', 'Date, as 23NOV'],
-      ['OUT', 'Off the gate, as 0814Z'], ['OFF', 'Airborne'], ['ON', 'Landed'], ['IN', 'At the gate'], ['BLOCK', 'Block time, as 1:23'], ['AIR', 'Air time'],
-      ['TAXIOUT', 'Taxi-out minutes'], ['TAXIIN', 'Taxi-in minutes'], ['STA', 'Scheduled arrival'], ['ONTIME', 'ON TIME, or so many MIN LATE / EARLY'],
-      ['GATE', 'The gate AOC gave it'], ['TERMINAL', 'Its terminal'], ['METAR', 'The arrival airport’s latest METAR']],
-    def: { title: 'ARRIVAL REPORT', body: ['{CALLSIGN} {DEP}-{ARR}  {DATE}', '[[OUT {OUT}  ]][[OFF {OFF}  ]]ON {ON}  IN {IN}', '[[BLOCK {BLOCK}  ]][[AIR {AIR}  ]][[TAXI IN {TAXIIN} MIN]]',
-      '[[STA {STA}  {ONTIME}]]', '[[GATE {GATE}[[  TERMINAL {TERMINAL}]]]]', '[[METAR {METAR}]]', '', 'THANK YOU FOR FLYING POLARIS. HAVE A GOOD REST.'].join('\n') },
+    tokens: [CS, DEP, ARR, ['DATE', 'Date, as 23NOV', 'Times', 'Date'],
+      ['OUT', 'Off the gate, as 0814Z', 'Times', 'Out'], ['OFF', 'Airborne', 'Times', 'Off'], ['ON', 'Landed', 'Times', 'On'], ['IN', 'At the gate', 'Times', 'In'], ['BLOCK', 'Block time, as 1:23', 'Times', 'Block time'], ['AIR', 'Air time', 'Times', 'Air time'],
+      ['TAXIOUT', 'Taxi-out minutes', 'Times', 'Taxi out'], ['TAXIIN', 'Taxi-in minutes', 'Times', 'Taxi in'], ['STA', 'Scheduled arrival', 'Times', 'STA'], ['ONTIME', 'ON TIME, or so many MIN LATE / EARLY', 'Times', 'On time'],
+      ['GATE', 'The gate AOC gave it', 'Gate', 'Gate'], ['TERMINAL', 'Its terminal', 'Gate', 'Terminal'], ['METAR', 'The arrival airport’s latest METAR', 'Weather', 'METAR']], fig: [],
+    def: { title: 'ARRIVAL REPORT', body: ['{CALLSIGN} {DEP}-{ARR}  {DATE}', 'OUT {OUT}  OFF {OFF}  ON {ON}  IN {IN}', 'BLOCK {BLOCK}  AIR {AIR}  TAXI IN {TAXIIN} MIN',
+      'STA {STA}  {ONTIME}', 'GATE {GATE}  TERMINAL {TERMINAL}', 'METAR {METAR}', '', 'THANK YOU FOR FLYING POLARIS. HAVE A GOOD REST.'].join('\n') },
     sample: { CALLSIGN: 'PAW703', DEP: 'KSFO', ARR: 'KLAX', DATE: '23NOV', OUT: '0931Z', OFF: '0944Z', ON: '1052Z', IN: '1101Z', BLOCK: '1:30', AIR: '1:08', TAXIOUT: '13', TAXIIN: '9',
       STA: '1105Z', ONTIME: 'ON TIME (-4 MIN)', GATE: '52A', TERMINAL: '5', METAR: 'KLAX 231053Z 25008KT 10SM FEW020 18/12 A2996' } },
   { k: 'rel', name: 'Dispatch release', when: 'When the plan the crew loaded meets the dispatch policy, or the captain accepts what does not (dispatch.js)',
     fields: [['title', 'Title', 1], ['body', 'Message', 20]],
-    tokens: [['RELNO', 'Release number, as PAW703/23NOV/R1'], ['TIME', 'When it is sent'], ['FLIGHT', 'Callsign'], ['DATE', 'Date, as 23NOV'], ['FROM', 'Departure airport'], ['TO', 'Arrival airport'],
-      ['ALTN', 'Destination alternates'], ['TOALT', 'Takeoff alternate'], ['REG', 'Registration'], ['TYPE', 'Aircraft type'], ['STD', 'Departure time'], ['ETA', 'Arrival time'], ['UNITS', 'KG or LB'],
-      ['BLOCK', 'Block fuel'], ['TAXI', 'Taxi fuel'], ['TRIP', 'Trip fuel'], ['CONT', 'Contingency fuel'], ['ALTNF', 'Alternate fuel'], ['FINAL', 'Final reserve'], ['EXTRA', 'Extra fuel'],
-      ['REMARKS', 'CAPT DISCRETION and remarks, or REMARKS NIL']],
-    def: { title: 'DISPATCH RELEASE', body: ['DISPATCH RELEASE {RELNO}', '{FLIGHT}/{DATE}  {FROM}-{TO}[[  ALTN {ALTN}]]', '[[{REG}  ]]{TYPE}[[  STD {STD}]][[  ETA {ETA}]]', '[[TAKEOFF ALTN {TOALT}]]', '',
-      'FUEL ({UNITS})', 'TRIP  {TRIP:9}', '[[CONT  {CONT:9}]]', '[[ALTN  {ALTNF:9}]]', '[[FINAL {FINAL:9}]]', '[[EXTRA {EXTRA:9}]]', '[[TAXI  {TAXI:9}]]', 'BLOCK {BLOCK:9}', '',
+    tokens: [['RELNO', 'Release number, as PAW703/23NOV/R1', 'Flight', 'Release number'], ['TIME', 'When it is sent, as 0850Z', 'Times', 'Sent at'], ['FLIGHT', 'Callsign, as PAW703', 'Flight', 'Callsign'], ['DATE', 'Date, as 23NOV', 'Times', 'Date'],
+      ['FROM', 'Departure airport', 'Airports', 'Departure'], ['TO', 'Arrival airport', 'Airports', 'Arrival'], ['ALTN', 'Destination alternates', 'Airports', 'Alternates'], ['TOALT', 'Takeoff alternate', 'Airports', 'Takeoff alternate'],
+      ['REG', 'Registration', 'Flight', 'Registration'], ['TYPE', 'Aircraft type', 'Flight', 'Aircraft type'], ['STD', 'Departure time', 'Times', 'Departure time'], ['ETA', 'Arrival time', 'Times', 'Arrival time'], ['UNITS', 'KG or LB', 'Fuel', 'Units'],
+      ['BLOCK', 'Block fuel', 'Fuel', 'Block fuel'], ['TAXI', 'Taxi fuel', 'Fuel', 'Taxi fuel'], ['TRIP', 'Trip fuel', 'Fuel', 'Trip fuel'], ['CONT', 'Contingency fuel', 'Fuel', 'Contingency'], ['ALTNF', 'Alternate fuel', 'Fuel', 'Alternate fuel'],
+      ['FINAL', 'Final reserve', 'Fuel', 'Final reserve'], ['EXTRA', 'Extra fuel', 'Fuel', 'Extra fuel'], ['REMARKS', 'CAPT DISCRETION and remarks, or REMARKS NIL', 'Text', 'Remarks']],
+    fig: ['BLOCK', 'TAXI', 'TRIP', 'CONT', 'ALTNF', 'FINAL', 'EXTRA'],
+    def: { title: 'DISPATCH RELEASE', body: ['DISPATCH RELEASE {RELNO}', '{FLIGHT}/{DATE}  {FROM}-{TO}  ALTN {ALTN}', '{REG}  {TYPE}  STD {STD}  ETA {ETA}', 'TAKEOFF ALTN {TOALT}', '',
+      'FUEL ({UNITS})', 'TRIP     {TRIP}', 'CONT     {CONT}', 'ALTN    {ALTNF}', 'FINAL   {FINAL}', 'EXTRA   {EXTRA}', 'TAXI     {TAXI}', 'BLOCK   {BLOCK}', '',
       '{REMARKS}', '', 'RELEASED BY POLARIS DISPATCH (AUTOMATIC) {TIME}'].join('\n') },
     sample: { RELNO: 'PAW703/23NOV/R1', TIME: '0850Z', FLIGHT: 'PAW703', DATE: '23NOV', FROM: 'KSFO', TO: 'KLAX', ALTN: 'KONT', TOALT: '', REG: 'N785PL', TYPE: 'A21N', STD: '0945Z', ETA: '1102Z', UNITS: 'KG',
       BLOCK: '7,850', TAXI: '200', TRIP: '3,950', CONT: '200', ALTNF: '1,250', FINAL: '1,150', EXTRA: '1,100',
@@ -93,19 +144,147 @@ const KIND = Object.fromEntries(AOC_KINDS.map((x) => [x.k, x]));
 const LEN = { 1: 60, 2: 300, 3: 600, 4: 800, 5: 800, 8: 1500, 20: 3000 };
 
 const val = (v) => String(v == null ? '' : v).replace(/[{}]/g, '').replace(/\[\[|\]\]/g, '');
-/* one line of a template with its fields filled in; null when the line is to be left out */
-function fillLine(line, vars) {
-  if (!/[{[]/.test(line)) return line;
+const FLD = /\{([A-Z][A-Z0-9_]{0,20})(?::(\d{1,2}))?\}/g;
+
+/* ---- the old rules: wording saved before the simple format, and the [[ parts ]] and {X:n} in it, exactly as they were ---- */
+/* a line (or a [[ part ]]) with its parts and fields filled in, trailing spaces kept */
+function oldRun(line, vars) {
   const tok = (s, onEmpty) => s.replace(/\{([A-Z][A-Z0-9_]{0,20})(?::(\d{1,2}))?\}/g, (m, k, w) => { const v = val(vars[k]); if (!v) onEmpty(); return w ? v.padStart(+w) : v; });
   let s = line, guard = 0;
   /* the innermost parts first */
   for (;;) { const m = s.match(/\[\[((?:(?!\[\[|\]\])[\s\S])*)\]\]/); if (!m || guard++ > 40) break; let empty = false; const t = tok(m[1], () => { empty = true; }); s = s.slice(0, m.index) + (empty ? '' : t.replace(/[{}]/g, '\u0001')) + s.slice(m.index + m[0].length); }
-  s = tok(s, () => {}).replace(/\u0001/g, '').replace(/\[\[|\]\]/g, '').replace(/\s+$/, '');
+  return tok(s, () => {}).replace(/\u0001/g, '').replace(/\[\[|\]\]/g, '');
+}
+/* one line of a template with its fields filled in; null when the line is to be left out */
+function fillLine(line, vars) {
+  if (!/[{[]/.test(line)) return line;
+  const s = oldRun(line, vars).replace(/\s+$/, '');
   return s.trim() ? s : null;
 }
-export function aocFill(tpl, vars) {
-  return String(tpl == null ? '' : tpl).replace(/\r/g, '').split('\n').map((l) => (l.trim() ? fillLine(l, vars || {}) : '')).filter((l) => l !== null).join('\n');
+
+/* ---- the simple format ---- */
+/* a line in pieces: text { s }, fields { k, w, s } and old [[ parts ]] { g, s, f: their fields }, each kept whole */
+function lex(line) {
+  const out = []; let i = 0, s = '';
+  const put = (x) => { if (s) out.push({ s }); s = ''; out.push(x); };
+  while (i < line.length) {
+    if (line.startsWith('[[', i)) {
+      let d = 0, j = i;
+      while (j < line.length) { if (line.startsWith('[[', j)) { d++; j += 2; } else if (line.startsWith(']]', j)) { d--; j += 2; if (!d) break; } else j++; }
+      if (!d) { const g = line.slice(i, j); put({ g, s: g, f: [...g.matchAll(FLD)].map((m) => m[1]) }); i = j; continue; }
+    }
+    const m = line[i] === '{' && /^\{([A-Z][A-Z0-9_]{0,20})(?::(\d{1,2}))?\}/.exec(line.slice(i, i + 26));
+    if (m) { put({ k: m[1], w: m[2] ? +m[2] : 0, s: m[0] }); i += m[0].length; continue; }
+    s += line[i++];
+  }
+  if (s) out.push({ s });
+  return out;
 }
+/* a line's parts (rule 1): { ind, P: [{ sep, x: pieces, f: fields, lab, cell }], f: all its fields, cells: the parts
+   that are figure cells (rule 2: text, then a figure without a width, ending the part); cell.end: the template
+   column just after its } */
+function partsOf(line, fig) {
+  const P = []; let ind = '', cur = null, col = 0;
+  const part = (sep) => { cur = { sep, x: [], f: [] }; P.push(cur); };
+  for (const it of lex(line)) {
+    if (it.k || it.g) { if (!cur) part(''); cur.x.push(it); if (it.k) cur.f.push(it.k); else cur.f.push(...it.f); col += it.s.length; if (it.k) it.end = col; continue; }
+    let s = it.s;
+    if (!cur) { ind = s.match(/^ */)[0]; col += ind.length; s = s.slice(ind.length); if (!s) continue; part(''); }
+    s.split(/( {2,})/).forEach((b, i) => { if (i % 2) part(b); else if (b) cur.x.push({ s: b }); col += b.length; });
+  }
+  const Q = P.filter((q) => q.x.length), cells = [], f = [];
+  Q.forEach((q, n) => {
+    q.lab = !q.f.length; f.push(...q.f);
+    const z = q.x[q.x.length - 1];
+    if (z.k && !z.w && fig.has(z.k) && q.x.slice(0, -1).every((y) => !y.k && !y.g)) { q.cell = z; cells.push(n); }
+  });
+  return { ind, P: Q, f, cells };
+}
+const piece = (y, vars) => (y.k ? (y.w ? val(vars[y.k]).padStart(y.w) : val(vars[y.k])) : y.g ? oldRun(y.g, vars) : y.s);
+const tplOf = (q) => q.x.map((y) => y.s).join('');
+
+/* the simple format's rules over a whole template (rule 2 looks at the lines around). tr: also the rows for the
+   preview, one for each template line */
+function fill2(tpl, vars, fig, tr) {
+  const T = String(tpl == null ? '' : tpl).replace(/\r/g, '').split('\n'), F = new Set(fig || []), emp = (k) => !val(vars[k]);
+  const L = T.map((l) => (l.trim() ? partsOf(l, F) : null));
+  /* rule 2's blocks: two or more lines in a row with figure cells */
+  const blk = T.map(() => null), B = [];
+  for (let i = 0; i < T.length;) {
+    if (!(L[i] && L[i].cells.length)) { i++; continue; }
+    let j = i; while (j < T.length && L[j] && L[j].cells.length) j++;
+    if (j - i >= 2) { const b = { rows: [], E: [] }; for (let r = i; r < j; r++) { blk[r] = b; b.rows.push(r); } B.push(b); }
+    i = j;
+  }
+  /* rule 1: the parts left out (a label goes with the part after it), and the lines */
+  const drop = L.map((p) => (p && p.f.length ? p.P.map((q) => q.f.length > 0 && q.f.every(emp)) : null));
+  drop.forEach((d, i) => { if (d) for (let n = 1; n < d.length; n++) if (d[n] && L[i].P[n - 1].lab) d[n - 1] = true; });
+  const gone = L.map((p, i) => !!(p && p.f.length && (p.f.every(emp) || (blk[i] && emp(p.P[p.cells[0]].cell.k)))));
+  /* a line, the figures set at the columns E; stop: the cell to stop before ({ pre, min }: what is before its value) */
+  const render = (i, E, stop) => {
+    const p = L[i], d = drop[i]; let o = p.ind, first = true, c = -1;
+    for (let n = 0; n < p.P.length; n++) {
+      const q = p.P[n]; if (q.cell) c++;
+      if (d[n]) continue;
+      const sep = first ? '' : q.sep;
+      if (q.cell && E) {
+        const lab = q.x.slice(0, -1).map((y) => y.s).join(''), pre = lab ? o + sep + lab : o, min = lab || first ? 0 : 1;
+        if (c === stop) return { pre, min };
+        const v = val(vars[q.cell.k]); o = pre + ' '.repeat(Math.max(min, E[c] - pre.length - v.length)) + v;
+      } else o += sep + q.x.map((y) => piece(y, vars)).join('');
+      first = false;
+    }
+    return o;
+  };
+  /* rule 2's columns: each ends under the furthest } (taken from the column before it), or where a figure needs it */
+  for (const b of B) {
+    const C = Math.max(...b.rows.map((r) => L[r].cells.length));
+    for (let c = 0; c < C; c++) {
+      let e = 0;
+      for (const r of b.rows) {
+        const cs = L[r].cells; if (c >= cs.length) continue;
+        const end = L[r].P[cs[c]].cell.end; e = Math.max(e, c ? b.E[c - 1] + end - L[r].P[cs[c - 1]].cell.end : end);
+        if (!gone[r] && !drop[r][cs[c]]) { const x = render(r, b.E, c); e = Math.max(e, x.pre.length + x.min + val(vars[L[r].P[cs[c]].cell.k]).length); }
+      }
+      b.E[c] = e;
+    }
+  }
+  const out = T.map((l, i) => {
+    if (!l.trim()) return '';
+    if (!L[i].f.length) return fillLine(l, vars);
+    if (gone[i]) return null;
+    const s = render(i, blk[i] ? blk[i].E : null, -1).replace(/\[\[|\]\]/g, '').replace(/\s+$/, '');
+    return s.trim() ? s : null;
+  });
+  return { out, rows: tr ? out.map((s, i) => {
+    const p = L[i]; if (s == null) return { t: T[i].replace(/\s+$/, ''), gone: p ? [...new Set(p.f.filter(emp))] : [] };
+    const cut = [];
+    if (p && drop[i]) p.P.forEach((q, n) => {
+      if (drop[i][n] && q.f.length) cut.push({ t: (n && drop[i][n - 1] && p.P[n - 1].lab ? tplOf(p.P[n - 1]) + q.sep : '') + tplOf(q), why: [...new Set(q.f.filter(emp))] });
+      else if (!drop[i][n]) for (const y of q.x) if (y.g && y.f.length && !oldRun(y.g, vars)) cut.push({ t: y.g, why: [...new Set(y.f.filter(emp))] });
+    });
+    return cut.length ? { t: s, cut } : { t: s };
+  }) : null };
+}
+/* the old rules over a whole template; tr: the rows as fill2 gives them (a [[ part ]] left out is a cut) */
+function fill1(tpl, vars, tr) {
+  const T = String(tpl == null ? '' : tpl).replace(/\r/g, '').split('\n'), emp = (k) => !val(vars[k]);
+  const out = T.map((l) => (l.trim() ? fillLine(l, vars) : ''));
+  return { out, rows: tr ? out.map((s, i) => {
+    const fs = [...T[i].matchAll(FLD)].map((m) => m[1]);
+    if (s == null) return { t: T[i].replace(/\s+$/, ''), gone: [...new Set(fs.filter(emp))] };
+    const cut = lex(T[i]).filter((y) => y.g && y.f.length && !oldRun(y.g, vars)).map((y) => ({ t: y.g, why: [...new Set(y.f.filter(emp))] }));
+    return cut.length ? { t: s, cut } : { t: s };
+  }) : null };
+}
+/* a template filled in. o: { v: 2, fig } the simple format (else the old rules), tr: with the rows */
+function fillT(tpl, vars, o) {
+  const r = o && o.v === 2 ? fill2(tpl, vars || {}, o.fig, o.tr) : fill1(tpl, vars || {}, o && o.tr);
+  return { text: r.out.filter((l) => l !== null).join('\n'), rows: r.rows };
+}
+export function aocFill(tpl, vars, o) { return fillT(tpl, vars, o).text; }
+/* how one field of a message is filled: the old rules for what was saved before the simple format */
+const fmtOf = (K, t, f) => ({ v: t && Array.isArray(t.old) && t.old.includes(f) ? 1 : 2, fig: K.fig });
 
 let MEM = null;
 /* the templates in use, for the automatic messages. A message must still go when KV has a hiccup: then the wording
@@ -120,14 +299,14 @@ export async function aocTpl(env, fresh) {
 }
 /* { title, body } of one message. opt: { none } no gate could be given, { chg } staff changed it */
 export function aocMsg(T, kind, vars, opt) {
-  const t = (T && T[kind]) || KIND[kind].def, o = opt || {};
-  return { title: aocFill(o.chg ? t.titleChg || t.title : t.title, vars).replace(/\s+/g, ' ').trim().slice(0, 60) || KIND[kind].def.title, body: aocFill(o.none ? t.bodyNone || t.body : t.body, vars) };
+  const K = KIND[kind], t = (T && T[kind]) || K.def, o = opt || {}, tf = o.chg && t.titleChg ? 'titleChg' : 'title', bf = o.none && t.bodyNone ? 'bodyNone' : 'body';
+  return { title: aocFill(t[tf], vars, fmtOf(K, t, tf)).replace(/\s+/g, ' ').trim().slice(0, 60) || K.def.title, body: aocFill(t[bf], vars, fmtOf(K, t, bf)) };
 }
 /* the SIGMET message: its first line, a block for each SIGMET, the last lines */
 export function aocSigMsg(T, vars, items) {
-  const t = (T && T.sig) || KIND.sig.def;
-  const body = [aocFill(t.body, vars)].concat(items.map((it) => aocFill(t.item, { ...vars, ...it })), [aocFill(t.foot, vars)]).join('\n');
-  return { title: aocFill(t.title, vars).replace(/\s+/g, ' ').trim().slice(0, 60) || KIND.sig.def.title, body };
+  const K = KIND.sig, t = (T && T.sig) || K.def, f = (x, v) => aocFill(t[x], v, fmtOf(K, t, x));
+  const body = [f('body', vars)].concat(items.map((it) => f('item', { ...vars, ...it })), [f('foot', vars)]).join('\n');
+  return { title: f('title', vars).replace(/\s+/g, ' ').trim().slice(0, 60) || K.def.title, body };
 }
 
 function clean(K, fields) {
@@ -144,7 +323,76 @@ function clean(K, fields) {
   }
   return out;
 }
-const preview = (K, t) => (K.k === 'sig' ? aocSigMsg({ sig: t }, K.sample, [K.sample]) : aocMsg({ [K.k]: t }, K.k, K.sample));
+/* the fields sent in the old format: with v: 2 those listed in old, else all of them (a page from before the simple
+   format sends no v, and wrote its wording for the old rules) */
+const oldOf = (K, b) => (b && b.v === 2 ? (Array.isArray(b.old) ? K.fields.map((f) => f[0]).filter((f) => b.old.includes(f)) : []) : K.fields.map((f) => f[0]));
+const withOld = (fields, old) => (old.length ? { ...fields, old } : fields);
+/* the preview: the sample values (those in empty left empty), and the body's rows */
+function preview(K, t, empty) {
+  const S = { ...K.sample }; for (const k of Array.isArray(empty) ? empty : []) if (K.tokens.some((x) => x[0] === k)) S[k] = '';
+  const m = K.k === 'sig' ? aocSigMsg({ sig: t }, S, [S]) : aocMsg({ [K.k]: t }, K.k, S);
+  const rows = (K.k === 'sig' ? ['body', 'item', 'foot'] : ['body']).flatMap((f) => fillT(t[f], S, { ...fmtOf(K, t, f), tr: 1 }).rows);
+  return { title: m.title, body: m.body, rows };
+}
+
+/* ---- converting old wording to the simple format (the editor's button) ---- */
+/* a [[ part ]] holding one field and standing as a part of its own (two spaces, or the line's start or end, on each
+   side, inside the brackets or out) loses its brackets: rule 1 then leaves it out as the brackets did. Anything else
+   is kept as written */
+function unwrap(s) {
+  const L = lex(s); let o = '';
+  L.forEach((y, i) => {
+    if (!y.g) { o += y.s; return; }
+    const inner = y.g.slice(2, -2), own = lex(inner).filter((z) => z.k).length, rest = L.slice(i + 1).map((z) => z.s).join('');
+    const pre = /^ {2,}/.test(inner) || /^ *$| {2,}(\]\])?$/.test(o), post = / {2,}$/.test(inner) || /^( {2,}| *$|\[\[ {2,})/.test(rest);
+    o += own === 1 && pre && post ? unwrap(inner) : y.g;
+  });
+  return o;
+}
+/* a figure {X:n} ending a part, with only text and such figures before it, becomes {X} with its } where the figure
+   ended: rule 2 then sets it there */
+function widthOff(s, F) {
+  const L = lex(s); let o = '', sh = 0, ok = true, n = 0;
+  L.forEach((y, i) => {
+    const nx = L[i + 1];
+    if (ok && y.k && y.w && F.has(y.k) && (!nx || (!nx.k && !nx.g && /^( {2,}| *$)/.test(nx.s)))) {
+      const T = o.length + sh + y.w, lab = o.replace(/ +$/, ''), sp = T - lab.length - y.k.length - 2;
+      if (sp >= (lab ? 1 : 0)) { o = lab + ' '.repeat(sp) + '{' + y.k + '}'; sh = 0; n++; return; }
+    }
+    if (y.k && y.w) sh += y.w - y.s.length; else if (y.k || y.g) ok = false;
+    o += y.s;
+  });
+  return n ? o : s;
+}
+const outOf = (r) => (r.gone ? null : r.t);
+/* the value sets a conversion is checked with: the sample, each field left empty in turn, every field empty */
+const checks = (K) => [['with the sample values', K.sample]].concat(K.tokens.filter((t) => K.sample[t[0]]).map((t) => ['with ' + t[0] + ' empty', { ...K.sample, [t[0]]: '' }]),
+  [['with every field empty', Object.fromEntries(K.tokens.map((t) => [t[0], '']))]]);
+function convText(K, text) {
+  const F = new Set(K.fig), src = String(text).replace(/\r/g, '').split('\n'), C = checks(K);
+  const nat = src.map((l) => (/[{[]/.test(l) ? unwrap(l) : l)), wo = nat.map((l) => widthOff(l, F));
+  /* a figure line taken out of its widths only where rule 2 will line it up: two or more figure lines in a row */
+  const cellsAt = (i) => !!wo[i].trim() && partsOf(wo[i], F).cells.length > 0;
+  const cur = nat.map((l, i) => (wo[i] !== l && ((i > 0 && cellsAt(i - 1)) || (i + 1 < wo.length && cellsAt(i + 1))) ? wo[i] : l));
+  const bad = (lines) => { const b = new Set(); for (const [, v] of C) { const a = fill1(src.join('\n'), v, 1).rows, z = fill2(lines.join('\n'), v, K.fig, 1).rows; a.forEach((r, i) => { if (outOf(r) !== outOf(z[i])) b.add(i); }); } return b; };
+  /* a line that reads differently goes back to what it was, if that alone reads the same */
+  const tried = new Set();
+  for (let round = 0; round < 6; round++) {
+    const B = [...bad(cur)].filter((i) => cur[i] !== src[i] && !tried.has(i)); if (!B.length) break;
+    const keep = cur.slice(); for (const i of B) { tried.add(i); cur[i] = src[i]; }
+    const still = bad(cur); for (const i of B) if (still.has(i)) cur[i] = keep[i];
+  }
+  return cur.join('\n');
+}
+function convert(K, fields, old) {
+  const out = { ...fields }, diffs = [];
+  for (const f of old) out[f] = convText(K, fields[f]);
+  for (const f of old) for (const [when, v] of checks(K)) {
+    const a = fill1(fields[f], v, 1).rows, z = fill2(out[f], v, K.fig, 1).rows;
+    a.forEach((r, i) => { if (outOf(r) !== outOf(z[i]) && diffs.length < 40) diffs.push({ f, line: i + 1, when, was: outOf(r), now: outOf(z[i]) }); });
+  }
+  return { fields: out, old: [], diffs };
+}
 
 export async function aocTplAdmin(req, path, env, who) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503);
@@ -154,21 +402,23 @@ export async function aocTplAdmin(req, path, env, who) {
       const raw = await readSaved(kv), tpl = tplFrom(raw); MEM = { v: tpl, t: Date.now() };
       const titles = Object.fromEntries(AOC_KINDS.map((K) => [K.k, [...new Set([tpl[K.k].title, tpl[K.k].titleChg, K.def.title, K.def.titleChg].filter(Boolean).map((x) => String(x).toUpperCase()))]]));
       let last = {}; try { last = await aocAutoLast(env, titles); } catch (e) { last = {}; }
-      return jsonRes({ kinds: AOC_KINDS.map((K) => ({ k: K.k, name: K.name, when: K.when, fields: K.fields, tokens: K.tokens, def: K.def, changed: !!(raw.m && raw.m[K.k]), preview: preview(K, tpl[K.k]) })), tpl, at: raw.at || 0, by: raw.by || '', last });
+      return jsonRes({ kinds: AOC_KINDS.map((K) => ({ k: K.k, name: K.name, when: K.when, fields: K.fields, tokens: K.tokens, fig: K.fig, def: K.def, sample: K.sample, changed: !!(raw.m && raw.m[K.k]), preview: preview(K, tpl[K.k]) })), groups: AOC_GROUPS, tpl, at: raw.at || 0, by: raw.by || '', last });
     }
     if (req.method !== 'POST') return jsonRes({ error: 'Method not allowed' }, 405);
     if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
     let b = {}; try { b = await req.json(); } catch (e) {}
     const K = KIND[String(b.kind || '')]; if (!K) return jsonRes({ error: 'No such message' }, 400);
-    if (path === '/admin/api/aoctpl/preview') return jsonRes(preview(K, clean(K, b.fields)));
+    if (path === '/admin/api/aoctpl/preview') return jsonRes(preview(K, withOld(clean(K, b.fields), oldOf(K, b)), b.empty));
+    if (path === '/admin/api/aoctpl/convert') { const fields = clean(K, b.fields), old = Array.isArray(b.old) ? oldOf(K, { v: 2, old: b.old }) : oldOf(K, {}); return jsonRes(convert(K, fields, old)); }
     if (path !== '/admin/api/aoctpl') return jsonRes({ error: 'Not found' }, 404);
     /* the other messages' wording is kept as it is: a read that fails refuses the save (503). Through the ops ledger
        (ledger.js docEdit, Dec 2026), one save after another, so two at once never write back each other's message as
-       it was; KV keeps the copy the automatic messages read */
-    const fields = b.reset ? null : clean(K, b.fields);
+       it was; KV keeps the copy the automatic messages read. Saved in the simple format (v: 2, old: the fields still in
+       the old one) when the page says so; without, as the page from before wrote it, in the old format */
+    const fields = b.reset ? null : clean(K, b.fields), old = b.reset ? [] : oldOf(K, b);
     const { raw } = await docEdit(env, 'aoctpl', (v) => {
       const raw = savedOf(v[KEY]); raw.m = raw.m || {};
-      if (b.reset) delete raw.m[K.k]; else raw.m[K.k] = fields;
+      if (b.reset) delete raw.m[K.k]; else raw.m[K.k] = b.v === 2 ? { ...fields, v: 2, ...(old.length ? { old } : {}) } : fields;
       raw.at = Date.now(); raw.by = String(typeof who === 'string' ? who : (who && who.email) || '').slice(0, 120);
       return { raw, put: { [KEY]: raw } };
     }, { msg: TPL_DOWN });

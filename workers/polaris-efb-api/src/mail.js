@@ -314,7 +314,7 @@ const permClass = (perm) => [...ROLE_PAGES.filter((p) => !perm.pages.includes(p)
    the gate plan is saved for gates and for the automatic-message switches (Settings): 'stands' */
 function roleNeeds(method, path) {
   if (/^\/admin\/api\/(roles|pirep-probe|bookings-probe|ops-probe|eaip-probe|chart-pdf|chart-fixes|chart-list)(\/|$)/.test(path)) return 'admin';
-  if (method === 'GET' || method === 'HEAD' || path === '/admin/api/aoctpl/preview' || path === '/admin/api/stands/try') return 'read';
+  if (method === 'GET' || method === 'HEAD' || path === '/admin/api/aoctpl/preview' || path === '/admin/api/aoctpl/convert' || path === '/admin/api/stands/try') return 'read';
   if (path === '/admin/api/desk') return 'live';
   if (path === '/admin/api/cam') return 'live';
   if (/^\/admin\/api\/(mail|aoc|inbox)(\/|$)/.test(path)) return 'msg';

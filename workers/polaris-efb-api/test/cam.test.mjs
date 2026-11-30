@@ -43,7 +43,7 @@ const TIMERS = [];
   const P = CamRelay.prototype, real = { admit: P.admit, hello: P.hello, presence: P.presence };
   P.admit = function (fr, now) { return LIMITS ? real.admit.call(this, fr, now) : true; };
   P.hello = function (ws, j, now) { if (!LIMITS) { const s = this.hel.get(ws); if (s) s.at = -Infinity; } return real.hello.call(this, ws, j, now); };
-  P.presence = function (on, ws, fix) { if (!LIMITS) this.pres.at = -Infinity; return real.presence.call(this, on, ws, fix); };
+  P.presence = function (on, ws, fix, conn) { if (!LIMITS) this.pres.at = -Infinity; return real.presence.call(this, on, ws, fix, conn); };
   P.later = (fn, ms) => { const t = { fn, at: NOW + Math.max(0, ms), done: false }; TIMERS.push(t); return t; };
   P.cancel = (t) => { if (t && typeof t === 'object') t.done = true; };
 }
@@ -1234,12 +1234,21 @@ await test('revoke-pub: Navdata unpaired (kid) closes only that pairing\'s Polar
   NOW += 1;
   assert.deepEqual((await ticketJoin(C, await navTicketKid(C.env, 'PAW0006', 'KIDAAAAAAAA1', NOW - 1 + 59_999))).closed, { code: 4004, reason: CAM_UNPAIRED });
   const b = await kidJoin(C, 'PAW0006', 'KIDBBBBBBBB2'); assert.equal(b.closed, null);
-  /* a ticket naming no pairing counts as any: one made before the unpairing is refused */
-  assert.equal((await ticketJoin(C, await navTicketKid(C.env, 'PAW0006', null, NOW - 1 + 59_999))).closed.code, 4004);
-  /* a socket whose ticket named no pairing is closed by any pairing's unpairing */
+  /* a ticket naming no pairing (made before tickets did) may be another PC's, still paired: one made before a single
+     unpairing is sent back for a new ticket (4001), not stopped (4004) */
+  assert.deepEqual((await ticketJoin(C, await navTicketKid(C.env, 'PAW0006', null, NOW - 1 + 59_999))).closed, { code: 4001, reason: CAM_TICKET });
+  /* a socket whose ticket named no pairing: on another pairing's unpairing, 4001 (Polaris Cam asks Navdata for a new
+     ticket: a PC still paired is back at once, with its kid, and stays on through that unpairing's 2 minutes) */
   NOW += 1; const c = await navJoin(C, 'PAW0006'); assert.equal(c.closed, null); assert.equal(c.att.kid, '');
   assert.deepEqual(b.closed, { code: 4000, reason: 'Another Polaris Cam took over' });
-  r = await camRevokePub(C.env, 'PAW0006', 'KIDCCCCCCCC3'); assert.equal(r.closed, 1); assert.equal(c.closed.code, 4004);
+  r = await camRevokePub(C.env, 'PAW0006', 'KIDCCCCCCCC3'); assert.equal(r.closed, 1); assert.deepEqual(c.closed, { code: 4001, reason: CAM_TICKET });
+  assert.deepEqual((await ticketJoin(C, await navTicketKid(C.env, 'PAW0006', null, NOW - 1 + 59_999))).closed, { code: 4001, reason: CAM_TICKET });
+  NOW += 1; const c2 = await kidJoin(C, 'PAW0006', 'KIDAAAAAAAA9'); assert.equal(c2.closed, null);   /* its new ticket, with its kid */
+  r = await camRevokePub(C.env, 'PAW0006', 'KIDCCCCCCCC3'); assert.deepEqual(r, { ok: true, closed: 0 }); assert.equal(c2.closed, null);
+  /* signed out: a socket with no kid is stopped (4004) as the rest, and so is a ticket with no kid made before */
+  NOW += 1; const c3 = await navJoin(C, 'PAW0006'); assert.equal(c3.closed, null);
+  r = await camRevokePub(C.env, 'PAW0006'); assert.equal(r.closed, 1); assert.deepEqual(c3.closed, { code: 4004, reason: CAM_UNPAIRED });
+  assert.deepEqual((await ticketJoin(C, await navTicketKid(C.env, 'PAW0006', null, NOW + 59_999))).closed, { code: 4004, reason: CAM_UNPAIRED });
   /* signed out: every ticket's PC, but not the one with the channel's own link */
   NOW += 1;
   const l = await linkJoin(C, 'PAW0006', (await stateAt(C, 'PAW0006')).token); assert.equal(l.closed, null);
@@ -1280,20 +1289,34 @@ await test('presence: a pilot\'s channel tells the "cam" object at most once eve
   const C = mkCluster(); await stateAt(C, '');
   const M = C.of('cam'), calls = []; const f = M.relay.fetch.bind(M.relay);
   M.relay.fetch = (r) => { if (new URL(r.url).pathname === '/presence') calls.push(NOW); return f(r); };
-  const a = await navJoin(C, 'PAW0006'); await C.settle(); assert.equal(calls.length, 1);
-  /* a hello every second for 9 s: nothing more until the 10 s are up, then the latest */
+  const t0 = TIMERS.length, a = await navJoin(C, 'PAW0006'); await C.settle(); assert.equal(calls.length, 1);
+  assert.deepEqual((await onlineNow(C)).PAW0006.cams, []);                 /* the placeholder: nothing said yet */
+  /* its first hello goes at once (not 10 s on), and leaves no timer waiting (the object may leave memory) */
+  await tick(200); await sendAt(C, 'PAW0006', a, JSON.stringify({ t: 'hello', v: 'v0', mode: 'jpeg', cams: [{ i: 0 }] }));
+  await C.settle(); assert.equal(calls.length, 2); assert.equal((await onlineNow(C)).PAW0006.v, 'v0');
+  assert.equal(TIMERS.slice(t0).filter((t) => !t.done).length, 0);
+  /* once only: a hello every second for 9 s after it, nothing more until its 10 s are up, then the latest */
   for (let i = 1; i <= 9; i++) { await tick(1000); await sendAt(C, 'PAW0006', a, JSON.stringify({ t: 'hello', v: 'v' + i, mode: 'jpeg', cams: [] })); }
-  await C.settle(); assert.equal(calls.length, 1);
-  await tick(1000); await C.settle(); assert.equal(calls.length, 2); assert.equal((await onlineNow(C)).PAW0006.v, 'v9');
+  await C.settle(); assert.equal(calls.length, 2);
+  await tick(1000); await C.settle(); assert.equal(calls.length, 3); assert.equal((await onlineNow(C)).PAW0006.v, 'v9');
+  /* a hello that says nothing yet ({ v:'', cams:[] }), sent once its 10 s are up, earns the next one no shortcut:
+     only a PC just connected does */
+  await tick(10_000); await sendAt(C, 'PAW0006', a, JSON.stringify({ t: 'hello', v: '', mode: 'jpeg', cams: [] }));
+  await C.settle(); assert.equal(calls.length, 4);
+  await tick(1000); await sendAt(C, 'PAW0006', a, JSON.stringify({ t: 'hello', v: 'v9', mode: 'jpeg', cams: [] }));
+  await C.settle(); assert.equal(calls.length, 4);
+  await tick(9000); await C.settle(); assert.equal(calls.length, 5); assert.equal((await onlineNow(C)).PAW0006.v, 'v9');
   /* nothing new: nothing sent, however long */
-  await tick(30_000); await sendAt(C, 'PAW0006', a, JSON.stringify({ t: 'hello', v: 'v9', mode: 'jpeg', cams: [] })); await C.settle(); assert.equal(calls.length, 2);
+  await tick(30_000); await sendAt(C, 'PAW0006', a, JSON.stringify({ t: 'hello', v: 'v9', mode: 'jpeg', cams: [] })); await C.settle(); assert.equal(calls.length, 5);
   /* a page opening it: the same again (put right), at most once every 10 s */
-  await stateAt(C, 'PAW0006', 'view'); await C.settle(); assert.equal(calls.length, 3);
-  await stateAt(C, 'PAW0006', 'view'); await C.settle(); assert.equal(calls.length, 3);
-  /* the PC flapping: on and off within the 10 s wait, and the state then is sent */
-  await leaveAt(C, 'PAW0006', a); await C.settle(); assert.equal(calls.length, 3);
-  const b = await navJoin(C, 'PAW0006'); await leaveAt(C, 'PAW0006', b); await C.settle(); assert.equal(calls.length, 3);
-  await tick(10_000); await C.settle(); assert.equal(calls.length, 4); assert.equal('PAW0006' in await onlineNow(C), false);
+  await stateAt(C, 'PAW0006', 'view'); await C.settle(); assert.equal(calls.length, 6);
+  await stateAt(C, 'PAW0006', 'view'); await C.settle(); assert.equal(calls.length, 6);
+  /* the PC flapping: on and off within the 10 s wait (a connect then gives its hello no shortcut), and the state
+     then is sent */
+  await leaveAt(C, 'PAW0006', a); await C.settle(); assert.equal(calls.length, 6);
+  const b = await navJoin(C, 'PAW0006'); await sendAt(C, 'PAW0006', b, JSON.stringify({ t: 'hello', v: 'b', cams: [] }));
+  await leaveAt(C, 'PAW0006', b); await C.settle(); assert.equal(calls.length, 6);
+  await tick(10_000); await C.settle(); assert.equal(calls.length, 7); assert.equal('PAW0006' in await onlineNow(C), false);
 }));
 
 await test('pictures: each camera at most 10 JPEG / 45 H.264 a second (20 / 60 at once); the rest dropped without closing; past a dropped H.264 frame nothing until a key frame (asked for); a codec change is no way round it; drops logged', async () => withLimits(async () => {

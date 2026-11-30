@@ -266,7 +266,7 @@ export class Crew {
     this.checkout(u, true);
     this.sql.exec('INSERT OR REPLACE INTO ci (u, bid, data, at) VALUES (?, ?, ?, ?)', u, data.bookingId, JSON.stringify(data), now);
     const fl = data.callsign || data.flight || 'your flight', hhmm = (t) => new Date(t).toISOString().slice(11, 16) + 'Z';
-    this.enqueue({ u }, 'brief', { title: 'Checked in · ' + fl, body: `${data.from} → ${data.to}${std ? ' · STD ' + hhmm(std) : ''}${data.type ? ' · ' + data.type : ''}${data.registration ? ' ' + data.registration : ''}. Your briefing is ready.`, url: '#roster', tag: 'ci-' + data.bookingId });
+    this.enqueue({ u }, 'brief', { title: 'Checked in · ' + fl, body: `${data.from} → ${data.to}${std ? ' · STD ' + hhmm(std) : ''}${data.type ? ' · ' + data.type : ''}${data.registration ? ' ' + data.registration : ''}. Your briefing is ready.`, url: '#simbrief', tag: 'ci-' + data.bookingId });
     if (std && std - 45 * MIN > now) this.job('brief:dep:' + u, std - 45 * MIN, 'brief', u, { phase: 'dep', icao: data.from, fl, std, bid: data.bookingId });
     if (sta && sta - 40 * MIN > now) this.job('brief:arr:' + u, sta - 40 * MIN, 'brief', u, { phase: 'arr', icao: data.to, fl, sta, bid: data.bookingId });
     /* record the flown track from the flight map while it flies */
@@ -456,7 +456,7 @@ export class Crew {
     else if (ok) await this.dispRelease(u, d, disp);
     else if (!prev || prev.res !== disp.res || prev.rel) {
       const first = chk.items.find((x) => x.sev === 'hard') || chk.items.find((x) => x.sev === 'soft');
-      this.enqueue({ u }, 'brief', { title: (prev && prev.rel ? 'Dispatch release withdrawn · ' : 'Not released · ') + (d.callsign || d.flight || ''), body: (first ? first.t + '. ' : '') + (disp.res === 'hold' ? 'Plan again, or accept it as captain in the EFB.' : 'Plan again in SimBrief.'), url: '#roster', tag: 'disp-' + bid });
+      this.enqueue({ u }, 'brief', { title: (prev && prev.rel ? 'Dispatch release withdrawn · ' : 'Not released · ') + (d.callsign || d.flight || ''), body: (first ? first.t + '. ' : '') + (disp.res === 'hold' ? 'Plan again, or accept it as captain in the EFB.' : 'Plan again in SimBrief.'), url: '#simbrief', tag: 'disp-' + bid });
     }
     /* the check-in as it is now (the release waited for the AOC ledger), with this check */
     row = this.one('SELECT bid, data FROM ci WHERE u = ?', u); if (!row || String(row.bid) !== bid) return disp;
@@ -604,7 +604,7 @@ export class Crew {
       let raw = '';
       try { const r = await fetch('https://aviationweather.gov/api/data/metar?format=raw&hours=2&ids=' + encodeURIComponent(d.icao)); if (r.ok) raw = (await r.text()).trim().split('\n')[0] || ''; } catch (e) {}
       const dep = d.phase === 'dep';
-      this.enqueue({ u: j.u }, 'brief', { title: (dep ? 'Departure briefing · ' : 'Arrival briefing · ') + d.icao, body: (raw || 'No current METAR for ' + d.icao + '.') + (dep ? ' · ' + d.fl + ' off-block in 45 min' : ' · ' + d.fl + ' lands in about 40 min'), url: '#roster', tag: 'brief-' + d.phase + '-' + d.bid, ttl: 3600 });
+      this.enqueue({ u: j.u }, 'brief', { title: (dep ? 'Departure briefing · ' : 'Arrival briefing · ') + d.icao, body: (raw || 'No current METAR for ' + d.icao + '.') + (dep ? ' · ' + d.fl + ' off-block in 45 min' : ' · ' + d.fl + ' lands in about 40 min'), url: '#simbrief', tag: 'brief-' + d.phase + '-' + d.bid, ttl: 3600 });
     } else if (j.kind === 'mail') {
       /* a scheduled notice: push when it goes out (it may have been moved or deleted since) */
       const got = await this.env.STORE.get('mail:v1:index', 'json').catch(() => undefined), list = Array.isArray(got) ? got : [], m = list.find((x) => x.id === d.id);

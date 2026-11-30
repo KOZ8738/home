@@ -64,8 +64,9 @@ const WATCH_MS = 7 * 86400_000, WATCH_EVERY = 3600_000;
 /* /revoke passed on to the pilots' channels (up to 400 of them): REV_BATCH at a time, so one request never asks too
    much at once (on Workers Free an invocation has 50 subrequests, and those past it fail); a channel that did not answer
    is tried again from the object's alarm, REV_BATCH a run, after each wait in REV_WAIT (so 4 tries in all), then given
-   up and logged. Kept in storage: revq [{ emails, keep, left: { ID: { n (tries), at (next) } } }], REV_JOBS at most */
-const REV_BATCH = 40, REV_WAIT = [5_000, 30_000, 120_000], REV_JOBS = 20;
+   up and logged. Kept in storage, one key a job: revq:<time>:<rand> -> { emails, keep, left: { ID: { n (tries), at (next) } } },
+   REV_JOBS at most */
+const REV_BATCH = 40, REV_WAIT = [5_000, 30_000, 120_000], REV_JOBS = 20, REV_RETRY = 30_000, REV_KEY = 'revq:';
 const line = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f<>]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const tokOk = (t) => typeof t === 'string' && /^[A-Za-z0-9_-]{24,40}$/.test(t);
 const newTok = () => { const b = new Uint8Array(18); crypto.getRandomValues(b); return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -390,43 +391,68 @@ export class CamRelay {
     }
     return { closed, failed };
   }
-  /* the channels that were not told: kept, and tried again from the alarm */
+  /* the channels that were not told: kept, one key a job (revq:<time>:<rand>), and tried again from the alarm. A new job
+     never writes over another, so a /revoke that comes while the alarm waits on its fetches loses nothing */
   async revokeLater(pilots, emails, keep) {
-    const now = Date.now(), q = await this.revQueue();
-    q.push({ emails, keep, left: Object.fromEntries(pilots.map((p) => [p, { n: 1, at: now + REV_WAIT[0] }])) });
-    while (q.length > REV_JOBS) { const j = q.shift(); console.warn('[cam] revoke: too many waiting, given up on ' + Object.keys(j.left).length + ' pilot channel(s): ' + Object.keys(j.left).join(', ')); }
+    const now = Date.now(), S = this.ctx.storage, at = now + REV_WAIT[0];
+    const id = REV_KEY + String(now).padStart(15, '0') + ':' + Math.random().toString(36).slice(2, 8);
+    await S.put(id, { emails, keep, left: Object.fromEntries(pilots.map((p) => [p, { n: 1, at }])) });
     console.warn('[cam] revoke: ' + pilots.length + ' pilot channel(s) did not answer, trying again shortly');
-    await this.revSave(q, now);
+    /* REV_JOBS at most: the oldest go (a list that cannot be read now is put right by the next one) */
+    try {
+      const all = [...(await S.list({ prefix: REV_KEY })).entries()];
+      for (const [k, j] of all.slice(0, Math.max(0, all.length - REV_JOBS))) {
+        const L = Object.keys((j && j.left) || {});
+        console.warn('[cam] revoke: too many waiting, given up on ' + L.length + ' pilot channel(s): ' + L.join(', '));
+        await S.delete(k);
+      }
+    } catch (e) { /* kept as it is */ }
+    /* an alarm already set for sooner stays */
+    let set = null; try { set = await S.getAlarm(); } catch (e) { set = null; }
+    if (!set || set > at) await S.setAlarm(at);
   }
-  async revQueue() { let q = null; try { q = await this.ctx.storage.get('revq'); } catch (e) { q = null; } return Array.isArray(q) ? q : []; }
-  /* kept (or cleared), and the alarm set for the next one due: a second on when some are due now (past this run's share) */
-  async revSave(q, now) {
-    q = q.filter((j) => j && j.left && Object.keys(j.left).length);
+  /* the alarm for the next channel due (a second on when some are due now, past a run's share); a list that cannot be
+     read: in REV_RETRY, everything left as it is */
+  async revArm(now) {
     const S = this.ctx.storage;
-    if (!q.length) { await S.delete('revq'); return; }
-    await S.put('revq', q);
-    let at = Infinity; for (const j of q) for (const s of Object.values(j.left)) at = Math.min(at, s.at);
-    await S.setAlarm(Math.max(at, now + 1000));
+    let all;
+    try { all = await S.list({ prefix: REV_KEY }); } catch (e) { await S.setAlarm(now + REV_RETRY); return; }
+    let at = Infinity;
+    for (const j of all.values()) for (const s of Object.values((j && j.left) || {})) at = Math.min(at, +s.at || 0);
+    if (at < Infinity) await S.setAlarm(Math.max(at, now + 1000));
   }
   /* on 'cam' (nothing else sets one): the channels due, REV_BATCH a run; one that still fails waits longer, and after
-     its last try is logged and dropped */
+     its last try is logged and dropped. Each job is read again after the fetches and changed only where this run tried
+     it (storage only between that read and its write, so nothing else runs in between); a job gone meanwhile stays gone.
+     A storage read that fails changes nothing kept: the alarm is set again and the next run tries */
   async alarm() {
-    const q = await this.revQueue(), now = Date.now(), gave = [];
+    const S = this.ctx.storage, now = Date.now(), gave = [], done = [];
+    let jobs;
+    try { jobs = await S.list({ prefix: REV_KEY }); }
+    catch (e) { console.warn('[cam] revoke: the waiting list could not be read; trying again'); await S.setAlarm(now + REV_RETRY); return; }
     let room = REV_BATCH;
-    for (const j of q) {
+    for (const [id, j] of jobs) {
       if (room <= 0) break;
-      const due = Object.keys(j.left).filter((p) => j.left[p].at <= now).slice(0, room);
+      const left = (j && j.left) || {}, due = Object.keys(left).filter((p) => left[p].at <= now).slice(0, room);
       if (!due.length) continue;
       room -= due.length;
       const { failed } = await this.revokeSend(due, j.emails, j.keep);
+      done.push({ id, due, failed: new Set(failed) });
+    }
+    for (const { id, due, failed } of done) {
+      let f;
+      try { f = await S.get(id); } catch (e) { continue; }   /* tried again next run: closing twice does no harm */
+      if (!f || !f.left) continue;
       for (const p of due) {
-        if (!failed.includes(p)) { delete j.left[p]; continue; }
-        const s = j.left[p]; s.n++;
-        if (s.n > REV_WAIT.length) { delete j.left[p]; gave.push(p); } else s.at = now + REV_WAIT[s.n - 1];
+        const s = f.left[p]; if (!s) continue;
+        if (!failed.has(p)) { delete f.left[p]; continue; }
+        s.n = (+s.n || 1) + 1;
+        if (s.n > REV_WAIT.length) { delete f.left[p]; gave.push(p); } else s.at = now + REV_WAIT[s.n - 1];
       }
+      if (Object.keys(f.left).length) await S.put(id, f); else await S.delete(id);
     }
     if (gave.length) console.warn('[cam] revoke: ' + gave.length + ' pilot channel(s) never answered after ' + (REV_WAIT.length + 1) + ' tries; their pages stay open until the sign-in runs out: ' + gave.join(', '));
-    await this.revSave(q, now);
+    await this.revArm(now);
   }
   async fetch(req) {
     const url = new URL(req.url), p = url.pathname, cfg = await this.conf();

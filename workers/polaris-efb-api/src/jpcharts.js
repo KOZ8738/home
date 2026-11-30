@@ -20,6 +20,8 @@
    cnch:v1:, through /admin/api/navdata/cncharts…, with cycle=CNyyyymmdd and file=ZBAA/<chart number, as 3P-8>. */
 import { kvJson, plainObj, StoreError } from './kvread.js';
 
+/* how long the version before the one in force still opens, for a Charts list opened before the change (pdf) */
+const GRACE = 24 * 3600_000;
 const PDF_MAX = 60 * 1024 * 1024, FILES_MAX = 400, SWIM = 'https://top.swim.mlit.go.jp/swim/', EAIP = 'https://www.eaipchina.cn/';
 const jsonRes = (body, status, headers) => new Response(JSON.stringify(body), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers } });
 const effIso = (e) => e.slice(0, 4) + '-' + e.slice(4, 6) + '-' + e.slice(6, 8);
@@ -187,8 +189,17 @@ function mk(R) {
     if (!env.CHARTS) return jsonRes({ error: 'Chart storage is not connected' }, 503, h);
     if (!(opt && opt.any)) {
       /* the index as this isolate has it (a minute at most), and once more from KV when that says no: a list read in
-         another isolate may already show a version committed since */
-      const shown = async (fresh) => { const v = pick((await readIdx(env, fresh)).apts[apt] || []).act; return v && v.eff === eff; };
+         another isolate may already show a version committed since. For GRACE after a version takes over, the one before
+         it too: a Charts list opened before then still names it (the EFB keeps a list it has), and its PDFs are still in
+         R2 until the next commit drops it */
+      const shown = async (fresh) => {
+        const now = Date.now(), vers = (await readIdx(env, fresh)).apts[apt] || [], v = pick(vers, now).act;
+        if (!v) return false;
+        if (v.eff === eff) return true;
+        if (now - effT(v.eff) >= GRACE) return false;
+        const prev = vers.filter((x) => effT(x.eff) < effT(v.eff)).sort((a, b) => effT(b.eff) - effT(a.eff))[0];
+        return !!prev && prev.eff === eff;
+      };
       try {
         if (!(await shown(false)) && !(await shown(true))) {
           if (effOk(eff) && effT(eff) > Date.now()) return jsonRes({ error: 'That ' + R.label + ' chart is not in force yet' }, 403, h);

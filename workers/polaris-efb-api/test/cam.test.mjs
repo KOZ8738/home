@@ -42,7 +42,8 @@ function mkCtx() {
   return {
     store,
     storage: { get: async (k) => (store.has(k) ? structuredClone(store.get(k)) : undefined), put: async (k, v) => { store.set(k, structuredClone(v)); }, delete: async (k) => store.delete(k),
-      alarm: null, setAlarm: async function (t) { this.alarm = t; }, getAlarm: async function () { return this.alarm; } },
+      alarm: null, setAlarm: async function (t) { this.alarm = t; }, getAlarm: async function () { return this.alarm; },
+      list: async ({ prefix = '' } = {}) => new Map([...store.keys()].filter((k) => k.startsWith(prefix)).sort().map((k) => [k, structuredClone(store.get(k))])) },
     acceptWebSocket(ws, tags) { ws.tags = tags; socks.push(ws); },
     getWebSockets(tag) { return socks.filter((w) => !tag || w.tags.includes(tag)); },
     getTags(ws) { return ws.tags; },
@@ -1078,24 +1079,27 @@ await test('admin page, Flight Watch: who is online marks their flights and the 
 /* ---- 10b. a role taken away, passed on to 200 pilots' channels (/revoke on Broadcast's object) ---- */
 /* Broadcast's object with a namespace of pilots' channels that answer as told, and a subrequest limit per invocation
    (Workers Free: 50; past it a fetch throws), reset as each request or alarm run starts */
-function mkRevoke({ limit = Infinity, flaky = new Map(), dead = new Set() } = {}) {
-  const ctx = mkCtx(), calls = [], told = new Map(); let left = limit;
+function mkRevoke({ limit = Infinity, flaky = new Map(), dead = new Set(), hook = null } = {}) {
+  const ctx = mkCtx(), calls = [], told = new Map(), byMail = new Map(); let left = limit;
   const env = { CAM: { idFromName: (n) => n, get: (id) => ({ fetch: async (input, init) => {
     if (id === 'cam') return relay.fetch(input instanceof Request ? input : new Request(input, init));
     if (--left < 0) throw new Error('Too many subrequests');
     const p = id.slice(6); calls.push(p);
     if (dead.has(p)) return new Response('down', { status: 500 });
     const f = flaky.get(p) || 0; if (f > 0) { flaky.set(p, f - 1); if (f % 2) throw new Error('object reset'); return new Response(JSON.stringify({ ok: false }), { status: 200 }); }
-    const b = JSON.parse(init.body); told.set(p, (told.get(p) || 0) + 1); assert.deepEqual(b, { emails: ['ops@p.test'], keep: null });
+    const b = JSON.parse(init.body); if (hook) await hook(p, b);
+    told.set(p, (told.get(p) || 0) + 1); for (const e of b.emails) { if (!byMail.has(e)) byMail.set(e, new Set()); byMail.get(e).add(p); }
     return new Response(JSON.stringify({ ok: true, closed: 1 }), { status: 200 });
   } }) } };
   const relay = new CamRelay(ctx, env);
   const ids = Array.from({ length: 200 }, (_, i) => 'PAW' + String(i + 1).padStart(4, '0'));
   ctx.store.set('online', Object.fromEntries(ids.slice(0, 120).map((p) => [p, { v: '1', mode: 'jpeg', cams: [], at: 1, seen: NOW }])));
   ctx.store.set('watched', Object.fromEntries(ids.slice(120).map((p) => [p, NOW])));
-  const revoke = async () => { left = limit; return (await relay.fetch(new Request('https://cam/revoke', { method: 'POST', body: JSON.stringify({ emails: ['OPS@p.test'] }) }))).json(); };
-  const alarm = async () => { left = limit; calls.length = 0; await relay.alarm(); return calls.length; };
-  return { ctx, relay, ids, calls, told, revoke, alarm };
+  const revoke = async (emails = ['OPS@p.test']) => { left = limit; return (await relay.fetch(new Request('https://cam/revoke', { method: 'POST', body: JSON.stringify({ emails }) }))).json(); };
+  /* as the runtime does: no alarm is set while it runs */
+  const alarm = async () => { left = limit; calls.length = 0; ctx.storage.alarm = null; await relay.alarm(); return calls.length; };
+  const jobs = () => [...ctx.store.keys()].filter((k) => k.startsWith('revq:')).sort().map((k) => ctx.store.get(k));
+  return { ctx, relay, ids, calls, told, byMail, revoke, alarm, jobs };
 }
 await test('revoke: 200 pilots\' channels, Free\'s 50 subrequests and some failing at first: sent 40 at a time, the rest kept and tried again from the alarm until every one is told; one that never answers is given up after 4 tries and logged', async () => {
   const warned = [], cw = console.warn; console.warn = (...a) => warned.push(a.join(' '));
@@ -1107,12 +1111,12 @@ await test('revoke: 200 pilots\' channels, Free\'s 50 subrequests and some faili
     assert.equal(X.calls.length, 50);
     assert.equal(j.closed, 50 - 3, 'PAW0003, PAW0007, PAW0010 did not close anything yet');
     assert.equal(j.later, 153);
-    assert.equal(X.ctx.store.get('revq').length, 1); assert.ok(X.ctx.storage.alarm >= NOW + 5000);
+    assert.equal(X.jobs().length, 1); assert.ok(X.ctx.storage.alarm >= NOW + 5000);
     assert.equal(X.told.size, 47);
     /* the alarm runs, each its own invocation: at most 40 channels a run, the next a second on while some are due */
     let runs = 0;
-    while (X.ctx.store.has('revq') && runs < 40) { NOW = Math.max(NOW, X.ctx.storage.alarm); const n = await X.alarm(); assert.ok(n <= 40, 'a run sends ' + n); runs++; }
-    assert.equal(X.ctx.store.has('revq'), false, 'nothing left waiting');
+    while (X.jobs().length && runs < 40) { NOW = Math.max(NOW, X.ctx.storage.alarm); const n = await X.alarm(); assert.ok(n <= 40, 'a run sends ' + n); runs++; }
+    assert.equal(X.jobs().length, 0, 'nothing left waiting');
     for (const p of X.ids) if (!dead.has(p)) assert.equal(X.told.get(p), 1, p + ' told once');
     for (const p of dead) assert.equal(X.told.get(p), undefined);
     const gave = warned.filter((w) => /never answered after 4 tries/.test(w)).join('\n');
@@ -1122,8 +1126,52 @@ await test('revoke: 200 pilots\' channels, Free\'s 50 subrequests and some faili
     /* Paid (no limit), every channel answering: all told in the request, nothing kept, no alarm */
     const Y = mkRevoke(), k = await Y.revoke();
     assert.deepEqual(k, { ok: true, closed: 200 }); assert.equal(Y.told.size, 200);
-    assert.equal(Y.ctx.store.has('revq'), false); assert.equal(Y.ctx.storage.alarm, null);
+    assert.equal(Y.jobs().length, 0); assert.equal(Y.ctx.storage.alarm, null);
     assert.equal(await Y.alarm(), 0, 'an alarm with nothing waiting sends nothing');
+  } finally { console.warn = cw; }
+});
+
+await test('revoke: a /revoke that comes while the alarm waits on its fetches keeps its own channels waiting (one key a job: no write over another)', async () => {
+  const warned = [], cw = console.warn; console.warn = (...a) => warned.push(a.join(' '));
+  try {
+    let fired = false;
+    const flaky = new Map([['PAW0001', 1]]);
+    const X = mkRevoke({ flaky, hook: async (p) => {
+      /* the alarm's fetch to PAW0001 is out: another role change comes in, and PAW0002 does not answer it */
+      if (p !== 'PAW0001' || fired) return;
+      fired = true; flaky.set('PAW0002', 1);
+      const r = await X.revoke(['b@p.test']); assert.equal(r.later, 1);
+    } });
+    assert.equal((await X.revoke()).later, 1);
+    NOW += 5_000; await X.alarm();
+    assert.ok(fired);
+    const J = X.jobs();
+    assert.equal(J.length, 1, 'the job the alarm did is gone, the one that came meanwhile is kept');
+    assert.deepEqual(J[0].emails, ['b@p.test']); assert.deepEqual(Object.keys(J[0].left), ['PAW0002']);
+    assert.ok(X.ctx.storage.alarm > 0, 'and the alarm set for it');
+    NOW = Math.max(NOW, X.ctx.storage.alarm); await X.alarm();
+    assert.equal(X.jobs().length, 0); assert.ok(X.byMail.get('b@p.test').has('PAW0002')); assert.ok(X.byMail.get('ops@p.test').has('PAW0001'));
+  } finally { console.warn = cw; }
+});
+
+await test('revoke: a storage read that fails in the alarm drops nothing: the jobs stay as they are and the alarm is set again', async () => {
+  const warned = [], cw = console.warn; console.warn = (...a) => warned.push(a.join(' '));
+  try {
+    const X = mkRevoke({ flaky: new Map([['PAW0005', 3]]) }), S = X.ctx.storage, list = S.list, get = S.get;
+    await X.revoke();
+    const before = structuredClone(X.jobs());
+    /* the list of jobs cannot be read */
+    S.list = async () => { throw new Error('storage down (test)'); };
+    NOW += 5_000; assert.equal(await X.alarm(), 0);
+    assert.deepEqual(X.jobs(), before, 'kept as it was'); assert.equal(S.alarm, NOW + 30_000);
+    assert.ok(warned.some((w) => /could not be read/.test(w)));
+    /* the job cannot be read back after the fetches: left as it is (tried again), not dropped */
+    S.list = list; S.get = async (k) => { if (k.startsWith('revq:')) throw new Error('storage down (test)'); return get(k); };
+    NOW = S.alarm; assert.equal(await X.alarm(), 1);
+    assert.deepEqual(X.jobs(), before); assert.ok(S.alarm > 0);
+    S.get = get;
+    for (let i = 0; i < 6 && X.jobs().length; i++) { NOW = Math.max(NOW, S.alarm); await X.alarm(); }
+    assert.equal(X.jobs().length, 0); assert.equal(X.told.get('PAW0005'), 1);
   } finally { console.warn = cw; }
 });
 

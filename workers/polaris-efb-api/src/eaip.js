@@ -41,6 +41,8 @@
 
 const UA = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 PolarisEFB/1.0 (+https://koz8738.com/efb/)', Accept: 'text/html,application/xhtml+xml,application/pdf,*/*', 'Accept-Language': 'en-GB,en;q=0.8' };
 const PDF_MAX = 40 * 1024 * 1024;
+/* how long after an edition takes over the one before it may still be fetched (eaChartPdf) */
+const GRACE = 24 * 3600_000;
 
 /** one fixed folder replaced at each amendment: its cover page names the date ("Effective date: 29 OCT 2026", "EFFECTIVE DATE 01-OCT-2026") */
 const coverEds = (base, index) => (t) => {
@@ -305,8 +307,9 @@ async function editions(k, d) {
    file, not the aerodrome, and some files don't name it either (the UK's graphics/<n>.pdf), so the lists are looked
    up: the ones this isolate served, then those of the aerodromes the file names, then every list of the edition kept in
    KV (eacharts:v4:<cycle>:<ICAO>, Denmark's eadk:charts:v1:<ICAO>; the lists any pilot opened), that last at most once
-   every LISTED_SCAN in an isolate and reading only the lists not read in the last LISTED_AGE. */
-const LISTED = new Map(), LISTED_SCAN = 10_000, LISTED_AGE = 600_000;
+   every LISTED_SCAN in an isolate and reading only the lists not read in the last LISTED_AGE. A list not found is not a
+   "no" kept: it is looked for again on the next request (the scan a couple of seconds on). */
+const LISTED = new Map(), LISTED_SCAN = 2_000, LISTED_AGE = 600_000;
 const listKey = (k, cycle, icao) => (EA[k].kind === 'dk' ? 'eadk:charts:v1:' : 'eacharts:v4:' + cycle + ':') + icao;
 function listedOf(cycle) {
   let m = LISTED.get(cycle);
@@ -327,7 +330,9 @@ async function listed(k, cycle, file, env) {
   const load = async (keys) => {
     for (let i = 0; i < keys.length; i += 50) {
       const part = keys.slice(i, i + 50), got = await Promise.all(part.map((x) => kv.get(x, 'json')));
-      part.forEach((x, j) => { m.read.set(x, now); const h = got[j]; if (h && h.v) noteListed(cycle, x.slice(pre.length), h.v); });
+      /* a key that is not there (yet: a list written moments ago elsewhere may not be seen here for a while) is not
+         marked read, so the next request reads it again */
+      part.forEach((x, j) => { const h = got[j]; if (h && h.v) { m.read.set(x, now); noteListed(cycle, x.slice(pre.length), h.v); } });
     }
   };
   const stale = (x) => now - (m.read.get(x) || 0) > LISTED_AGE;
@@ -853,23 +858,32 @@ export async function eaChartPdf(url, env, h, me, d) {
   if (!R || !/^[A-Z]{2}\d{8}$/.test(cycle) || !fileOk || file.includes('..')) return res({ error: 'Invalid chart' }, 400);
   if (!me) return res({ error: 'Sign in to see ' + EA[k].label + ' charts' }, 401);
   const key = 'ea/' + cycle + '/' + file, ok = (body) => new Response(body, { status: 200, headers: { ...h, 'Content-Type': 'application/pdf', 'Cache-Control': 'private, max-age=86400', Vary: 'Authorization' } });
-  /* the edition the Charts list shows now (Denmark: the AIRAC in force; it lists only the charts in force) */
-  let cur = null;
-  try { cur = R.kind === 'dk' ? { eff: airacEff() } : (await edition(k, d)).cur; } catch (e) { return res({ error: e.message }, e.status || 502); }
+  /* the edition the Charts list shows now (Denmark: the AIRAC in force; it lists only the charts in force), and the one
+     before it (Denmark: the AIRAC before) */
+  let cur = null, prev = null;
+  try {
+    if (R.kind === 'dk') { cur = { eff: airacEff() }; prev = { eff: airacEff(Date.now() - 28 * 86400_000) }; }
+    else { const e = await edition(k, d); cur = e.cur; prev = e.all.filter((x) => x.eff < cur.eff).pop() || null; }
+  } catch (e) { return res({ error: e.message }, e.status || 502); }
+  let ed = cur;
   if (cycle !== cycleOf(k, cur.eff)) {
-    /* an edition before it: what was kept of it in R2 stays readable (a list opened before the change), never fetched
-       again; one to come: nothing until its date */
-    if (eff < cur.eff && env.CHARTS) { const o = await env.CHARTS.get(key).catch(() => null); if (o) return ok(o.body); }
+    /* one to come: nothing until its date */
     if (eff > cur.eff) return res({ error: `That ${EA[k].label} edition is not in force yet` }, 403);
-    return res({ error: `That ${EA[k].label} edition is no longer in force. Open the chart list again.` }, 404);
+    /* one before it: what was kept of it in R2 stays readable (a list opened before the change); for GRACE after the
+       change, the one just before may still be fetched too, a file on its own stored lists only (the EFB keeps the list
+       it has, so a pilot who opened it the day before still asks for that edition's charts) */
+    if (env.CHARTS) { const o = await env.CHARTS.get(key).catch(() => null); if (o) return ok(o.body); }
+    const grace = !!prev && cycle === cycleOf(k, prev.eff) && Date.now() - Date.parse(cur.eff + 'T00:00:00Z') < GRACE;
+    if (!grace) return res({ error: `That ${EA[k].label} edition is no longer in force. Open the chart list again.` }, 404);
+    ed = prev;
   }
   /* only a chart on one of that edition's lists: nothing else is fetched from the State's site or kept in R2 */
   let on = false;
   try { on = await listed(k, cycle, file, env); } catch (e) { return res({ error: `${EA[k].label} charts are temporarily unavailable; please try again` }, 503); }
   if (!on) return res({ error: `That chart is not on the ${EA[k].label} chart list. Open the chart list again.` }, 404);
-  if (env.CHARTS) { const o = await env.CHARTS.get(key).catch(() => null); if (o) return ok(o.body); }
+  if (ed === cur && env.CHARTS) { const o = await env.CHARTS.get(key).catch(() => null); if (o) return ok(o.body); }
   /* Denmark: one address per file, no editions; Korea: each chart at the package where it was last amended */
-  const ed = R.kind === 'dk' ? { base: R.home } : R.kind === 'kr' ? { base: R.cdn } : cur;
+  if (R.kind === 'dk') ed = { base: R.home }; else if (R.kind === 'kr') ed = { base: R.cdn };
   const r = await get(ed.base + encPath(file) + (R.fixed ? '?v=' + cycle : ''), 7 * 86400, { timeout: 45000 }).catch((e) => ({ ok: false, status: 0, err: e }));
   if (!r.ok) return res({ error: `${EA[k].host} answered ${r.status ? 'HTTP ' + r.status : 'nothing'} for this chart` }, 502);
   const buf = await r.arrayBuffer();

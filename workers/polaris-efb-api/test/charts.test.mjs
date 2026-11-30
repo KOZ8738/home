@@ -4,7 +4,8 @@
    Stood in for: KV (get, put, list), R2 (get, put), the State's eAIP site (fetch), and the clock. */
 import assert from 'node:assert/strict';
 
-let NOW = Date.parse('2026-11-30T12:00:00Z');
+const T0 = Date.parse('2026-11-30T12:00:00Z');
+let NOW = T0, tick = 0;
 const realNow = Date.now; Date.now = () => NOW;
 const realFetch = globalThis.fetch;
 
@@ -13,6 +14,7 @@ const { eaChartPdf, eaChartsList } = await import('../src/eaip.js');
 
 let passed = 0;
 async function test(name, fn) {
+  NOW = T0 + (++tick) * 60_000;   /* each test starts on 30 Nov, a minute after the last (past any scan's wait) */
   try { await fn(); passed++; console.log('ok   ' + name); }
   catch (e) { console.log('FAIL ' + name + '\n     ' + (e && e.stack || e)); process.exitCode = 1; }
 }
@@ -50,7 +52,7 @@ function jpEnv() {
   return { STORE: kv, CHARTS: r2 };
 }
 
-await test('jpcharts: a pilot gets the PDF of the version the list shows; one committed ahead is refused (403) and never read from R2', async () => {
+await test('jpcharts: a pilot gets the PDF of the version the list shows; one committed ahead is refused (403) and never read from R2; after the change the old one opens for a day more', async () => {
   const env = jpEnv();
   const l = await jpChartsList('RJTT', env, pilot); assert.equal(l.cycle, 'JP20261126'); assert.equal(l.next.eff, '2026-12-24');
   const a = await jpChartPdf(U('cycle=JP20261126&file=RJTT/ADC'), env, {}, pilot);
@@ -62,6 +64,11 @@ await test('jpcharts: a pilot gets the PDF of the version the list shows; one co
   NOW = Date.parse('2026-12-24T00:00:01Z');
   assert.equal((await jpChartsList('RJTT', env, pilot)).cycle, 'JP20261224');
   assert.equal((await jpChartPdf(U('cycle=JP20261224&file=RJTT/ADC'), env, {}, pilot)).status, 200);
+  /* the version before: for a day still, for a list opened before the change (its PDFs are still in R2) */
+  assert.equal((await jpChartPdf(U('cycle=JP20261126&file=RJTT/ADC'), env, {}, pilot)).status, 200);
+  NOW = Date.parse('2026-12-24T23:59:59Z');
+  assert.equal((await jpChartPdf(U('cycle=JP20261126&file=RJTT/ADC'), env, {}, pilot)).status, 200);
+  NOW = Date.parse('2026-12-25T00:00:01Z');
   const old = await jpChartPdf(U('cycle=JP20261126&file=RJTT/ADC'), env, {}, pilot);
   assert.equal(old.status, 404); assert.match((await old.json()).error, /no longer in AIP Japan/);
   NOW = Date.parse('2026-11-30T12:00:00Z');
@@ -190,6 +197,54 @@ await test('eaip: a list read fails: 503, nothing fetched; not signed in: 401 be
   const r = await eaChartPdf(U('cycle=UK20261126&file=graphics/1357.pdf'), env, {}, pilot, d);
   assert.equal(r.status, 503); assert.equal(pdfs(site).length, 0); assert.deepEqual(env.CHARTS.puts, []);
   assert.equal((await eaChartPdf(U('cycle=UK20261126&file=graphics/1234.pdf'), env, {}, null, d)).status, 401);
+});
+
+/* ---- a Charts list opened before the change (the EFB keeps the list it has): the version before, for a day ---- */
+await test('jpcharts: for a day after a version takes over, only the one just before it still opens (not two back, not one to come)', async () => {
+  const kv = mkKv({ [JPI]: { at: 1, apts: { RJTT: [{ eff: '20261029', n: 1 }, { eff: '20261126', n: 1 }, { eff: '20261224', n: 1 }] } },
+    'jpch:v1:a:RJTT:20261029': LIST('20261029'), 'jpch:v1:a:RJTT:20261126': LIST('20261126'), 'jpch:v1:a:RJTT:20261224': LIST('20261224') });
+  const env = { STORE: kv, CHARTS: mkR2(['jp/RJTT/20261029/0.pdf', 'jp/RJTT/20261126/0.pdf', 'jp/RJTT/20261224/0.pdf']) };
+  NOW = Date.parse('2026-11-26T08:00:00Z');
+  assert.equal((await jpChartPdf(U('cycle=JP20261029&file=RJTT/ADC'), env, {}, pilot)).status, 200, 'the day of the change: the one before');
+  assert.equal((await jpChartPdf(U('cycle=JP20261224&file=RJTT/ADC'), env, {}, pilot)).status, 403, 'never one to come');
+  NOW = Date.parse('2026-12-24T08:00:00Z');
+  assert.equal((await jpChartPdf(U('cycle=JP20261126&file=RJTT/ADC'), env, {}, pilot)).status, 200);
+  assert.equal((await jpChartPdf(U('cycle=JP20261029&file=RJTT/ADC'), env, {}, pilot)).status, 404, 'two back');
+  assert.equal(env.CHARTS.gets.includes('jp/RJTT/20261029/0.pdf'), true);
+  assert.equal(env.CHARTS.gets.filter((k) => k === 'jp/RJTT/20261029/0.pdf').length, 1, 'two back is not read from R2');
+});
+
+await test('eaip: for a day after an edition takes over, a file on the edition before\'s own stored list is still fetched (from that edition\'s folder) and kept; an unlisted one is not; after the day only R2', async () => {
+  const site = mkSite(), env = eaEnv(), d = mkDeps(env);
+  env.STORE.set('eacharts:v4:UK20261029:EGLL', { t: NOW, v: { airport: { icao: 'EGLL', name: 'London Heathrow' }, charts: [chart('graphics/1001.pdf'), chart('graphics/1002.pdf')], notFound: false } });
+  NOW = Date.parse('2026-11-26T10:00:00Z');
+  const r = await eaChartPdf(U('cycle=UK20261029&file=graphics/1001.pdf'), env, {}, pilot, d);
+  assert.equal(r.status, 200);
+  assert.deepEqual(pdfs(site), ['https://www.aurora.nats.co.uk/htmlAIP/Publications/2026-10-29-AIRAC/graphics/1001.pdf']);
+  assert.deepEqual(env.CHARTS.puts, ['ea/UK20261029/graphics/1001.pdf']);
+  const u = await eaChartPdf(U('cycle=UK20261029&file=graphics/1003.pdf'), env, {}, pilot, d);
+  assert.equal(u.status, 404, 'not on that edition\'s list'); assert.equal(pdfs(site).length, 1);
+  assert.equal((await eaChartPdf(U('cycle=UK20261224&file=graphics/1001.pdf'), env, {}, pilot, d)).status, 403, 'never one to come');
+  NOW = Date.parse('2026-11-27T00:00:01Z');
+  assert.equal((await eaChartPdf(U('cycle=UK20261029&file=graphics/1001.pdf'), env, {}, pilot, d)).status, 200, 'kept in R2');
+  const late = await eaChartPdf(U('cycle=UK20261029&file=graphics/1002.pdf'), env, {}, pilot, d);
+  assert.equal(late.status, 404); assert.match((await late.json()).error, /no longer in force/);
+  assert.equal(pdfs(site).length, 1); assert.deepEqual(env.CHARTS.puts, ['ea/UK20261029/graphics/1001.pdf']);
+});
+
+/* ---- a list not in KV yet (written moments ago elsewhere) is not remembered as "no" ---- */
+await test('eaip: a list missing at first and there a moment later: the PDF opens on the next request (named aerodrome at once, a scan a couple of seconds on)', async () => {
+  const site = mkSite(), env = eaEnv(), d = mkDeps(env);
+  const fr = 'cycle=FR20261126&file=' + encodeURIComponent('html/eAIP/Cartes/LFMN/AD_2_LFMN_ADC_01.pdf');
+  assert.equal((await eaChartPdf(U(fr), env, {}, pilot, d)).status, 404);
+  env.STORE.set('eacharts:v4:FR20261126:LFMN', { t: NOW, v: { airport: { icao: 'LFMN', name: 'Nice' }, charts: [chart('html/eAIP/Cartes/LFMN/AD_2_LFMN_ADC_01.pdf')], notFound: false } });
+  assert.equal((await eaChartPdf(U(fr), env, {}, pilot, d)).status, 200, 'read again at once');
+  /* a file that names no aerodrome: the next scan, 2 s on */
+  assert.equal((await eaChartPdf(U('cycle=UK20261126&file=graphics/3131.pdf'), env, {}, pilot, d)).status, 404);
+  env.STORE.set('eacharts:v4:UK20261126:EGCC', { t: NOW, v: { airport: { icao: 'EGCC', name: 'Manchester' }, charts: [chart('graphics/3131.pdf')], notFound: false } });
+  NOW += 2_500;
+  assert.equal((await eaChartPdf(U('cycle=UK20261126&file=graphics/3131.pdf'), env, {}, pilot, d)).status, 200);
+  assert.equal(pdfs(site).length, 2);
 });
 
 /* the files changed parse */

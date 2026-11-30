@@ -41,7 +41,8 @@ function mkCtx() {
   const socks = [], store = new Map();
   return {
     store,
-    storage: { get: async (k) => (store.has(k) ? structuredClone(store.get(k)) : undefined), put: async (k, v) => { store.set(k, structuredClone(v)); } },
+    storage: { get: async (k) => (store.has(k) ? structuredClone(store.get(k)) : undefined), put: async (k, v) => { store.set(k, structuredClone(v)); }, delete: async (k) => store.delete(k),
+      alarm: null, setAlarm: async function (t) { this.alarm = t; }, getAlarm: async function () { return this.alarm; } },
     acceptWebSocket(ws, tags) { ws.tags = tags; socks.push(ws); },
     getWebSockets(tag) { return socks.filter((w) => !tag || w.tags.includes(tag)); },
     getTags(ws) { return ws.tags; },
@@ -1072,6 +1073,58 @@ await test('admin page, Flight Watch: who is online marks their flights and the 
   /* a role without "live": no manual link */
   const V = mkUi({ perm: { pages: new Set(['fw']), can: new Set() } }); V.g.pgNow = 'fw'; V.g.FO.f = { cs: 'PAW806', pilot: 'PAW0006' }; V.ui.fwCamSync(true);
   assert.match(V.$('#foCam').innerHTML, /Cockpit Monitor/); assert.doesNotMatch(V.$('#foCam').innerHTML, /Manual link/);
+});
+
+/* ---- 10b. a role taken away, passed on to 200 pilots' channels (/revoke on Broadcast's object) ---- */
+/* Broadcast's object with a namespace of pilots' channels that answer as told, and a subrequest limit per invocation
+   (Workers Free: 50; past it a fetch throws), reset as each request or alarm run starts */
+function mkRevoke({ limit = Infinity, flaky = new Map(), dead = new Set() } = {}) {
+  const ctx = mkCtx(), calls = [], told = new Map(); let left = limit;
+  const env = { CAM: { idFromName: (n) => n, get: (id) => ({ fetch: async (input, init) => {
+    if (id === 'cam') return relay.fetch(input instanceof Request ? input : new Request(input, init));
+    if (--left < 0) throw new Error('Too many subrequests');
+    const p = id.slice(6); calls.push(p);
+    if (dead.has(p)) return new Response('down', { status: 500 });
+    const f = flaky.get(p) || 0; if (f > 0) { flaky.set(p, f - 1); if (f % 2) throw new Error('object reset'); return new Response(JSON.stringify({ ok: false }), { status: 200 }); }
+    const b = JSON.parse(init.body); told.set(p, (told.get(p) || 0) + 1); assert.deepEqual(b, { emails: ['ops@p.test'], keep: null });
+    return new Response(JSON.stringify({ ok: true, closed: 1 }), { status: 200 });
+  } }) } };
+  const relay = new CamRelay(ctx, env);
+  const ids = Array.from({ length: 200 }, (_, i) => 'PAW' + String(i + 1).padStart(4, '0'));
+  ctx.store.set('online', Object.fromEntries(ids.slice(0, 120).map((p) => [p, { v: '1', mode: 'jpeg', cams: [], at: 1, seen: NOW }])));
+  ctx.store.set('watched', Object.fromEntries(ids.slice(120).map((p) => [p, NOW])));
+  const revoke = async () => { left = limit; return (await relay.fetch(new Request('https://cam/revoke', { method: 'POST', body: JSON.stringify({ emails: ['OPS@p.test'] }) }))).json(); };
+  const alarm = async () => { left = limit; calls.length = 0; await relay.alarm(); return calls.length; };
+  return { ctx, relay, ids, calls, told, revoke, alarm };
+}
+await test('revoke: 200 pilots\' channels, Free\'s 50 subrequests and some failing at first: sent 40 at a time, the rest kept and tried again from the alarm until every one is told; one that never answers is given up after 4 tries and logged', async () => {
+  const warned = [], cw = console.warn; console.warn = (...a) => warned.push(a.join(' '));
+  try {
+    const flaky = new Map([['PAW0003', 1], ['PAW0010', 2], ['PAW0150', 2], ['PAW0199', 1]]), dead = new Set(['PAW0007', 'PAW0180']);
+    const X = mkRevoke({ limit: 50, flaky, dead });
+    const j = await X.revoke();
+    /* the control: one invocation reaches only 50 channels, as the single Promise.allSettled did (it dropped the rest) */
+    assert.equal(X.calls.length, 50);
+    assert.equal(j.closed, 50 - 3, 'PAW0003, PAW0007, PAW0010 did not close anything yet');
+    assert.equal(j.later, 153);
+    assert.equal(X.ctx.store.get('revq').length, 1); assert.ok(X.ctx.storage.alarm >= NOW + 5000);
+    assert.equal(X.told.size, 47);
+    /* the alarm runs, each its own invocation: at most 40 channels a run, the next a second on while some are due */
+    let runs = 0;
+    while (X.ctx.store.has('revq') && runs < 40) { NOW = Math.max(NOW, X.ctx.storage.alarm); const n = await X.alarm(); assert.ok(n <= 40, 'a run sends ' + n); runs++; }
+    assert.equal(X.ctx.store.has('revq'), false, 'nothing left waiting');
+    for (const p of X.ids) if (!dead.has(p)) assert.equal(X.told.get(p), 1, p + ' told once');
+    for (const p of dead) assert.equal(X.told.get(p), undefined);
+    const gave = warned.filter((w) => /never answered after 4 tries/.test(w)).join('\n');
+    assert.ok(gave.includes('PAW0007') && gave.includes('PAW0180'), warned.join('\n'));
+    assert.equal(warned.filter((w) => /PAW0003|PAW0010|PAW0150|PAW0199/.test(w)).length, 0, 'the ones that answered later are not logged as given up');
+    assert.doesNotMatch(warned.join('\n'), /@/, 'no email in the logs');
+    /* Paid (no limit), every channel answering: all told in the request, nothing kept, no alarm */
+    const Y = mkRevoke(), k = await Y.revoke();
+    assert.deepEqual(k, { ok: true, closed: 200 }); assert.equal(Y.told.size, 200);
+    assert.equal(Y.ctx.store.has('revq'), false); assert.equal(Y.ctx.storage.alarm, null);
+    assert.equal(await Y.alarm(), 0, 'an alarm with nothing waiting sends nothing');
+  } finally { console.warn = cw; }
 });
 
 /* ---- 11. the files changed parse: each with node --check, and the admin page's own scripts as the browser gets them ---- */

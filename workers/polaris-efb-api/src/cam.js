@@ -40,8 +40,8 @@
      16.. the picture: a JPEG starts FF D8; H.264 is Annex-B, starting 00 00 01 or 00 00 00 01 (5 bytes at least).
      18 bytes to 1 MiB in all.
    Kept in storage: cfg { token, by, at } (each channel its own link); on 'cam' also online { ID: { v, mode, cams, at,
-   seen } } (at most 200, written only as a PC connects, says hello or goes). Kept with Polaris Cam's socket (so it
-   lasts while the object is away from memory): { at, pub, pilot, auth }. Not kept: the pictures. In memory only, so a
+   seen } } (at most 200, written only as a PC connects, says hello or goes), watched and revq (below). Kept with
+   Polaris Cam's socket (so it lasts while the object is away from memory): { at, pub, pilot, auth }. Not kept: the pictures. In memory only, so a
    page opened midway shows something at once: a JPEG camera's latest picture; an H.264 camera's frames since its latest
    key frame (the GOP: at most 75 frames and 768 KB a camera; past that it stops keeping them until the next key frame,
    and a page opening then asks Polaris Cam for one). Dropped when Polaris Cam leaves or comes back, and a camera's when
@@ -61,6 +61,11 @@ const ONLINE_MAX = 200;
 /* on 'cam' also: the pilots' channels staff watched lately (watched { ID: at }, 200 at most, a week), whether a Polaris
    Cam is on there or not, so a role taken away closes those pages too (/revoke); written at most once an hour a channel */
 const WATCH_MS = 7 * 86400_000, WATCH_EVERY = 3600_000;
+/* /revoke passed on to the pilots' channels (up to 400 of them): REV_BATCH at a time, so one request never asks too
+   much at once (on Workers Free an invocation has 50 subrequests, and those past it fail); a channel that did not answer
+   is tried again from the object's alarm, REV_BATCH a run, after each wait in REV_WAIT (so 4 tries in all), then given
+   up and logged. Kept in storage: revq [{ emails, keep, left: { ID: { n (tries), at (next) } } }], REV_JOBS at most */
+const REV_BATCH = 40, REV_WAIT = [5_000, 30_000, 120_000], REV_JOBS = 20;
 const line = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f<>]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const tokOk = (t) => typeof t === 'string' && /^[A-Za-z0-9_-]{24,40}$/.test(t);
 const newTok = () => { const b = new Uint8Array(18); crypto.getRandomValues(b); return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -367,6 +372,62 @@ export class CamRelay {
     this.to(this.viewers(), { t: 'pub', pub: this.pubOut(ws), watchers: this.watchers() });
     this.presence(false, ws);
   }
+  /* on 'cam': /revoke to these pilots' channels, REV_BATCH at a time. A channel counts as told only when it answers
+     { ok: true }; the rest come back in failed (an error, an HTTP error, or a request past the invocation's limit) */
+  async revokeSend(pilots, emails, keep) {
+    const body = JSON.stringify({ emails, keep }), failed = [];
+    let closed = 0;
+    for (let i = 0; i < pilots.length; i += REV_BATCH) {
+      const part = pilots.slice(i, i + REV_BATCH);
+      const r = await Promise.allSettled(part.map(async (pl) => {
+        const x = await pilotStub(this.env, pl).fetch('https://cam/revoke?pilot=' + pl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+        if (!x || !x.ok) throw new Error('HTTP ' + (x && x.status));
+        const j = await x.json();
+        if (!j || !j.ok) throw new Error('not done');
+        return j;
+      }));
+      r.forEach((x, k) => { if (x.status === 'fulfilled') closed += +x.value.closed || 0; else failed.push(part[k]); });
+    }
+    return { closed, failed };
+  }
+  /* the channels that were not told: kept, and tried again from the alarm */
+  async revokeLater(pilots, emails, keep) {
+    const now = Date.now(), q = await this.revQueue();
+    q.push({ emails, keep, left: Object.fromEntries(pilots.map((p) => [p, { n: 1, at: now + REV_WAIT[0] }])) });
+    while (q.length > REV_JOBS) { const j = q.shift(); console.warn('[cam] revoke: too many waiting, given up on ' + Object.keys(j.left).length + ' pilot channel(s): ' + Object.keys(j.left).join(', ')); }
+    console.warn('[cam] revoke: ' + pilots.length + ' pilot channel(s) did not answer, trying again shortly');
+    await this.revSave(q, now);
+  }
+  async revQueue() { let q = null; try { q = await this.ctx.storage.get('revq'); } catch (e) { q = null; } return Array.isArray(q) ? q : []; }
+  /* kept (or cleared), and the alarm set for the next one due: a second on when some are due now (past this run's share) */
+  async revSave(q, now) {
+    q = q.filter((j) => j && j.left && Object.keys(j.left).length);
+    const S = this.ctx.storage;
+    if (!q.length) { await S.delete('revq'); return; }
+    await S.put('revq', q);
+    let at = Infinity; for (const j of q) for (const s of Object.values(j.left)) at = Math.min(at, s.at);
+    await S.setAlarm(Math.max(at, now + 1000));
+  }
+  /* on 'cam' (nothing else sets one): the channels due, REV_BATCH a run; one that still fails waits longer, and after
+     its last try is logged and dropped */
+  async alarm() {
+    const q = await this.revQueue(), now = Date.now(), gave = [];
+    let room = REV_BATCH;
+    for (const j of q) {
+      if (room <= 0) break;
+      const due = Object.keys(j.left).filter((p) => j.left[p].at <= now).slice(0, room);
+      if (!due.length) continue;
+      room -= due.length;
+      const { failed } = await this.revokeSend(due, j.emails, j.keep);
+      for (const p of due) {
+        if (!failed.includes(p)) { delete j.left[p]; continue; }
+        const s = j.left[p]; s.n++;
+        if (s.n > REV_WAIT.length) { delete j.left[p]; gave.push(p); } else s.at = now + REV_WAIT[s.n - 1];
+      }
+    }
+    if (gave.length) console.warn('[cam] revoke: ' + gave.length + ' pilot channel(s) never answered after ' + (REV_WAIT.length + 1) + ' tries; their pages stay open until the sign-in runs out: ' + gave.join(', '));
+    await this.revSave(q, now);
+  }
   async fetch(req) {
     const url = new URL(req.url), p = url.pathname, cfg = await this.conf();
     /* a pilot's channel is told whose it is by every request the routes make of it (Broadcast's own never is) */
@@ -418,12 +479,14 @@ export class CamRelay {
       if (n) this.tellAll();
       /* Broadcast's own object passes it on to the pilots' channels with a Polaris Cam on, or watched lately */
       const C = this.env && this.env.CAM;
+      let later = 0;
       if (!this.pilot && C && typeof C.idFromName === 'function') {
-        const on = [...new Set([...Object.keys(await this.onlineList()), ...Object.keys(await this.watchList())])], body = JSON.stringify({ emails: L, keep });
-        const r = await Promise.allSettled(on.map((pl) => pilotStub(this.env, pl).fetch('https://cam/revoke?pilot=' + pl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).then((x) => x.json())));
-        for (const x of r) if (x.status === 'fulfilled' && x.value) n += +x.value.closed || 0;
+        const on = [...new Set([...Object.keys(await this.onlineList()), ...Object.keys(await this.watchList())])];
+        const r = await this.revokeSend(on, L, keep);
+        n += r.closed; later = r.failed.length;
+        if (later) await this.revokeLater(r.failed, L, keep);
       }
-      return json({ ok: true, closed: n });
+      return json({ ok: true, closed: n, ...(later ? { later } : {}) });
     }
     if (!upgrade(req)) return json({ error: 'Not found' }, 404);
     const [client, server] = Object.values(new WebSocketPair());

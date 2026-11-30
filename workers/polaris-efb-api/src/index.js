@@ -1975,10 +1975,11 @@ export default {
       for (const e of by.values()) out.push({ ...e, roster: !roster });
       return { pilots: out.sort((a, b) => (b.last - a.last) || a.u.localeCompare(b.u)), roster: !!roster };
     }, events: () => siteEvents(siteDeps), stands: standDeps(env, ctx),
-      /* staff: any chart PDF and an airport's named points, as a signed-in pilot gets them (to test lining charts up) */
+      /* staff: any chart PDF and an airport's named points, as a signed-in pilot gets them (to test lining charts up); for
+         AIP Japan and China also a version uploaded ahead ({ any }), to check it before it takes over */
       chartPdf: async (u) => { const cy = u.searchParams.get('cycle') || '', st = { u: 'staff' };
-        if (/^JP\d{8}$/.test(cy)) return jpChartPdf(u, env, {}, st);
-        if (/^CN\d{8}$/.test(cy)) return cnChartPdf(u, env, {}, st);
+        if (/^JP\d{8}$/.test(cy)) return jpChartPdf(u, env, {}, st, { any: true });
+        if (/^CN\d{8}$/.test(cy)) return cnChartPdf(u, env, {}, st, { any: true });
         if (/^(HK|SG|UK|NO|MY|SE|FI|NL|DK|KR|EE|IS|LV|ES|IE|CZ|BE|HU|RS|PL|FR|PT|BA|AT|AL|XK|SK|RO|MK|GE|AM)\d{8}$/.test(cy)) return eaChartPdf(u, env, {}, st, eaDeps(env, ctx));
         return chartPdfRoute(u, {}); },
       chartFixes: async (icao, u) => (await chartFixes(icao, u, { u: 'staff' }, env, ctx)) || { icao, pts: [] },

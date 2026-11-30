@@ -3,7 +3,7 @@
    charts took effect (1_AIP(PDF)/<AIP date>/AD2_Separate/RJTT__20261126/RJTT__IAC (ILS Z RWY34L)_20260416.pdf). The
    portal needs a sign-in, so an admin drops that folder on /admin › Nav Data; the page sends each aerodrome folder that
    isn't here yet, file by file, then commits it. A folder dated later than today waits and takes over on its date
-   (00:00 UTC); the one in force before it stays until then. The PDFs are kept in R2 (CHARTS), only for signed-in pilots.
+   (00:00 UTC); the one in force before it stays until then, and the pilots get neither its list nor its PDFs before. The PDFs are kept in R2 (CHARTS), only for signed-in pilots.
 
    R2 (CHARTS): jp/<ICAO>/<yyyymmdd>/<i>.pdf
    KV (STORE):  jpch:v1:idx -> { at, apts: { RJTT: [{ eff: '20261126', n, size, at, by }] } }
@@ -176,13 +176,26 @@ function mk(R) {
       next: next ? { eff: effIso(next.eff) } : null, pending,
       charts: L.files.map((f) => ({ code: f.code, group: f.group, name: f.name, pdf: icao + '/' + f.key, changed: f.chg ? true : f.d === act.eff })), notFound: false };
   }
-  /* one chart PDF: cycle=<CY>yyyymmdd&file=<ICAO>/<key> */
-  async function pdf(url, env, h, me) {
+  /* one chart PDF: cycle=<CY>yyyymmdd&file=<ICAO>/<key>. Only the version the Charts list shows now (pick's act: the
+     one in force, or the first to come while none is yet), so a version staff committed ahead stays unseen until its
+     date. opt.any (staff on /admin, behind Cloudflare Access): any version uploaded, to check one before it takes over */
+  async function pdf(url, env, h, me, opt = {}) {
     const cycle = url.searchParams.get('cycle') || '', file = url.searchParams.get('file') || '';
     const eff = cycle.slice(2), apt = file.slice(0, 4), key = file.slice(5);
     if (!new RegExp('^' + R.cy + '\\d{8}$').test(cycle) || !aptOk(apt) || file[4] !== '/' || !key || key.length > 240) return jsonRes({ error: 'Invalid chart' }, 400, h);
     if (!me) return jsonRes({ error: 'Sign in to see ' + R.label + ' charts' }, 401, h);
     if (!env.CHARTS) return jsonRes({ error: 'Chart storage is not connected' }, 503, h);
+    if (!(opt && opt.any)) {
+      /* the index as this isolate has it (a minute at most), and once more from KV when that says no: a list read in
+         another isolate may already show a version committed since */
+      const shown = async (fresh) => { const v = pick((await readIdx(env, fresh)).apts[apt] || []).act; return v && v.eff === eff; };
+      try {
+        if (!(await shown(false)) && !(await shown(true))) {
+          if (effOk(eff) && effT(eff) > Date.now()) return jsonRes({ error: 'That ' + R.label + ' chart is not in force yet' }, 403, h);
+          return jsonRes({ error: 'That chart is no longer in ' + R.label + ' here. Open the chart list again.' }, 404, h);
+        }
+      } catch (e) { return jsonRes({ error: e.message }, e.status || 503, h); }
+    }
     let L; try { L = await readList(env, apt, eff); } catch (e) { return jsonRes({ error: e.message }, e.status || 503, h); }
     const f = L && Array.isArray(L.files) && L.files.find((x) => x.key === key);
     if (!f) return jsonRes({ error: 'That chart is no longer in ' + R.label + ' here. Open the chart list again.' }, 404, h);

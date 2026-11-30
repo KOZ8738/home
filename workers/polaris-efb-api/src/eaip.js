@@ -16,7 +16,8 @@
    has come (00:00 UTC); an edition published ahead takes over by itself on its date.
 
    As with AIP Japan and China here: only for pilots signed in with vAMSYS, and each chart PDF is kept in R2 (CHARTS) the
-   first time a pilot opens it, under ea/<cycle>/<file>, so it stays readable for that edition.
+   first time a pilot opens it, under ea/<cycle>/<file>, so it stays readable for that edition. Only a file on a stored
+   Charts list of the edition in force is fetched (listed() below); an edition to come is refused until its date.
    The Charts list: /api/efb/charts?icao=VHHH (cycle HK<yyyymmdd>), WS.. (SG), EG.. (UK), EN.. (NO), WM.. WBG. WBK. (MY);
    one chart: /api/efb/chart-pdf?cycle=HK20261029&file=pdf/VH-AD-2-VHHH-ADC-1.pdf (graphics/<n>.pdf for the UK, Norway
    and Malaysia).
@@ -298,14 +299,54 @@ async function editions(k, d) {
      longer stops the charts (the list itself only changes with an amendment) */
   return d.cached('eaeds:' + k, 600_000, () => d.kvStore('eaeds:v2:' + k, 3 * 3600_000, load, keep));
 }
-/* where each edition was (cycle -> its folder), kept: a chart from a list opened before an amendment still opens after
-   the site has dropped that edition from its front page (Estonia's lists only the current and coming ones) */
-const baseKey = (cycle) => 'eabase:v1:' + cycle;
-function baseRemember(cycle, base, d) {
-  const p = d.cached(baseKey(cycle), 24 * 3600_000, () => d.kvStore(baseKey(cycle), 100 * 86400_000, async () => ({ base }), (v) => v && v.base)).catch(() => null);
-  if (d.waitUntil) d.waitUntil(p);
+/* ---------- the charts a PDF may be: those on the stored lists of the edition in force ----------
+   eaChartPdf fetches from the State's site, and keeps in R2, only a file one of that edition's Charts lists names, so a
+   pilot cannot walk the site's names into the bucket or read an edition ahead. The request names the edition and the
+   file, not the aerodrome, and some files don't name it either (the UK's graphics/<n>.pdf), so the lists are looked
+   up: the ones this isolate served, then those of the aerodromes the file names, then every list of the edition kept in
+   KV (eacharts:v4:<cycle>:<ICAO>, Denmark's eadk:charts:v1:<ICAO>; the lists any pilot opened), that last at most once
+   every LISTED_SCAN in an isolate and reading only the lists not read in the last LISTED_AGE. */
+const LISTED = new Map(), LISTED_SCAN = 10_000, LISTED_AGE = 600_000;
+const listKey = (k, cycle, icao) => (EA[k].kind === 'dk' ? 'eadk:charts:v1:' : 'eacharts:v4:' + cycle + ':') + icao;
+function listedOf(cycle) {
+  let m = LISTED.get(cycle);
+  if (!m) { m = { files: new Map(), read: new Map(), scan: 0 }; LISTED.set(cycle, m); if (LISTED.size > 80) LISTED.delete(LISTED.keys().next().value); }
+  return m;
 }
-async function baseOf(cycle, d) { try { const v = await d.kvStore(baseKey(cycle), 100 * 86400_000, async () => null, () => false); return v && v.base; } catch (e) { return null; } }
+function noteListed(cycle, icao, v) {
+  if (!v || !Array.isArray(v.charts)) return;
+  const m = listedOf(cycle);
+  for (const c of v.charts) if (c && typeof c.pdf === 'string') m.files.set(c.pdf, icao);
+}
+async function listed(k, cycle, file, env) {
+  const R = EA[k], m = listedOf(cycle);
+  if (m.files.has(file)) return true;
+  const kv = env && env.STORE;
+  if (!kv) return false;
+  const now = Date.now(), pre = listKey(k, cycle, '');
+  const load = async (keys) => {
+    for (let i = 0; i < keys.length; i += 50) {
+      const part = keys.slice(i, i + 50), got = await Promise.all(part.map((x) => kv.get(x, 'json')));
+      part.forEach((x, j) => { m.read.set(x, now); const h = got[j]; if (h && h.v) noteListed(cycle, x.slice(pre.length), h.v); });
+    }
+  };
+  const stale = (x) => now - (m.read.get(x) || 0) > LISTED_AGE;
+  /* the aerodromes the file names (pdf/VH-AD-2-VHHH-ADC-1.pdf, Cartes/LFPG/…): three at most */
+  const named = [...new Set([...file.matchAll(/(?<![A-Za-z])[A-Z]{4}(?![A-Za-z])/g)].map((x) => x[0]).filter((x) => R.apt.test(x)))].slice(0, 3);
+  await load(named.map((x) => pre + x).filter(stale));
+  if (m.files.has(file)) return true;
+  if (typeof kv.list !== 'function' || now - m.scan < LISTED_SCAN) return false;
+  m.scan = now;
+  const keys = []; let cursor;
+  for (let p = 0; p < 5; p++) {
+    const l = await kv.list({ prefix: pre, cursor });
+    for (const x of l.keys || []) keys.push(x.name);
+    if (l.list_complete !== false || !l.cursor) break;
+    cursor = l.cursor;
+  }
+  await load(keys.filter(stale));
+  return m.files.has(file);
+}
 async function edition(k, d, t = Date.now()) {
   const all = await editions(k, d), today = new Date(t).toISOString().slice(0, 10);
   /* some sites list only the coming edition once it is out (Estonia, Latvia; Portugal replaces its folder ahead of the
@@ -398,7 +439,7 @@ async function dkAirports(d) {
 async function dkChartsList(icao, head, d) {
   const eff = airacEff(), cycle = 'DK' + eff.replace(/-/g, ''), A = (await dkAirports(d)).apts[icao];
   if (!A) return { ...head, cycle, eff, charts: [], notFound: true };
-  const v = await d.cached('eadk:' + icao, 3 * 3600_000, () => d.kvStore('eadk:charts:v1:' + icao, 12 * 3600_000, async () => {
+  const v = await d.cached('eadk:' + icao, 3 * 3600_000, () => d.kvStore(listKey('DK', cycle, icao), 12 * 3600_000, async () => {
     const now = Date.now(), by = new Map();
     for (const n of await dkNodes(A.id)) {
       const href = String(n.href || '');
@@ -414,6 +455,7 @@ async function dkChartsList(icao, head, d) {
     const charts = [...by].map(([nm, file]) => { const [code, group] = eaGroup(nm, file); return { code, group, name: eaName(nm, group), pdf: file, changed: false }; });
     return { airport: { icao, name: A.name }, charts, notFound: !charts.length };
   }, (x) => x && !x.notFound));
+  noteListed(cycle, icao, v);
   return { ...head, label: A.aip, ...v, cycle, eff, from: eff + 'T00:00:00.000Z', to: null, next: null };
 }
 
@@ -774,8 +816,7 @@ export async function eaChartsList(icao, env, me, d) {
   if (!me) return { ...head, cycle: null, charts: [], notFound: true, signin: true };
   if (R.kind === 'dk') return dkChartsList(icao, head, d);
   const { cur, next } = await edition(k, d), cycle = cycleOf(k, cur.eff);
-  if (R.kind !== 'kr') baseRemember(cycle, cur.base, d);
-  const v = await d.cached('ea4:' + cycle + ':' + icao, 6 * 3600_000, () => d.kvStore('eacharts:v4:' + cycle + ':' + icao, 7 * 86400_000, () => d.edgeCache(`ea/charts/v4/${cycle}/${icao}`, 86400, async () => {
+  const v = await d.cached('ea4:' + cycle + ':' + icao, 6 * 3600_000, () => d.kvStore(listKey(k, cycle, icao), 7 * 86400_000, () => d.edgeCache(`ea/charts/v4/${cycle}/${icao}`, 86400, async () => {
     let pg = R.list ? R.list(icao) : R.page ? R.page(icao) : null;
     if (R.kind === 'ix') { const mn = await ixMenuOf(k, cur, d); pg = mn.pages[icao] ? 'eAIP/' + encPath(mn.pages[icao]) : null; }
     if (!pg) return { airport: { icao, name: '' }, charts: [], notFound: true };
@@ -791,6 +832,7 @@ export async function eaChartsList(icao, env, me, d) {
     if (!charts.length) { const r2 = await get(at, 86400, { fresh: true, tries: 1 }).catch(() => null); if (r2 && r2.ok) { const t2 = await r2.text(); const c2 = parse(t2); if (c2.length) { t = t2; charts = c2; } } }
     return { airport: { icao, name: R.name ? R.name(t, icao) : aptName(t, icao) }, charts, notFound: !charts.length };
   }), (x) => x && !x.notFound), (x) => x && !x.notFound);
+  noteListed(cycle, icao, v);
   return { ...head, ...v, cycle, eff: cur.eff, from: cur.eff + 'T00:00:00.000Z', to: next ? next.eff + 'T00:00:00.000Z' : null,
     next: next ? { eff: next.eff } : null, aip: cur.base + cur.index };
 }
@@ -811,25 +853,24 @@ export async function eaChartPdf(url, env, h, me, d) {
   if (!R || !/^[A-Z]{2}\d{8}$/.test(cycle) || !fileOk || file.includes('..')) return res({ error: 'Invalid chart' }, 400);
   if (!me) return res({ error: 'Sign in to see ' + EA[k].label + ' charts' }, 401);
   const key = 'ea/' + cycle + '/' + file, ok = (body) => new Response(body, { status: 200, headers: { ...h, 'Content-Type': 'application/pdf', 'Cache-Control': 'private, max-age=86400', Vary: 'Authorization' } });
-  if (env.CHARTS) { const o = await env.CHARTS.get(key).catch(() => null); if (o) return ok(o.body); }
-  let ed = null;
-  /* Denmark: one address per file, no editions */
-  if (R.kind === 'dk') ed = { base: R.home };
-  else if (R.kind === 'kr') ed = { base: R.cdn };
-  else {
-    const kept = await baseOf(cycle, d);
-    if (kept) ed = { base: kept };
-    else {
-      let all = null;
-      try { all = await editions(k, d); } catch (e) { return res({ error: e.message }, 502); }
-      ed = all.find((e) => e.eff === eff);
-      /* the edition has gone from the site's list: the same file in the edition now in force (most charts carry over) */
-      if (!ed) { try { ed = (await edition(k, d)).cur; ed.gone = true; } catch (e) { ed = null; } }
-      if (!ed) return res({ error: `That ${EA[k].label} edition is no longer listed. Open the chart list again.` }, 404);
-    }
+  /* the edition the Charts list shows now (Denmark: the AIRAC in force; it lists only the charts in force) */
+  let cur = null;
+  try { cur = R.kind === 'dk' ? { eff: airacEff() } : (await edition(k, d)).cur; } catch (e) { return res({ error: e.message }, e.status || 502); }
+  if (cycle !== cycleOf(k, cur.eff)) {
+    /* an edition before it: what was kept of it in R2 stays readable (a list opened before the change), never fetched
+       again; one to come: nothing until its date */
+    if (eff < cur.eff && env.CHARTS) { const o = await env.CHARTS.get(key).catch(() => null); if (o) return ok(o.body); }
+    if (eff > cur.eff) return res({ error: `That ${EA[k].label} edition is not in force yet` }, 403);
+    return res({ error: `That ${EA[k].label} edition is no longer in force. Open the chart list again.` }, 404);
   }
+  /* only a chart on one of that edition's lists: nothing else is fetched from the State's site or kept in R2 */
+  let on = false;
+  try { on = await listed(k, cycle, file, env); } catch (e) { return res({ error: `${EA[k].label} charts are temporarily unavailable; please try again` }, 503); }
+  if (!on) return res({ error: `That chart is not on the ${EA[k].label} chart list. Open the chart list again.` }, 404);
+  if (env.CHARTS) { const o = await env.CHARTS.get(key).catch(() => null); if (o) return ok(o.body); }
+  /* Denmark: one address per file, no editions; Korea: each chart at the package where it was last amended */
+  const ed = R.kind === 'dk' ? { base: R.home } : R.kind === 'kr' ? { base: R.cdn } : cur;
   const r = await get(ed.base + encPath(file) + (R.fixed ? '?v=' + cycle : ''), 7 * 86400, { timeout: 45000 }).catch((e) => ({ ok: false, status: 0, err: e }));
-  if (!r.ok && ed.gone) return res({ error: `That ${EA[k].label} edition is no longer on the site. Open the chart list again for the current charts.` }, 404);
   if (!r.ok) return res({ error: `${EA[k].host} answered ${r.status ? 'HTTP ' + r.status : 'nothing'} for this chart` }, 502);
   const buf = await r.arrayBuffer();
   if (buf.byteLength < 5 || new TextDecoder().decode(new Uint8Array(buf, 0, 5)) !== '%PDF-') return res({ error: `${EA[k].host} did not send a PDF for this chart` }, 502);

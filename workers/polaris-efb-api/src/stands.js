@@ -89,7 +89,10 @@ export async function arrivalGate(env, cs, arr, now = Date.now()) {
   const x = (await readLog(kv)).find((r) => r.kind !== 'dep' && r.cs === cs && r.arr === arr && now - r.t < 12 * 3600_000 && r.stand);
   return x ? { stand: x.stand, term: x.term || '' } : null;
 }
-export const autoPlan = (env) => (env && env.STORE ? readPlan(env.STORE) : Promise.resolve(null));
+/* the plan the cron and the jobs queue go by: the ledger's (planNow), so a switch turned off or a gate changed holds
+   from the next minute on, not once KV's copy has caught up (90 s after the ledger's first use, longer while copies
+   fail); KV only when the ledger does not answer */
+export const autoPlan = (env) => (env && env.STORE ? planNow(env) : Promise.resolve(null));
 async function readLog(kv) { const v = await kv.get(LOG, 'json'); return Array.isArray(v) ? v : []; }
 async function writeLog(kv, list) { const since = Date.now() - 2 * 86400_000; await kv.put(LOG, JSON.stringify(list.filter((x) => x.t > since).sort((a, b) => b.t - a.t).slice(0, 300))); }
 
@@ -249,7 +252,7 @@ function cleanPlan(b) {
    The plan is changed through the ops ledger (ledger.js docEdit, Dec 2026): the base is checked against the plan as
    the ledger has it and the save is committed only if nothing changed in between (else made again, and checked
    again), so two saves of the same half at once are never both let through, and a part save (with base or without)
-   always keeps the other half as it is then. KV keeps the copy the cron reads. */
+   always keeps the other half as it is then. The cron reads the ledger's plan too (autoPlan); KV keeps a copy. */
 async function savePlan(env, b, who, lim) {
   if (!plainObj(b)) throw new StandError(400, 'Bad body');
   const part = b.part == null || b.part === '' ? '' : String(b.part);
@@ -278,8 +281,9 @@ async function savePlan(env, b, who, lim) {
   }, { Err: StandError, msg: PLAN_DOWN });
   return r.conflict ? jsonRes(r.conflict, 409) : jsonRes({ ok: true, plan: r.p });
 }
-/* the plan for the Gates and Automatic messages pages, as the ledger has it (their base must be the plan's own, or a
-   save after another's in another location is refused for no reason); KV when there is no ledger, or it does not answer */
+/* the plan as the ledger has it: for the Gates and Automatic messages pages (their base must be the plan's own, or a
+   save after another's in another location is refused for no reason) and for the cron (autoPlan); KV when there is no
+   ledger, or it does not answer */
 async function planNow(env) {
   if (hasLedger(env)) { try { return planOf((await docRead(env, 'plan')).v[PLAN]); } catch (e) { if (e instanceof StandError) throw e; console.warn('[stands] plan from the ledger', e && e.message); } }
   return readPlan(env.STORE);

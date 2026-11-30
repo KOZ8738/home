@@ -160,6 +160,11 @@ ALLOWED_ORIGINS = "https://koz8738.com,https://www.koz8738.com"
 #   ACCESS_TEAM_DOMAIN: your team domain, e.g. "polaris.cloudflareaccess.com"
 #   ACCESS_AUD: the application's "Application Audience (AUD) Tag"
 # While either is empty the admin stays locked.
+# ADMIN_OWNERS (optional, Dec 2026): the break-glass for administrators. Comma-separated emails, set ONLY in the
+#   dashboard as a Secret (Workers & Pages › polaris-efb-api › Settings › Variables and Secrets), never in this file.
+#   Anyone listed who passes Cloudflare Access is always an administrator, whatever the roles say (Settings › Roles shows
+#   them as owners, and they cannot be removed or demoted there). The roles live in the ops ledger, so editing
+#   admin:v1:roles in KV no longer changes them: this is how an administrator gets back in. Empty: no one.
 ACCESS_TEAM_DOMAIN = "frosty-boat-dd9f.cloudflareaccess.com"
 ACCESS_AUD = "613d19b5e1e81f090b711342d78daaca962586787804d832cfedd597a1228e4b"
 # Pilot sign-in to the EFB ("Login with vAMSYS"): the Pilot API client in Orwell > API (Authorization Code + PKCE).

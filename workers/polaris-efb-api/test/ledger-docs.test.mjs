@@ -181,6 +181,29 @@ await test('with the ledger: the same two saves, an edit and a delete at once al
   assert.equal((await calDel(W.env, gone.item.id)).status, 404, 'deleted already');
 });
 
+/* the calendar's size: a part is one Durable Object value (2 MB at most) */
+const big = (n) => Array.from({ length: n }, (_, i) => ({ id: 'b' + i, title: 'Long ' + i, type: 'notice', s: NOW + (i + 1) * 3600_000, e: NOW + (i + 2) * 3600_000, body: 'x'.repeat(4000), to: null, efb: true, t: 1, by: 'x' }));
+await test('with the ledger: a calendar write that would pass ~1.5 MB is refused ("the calendar is full"), nothing written; a delete still goes', async () => {
+  const W = world({ [CAL]: big(380) }), before = W.kv.m.get(CAL);
+  const r = await calPost(W.env, entry('One more', 1));
+  assert.equal(r.status, 409); assert.equal((await r.json()).error, 'The calendar is full: shorten or delete old entries');
+  assert.equal(W.kv.m.get(CAL), before); assert.equal(W.part('cal', CAL).length, 380);
+  assert.equal((await calDel(W.env, 'b0')).status, 200);
+  assert.equal(W.part('cal', CAL).length, 379); assert.equal(W.kv.json(CAL).length, 379);
+});
+
+await test('with the ledger: a KV calendar too big for the ledger is not seeded (503, logged), nothing cut, KV left for its readers', async () => {
+  const W = world({ [CAL]: big(480) }, { seed: false }), before = W.kv.m.get(CAL);
+  const r = await calPost(W.env, entry('One more', 1));
+  assert.equal(r.status, 503); assert.match((await r.json()).error, /calendar is temporarily unavailable/);
+  assert.equal(W.L.obj('doc:cal').store.has('doc'), false, 'nothing kept'); assert.equal(W.kv.m.get(CAL), before);
+  assert.ok(warned.some((w) => /cal:v1:index is \d+ bytes, more than the ledger keeps/.test(w)));
+  /* made smaller in KV (the dashboard), the next use seeds */
+  W.kv.m.set(CAL, JSON.stringify(big(10)));
+  assert.equal((await calPost(W.env, entry('One more', 1))).status, 200);
+  assert.equal(W.part('cal', CAL).length, 11);
+});
+
 /* ================= 3. The roles ================= */
 const ROLES = 'admin:v1:roles';
 const ROLES_ON = { people: { 'boss@example.test': { role: 'admin' }, 'chief@example.test': { role: 'admin' }, 'ops@example.test': { role: 'ops' } }, roles: { ops: { name: 'Operations', pages: ['fw'], can: ['msg'] } }, at: 1, by: 'boss@example.test' };
@@ -207,10 +230,12 @@ await test('with the ledger: the same two changes both stand; the removed person
   /* the same KV copy without the ledger (KV alone) would still have let them in */
   NOW += 11_000;
   assert.equal((await admin({ ...W.env, LEDGER: undefined }, 'ops@example.test', '/admin/api/me')).status, 200, 'control: the stale KV copy still lists them');
-  /* the ledger not answering: KV's copy is read instead (as fresh as KV is), never "roles off" */
+  /* the ledger not answering: 503 for everyone (no owners here), never KV's copy, which may be behind, nor "roles off" */
   NOW += 11_000; W.kv.frozen.clear(); W.L.down = true;
-  assert.equal((await admin(W.env, 'ops@example.test', '/admin/api/me')).status, 403);
-  assert.equal((await admin(W.env, 'stranger@example.test', '/admin/api/me')).status, 403);
+  for (const who of ['ops@example.test', 'stranger@example.test', 'boss@example.test']) {
+    const r = await admin(W.env, who, '/admin/api/me'); assert.equal(r.status, 503, who); assert.match((await r.json()).error, /Roles are temporarily unavailable/);
+  }
+  assert.equal((await admin(W.env, 'boss@example.test', '/admin')).status, 503, 'the page too');
   /* a change while the ledger is down is refused (503), never made on KV behind its back */
   const c = await rolesPost(W.env, 'boss@example.test', { email: 'x@example.test', role: 'ops' });
   assert.equal(c.status, 503); assert.equal(JSON.parse(W.kv.m.get(ROLES)).people['x@example.test'], undefined);
@@ -256,6 +281,70 @@ await test('with the ledger: seeded from a stale KV read, what KV gained or lost
   assert.deepEqual(W.part('roles', ROLES).people, P);
   NOW += 11_000;
   assert.equal((await admin(W.env, 'ops@example.test', '/admin/api/me')).status, 403, 'the removal holds');
+});
+
+/* ---- the owners (ADMIN_OWNERS): the break-glass ---- */
+const NO_ADMIN = { people: { 'ops@example.test': { role: 'ops' } }, roles: ROLES_ON.roles, at: 1, by: 'x' };   // nobody listed can get back in as administrator
+const OWN = 'owner@example.test';
+await test('owners: an owner is an administrator with a roles record that has none, and with the ledger down; everyone else is not', async () => {
+  const W = world({ [ROLES]: NO_ADMIN }), env = { ...W.env, ADMIN_OWNERS: ' ' + OWN.toUpperCase() + ' , not-an-email ' };
+  const me = await admin(env, OWN, '/admin/api/me'); assert.equal(me.status, 200);
+  const mj = await me.json(); assert.equal(mj.role, 'admin'); assert.ok(mj.can.includes('roles'));
+  assert.equal((await admin(env, 'boss@example.test', '/admin/api/me')).status, 403, 'not an owner, not listed');
+  assert.equal((await admin(env, 'ops@example.test', '/admin/api/roles')).status, 403, 'a role that is not administrator');
+  /* the roles page shows the owner as an administrator, marked owner, with where it is set */
+  const g = await (await admin(env, OWN, '/admin/api/roles')).json();
+  const o = g.people.find((p) => p.email === OWN);
+  assert.equal(o.role, 'admin'); assert.equal(o.owner, true); assert.match(o.note, /Cloudflare › Workers › polaris-efb-api › Settings › Variables and Secrets/);
+  assert.equal(g.roles.find((r) => r.id === 'admin').n, 1);
+  /* the owner gives the admin back to someone: saved (through the ledger) */
+  assert.equal((await rolesPost(env, OWN, { email: 'boss@example.test', role: 'admin' })).status, 200);
+  NOW += 11_000;
+  assert.equal((await admin(env, 'boss@example.test', '/admin/api/me')).status, 200);
+  /* the ledger down: the owner still gets in (the page and the API), a non-owner gets 503 */
+  NOW += 11_000; W.L.down = true;
+  assert.equal((await admin(env, OWN, '/admin')).status, 200);
+  const me2 = await admin(env, OWN, '/admin/api/me'); assert.equal(me2.status, 200); assert.equal((await me2.json()).role, 'admin');
+  assert.equal((await admin(env, 'boss@example.test', '/admin/api/me')).status, 503);
+  /* but roles are never changed on what cannot be read, owner or not */
+  assert.equal((await rolesPost(env, OWN, { email: 'x@example.test', role: 'ops' })).status, 503);
+});
+
+await test('owners: cannot be removed or demoted on the roles page; "keep at least one administrator" counts them', async () => {
+  const W = world({ [ROLES]: ROLES_ON }), env = { ...W.env, ADMIN_OWNERS: OWN + ',chief@example.test' };
+  for (const b of [{ email: 'chief@example.test', role: null }, { email: 'chief@example.test', role: 'ops' }, { email: OWN, role: 'ops' }]) {
+    const r = await rolesPost(env, 'boss@example.test', b); assert.equal(r.status, 409, JSON.stringify(b)); assert.match((await r.json()).error, /is an owner.*ADMIN_OWNERS/);
+  }
+  assert.equal(W.part('roles', ROLES).people['chief@example.test'].role, 'admin', 'unchanged');
+  /* a pilot ID for an owner, keeping administrator, is fine */
+  assert.equal((await rolesPost(env, 'boss@example.test', { email: 'chief@example.test', role: 'admin', pilot: 'PAW0009' })).status, 200);
+  /* with owners, the last listed administrator may go (the owners stay administrators) */
+  const W2 = world({ [ROLES]: { ...ROLES_ON, people: { 'boss@example.test': { role: 'admin' }, 'ops@example.test': { role: 'ops' } } } });
+  assert.equal((await rolesPost(W2.env, 'boss@example.test', { email: 'boss@example.test', role: 'ops' })).status, 409, 'no owners: kept');
+  assert.equal((await rolesPost({ ...W2.env, ADMIN_OWNERS: OWN }, 'boss@example.test', { email: 'boss@example.test', role: 'ops' })).status, 200);
+});
+
+await test('owners: ADMIN_OWNERS empty (or not emails) widens nothing; an owner still needs Cloudflare Access (and passes ADMIN_EMAILS)', async () => {
+  const W = world({ [ROLES]: NO_ADMIN });
+  for (const owners of [undefined, '', ' , ', 'owner', '@example.test']) {
+    NOW += 11_000;
+    const env = { ...W.env, ADMIN_OWNERS: owners };
+    assert.equal((await admin(env, OWN, '/admin/api/me')).status, 403, String(owners));
+    assert.equal((await rolesPost(env, OWN, { email: OWN, role: 'admin' })).status, 403, String(owners));
+    NOW += 11_000; W.L.down = true; assert.equal((await admin(env, OWN, '/admin/api/me')).status, 503, String(owners)); W.L.down = false;
+  }
+  assert.equal(W.part('roles', ROLES).people[OWN], undefined);
+  /* no Access sign-in: locked, owner or not */
+  const env = { ...W.env, ADMIN_OWNERS: OWN };
+  const r = await mailAdmin(new Request(ORIGIN + '/admin/api/me'), new URL(ORIGIN + '/admin/api/me'), env, {});
+  assert.equal(r.status, 401);
+  const bad = await mailAdmin(new Request(ORIGIN + '/admin/api/me', { headers: { 'Cf-Access-Jwt-Assertion': (await signIn(OWN)).slice(0, -4) + 'AAAA' } }), new URL(ORIGIN + '/admin/api/me'), env, {});
+  assert.ok(bad.status === 401 || bad.status === 403, 'a token that does not verify: ' + bad.status);
+  /* ADMIN_EMAILS (the extra allow list) lets an owner through, and no one else it does not list */
+  NOW += 11_000;
+  const env2 = { ...env, ADMIN_EMAILS: 'ops@example.test' };
+  assert.equal((await admin(env2, OWN, '/admin/api/me')).status, 200);
+  assert.equal((await admin(env2, 'boss@example.test', '/admin/api/me')).status, 403);
 });
 
 /* ================= 4. The wording of the automatic AOC messages ================= */
@@ -310,6 +399,18 @@ await test('with the ledger: of the same two saves one is saved and the other ge
   W.kv.freeze(PLAN); await stPost(W.env, { part: 'sw', base: W.kv.json(PLAN).swAt, sig: false });
   const g = await standsAdmin(new Request(ORIGIN + '/admin/api/stands'), new URL(ORIGIN + '/admin/api/stands'), '/admin/api/stands', W.env, 'ann@example.test', {}, null);
   assert.equal((await g.json()).plan.sig, false);
+});
+
+const { autoPlan } = await import('../src/stands.js');
+await test('with the ledger: the cron goes by the ledger\'s plan (gates or arrival reports turned off hold at once), KV\'s only when the ledger does not answer', async () => {
+  const W = world({ [PLAN]: PLAN0 });
+  /* turned off on Automatic messages; KV's copy not written yet (the seed's first 90 s, or a copy that failed) */
+  W.kv.failPut.add(PLAN);
+  assert.equal((await stPost(W.env, { part: 'sw', base: 1000, on: false, inr: false })).status, 200);
+  assert.equal(W.kv.json(PLAN).on, true, "KV's copy still says on");
+  const p = await autoPlan(W.env); assert.equal(p.on, false); assert.equal(p.inr, false);
+  W.L.down = true; assert.equal((await autoPlan(W.env)).on, true, 'the ledger down: KV, as before'); W.L.down = false;
+  assert.equal((await autoPlan({ STORE: W.kv })).on, true, 'no ledger: KV');
 });
 
 /* ================= 6. The seed's merge and the KV copy ================= */

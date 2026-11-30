@@ -54,6 +54,9 @@ export const DOCS = {
   plan: { 'stands:v1:plan': {} },
 };
 const shapeOf = (sp) => (sp.id ? 'array' : 'object'), SEP = '\u0000';
+/* a part is one value in the object's storage, 2 MB at most: what would not fit is refused (never half written) */
+const DOC_BYTES = 1_900_000;
+const sizeOf = (x) => { const s = JSON.stringify(x) || ''; return s.length * 3 <= DOC_BYTES ? s.length : new TextEncoder().encode(s).length; };
 function items(sp, v) {
   const M = new Map(); if (v == null) return M;
   if (sp.id) { for (const x of v) if (x) M.set(String(sp.id(x)), x); return M; }
@@ -194,7 +197,13 @@ export class OpsLedger {
       return v;
     }
     const put = { doc: name, seedAt: Date.now(), ver: 1, full: 1, keyVer: {}, kvVer: {} };
-    for (const [k, sp] of Object.entries(D)) { v[k] = await kvJson(this.env.STORE, k, { shape: shapeOf(sp), msg: DOC_DOWN, Err: LedgerError }); put['p:' + k] = v[k]; put['b:' + k] = v[k]; }
+    for (const [k, sp] of Object.entries(D)) {
+      v[k] = await kvJson(this.env.STORE, k, { shape: shapeOf(sp), msg: DOC_DOWN, Err: LedgerError });
+      /* bigger in KV than this object can keep: not seeded (503, logged), nothing kept and KV left as it is, so its
+         readers go on as before and the next use seeds once KV has been made smaller (nothing is cut to fit) */
+      const n = sizeOf(v[k]); if (n > DOC_BYTES) { console.warn('[ledger] ' + k + ' is ' + n + ' bytes, more than the ledger keeps: not seeded; make it smaller in KV'); throw new LedgerError(503, DOC_DOWN); }
+      put['p:' + k] = v[k]; put['b:' + k] = v[k];
+    }
     await this.ctx.storage.put(put);
     /* the merge with KV as it is once its cache has run out (copyDoc), whatever call seeded it */
     await st.setAlarm(Date.now() + SEED_WAIT);
@@ -220,7 +229,7 @@ export class OpsLedger {
      may not write over: oooPut); nothing changed, nothing is */
   async docCommit(v, put, full) {
     const st = this.ctx.storage, ver = (await st.get('ver')) || 0, kv = (await st.get('keyVer')) || {}, w = {};
-    for (const [k, x] of Object.entries(put)) if (JSON.stringify(x) !== JSON.stringify(v[k])) { w['p:' + k] = x; kv[k] = ver + 1; }
+    for (const [k, x] of Object.entries(put)) if (JSON.stringify(x) !== JSON.stringify(v[k])) { if (sizeOf(x) > DOC_BYTES) throw new LedgerError(413, k + ' would be too large to keep'); w['p:' + k] = x; kv[k] = ver + 1; }
     if (!Object.keys(w).length) return ver;
     await st.put({ ...w, keyVer: kv, ver: ver + 1, ...(full ? { full: ver + 1 } : {}) });
     return ver + 1;

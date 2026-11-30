@@ -28,11 +28,17 @@ async function readVam(kv) { const v = await kv.get(VAM, 'json'); return v && ty
    side and /admin read. fn(list, vam) -> { list?, vam?, ...answer }: made again on the newer calendar when another
    change beat it there */
 const CAL_DOWN = 'The calendar is temporarily unavailable; please try again';
+/* how big each part may grow (Dec 2026): the ledger keeps a part as one Durable Object value (2 MB at most), and
+   CAL_MAX entries of BODY_MAX could pass that. A change that would make a part bigger than CAL_BYTES is refused before
+   it is written, with what to do; one that makes it smaller (a delete, a shorter entry) always goes */
+const CAL_BYTES = 1_500_000, CAL_FULL = 'The calendar is full: shorten or delete old entries';
+const bytes = (v) => new TextEncoder().encode(JSON.stringify(v)).length;
 async function calEdit(env, fn) {
   const r = await docEdit(env, 'cal', async (v) => {
     const out = await fn(v[IDX] || [], v[VAM] || {}), put = {};
     if (out.list) put[IDX] = out.list.sort((a, b) => a.s - b.s);
     if (out.vam) put[VAM] = out.vam;
+    for (const [k, x] of Object.entries(put)) { const n = bytes(x); if (n > CAL_BYTES && n > bytes(v[k] || null)) throw new CalError(409, CAL_FULL); }
     return { ...out, put };
   }, { Err: CalError, msg: CAL_DOWN });
   mem = null; return r;

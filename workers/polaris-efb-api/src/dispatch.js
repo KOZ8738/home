@@ -27,6 +27,7 @@
    The rules are Polaris's own, simplified from EASA's and the FAA's for flying on VATSIM. They are not for real flight. */
 
 import { aocMsg } from './aoctpl.js';
+import { finalFigures } from './loadsheet.js';
 import { kvJson, plainObj } from './kvread.js';
 import { docEdit, docRead, hasLedger } from './ledger.js';
 
@@ -118,6 +119,35 @@ export function planKey(p) {
   const s = JSON.stringify(p); let a = 0x811c9dc5, b = 0x050c5d1f;
   for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 16777619) ^ (a >>> 15); }
   return (a >>> 0).toString(36) + '.' + (b >>> 0).toString(36);
+}
+/* GSX Pro's count (Dec 2026). The summary carries the plan's weights; once GSX has boarded the flight, the loadsheet's
+   weights (w.paxAct, loadsheet.js) are the ones that fly, so the check reads those: ZFW, TOW and landing weight as
+   finalFigures works them out for the loadsheet (one rule, so the two never disagree at a limit), the limits the
+   plan's. Only weights of this very plan count (the same SimBrief generation, ZFW and TOW): the check-in may still
+   hold an earlier plan's when a new plan came without them. No landing weight when the weights have neither trip
+   fuel nor one (finalFigures would take the TOW). The check's key is the plan's with the count after it
+   (planKey~gN): a new count is checked again, and the plan is the same plan (baseKey), so a release it had stands
+   when the weights still fit (crew.js dispatch). Without a count both are exactly as before */
+const gsxOf = (ci, p) => {
+  const w = ci && ci.w;
+  if (!p || !w || w.paxAct == null || w.pax == null || (w.units === 'lbs' ? 'lbs' : 'kgs') !== p.units) return null;
+  return w.zfw === p.zfw && w.tow === p.tow && (p.gen == null || String(p.gen) === String(w.gen)) ? w : null;
+};
+export function dispPlan(ci, p) {
+  const w = gsxOf(ci, p); if (!w) return p;
+  const F = finalFigures(ci, w);
+  return { ...p, zfw: F.zfw, tow: F.tow, ldw: w.trip != null || w.ldw != null ? F.law : null, paxAct: w.paxAct };
+}
+export function dispKey(ci, p) { const w = gsxOf(ci, p); return planKey(p) + (w ? '~g' + w.paxAct : ''); }
+export const baseKey = (k) => String(k || '').split('~')[0];
+/* the weight limits: hard findings (a plan over one cannot go) */
+export const WEIGHT_KEYS = ['zfw', 'tow', 'ldw'];
+export function weightItems(p) {
+  const U = p.units === 'lbs' ? 'lb' : 'kg', n = (v) => Math.round(v).toLocaleString('en-US') + ' ' + U, out = [];
+  const gsx = p.paxAct != null ? ' with the ' + p.paxAct + ' passengers GSX boarded' : '';
+  for (const [k, e, mx, name] of [['zfw', p.zfw, p.mzfw, 'Zero fuel weight'], ['tow', p.tow, p.mtow, 'Takeoff weight'], ['ldw', p.ldw, p.mlw, 'Landing weight']])
+    if (e != null && mx != null && e > mx) out.push({ k, sev: 'hard', t: name + ' ' + n(e) + ' is over the limit of ' + n(mx) + gsx });
+  return out;
 }
 
 /* ---- TAFs (aviationweather.gov's decoded JSON) ---- */
@@ -216,9 +246,8 @@ export function checkPlan(ci, p, wx, P, now = Date.now()) {
     if (p.reg && ci.registration && p.reg.replace(/-/g, '') !== String(ci.registration).toUpperCase().replace(/[\s-]/g, '')) add('reg', 'warn', 'The plan is for ' + p.reg + '; the booking is ' + String(ci.registration).toUpperCase());
   }
   if (p.gen && etd && etd - p.gen * 1000 > P.ageH * 3600_000) add('age', 'warn', 'The plan was made ' + Math.round((etd - p.gen * 1000) / 3600_000) + ' h before departure: winds and weather may have changed');
-  /* weights */
-  for (const [k, e, mx, name] of [['zfw', p.zfw, p.mzfw, 'Zero fuel weight'], ['tow', p.tow, p.mtow, 'Takeoff weight'], ['ldw', p.ldw, p.mlw, 'Landing weight']])
-    if (e != null && mx != null && e > mx) add(k, 'hard', name + ' ' + n(e) + ' is over the limit of ' + n(mx));
+  /* weights (with GSX's count, the final ones: dispPlan) */
+  items.push(...weightItems(p));
   /* fuel */
   if (p.block == null) add('block', 'hard', 'The plan has no block fuel');
   else {

@@ -11366,12 +11366,20 @@ function dispPlan(){const g=ofp.general||{},fu=ofp.fuel||{},wt=ofp.weights||{},t
 function wtPlan(){const wt=ofp.weights||{},fu=ofp.fuel||{},ac=ofp.aircraft||{},pa=ofp.params||{};
   return {units:/^lb/i.test(S(pa.units))?"lbs":"kgs",zfw:N(wt.est_zfw),mzfw:N(wt.max_zfw),tow:N(wt.est_tow),mtow:N(wt.max_tow),ldw:N(wt.est_ldw),mlw:N(wt.max_ldw),oew:N(wt.oew),
     pax:N(wt.pax_count_actual)!=null?N(wt.pax_count_actual):N(wt.pax_count),bags:N(wt.bag_count),paxWt:N(wt.pax_weight),payload:N(wt.payload),freight:N(wt.freight_added),cargo:N(wt.cargo),
-    block:N(fu.plan_ramp),tof:N(fu.plan_takeoff),trip:N(fu.est_burn),taxi:N(fu.taxi),seats:N(ac.max_passengers),reg:S(ac.reg),type:S(ac.icaocode)||S(ac.icao_code),gen:S(pa.time_generated)||S(pa.request_id)}}
+    block:N(fu.plan_ramp),tof:N(fu.plan_takeoff),trip:N(fu.enroute_burn)!=null?N(fu.enroute_burn):N(fu.est_burn),taxi:N(fu.taxi),seats:N(ac.max_passengers),reg:S(ac.reg),type:S(ac.icaocode)||S(ac.icao_code),
+    /* the plan's id: the dispatch summary's gen (dispPlan) as text, so the server can tell these weights are that plan's
+       (it applies a GSX count only then); the request id when the plan has no time */
+    gen:N(pa.time_generated)!=null?String(N(pa.time_generated)):S(pa.request_id)}}
+/* a figure as the server keeps it (loadsheet.js cleanWeights): whole, within its bounds, else none (null or "": none) */
+const wtNum=(v,lo,hi)=>{if(v==null||v==="")return null;const n=+v;return isFinite(n)&&n>=lo&&n<=hi?Math.round(n):null};
 /* the final weights with paxAct passengers on board instead of the plan's (the server's loadsheet.js finalFigures
    does the same with the count the check-in sends): each passenger more or fewer weighs the plan's passenger weight
    with bags (20 kg / 45 lb more when the plan's figure is without them); fuel, trip and cargo stay the plan's. Real
-   passengers are not taken off to fit a limit: one exceeded shows as a negative underload, and is flagged. */
-function wtFin(w,paxAct){if(paxAct==null||w.pax==null||w.zfw==null||w.tow==null)return null;
+   passengers are not taken off to fit a limit: one exceeded shows as a negative underload, and is flagged. The
+   plan's figures are first made what the server keeps of them (wtNum), so both get the same numbers. */
+function wtFin(w0,paxAct){const W=2e6,w={units:w0.units==="lbs"?"lbs":"kgs",zfw:wtNum(w0.zfw,1000,W),mzfw:wtNum(w0.mzfw,1000,W),tow:wtNum(w0.tow,1000,W),mtow:wtNum(w0.mtow,1000,W),
+    ldw:wtNum(w0.ldw,1000,W),mlw:wtNum(w0.mlw,1000,W),pax:wtNum(w0.pax,0,1000),paxWt:wtNum(w0.paxWt,30,400),tof:wtNum(w0.tof,0,W),trip:wtNum(w0.trip,0,W)};paxAct=wtNum(paxAct,0,1000);
+  if(paxAct==null||w.pax==null||w.zfw==null||w.tow==null)return null;
   const lb=w.units==="lbs",pw=w.paxWt||(lb?220:100),perPax=pw>=(lb?200:90)?pw:pw+(lb?45:20),dPax=paxAct-w.pax,dW=Math.round(dPax*perPax);
   const zfw=w.zfw+dW,tof=w.tof!=null?w.tof:w.tow-w.zfw,tow=zfw+tof,trip=w.trip!=null?w.trip:w.ldw!=null?w.tow-w.ldw:0,law=tow-trip;
   const lim=[["ZFW",w.mzfw!=null?w.mzfw-zfw:Infinity],["TOW",w.mtow!=null?w.mtow-tow:Infinity],["LAW",w.mlw!=null?w.mlw-law:Infinity]].sort((a,b)=>a[1]-b[1])[0];
@@ -13429,7 +13437,7 @@ function gxRaw(d){Object.assign(GX.raw,d);const r=GX.raw,v={};
 function gxQueue(urgent){if(typeof authOn!=="function"||!authOn())return;const P=GX.post;if(urgent)P.urgent=true;
   const gap=P.urgent?1000:4000,wait=Math.max(0,gap-(Date.now()-P.last));if(P.t&&!urgent)return;clearTimeout(P.t);
   P.t=setTimeout(()=>{P.t=0;P.urgent=false;P.last=Date.now();const x=gxPlan()?O():null;
-    pmPost("/api/efb/gsx",{v:GX.v||{},ac:GX.ac,fid:x?x.id:"",oo:x?store.get("oooi:"+x.id,{}):{},log:x?store.get("gsxLog:"+x.id,[]):[]}).catch(()=>{})},wait)}
+    pmPost("/api/efb/gsx",{v:gxPostV(),ac:GX.ac,fid:x?x.id:"",oo:x?store.get("oooi:"+x.id,{}):{},log:x?store.get("gsxLog:"+x.id,[]):[]}).catch(()=>{})},wait)}
 /* OOOI from the simulator itself (this PC only): OUT at the first movement, OFF and ON from the on-ground flag */
 function gxOooiSim(){const s=GX.sim,p=GX.psim;if(!s||!p||!gxAuto())return;
   if(p.gnd===1&&s.gnd===1&&s.kt>3&&!gxOo().ON)gxStamp("OUT","moving");
@@ -13451,7 +13459,8 @@ function gxApply(v,at,src){const p=GX.v,fresh=p&&GX.at&&at-GX.at<600000;GX.v=v;G
   if(src==="pc"&&gxPlan())for(const [k] of GX_SVC){if(p?p[k]!==v[k]&&v[k]>=4&&v[k]<=6:v[k]===4||v[k]===5)gxLogAdd(O().id,{k,s:v[k],t:at});else if(p&&p[k]===5&&v[k]>=1&&v[k]<4)gxLogAdd(O().id,{k,s:6,t:at})}
   /* boarding finished: the count into the balance model, with a notice (instead of the plain "Boarding complete");
      a count already final when this device starts reading goes in quietly */
-  let lsN=false;if(v.board===6&&gxMine()){if(fresh&&p.board!==6)lsN=gxToLs(v.paxB||v.pax,false);else gxToLs(v.paxB||v.pax,true)}
+  gxBrdMark(v,src);
+  let lsN=false;const bn=gxPaxFor();if(bn!=null){if(fresh&&p.board!==6)lsN=gxToLs(bn,false);else gxToLs(bn,true)}
   gxPaxChanged();
   gxLate(v);
   if(v&&(v.coua||v.board||v.fuel||v.dep))try{store.set("gsxSeen",true)}catch(e){}
@@ -13648,8 +13657,17 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 </style>`);
 
 /* ---------- The final weights: the passengers GSX boarded ---------- */
-/* the count GSX finished boarding with, for this device's plan */
-const gxPaxFor=()=>{const v=GX.v;return v&&v.board===6&&gxMine()&&(v.paxB||v.pax)?(v.paxB||v.pax):null};
+/* the count GSX finished boarding with, for this device's plan. GSX keeps "boarding complete" (6) with the last
+   flight's count until its next boarding, so a plan loaded on the simulator PC while it shows 6 does not take that
+   count: only a boarding the PC has seen in another state with this plan loaded counts (gxBrdMark, kept across a
+   reload). Another device takes only a state the PC (or Navdata) tagged with this very plan; the PC does not post a
+   stale 6 for its plan (gxPostV). */
+const gxBrdOk=()=>gxPlan()&&store.get("gsxBrd","")===O().id;
+function gxBrdMark(v,src){if(src==="pc"&&v&&v.board!==6&&gxPlan()&&store.get("gsxBrd","")!==O().id)store.set("gsxBrd",O().id)}
+const gxPaxFor=()=>{const v=GX.v;if(!v||v.board!==6||!gxPlan()||!(v.paxB||v.pax))return null;
+  if(GX.src==="pc"?!gxBrdOk():!GX.fid||GX.fid!==O().id)return null;return v.paxB||v.pax};
+/* what the PC posts: a "boarding complete" that is not this plan's goes out as boarding not done */
+const gxPostV=()=>{const v=GX.v||{};return v.board===6&&gxPlan()&&!gxBrdOk()?{...v,board:1,paxB:0}:v};
 /* the same as the check-in sends it (paxAct): a whole number, 0..1000 */
 const gxPaxAct=()=>{const g=gxPaxFor();return g==null?null:Math.max(0,Math.min(1000,Math.round(g)))};
 /* puts the n passengers GSX boarded in the balance model (the checklists' trim and CG), keeping the business /
@@ -13661,10 +13679,11 @@ function gxToLs(n,quiet){if(!gxPlan()||!n)return false;let s;try{s=ldState()}cat
   if(!quiet){const F=wtGsx(),pl=F?F.planPax:Math.round(N((ofp.weights||{}).pax_count)||0);n=Math.round(n);
     gxNote({title:`GSX: ${n} passengers boarded (plan ${fmt(pl)})`,sub:F?"weights updated":"GSX",short:n+" pax boarded"})}
   return tot!==m||!quiet}
-/* a new count (or none any more): the plan's weights go to the server again, and what shows them is drawn again */
-function gxPaxChanged(){const g=gxPaxAct();if(g===GX.lsPax)return;const first=GX.lsPax===undefined;GX.lsPax=g;
+/* a new count (or none any more), or the same count for another plan: the plan's weights go to the server again,
+   and what shows them (Download, the checklist's speeds and trim, the Backup PFD's bugs) is worked out again */
+function gxPaxChanged(){const g=gxPaxAct(),k=(gxPlan()?O().id:"")+"|"+(g==null?"":g);if(k===GX.lsPax)return;const first=GX.lsPax===undefined;GX.lsPax=k;
   try{BP.pfC=null}catch(e){}if(first&&g==null)return;
-  setTimeout(()=>{try{ciOfpSync()}catch(e){}if(cur==="simbrief"||cur==="ofp")try{render()}catch(e){}},0)}
+  setTimeout(()=>{try{ciOfpSync()}catch(e){}if(cur==="simbrief"||cur==="ofp"||cur==="checklist")try{render()}catch(e){}},0)}
 
 /* ---------- Home Screen widget and Dynamic Island, while GSX is at work ---------- */
 /* the services worth showing: at work first, then called, then finished in the last 20 minutes */

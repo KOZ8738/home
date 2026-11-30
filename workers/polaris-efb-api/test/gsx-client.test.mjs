@@ -37,7 +37,8 @@ const COMMON = ['const esc=', 'const S=', 'const N=', 'const fmt=', 'const pad='
   'const KGLB=', 'const ft=', 'function seed(', 'function seatLayout(', 'function ldState(', 'const cardH=', 'const sampleNote=', 'function bsSigned(', 'function bsDate(', 'const ICO_I=',
   'const LD321=', 'const RCC_XW=', 'function ld321(', 'function pfApt(', 'function thsTxt(', 'function pfCalc(', 'function ofpFuel(', 'function briefSummary(',
   'let ciOfpSent=', 'function dispPlan(', 'function ciOfpSync(', 'const gxMine=', 'const gxPlan=', 'const GX_DONE=', 'function gxApply(', 'const gxPaxFor=', 'function gxToLs('];
-const NEW = ['function wtPlan(', 'function wtFin(', 'function wtGsx(', 'const wtLbl=', 'function wtOvers(', 'const wtOver=', 'const gxPaxAct=', 'function gxPaxChanged('];
+const NEW = ['function wtPlan(', 'const wtNum=', 'function wtFin(', 'function wtGsx(', 'const wtLbl=', 'function wtOvers(', 'const wtOver=', 'const gxPaxAct=', 'function gxPaxChanged(',
+  'const gxBrdOk=', 'function gxBrdMark(', 'const gxPostV='];
 const EXPORTS = 'pfCalc,ofpFuel,briefSummary,ciOfpSync,gxApply,gxToLs,gxPaxFor';
 
 /* a plan (vector A by default: kgs, 84 kg passengers, 180 booked, ZFW 62000, TOW 70000, LW 66000) */
@@ -67,7 +68,7 @@ function mkPage(src, name, parts, { ofp = mkOfp(), gx = null, fid = 'r1', mode =
   };
   const ctx = vm.createContext(sb);
   const code = parts.map((p) => grab(src, p, name)).join('\n');
-  sb.api = vm.runInContext(code + '\n;({' + EXPORTS + (parts.includes('function wtFin(') ? ',wtFin,wtGsx,wtPlan,gxPaxAct' : '') + '})', ctx);
+  sb.api = vm.runInContext(code + '\n;({' + EXPORTS + (parts.includes('function wtFin(') ? ',wtFin,wtGsx,wtPlan,gxPaxAct,gxPostV' : '') + '})', ctx);
   sb.flush = () => { for (let n = 0; n < 4 && timers.length; n++) timers.splice(0).forEach((f) => f()); };
   return sb;
 }
@@ -86,14 +87,14 @@ await test('the contract\'s vectors: A (kgs, 172 of 180), B (lbs, 155 of 150), C
   /* without the plan's tof / trip they come from its weights; without paxWt 100 kg / 220 lb (+ bags: below 90 / 200) */
   F = wtFin({ units: 'kgs', pax: 180, zfw: 62000, tow: 70000, ldw: 66000 }, 172);
   assert.deepEqual([F.perPax, F.dW, F.tof, F.trip, F.zfw, F.tow, F.law], [100, -800, 8000, 4000, 61200, 69200, 65200]);
-  assert.equal(wtFin({ units: 'lbs', paxWt: 190, pax: 10, zfw: 1, tow: 2 }, 11).perPax, 235);
+  assert.equal(wtFin({ units: 'lbs', paxWt: 190, pax: 10, zfw: 50000, tow: 60000 }, 11).perPax, 235);
   assert.equal(wtFin({ units: 'kgs', pax: 180, zfw: 62000, tow: 70000 }, null), null, 'no count: no final weights');
 });
 
 await test('wtGsx: the plan loaded, once GSX has finished boarding it (state 6, this device\'s plan); else null', () => {
   let P = page({ gx: boarded(172) });
   let F = P.api.wtGsx(); assert.deepEqual([F.pax, F.planPax, F.zfw, F.tow, F.law], [172, 180, 61168, 69168, 65168]);
-  P = page({ ofp: mkOfp({ units: 'lbs', w: { pax_weight: 230, pax_count: 150, est_zfw: 140000, est_tow: 160000, est_ldw: 151000, max_zfw: 150000, max_tow: 180000, max_ldw: 160000 }, f: { plan_takeoff: 20000, est_burn: 9000 } }), gx: { board: 6, paxB: 155, pax: 150 } });
+  P = page({ ofp: mkOfp({ units: 'lbs', w: { pax_weight: 230, pax_count: 150, est_zfw: 140000, est_tow: 160000, est_ldw: 151000, max_zfw: 150000, max_tow: 180000, max_ldw: 160000 }, f: { plan_takeoff: 20000, est_burn: 9000, enroute_burn: 9000 } }), gx: { board: 6, paxB: 155, pax: 150 } });
   F = P.api.wtGsx(); assert.deepEqual([F.zfw, F.tow, F.law], [141150, 161150, 152150]);
   assert.equal(page({ gx: { board: 5, paxB: 120, pax: 180 } }).api.wtGsx(), null, 'still boarding');
   assert.equal(page({ gx: boarded(172), fid: 'other-plan' }).api.wtGsx(), null, 'boarding of another plan');
@@ -148,7 +149,7 @@ await test('performance: once boarded, the take-off and landing weights are the 
   P.pfMode = 'ld'; const L = P.api.pfCalc(); assert.equal(L.w, 65168, 'LW');
   assert.ok(T.v2 > 0 && L.vls > 0);
   /* in lb plans the sums are in kg, as before: the final figure converted */
-  const B = page({ ofp: mkOfp({ units: 'lbs', w: { pax_weight: 230, pax_count: 150, est_zfw: 140000, est_tow: 160000, est_ldw: 151000, max_zfw: 150000, max_tow: 180000, max_ldw: 160000 }, f: { plan_takeoff: 20000, est_burn: 9000 } }), gx: { board: 6, paxB: 155, pax: 150 } });
+  const B = page({ ofp: mkOfp({ units: 'lbs', w: { pax_weight: 230, pax_count: 150, est_zfw: 140000, est_tow: 160000, est_ldw: 151000, max_zfw: 150000, max_tow: 180000, max_ldw: 160000 }, f: { plan_takeoff: 20000, est_burn: 9000, enroute_burn: 9000 } }), gx: { board: 6, paxB: 155, pax: 150 } });
   assert.ok(Math.abs(B.api.pfCalc().w - 161150 / 2.20462) < 1e-6);
 });
 
@@ -169,6 +170,7 @@ await test('vector C on the cards: a limit exceeded is flagged, not trimmed', ()
 await test('boarding complete: one notice, the count in the balance model (J/Y split kept), the post sent', () => {
   const P = page({ gx: { board: 5, paxB: 150, pax: 180 } });
   const ld0 = P.store.get('ld:r1', null); assert.equal(ld0, null);
+  P.api.gxApply({ board: 5, paxB: 150, pax: 180 }, 1, 'pc'); P.flush(); P.renders = 0;
   P.api.gxApply(boarded(172), 2, 'pc'); P.flush();
   const n = P.notes.filter((x) => x.title);
   assert.equal(n.length, 1, JSON.stringify(n)); assert.equal(n[0].title + ' · ' + n[0].sub, 'GSX: 172 passengers boarded (plan 180) · weights updated');
@@ -188,6 +190,72 @@ await test('a count already final when the page starts reading goes in quietly, 
   P.api.gxApply(boarded(172), Date.now(), 'remote'); P.flush();
   assert.equal(P.notes.length, 0); const s = P.store.get('ld:r1'); assert.equal(s.J + s.Y, 172);
   assert.equal(P.posts.length, 1); assert.equal(P.posts[0].body.w.paxAct, 172);
+});
+
+/* ---- review of e146b85 ---- */
+await test('review 1a: the simulator PC loads the next plan while GSX still shows the last boarding complete: not its count', () => {
+  const P = page({ gx: null }); P.GX.v = null; P.GX.at = 0;
+  P.api.gxApply({ board: 5, paxB: 100, pax: 180 }, 1, 'pc'); P.api.gxApply(boarded(172), 2, 'pc'); P.flush();
+  assert.equal(P.api.wtGsx().zfw, 61168, 'flight 1 boarded'); assert.equal(P.posts.length, 1);
+  /* flight 2 loaded (gxRaw rebinds the plan); GSX still shows flight 1's 172 boarded */
+  P.ofp = mkOfp({ id: 'r2' }); P.GX.fid = 'r2'; P.RS.ci = { bookingId: 'b2', from: 'RJTT', to: 'RJAA', std: Date.now() + 7200e3 };
+  P.api.gxApply(boarded(172), 3, 'pc'); P.flush();
+  assert.equal(P.api.gxPaxFor(), null); assert.equal(P.api.wtGsx(), null, 'flight 2 keeps its plan figures');
+  assert.ok(P.posts.slice(1).every((x) => !('paxAct' in x.body.w)), 'no count posted for flight 2');
+  assert.equal(P.store.get('ld:r2', null), null, 'nor put in its balance model');
+  assert.deepEqual([P.api.gxPostV().board, P.api.gxPostV().paxB], [1, 0], 'other devices are told boarding is not done for flight 2');
+  /* flight 2's own boarding: GSX goes through another state, then completes (the same count as flight 1's) */
+  P.api.gxApply({ board: 1, paxB: 0, pax: 0 }, 4, 'pc'); P.api.gxApply({ board: 5, paxB: 50, pax: 180 }, 5, 'pc'); P.flush(); const n0 = P.posts.length;
+  P.api.gxApply(boarded(172), 6, 'pc'); P.flush();
+  assert.equal(P.api.gxPaxFor(), 172); assert.equal(P.posts.length, n0 + 1); assert.equal(P.posts.at(-1).body.bookingId, 'b2'); assert.equal(P.posts.at(-1).body.w.paxAct, 172);
+  assert.equal(P.api.gxPostV().board, 6);
+  /* the page opened again on the PC after flight 2's boarding: the count stands */
+  const Q = page({ ofp: mkOfp({ id: 'r2' }), fid: 'r2', gx: null }); Q.store.set('gsxBrd', 'r2'); Q.api.gxApply(boarded(172), 7, 'pc'); assert.equal(Q.api.gxPaxFor(), 172);
+});
+
+await test('review 1b: another device never takes a GSX state without this plan\'s id', () => {
+  assert.equal(page({ gx: boarded(172), fid: '' }).api.wtGsx(), null, 'posted with no plan');
+  assert.equal(page({ gx: boarded(172), fid: 'r9' }).api.wtGsx(), null, 'another plan');
+  const P = page({ gx: { board: 5, paxB: 150, pax: 180 }, fid: '' }); P.api.gxApply(boarded(172), 2, 'remote'); P.flush();
+  assert.equal(P.posts.length, 0); assert.equal(P.store.get('ld:r1', null), null);
+});
+
+await test('review 2: the plan\'s figures are taken as the server keeps them (whole, within bounds)', () => {
+  const { wtFin } = page().api, A = { units: 'kgs', pax: 180, zfw: 62000, tow: 70000, ldw: 66000, trip: 4000, tof: 8000 };
+  let F = wtFin({ ...A, paxWt: 89.6 }, 172); assert.deepEqual([F.perPax, F.dW, F.zfw], [90, -720, 61280], '89.6 kg is 90 kg on the server: no bags added');
+  F = wtFin({ ...A, paxWt: 89.4 }, 172); assert.equal(F.perPax, 109);
+  assert.equal(wtFin({ ...A, paxWt: 20 }, 172).perPax, 100, 'below 30: the default'); assert.equal(wtFin({ ...A, paxWt: 450 }, 172).perPax, 100, 'above 400: the default');
+  assert.equal(wtFin({ ...A, units: 'lbs', paxWt: 401 }, 172).perPax, 220);
+  F = wtFin({ ...A, paxWt: 84, zfw: 62000.4, tow: 70000.4, tof: 7999.6, trip: 4000.4 }, 172.4); assert.deepEqual([F.pax, F.zfw, F.tof, F.tow, F.trip, F.law], [172, 61168, 8000, 69168, 4000, 65168]);
+  assert.equal(wtFin({ ...A, zfw: 500 }, 172), null, 'a ZFW the server does not keep: no final weights');
+  assert.equal(wtFin({ ...A, paxWt: 84, mzfw: 64000.4 }, 200).under, -80);
+  /* the server's rules (2d1bcb3): tof / trip null or "" are missing (tow - zfw, tow - ldw); paxWt null is the default;
+     paxAct null or "" is missing, else whole and kept within 0..1000 */
+  F = wtFin({ ...A, paxWt: 84, tof: null, trip: '' }, 172); assert.deepEqual([F.tof, F.trip, F.law], [8000, 4000, 65168]);
+  assert.equal(wtFin({ ...A, paxWt: null }, 172).perPax, 100);
+  assert.equal(wtFin({ ...A, paxWt: 84 }, ''), null); assert.equal(wtFin({ ...A, paxWt: 84 }, null), null); assert.equal(wtFin({ ...A, paxWt: 84 }, 1001), null);
+  assert.equal(wtFin({ ...A, paxWt: 84 }, 0).pax, 0); assert.equal(wtFin({ ...A, paxWt: 84, pax: '' }, 172), null, 'no planned count: no GSX figures');
+});
+
+await test('review 4: the trip is SimBrief\'s enroute burn (as the dispatch check reads it), else est_burn', () => {
+  const P = page({ ofp: mkOfp({ f: { enroute_burn: 3900, est_burn: 4100 } }), gx: boarded(172) });
+  assert.equal(P.api.wtPlan().trip, 3900); assert.equal(P.api.wtGsx().law, 69168 - 3900);
+  P.api.ciOfpSync(); assert.equal(P.posts[0].body.w.trip, 3900); assert.equal(P.posts[0].body.p.trip, 3900);
+  const Q = page({ ofp: mkOfp({ f: { enroute_burn: undefined, est_burn: 4100 } }) }); assert.equal(Q.api.wtPlan().trip, 4100);
+  assert.equal(P.api.wtPlan().tof, P.posts[0].body.p.tof, 'take-off fuel as the dispatch check reads it');
+  /* the server applies the count only to the weights of the plan posted: String(p.gen) === w.gen */
+  assert.equal(String(P.posts[0].body.p.gen), P.posts[0].body.w.gen); assert.equal(P.posts[0].body.w.gen, '1796025600');
+  const R = page({ ofp: mkOfp({ id: 'req7' }) }); delete R.ofp.params.time_generated; assert.equal(R.api.wtPlan().gen, 'req7', 'no time: the request id');
+});
+
+await test('review 3 and 5: the same count for a new plan is news; the checklist is drawn again', () => {
+  const P = page({ gx: null }); P.GX.v = null; P.cur = 'checklist';
+  P.api.gxApply({ board: 5, paxB: 1, pax: 180 }, 1, 'pc'); P.api.gxApply(boarded(172), 2, 'pc'); P.flush();
+  assert.ok(P.renders >= 1, 'the checklist (T.O speeds, trim) drawn again'); assert.equal(P.BP.pfC, null);
+  P.ofp = mkOfp({ id: 'r2', w: { est_zfw: 61000, est_tow: 69000, est_ldw: 65000 } }); P.GX.fid = 'r2'; P.BP.pfC = { id: 'r1' }; P.renders = 0; const n0 = P.posts.length;
+  P.api.gxApply({ board: 1, paxB: 0, pax: 0 }, 3, 'pc'); P.api.gxApply({ board: 5, paxB: 1, pax: 180 }, 4, 'pc'); P.flush(); P.renders = 0; P.BP.pfC = { id: 'r1' };
+  P.api.gxApply(boarded(172), 5, 'pc'); P.flush();
+  assert.equal(P.BP.pfC, null, 'the PFD bugs worked out again'); assert.ok(P.renders >= 1); assert.ok(P.posts.length > n0 && P.posts.at(-1).body.w.paxAct === 172, 'sent for the new plan');
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

@@ -104,11 +104,19 @@ const samePilot = (a, b) => { const A = pilotId(a), B = pilotId(b); return !A ||
 const sameLeg = (x, leg, t, pilot) => (x.leg && leg ? x.leg === leg : samePilot(pidOf(x), pilot) && Math.abs((x.eta || x.t) - t) < SAME_MS);
 /* the same flight still, however far its estimate has moved since row x was sent (a long hold, a slow approach, a
    flight first seen on VATSIM and later on vAMSYS): the callsign has not landed at the airport since x went out. The
-   OOOI watch (ooo.js; its KV ooo:v1:live and ooo:v1:log, read here only) notes every landing (ON, IN) whatever became
-   of the flight's record meanwhile (off the map for a while, a new departure airport); a landing of another pilot
-   does not count. Only for FLY_MS after the gate went out: no flight holds that long, and a landing the watch missed
-   (a pilot gone from the network on final) never takes the next leg's gate for good */
+   OOOI watch (ooo.js) notes every landing (ON, IN) whatever became of the flight's record meanwhile (off the map for
+   a while, a new departure airport); a landing of another pilot does not count. Only for FLY_MS after the gate went
+   out: no flight holds that long, and a landing the watch missed (a pilot gone from the network on final) never takes
+   the next leg's gate for good. Its watch list and log (ooo:v1:live, ooo:v1:log) are read here only: as the ops
+   ledger has them (its "doc:ooo", where the watch writes them), whose KV copy can be behind (none for 90 s after the
+   ledger's first use, longer while copies fail); KV when there is no ledger or it does not answer */
 const OOO_LIVE = 'ooo:v1:live', OOO_LOG = 'ooo:v1:log', FLY_MS = 6 * HR;
+async function oooFlights(env) {
+  let a, b, got = false;
+  if (hasLedger(env)) { try { const j = await docRead(env, 'ooo', [OOO_LIVE, OOO_LOG]); a = j.v[OOO_LIVE]; b = j.v[OOO_LOG]; got = true; } catch (e) { console.warn('[stands] OOOI from the ledger', e && e.message); } }
+  if (!got) [a, b] = await Promise.all([env.STORE.get(OOO_LIVE, 'json').catch(() => null), env.STORE.get(OOO_LOG, 'json').catch(() => null)]);
+  return [...(plainObj(a) ? Object.values(a) : []), ...(Array.isArray(b) ? b : [])];
+}
 const landedSince = (O, f, x) => O.some((r) => r && r.cs === f.cs && r.arr === f.arr && samePilot(r.pilot, f.pilot) && Math.max(+r.on || 0, +r.in || 0) > x.t);
 const stillFlying = (O, f, x, now) => now - x.t < FLY_MS && samePilot(pidOf(x), f.pilot) && !landedSince(O, f, x);
 /* the key a leg holds its stand under in the ops ledger (and leaves out of its own pick): as before for a leg with no
@@ -254,10 +262,7 @@ export async function standWatch(env, deps) {
     const mine = log.filter((x) => x.k === k && now - x.t < GATE_MS);
     let x = mine.find((y) => sameLeg(y, leg, eta, f.pilot));
     if (!x && mine.some((y) => !(y.leg && leg))) {
-      if (ooo === undefined) {
-        const [a, b] = await Promise.all([kv.get(OOO_LIVE, 'json').catch(() => null), kv.get(OOO_LOG, 'json').catch(() => null)]);
-        ooo = [...(a && typeof a === 'object' ? Object.values(a) : []), ...(Array.isArray(b) ? b : [])];
-      }
+      if (ooo === undefined) ooo = await oooFlights(env);
       x = mine.find((y) => !(y.leg && leg) && stillFlying(ooo, f, y, now));
     }
     if (x) {

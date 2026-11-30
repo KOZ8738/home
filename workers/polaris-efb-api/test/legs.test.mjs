@@ -344,5 +344,44 @@ await test('a slow slide (a long hold) seen every half hour keeps the leg by its
   assert.equal(W.kv.json(LOG).length, 1);
 });
 
+/* ---- with the ops ledger (ledger.js): the OOOI watch's list and log are kept there, KV has a copy ---- */
+const { OpsLedger, ledger } = await import('../src/ledger.js');
+function mkLedger(env) {
+  const L = { objs: new Map(), down: false };
+  const obj = (name) => {
+    if (!L.objs.has(name)) {
+      const store = new Map(), storage = {
+        get: async (k) => (store.has(k) ? structuredClone(store.get(k)) : undefined),
+        put: async (k, v) => { if (typeof k === 'object') for (const [a, b] of Object.entries(k)) store.set(a, structuredClone(b)); else store.set(k, structuredClone(v)); },
+        setAlarm: async () => {}, delete: async (k) => { store.delete(k); },
+      };
+      L.objs.set(name, { store, storage, o: new OpsLedger({ storage }, env) });
+    }
+    return L.objs.get(name);
+  };
+  L.ns = { idFromName: (n) => n, get: (n) => ({ fetch: async (u, init) => (L.down ? new Response('{"error":"down (test)"}', { status: 503 }) : obj(n).o.fetch(new Request('https://ledger/', { method: 'POST', body: init.body }))) }) };
+  return L;
+}
+await test('with the ledger: the landing that ends a leg is read from the ledger, whose KV copy may be behind; KV when the ledger does not answer', async () => {
+  const W = world(), L = mkLedger(W.env); W.env.LEDGER = L.ns; const t0 = NOW;
+  /* the gates sent, as the ledger has the AOC list (its KV copy waits after the first use) */
+  const gatesL = async (W) => ((await ledger(W.env, { op: 'aocList' })).list || []).filter((m) => m.auto === 'gate').map((m) => m.to.cs + ' ' + ((m.body.match(/\b[DE]\d+\b/) || [])[0] || '-')).reverse();
+  await run(W, [flight('PAW35', '', { pilot: '' })]);
+  /* the OOOI watch writes the landing into the ledger; KV's copy has not got it */
+  const { ver } = await ledger(W.env, { op: 'docGet', doc: 'ooo' });
+  await ledger(W.env, { op: 'docPut', doc: 'ooo', ver, v: { 'ooo:v1:log': [{ k: 'PAW35:KSFO:KLAX', first: t0 - 3600_000, cs: 'PAW35', arr: 'KLAX', pilot: '', on: t0 + 22 * 60_000, in: t0 + 28 * 60_000, done: t0 + 40 * 60_000 }] } });
+  W.kv.m.set('ooo:v1:log', '[]');
+  /* the ledger down: KV alone (behind) knows no landing, so the next sighting 2.5 hours on is still the first leg */
+  NOW += 2.5 * 3600_000; L.down = true;
+  await run(W, [flight('PAW35', '', { pilot: '' })], PLAN_E);
+  L.down = false;
+  assert.deepEqual(await gatesL(W), ['PAW35 D1']);
+  assert.ok(warned.some((w) => /OOOI from the ledger/.test(w)));
+  /* the ledger answering: the landing is there, so this is a new leg and gets its gate */
+  NOW += 2.5 * 3600_000;
+  await run(W, [flight('PAW35', '', { pilot: '' })], PLAN_E);
+  assert.deepEqual(await gatesL(W), ['PAW35 D1', 'PAW35 E1']);
+});
+
 Date.now = realNow;
 console.log(process.exitCode ? 'FAILED' : passed + ' passed, all passed');

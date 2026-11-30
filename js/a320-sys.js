@@ -8,8 +8,14 @@
     const el = U.el;
     const sys = A.sys = {};
 
-    const ALIGN_T = 25, APU_T = 15, START_T = 14, DOWN_T = 8, IDLE_N2 = 63, IDLE_N1 = 19.5;
+    const ALIGN_T = 25, APU_T = 15, START_T = 14, DOWN_T = 60, IDLE_N2 = 58.5, IDLE_N1 = 19.5;
+    // 發動機數字照 CFM56-5B 的大概範圍：TOGA N1 約 93%、巡航 82–86%；EGT 上限起飛 950 °C、啟動 725 °C。
+    // LIGHT_PR：N2 到慢車的幾成時噴油點火（約 22% N2）。EGT 單位 °C，燃油流量 KG/H（每具）。
+    // 慢車（FCOM）：N1 19.5 %、N2 58.5 %、EGT 390 °C、FF 275 KG/H
+    const N1_MAX = 93, LIGHT_PR = 22 / IDLE_N2, AMB = 20, IDLE_EGT = 390, START_PEAK = 640, FF_IDLE = 275, FF_TOGA = 3700;
+    const CAB_WARN = 9550;   // 客艙高度超過這個值：CAB PR EXCESS CAB ALT
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const psi = (h) => 14.7 * Math.pow(1 - 6.8756e-6 * h, 5.2559);
     const approach = (v, to, rate, dt) => (v < to ? Math.min(to, v + rate * dt) : Math.max(to, v - rate * dt));
 
     let st = null;
@@ -42,7 +48,15 @@
             flash: {},
             flt: {},
             cabAlt: null,
-            rat: false,
+            rat: false,        // RAT 已放出（飛行中放出就不會收回，換情境才重設）
+            emer: false,       // ELEC EMER CONFIG：AC BUS 1 和 2 都沒電
+            emerGen: false,    // RAT 帶動的 EMER GEN 正在供電給 AC ESS
+            cabExcess: false,  // 空中客艙高度超過 9550 呎（CAB PR EXCESS CAB ALT）
+            packFlow: [false, false],
+            xbleedOpen: false,
+            idgDisc: [false, false],   // IDG 已斷開（不可逆，換情境才重設）
+            // FIRE 按鈕按下、滅火瓶放出的時間（st.t 秒），給程序計時用；放開 FIRE 按鈕時 pushedAt 變回 null
+            fire: { 1: { pushedAt: null, agent1At: null, agent2At: null }, 2: { pushedAt: null, agent1At: null, agent2At: null }, apu: { pushedAt: null, agentAt: null } },
             eng: [{ s: 'off', n2: 0, n1: 0, egt: 20, ff: 0 }, { s: 'off', n2: 0, n1: 0, egt: 20, ff: 0 }],
             apu: { s: 'off', n: 0, egt: 20 },
             ir: [{ p: 0 }, { p: 0 }, { p: 0 }],
@@ -59,7 +73,22 @@
     // ---------- 外部查詢 ----------
     const thrust = () => (A.fcu && A.fcu.state.thrust) || 0;
     const onGround = () => !A.fcu || A.fcu.state.phase !== 'AIR';
+    // sys.power：有直流電（DC ESS／電池）。頂板燈號和 FCU 面板本身用這個。
     sys.power = () => !!st.buses.dcess;
+    // 顯示器（DU）要交流電：PFD1／ND1／E/WD／MCDU1 在 AC ESS，SD／PFD2／ND2／MCDU2 在 AC BUS 2。地面只有電池時全部不亮。
+    // 只剩電池（ELEC EMER CONFIG、EMER GEN 沒在供電，AC ESS 由靜態變流器供電）時 AC ESS SHED 卸載：ND1 和 MCDU1 也不亮，只剩 PFD1、E/WD
+    sys.dispPower = (du) => {
+        if (/^(sd|pfd2|nd2|mcdu2)$/.test(du || '')) return !!st.buses.ac2;
+        if (/^(nd1|mcdu1)$/.test(du || '') && st.emer && !st.emerGen) return false;
+        return !!st.buses.acess;
+    };
+    // AP／A/THR（FMGC）要 AC BUS 1 或 2：只有電池、或 ELEC EMER CONFIG 時都不能用
+    sys.apPower = () => !!(st.buses.ac1 || st.buses.ac2);
+    sys.emerConfig = () => !!st.emer;
+    sys.cabExcess = () => !!st.cabExcess;
+    // 火警偵測（由故障注入決定，按 FIRE 按鈕不會讓它亮）：n = 1、2 或 'apu'
+    const fireDet = (s, n) => { const d = s.flt[n === 'apu' ? 'apuFire' : 'fire' + n]; return !!d && !d.hidden; };
+    sys.fireDetected = (n) => fireDet(st, n);
     sys.running = (i) => st.eng[i].s === 'run';
     sys.enginesRunning = () => (st.eng[0].s === 'run' ? 1 : 0) + (st.eng[1].s === 'run' ? 1 : 0);
     sys.navAligned = () => st.ir.reduce((n, r, i) => n + (st.sel['ir' + (i + 1)] === 'NAV' && r.p >= 1 ? 1 : 0), 0);
@@ -71,7 +100,8 @@
     sys.apuAvail = () => st.apu.s === 'run';
     sys.anyAC = () => st.buses.ac1 || st.buses.ac2;
 
-    const extAvailNow = () => st.extAvail && onGround() && sys.enginesRunning() === 0;
+    // 地面電源車接著就一直可用；發動機發電機上線時自動優先供電，EXT PWR 不會自己斷開
+    const extAvailNow = () => st.extAvail && onGround();
 
     // ---------- 發動機啟動 ----------
     const pumpsOK = (i) => {
@@ -124,9 +154,15 @@
         st.t += dt;
         const th = thrust();
         if (A.fault) A.fault.step(dt);
-        if (p.fire1 && (e[0].s === 'run' || e[0].s === 'start')) { e[0].s = 'down'; st.sel.m1 = 'OFF'; }
-        if (p.fire2 && (e[1].s === 'run' || e[1].s === 'start')) { e[1].s = 'down'; st.sel.m2 = 'OFF'; }
-        if (p.fireapu && (a.s === 'start' || a.s === 'run')) { a.s = 'down'; p.apumaster = false; }
+        // FIRE 按鈕關掉 LP 燃油閥：發動機斷油停車。ENG MASTER／APU MASTER SW 不會自己動，要飛行員照程序關。
+        if (p.fire1 && (e[0].s === 'run' || e[0].s === 'start')) e[0].s = 'down';
+        if (p.fire2 && (e[1].s === 'run' || e[1].s === 'start')) e[1].s = 'down';
+        if (p.fireapu && (a.s === 'start' || a.s === 'run')) a.s = 'down';
+        const fl = A.fcu && A.fcu.state;
+        const air = !!fl && fl.phase === 'AIR';
+        const ias = (fl && fl.ias) || 0;
+        const alt = (fl && fl.alt) || 0;
+        const delta = Math.pow(1 - 6.8756e-6 * clamp(alt, 0, 45000), 5.2559);   // 大氣壓力比
 
         // 發動機
         for (let i = 0; i < 2; i++) {
@@ -137,24 +173,31 @@
                 if (en.n2 >= IDLE_N2) { en.n2 = IDLE_N2; en.s = 'run'; A.toast(`ENG ${i + 1} 已達慢車。`); }
                 const pr = clamp(en.n2 / IDLE_N2, 0, 1);
                 en.n1 = IDLE_N1 * pr * pr;
-                en.egt = 30 + 590 * (pr < 0.6 ? pr / 0.6 : 1 - ((pr - 0.6) / 0.4) * 0.25);
-                en.ff = pr > 0.3 ? 120 + 160 * pr : 0;
+                // 約 22% N2 才噴油點火：點火之前 EGT 不會升
+                const lit = pr >= LIGHT_PR;
+                const egtT = !lit ? AMB : pr < 0.7 ? AMB + (START_PEAK - AMB) * (pr - LIGHT_PR) / (0.7 - LIGHT_PR) : START_PEAK - (START_PEAK - IDLE_EGT) * (pr - 0.7) / 0.3;
+                en.egt = approach(en.egt, egtT, lit ? 150 : 5, dt);
+                en.ff = lit ? 150 + (FF_IDLE - 150) * pr : 0;
             } else if (en.s === 'run') {
-                const n1 = IDLE_N1 + th * 75;
+                const n1 = IDLE_N1 + (N1_MAX - IDLE_N1) * Math.sqrt(clamp(th, 0, 1));
                 const n2 = IDLE_N2 + (n1 - IDLE_N1) * 0.45;
                 en.n1 = approach(en.n1, n1, 14, dt);
                 en.n2 = approach(en.n2, n2, 10, dt);
-                en.egt = approach(en.egt, 450 + th * 220, 80, dt);
-                en.ff = 280 + th * 1250;
+                const k = clamp((en.n1 - IDLE_N1) / (N1_MAX - IDLE_N1), 0, 1);
+                en.egt = approach(en.egt, IDLE_EGT + 430 * k * k, 80, dt);
+                // 燃油流量：TOGA 海平面約 3700 KG/H，高空空氣稀薄就少很多（FL350 巡航約 1250）
+                en.ff = FF_IDLE + (FF_TOGA - FF_IDLE) * Math.pow(k, 3.2) * (0.25 + 0.75 * delta);
             } else if (en.s === 'down') {
-                en.n2 = Math.max(0, en.n2 - (IDLE_N2 / DOWN_T) * dt);
-                en.n1 = Math.max(0, en.n1 - (IDLE_N1 / DOWN_T) * dt * 2);
-                en.egt = Math.max(20, en.egt - 90 * dt);
+                // 停車：從慢車約 35 秒、從大推力約 45 秒轉到 0
+                const n2 = Math.max(0, en.n2 - (IDLE_N2 / DOWN_T + en.n2 * 0.03) * dt);
+                en.n1 = en.n2 > 0 ? en.n1 * n2 / en.n2 : 0;
+                en.n2 = n2;
+                en.egt = approach(en.egt, AMB, 10, dt);
                 en.ff = 0;
                 if (en.n2 <= 0) { en.n2 = 0; en.n1 = 0; en.s = 'off'; }
             } else {
                 en.ff = 0;
-                en.egt = Math.max(20, en.egt - 60 * dt);
+                en.egt = approach(en.egt, AMB, 3, dt);
             }
         }
 
@@ -174,10 +217,9 @@
         p.apustart = false;
 
         // 電力
-        const gen1 = p.gen1 && !p.idg1 && !p.fire1 && !st.flt.gen1 && e[0].n2 >= 50;
-        const gen2 = p.gen2 && !p.idg2 && !p.fire2 && !st.flt.gen2 && e[1].n2 >= 50;
+        const gen1 = p.gen1 && !st.idgDisc[0] && !p.fire1 && !st.flt.gen1 && e[0].n2 >= 50;
+        const gen2 = p.gen2 && !st.idgDisc[1] && !p.fire2 && !st.flt.gen2 && e[1].n2 >= 50;
         const extOn = p.ext && extAvailNow();
-        if (p.ext && !extOn && sys.enginesRunning() > 0) p.ext = false;
         const apuG = p.apugen && a.s === 'run';
         const gnd = extOn ? 'EXT' : apuG ? 'APU' : '';
         const tie = p.bustie;
@@ -191,17 +233,20 @@
         b.batOnly = !b.dc1 && !b.dc2 && anyBat;
         b.dcbat = b.dc1 || b.dc2 || anyBat;
         b.dcess = b.dcbat;
-        // 兩具發電機都掉了：ELEC EMER CONFIG，靠 RAT 帶動的應急發電機供 AC ESS
-        const fl = A.fcu && A.fcu.state;
-        st.rat = false;
-        if (st.flt.elecEmer && !extOn && !apuG) {
-            const ratOK = !!fl && fl.phase === 'AIR' && fl.ias >= 125;
-            st.rat = ratOK;
-            b.ac1 = b.ac2 = b.dc1 = b.dc2 = false;
-            b.src = '';
-            b.acess = ratOK;
-            b.batOnly = !ratOK;
-            b.dcbat = ratOK || anyBat;
+        // AC BUS 1 和 2 都沒電（例如兩具發動機都停了）：ELEC EMER CONFIG（DSC-24-10-30-30）。
+        // 速度 100 節以上 RAT 自動放出（只看速度，滑跑中也會；放出後不會收回），帶動 EMER GEN 供 AC ESS；
+        // RAT 放出、EMER GEN 接上之前約 8 秒由電池供電。EMER GEN 沒在供電時由電池經靜態變流器供 AC ESS，
+        // 地面上低於 50 節 AC ESS 自動卸載（所有顯示器都暗）。
+        const acLost = !b.ac1 && !b.ac2;
+        if (acLost && ias > 100 && !st.rat) { st.rat = true; st.ratAt = st.t; }
+        st.emer = acLost && (air || st.rat || !!st.flt.elecEmer);
+        st.emerGen = false;
+        if (st.emer) {
+            st.emerGen = st.rat && ias >= 125 && st.t - (st.ratAt || 0) >= 8;
+            b.acess = st.emerGen || (anyBat && (air || ias >= 50));
+            b.src = st.emerGen ? 'EMER' : '';
+            b.batOnly = !st.emerGen && anyBat;
+            b.dcbat = st.emerGen || anyBat;
             b.dcess = b.dcbat;
         }
         for (let i = 0; i < 2; i++) {
@@ -220,22 +265,29 @@
 
         // 液壓
         const h = st.hyd;
-        let g = e[0].n2 >= 50 && p.hydEng1 && !p.fire1 && !st.flt.hydG ? 3000 : 0;
-        let y = ((e[1].n2 >= 50 && p.hydEng2 && !p.fire2) || (p.hydYel && b.ac2)) && !st.flt.hydY ? 3000 : 0;
-        const bl = p.hydBlue && b.ac2 && (e[0].n2 >= 50 || e[1].n2 >= 50) ? 3000 : (st.rat ? 2600 : 0);
-        if (p.ptu) {
-            if (g < 500 && y > 2000 && b.dcbat && !st.flt.hydG) g = 2500;
-            else if (y < 500 && g > 2000 && b.dcbat && !st.flt.hydY) y = 2500;
+        // 液壓故障（a320-fault.js）：kind 'pump' 只有發動機泵失效；其他（油箱漏油）整個系統沒油
+        const fG = st.flt.hydG, fY = st.flt.hydY;
+        const leakG = !!fG && fG.kind !== 'pump', leakY = !!fY && fY.kind !== 'pump';
+        let g = e[0].n2 >= 50 && p.hydEng1 && !p.fire1 && !fG ? 3000 : 0;
+        let y = (e[1].n2 >= 50 && p.hydEng2 && !p.fire2 && !fY) || (p.hydYel && b.ac2 && !leakY) ? 3000 : 0;
+        const bl = p.hydBlue && b.ac2 && (e[0].n2 >= 50 || e[1].n2 >= 50) ? 3000 : (st.rat && air && ias >= 100 ? 2600 : 0);
+        // PTU 只傳遞液壓「動力」，兩個系統的油不相通：沒油的那一側它救不回來；空轉過熱後就失效（ptuOvht）
+        if (p.ptu && !st.flt.ptuOvht) {
+            if (g < 500 && y > 2000 && b.dcbat && !leakG) g = 2500;
+            else if (y < 500 && g > 2000 && b.dcbat && !leakY) y = 2500;
         }
         h.g = approach(h.g, g, 1500, dt);
         h.b = approach(h.b, bl, 1500, dt);
         h.y = approach(h.y, y, 1500, dt);
 
         // 引氣
-        const apuAir = p.apubleed && a.s === 'run';
+        // APU FIRE 按鈕關掉 APU 引氣閥和 X BLEED 閥；ENG FIRE 按鈕關掉那一側的引氣閥（和 PACK 閥，見下面）
+        const apuAir = p.apubleed && a.s === 'run' && !p.fireapu;
         const eAir = (i) => (e[i].n2 >= 50 && !st.flt['bleed' + (i + 1)] && (i === 0 ? p.bleed1 && !p.fire1 : p.bleed2 && !p.fire2));
-        const xOpen = st.sel.xbleed === 'OPEN' || (st.sel.xbleed === 'AUTO' && apuAir);
-        const L = eAir(0) || (xOpen && (apuAir || eAir(1)));
+        const xOpen = !p.fireapu && (st.sel.xbleed === 'OPEN' || (st.sel.xbleed === 'AUTO' && apuAir));
+        st.xbleedOpen = xOpen;
+        // APU 引氣接在左側（X BLEED 閥的左邊）；右側要靠 X BLEED 打開
+        const L = eAir(0) || apuAir || (xOpen && eAir(1));
         const R = eAir(1) || (xOpen && (apuAir || eAir(0)));
         st.air.L = approach(st.air.L, L ? 35 : 0, 40, dt);
         st.air.R = approach(st.air.R, R ? 35 : 0, 40, dt);
@@ -259,12 +311,26 @@
         }
         if (a.s === 'run') f.L = Math.max(0, f.L - (130 / 3600) * dt);
 
-        // 客艙高度
-        const alt = (fl && fl.alt) || 0;
-        const pres = b.dcbat && sys.enginesRunning() > 0 && p.pack1 && st.air.L >= 15 && !st.flt.decomp;
+        // 客艙高度：任何一個 PACK 有引氣（左右發動機、APU、X BLEED 都可以）就能維持增壓
+        // PACK 閥：ENG FIRE 按鈕會關掉那一側的；空中只剩電池時（EMER GEN 沒在供電）PACK 閥不能動作
+        const packPwr = b.dcbat && !(air && b.batOnly);
+        st.packFlow[0] = p.pack1 && !p.fire1 && st.air.L >= 15 && packPwr;
+        st.packFlow[1] = p.pack2 && !p.fire2 && st.air.R >= 15 && packPwr;
+        const pres = (st.packFlow[0] || st.packFlow[1]) && !st.flt.decomp;
         const cabTgt = pres ? Math.min(alt, 1500 + alt * 0.16) : alt;
         if (st.cabAlt === null) st.cabAlt = cabTgt;
-        st.cabAlt = approach(st.cabAlt, cabTgt, (st.flt.decomp ? 3500 : 600) / 60, dt);
+        if (pres || st.flt.decomp) st.cabAlt = approach(st.cabAlt, cabTgt, (st.flt.decomp ? 3500 : 600) / 60, dt);
+        else {
+            // 沒有 PACK 供氣：機身漏氣，壓差越大爬得越快（約 300–2000 呎／分）
+            const dp = Math.max(0, psi(st.cabAlt) - psi(alt));
+            st.cabAlt = Math.min(alt, approach(st.cabAlt, alt, clamp(300 + 220 * dp, 300, 2000) / 60, dt));
+        }
+        // CAB PR EXCESS CAB ALT（PRO-ABN-CAB_PR）：巡航時 9550 呎；爬升、下降時 9550 呎和「機場氣壓高度＋1000 呎」取高的
+        const ph = A.fcu && A.fcu.api ? A.fcu.api.phase() : '';
+        const lim = ph === 'CRZ' ? CAB_WARN : Math.max(CAB_WARN, ((fl && fl.elev) || 0) + 1000);
+        st.cabExcess = air && st.cabAlt > (st.cabExcess ? lim - 100 : lim);
+
+        // MASTER WARN 和連續重複鈴聲由 a320-fault.js 的警告迴圈依 sys.emerConfig()／sys.cabExcess() 處理
     };
 
     // ---------- 燈號邏輯 ----------
@@ -288,8 +354,15 @@
             if (!p[AG[id]]) { A.toast('要先按下對應的 FIRE 按鈕，SQUIB 燈亮了才能放出滅火劑。'); return; }
         }
         if (id === 'ext' && !p.ext && !extAvailNow()) {
-            A.toast(onGround() && sys.enginesRunning() === 0 ? '這個機位沒有地面電源。' : '發動機運轉中或在空中，不能接地面電源。');
+            A.toast(onGround() ? '這個機位沒有地面電源。' : '在空中沒有地面電源。');
             return;
+        }
+        // IDG 斷開：按一下就斷（按鈕會彈回），飛行中不能重新接上，只能在地面由維修人員復位（換情境才重設）
+        if (id === 'idg1' || id === 'idg2') {
+            const i = id === 'idg1' ? 0 : 1;
+            if (st.idgDisc[i]) A.toast(`IDG ${i + 1} 已經斷開，不能重新接上（要在地面由維修人員復位）。`);
+            else { st.idgDisc[i] = true; A.toast(`IDG ${i + 1} 已斷開（不可逆）：GEN ${i + 1} 不再供電，由另一具發電機或 APU GEN 接手。`); }
+            return sys.refresh();
         }
         if (MOMENTARY.test(id)) {
             const fire = id.startsWith('fireTest');
@@ -298,7 +371,15 @@
             return sys.refresh();
         }
         p[id] = !p[id];
-        if (/^fire(1|2|apu)$/.test(id) && p[id]) A.toast('FIRE 按鈕按下：關閉該側的燃油、引氣、液壓和發電機，發動機或 APU 停車。再按一次可放開。');
+        // 程序計時用：FIRE 按鈕按下、滅火瓶放出的時間
+        const fm = /^fire(1|2|apu)$/.exec(id);
+        if (fm) st.fire[fm[1]].pushedAt = p[id] ? st.t : null;
+        const am = /^ag(1|2)(a|b)$/.exec(id);
+        if (am && p[id]) st.fire[am[1]][am[2] === 'a' ? 'agent1At' : 'agent2At'] = st.t;
+        if (id === 'agapu' && p[id]) st.fire.apu.agentAt = st.t;
+        if (fm && p[id]) A.toast(fm[1] === 'apu'
+            ? 'APU FIRE 按鈕按下：APU 停機，關閉燃油和引氣，SQUIB 燈亮。APU MASTER SW 要自己關。再按一次可放開。'
+            : 'FIRE 按鈕按下：關閉該側的燃油（LP 閥）、引氣、液壓和發電機，SQUIB 燈亮，發動機斷油停車。ENG MASTER 要自己撥到 OFF。再按一次可放開。');
         if (id === 'apumaster' && p.apumaster) A.toast('APU MASTER SW ON。接著按 START。');
         if (id === 'apumaster' && !p.apumaster && st.apu.s === 'run') A.toast('APU 關閉中。');
         sys.refresh();
@@ -556,7 +637,9 @@
         ttl('EMER ELEC PWR', 185, 710);
         pb('emerTest', 'EMER GEN\nTEST', null, ['TEST', 'white'], (s2) => [false, (s2.flash.emerTest || 0) > s2.t], 70, 770, 'on', 'ck-gk');
         plain('gen1Line', 'GEN 1 LINE', 145, 778, 'on', '', ['SMOKE', 'amber'], ['OFF', 'white']);
-        pb('ratEmer', 'RAT &\nEMER GEN', ['FAULT', 'amber'], null, none, 212, 778, 'on');
+        // 紅色 FAULT：空中 AC BUS 1 和 2 都沒電、EMER GEN 又沒在供電
+        // FAULT：ELEC EMER CONFIG 而 EMER GEN 沒在供電（包括 RAT 放出到 EMER GEN 接上的約 8 秒），地面空中都一樣
+        pb('ratEmer', 'RAT &\nEMER GEN', ['FAULT', 'red'], null, (s2) => [s2.emer && !s2.emerGen, false], 212, 778, 'on');
         plain('emerMan', 'MAN ON', 272, 768, 'on', 'red', ['FAULT', 'amber'], ONL);
 
         panel(15, 828, 335, 97);
@@ -601,15 +684,16 @@
         vtag('FIRE', 370, 205); vtag('FIRE', 1070, 205);
         ttl('ENG 1', 512, 158, 'ck-pn-big'); ttl('APU', 722, 148, 'ck-pn-big'); ttl('ENG 2', 933, 160, 'ck-pn-big');
         const agent = (id, fid, x, y) => pb(id, id === 'agapu' ? 'AGENT' : id.endsWith('a') ? 'AGENT 1' : 'AGENT 2', ['SQUIB', 'white'], ['DISCH', 'amber'], (s2) => [!!s2.pb[fid], !!s2.pb[id]], x, y, 'on');
-        const fireLt = (fid) => (s2) => [!!s2.pb[fid] || (s2.flash.fireTest || 0) > s2.t, false];
+        // FIRE 燈：偵測到火警才亮，火警還在就一直亮（按下按鈕不會讓它亮）
+        const fireLt = (n) => (s2) => [fireDet(s2, n) || (s2.flash.fireTest || 0) > s2.t, false];
         agent('ag1a', 'fire1', 409, 193); agent('ag1b', 'fire1', 611, 196);
-        pb('fire1', 'ENG 1 FIRE', ['FIRE', 'red'], null, fireLt('fire1'), 511, 232, 'on', 'ck-fire');
+        pb('fire1', 'ENG 1 FIRE', ['FIRE', 'red'], null, fireLt(1), 511, 232, 'on', 'ck-fire');
         round('fireTest', 'TEST', 409, 247, 'ck-mini');
-        pb('fireapu', 'APU FIRE', ['FIRE', 'red'], null, fireLt('fireapu'), 722, 215, 'on', 'ck-fire');
+        pb('fireapu', 'APU FIRE', ['FIRE', 'red'], null, fireLt('apu'), 722, 215, 'on', 'ck-fire');
         agent('agapu', 'fireapu', 668, 280);
         round('fireTestB', 'TEST', 775, 274, 'ck-mini');
         agent('ag2a', 'fire2', 831, 193); agent('ag2b', 'fire2', 1033, 196);
-        pb('fire2', 'ENG 2 FIRE', ['FIRE', 'red'], null, fireLt('fire2'), 933, 237, 'on', 'ck-fire');
+        pb('fire2', 'ENG 2 FIRE', ['FIRE', 'red'], null, fireLt(2), 933, 237, 'on', 'ck-fire');
         round('fireTestC', 'TEST', 1037, 254, 'ck-mini');
 
         // HYD
@@ -646,8 +730,9 @@
         tag('BAT 1', 598, 616); tag('BAT', 694, 612); tag('BAT 2', 790, 616);
         lcd('bat1v', 598, 655, 'ck-lcd-red');
         lcd('bat2v', 790, 655, 'ck-lcd-red');
-        pb('bat1', '1', F, OFFL, (s2) => [s2.pb.bat1 && s2.bat[0] <= 0, !s2.pb.bat1], 672, 655, 'on');
-        pb('bat2', '2', F, OFFL, (s2) => [s2.pb.bat2 && s2.bat[1] <= 0, !s2.pb.bat2], 717, 655, 'on');
+        // BAT FAULT 是充電電流異常（熱失控），不是電池沒電：只由故障點亮（fault.lit('bat1')）
+        pb('bat1', '1', F, OFFL, (s2) => [false, !s2.pb.bat1], 672, 655, 'on');
+        pb('bat2', '2', F, OFFL, (s2) => [false, !s2.pb.bat2], 717, 655, 'on');
         pb('commercial', 'COMMERCIAL', F, OFFL, off('commercial'), 432, 648, 'off');
         pb('galy', 'GALLEY & CAB', F, OFFL, off('galy'), 432, 712, 'off');
         pb('acess', 'AC ESS FEED', F, ['ALTN', 'white'], on('acess'), 864, 680, 'on');
@@ -655,11 +740,15 @@
         busBox('ac1', 'AC BUS 1', 507, 692); busBox('acEss', 'AC ESS BUS', 720, 693); busBox('ac2', 'AC BUS 2', 932, 694);
         pb('bustie', 'BUS TIE', null, OFFL, off('bustie'), 718, 756, 'off');
         pb('ext', 'EXT PWR', ['AVAIL', 'green'], ONL, (s2) => [extAvailNow() && !s2.pb.ext, s2.pb.ext && extAvailNow()], 808, 791, 'on');
-        pb('idg1', 'IDG 1', F, null, (s2) => [!!s2.pb.idg1, false], 432, 791, 'on', 'red');
-        pb('gen1', 'GEN 1', F, OFFL, off('gen1', (s2) => s2.pb.gen1 && s2.eng[0].s === 'run' && s2.eng[0].n2 < 50), 507, 790, 'off');
-        pb('apugen', 'APU GEN', ['AVAIL', 'green'], OFFL, (s2) => [s2.apu.s === 'run' && s2.pb.apugen, !s2.pb.apugen], 629, 797, 'off');
-        pb('gen2', 'GEN 2', F, OFFL, off('gen2', (s2) => s2.pb.gen2 && s2.eng[1].s === 'run' && s2.eng[1].n2 < 50), 930, 792, 'off');
-        pb('idg2', 'IDG 2', F, null, (s2) => [!!s2.pb.idg2, false], 1005, 794, 'on', 'red');
+        // IDG FAULT：油溫過高或油壓太低（只由故障 st.flt.idg1／idg2 點亮），IDG 斷開後熄滅
+        const idgLt = (i) => (s2) => [!!s2.flt['idg' + (i + 1)] && !s2.idgDisc[i], false];
+        const genFault = (i) => (s2) => s2.pb['gen' + (i + 1)] && s2.eng[i].s === 'run' && (s2.eng[i].n2 < 50 || s2.idgDisc[i]);
+        pb('idg1', 'IDG 1', F, null, idgLt(0), 432, 791, 'on', 'red');
+        pb('gen1', 'GEN 1', F, OFFL, off('gen1', genFault(0)), 507, 790, 'off');
+        // APU GEN 只有 FAULT 和 OFF（AVAIL 在 APU START 按鈕上）
+        pb('apugen', 'APU GEN', F, OFFL, off('apugen'), 629, 797, 'off');
+        pb('gen2', 'GEN 2', F, OFFL, off('gen2', genFault(1)), 930, 792, 'off');
+        pb('idg2', 'IDG 2', F, null, idgLt(1), 1005, 794, 'on', 'red');
 
         // AIR COND
         panel(355, 845, 730, 252);
@@ -797,10 +886,20 @@
         const body = el('div', 'ck-sec-body');
         ped.append(hd, body);
         host.append(ped);
+        refs.engLt = [];
         [['mode', 'ENG MODE', ['CRANK', 'NORM', 'IGN/START']], ['m1', 'MASTER 1', ['ON', 'OFF']], ['m2', 'MASTER 2', ['ON', 'OFF']]].forEach(([id, l, o]) => {
             const t = tgl({ id, label: l, opts: o });
             refs.tg[id] = t;
-            body.append(t.el);
+            if (id === 'mode') { body.append(t.el); return; }
+            // 每具發動機的 MASTER 旁邊：紅色 FIRE 燈（偵測到火警）、琥珀色 FAULT 燈（啟動故障，目前沒有模擬）
+            const g = el('div', 'ck-eng-m');
+            const bx = el('div', 'ck-box ck-eng-lt');
+            const fire = U.ann('FIRE', 'red');
+            const flt = U.ann('FAULT', 'amber');
+            bx.append(fire, flt);
+            g.append(t.el, bx);
+            refs.engLt.push({ fire, flt });
+            body.append(g);
         });
         const lv = el('p', 'ck-live caption-5');
         refs.live.eng = lv;
@@ -821,6 +920,17 @@
     }
 
     sys.build = build;
+
+    // 電池電壓：充電中約 28 V；沒在充電時看電量（滿電約 26 V），供電中再低一點
+    function batVolts(i) {
+        const on = i ? st.pb.bat2 : st.pb.bat1, bs = st.buses;
+        if (on && (bs.dc1 || bs.dc2)) return 27.9;   // 充電中
+        // 沒在充電（PRO-NOR-SOP-04）：25.5 V 約等於 50 % 電量，充飽約 26.5 V；50 % 以下掉得比較快
+        const c = st.bat[i];
+        const v = c >= 50 ? 25.5 + (c - 50) / 50 : 22 + 3.5 * c / 50;
+        return Math.max(0, v - (on && bs.batOnly ? 0.3 : 0));
+    }
+    sys.batVolts = (i) => batVolts(i);
 
     // ---------- 更新畫面 ----------
     sys.refresh = function () {
@@ -844,13 +954,19 @@
             refs.ir[i].set(pw && ((m === 'NAV' && r.p < 1) || (m === 'ATT' && r.p < 1)), false);
         });
         refs.onbat.set(pw && st.buses.batOnly, false);
+        const fireTest = (st.flash.fireTest || 0) > st.t;
+        (refs.engLt || []).forEach((x, i) => {
+            x.fire.set(pw && (fireDet(st, i + 1) || fireTest), false);
+            x.flt.set(false, false);
+        });
         const lv = refs.live;
         if (lv.adirs) lv.adirs.textContent = pw ? 'IR ' + [0, 1, 2].map((i) => (st.sel['ir' + (i + 1)] === 'NAV' ? (st.ir[i].p >= 1 ? 'OK' : Math.round(st.ir[i].p * 100) + '%') : st.sel['ir' + (i + 1)] === 'ATT' ? 'ATT' : '--')).join(' ') : '';
         const bs = st.buses;
         const setBox = (node, on2) => { if (node) node.classList.toggle('on', !!on2); };
         setBox(lv.ac1, bs.ac1); setBox(lv.ac2, bs.ac2); setBox(lv.acEss, bs.acess);
-        if (lv.bat1v) lv.bat1v.textContent = pw && st.pb.bat1 ? (bs.batOnly ? '26.' + (st.bat[0] > 50 ? '8' : '1') : '27.9') + ' V' : '';
-        if (lv.bat2v) lv.bat2v.textContent = pw && st.pb.bat2 ? (bs.batOnly ? '26.' + (st.bat[1] > 50 ? '8' : '1') : '27.9') + ' V' : '';
+        // 電壓表接在熱匯流排：BAT 關著也看得到（開機前檢查 25.5 V 以上）
+        if (lv.bat1v) lv.bat1v.textContent = batVolts(0).toFixed(1) + ' V';
+        if (lv.bat2v) lv.bat2v.textContent = batVolts(1).toFixed(1) + ' V';
         if (lv.apu) lv.apu.textContent = pw ? `APU N ${Math.round(st.apu.n)}%　EGT ${Math.round(st.apu.egt)}°C` : '';
         if (lv.air) lv.air.textContent = pw ? `引氣壓力 左 ${Math.round(st.air.L)}　右 ${Math.round(st.air.R)} psi` : '';
         if (lv.cab) {
@@ -871,7 +987,7 @@
             st.pb.bat1 = st.pb.bat2 = true;
             st.sel.ir1 = st.sel.ir2 = st.sel.ir3 = 'NAV';
             st.ir.forEach((r) => { r.p = 1; });
-            st.eng.forEach((e) => { e.s = 'run'; e.n2 = 90; e.n1 = 84; e.egt = 620; e.ff = 1250; });
+            st.eng.forEach((e) => { e.s = 'run'; e.n2 = 92; e.n1 = 84; e.egt = 750; e.ff = 1250; });
             st.sel.m1 = st.sel.m2 = 'ON';
             st.sel.beacon = 'ON';
             st.sel.navlogo = '1';
@@ -885,6 +1001,9 @@
             if (name === 'ils') { st.sel.landl = st.sel.landr = 'ON'; st.sel.nose = 'TAXI'; }
         }
         sys.step(0.05);
+        // 這一步用的還是上一個情境的飛行狀態（A.fcu.apply 在後面）：不要留下 RAT 放出和客艙高度
+        st.rat = false;
+        st.cabAlt = null;
         sys.refresh();
     };
 
@@ -893,4 +1012,7 @@
     sys.extAvailNow = extAvailNow;
     sys.cabAlt = () => (st.cabAlt === null ? 0 : st.cabAlt);
     sys.pumpsOK = pumpsOK;
+    // 和頂板按鈕、選擇開關一樣的操作（自動測試用）
+    sys.press = press;
+    sys.setSel = setSel;
 })(window);

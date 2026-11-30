@@ -25,8 +25,12 @@
     };
 
     // ---------- 提示訊息（螢幕閱讀器也會唸）----------
+    // 擬真模式（A.realistic）只留駕駛艙本身的提示（ECAM、FMA、聲音、語音報讀），教學說明的提示不顯示；
+    // opts.always：模擬器本身的設定訊息（速度、聲音、天氣、故障注入……），擬真模式也照樣顯示。
+    A.realistic = false;
     let toastTimer = 0;
-    function toast(text) {
+    function toast(text, opts) {
+        if (A.realistic && !(opts && opts.always)) return;
         const box = document.getElementById('ckToast');
         if (!box) return;
         box.textContent = text;

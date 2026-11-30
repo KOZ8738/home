@@ -25,7 +25,7 @@
     <!-- /shared:head -->
     <link rel="preload" href="fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="style.css?v=f3a035b5">
-    <link rel="stylesheet" href="css/a320.css?v=56b19f3e">
+    <link rel="stylesheet" href="css/a320.css?v=3864d63d">
 </head>
 <body>
 
@@ -96,6 +96,13 @@
                             <input class="ck-vol" id="sndVol" type="range" min="0" max="100" value="50" aria-label="音量">
                         </div>
                     </fieldset>
+                    <fieldset class="filter-seg">
+                        <legend class="caption-1">擬真模式</legend>
+                        <div class="seg-row" id="realRow">
+                            <label class="seg-opt"><input type="radio" name="real" value="off" checked><span class="chip caption-1">關（教學）</span></label>
+                            <label class="seg-opt"><input type="radio" name="real" value="on"><span class="chip caption-1">開</span></label>
+                        </div>
+                    </fieldset>
                     <button class="btn btn-on-light caption-1" id="ckReset" type="button">重置情境</button>
                 </div>
             </div>
@@ -150,11 +157,13 @@
                     </div>
                     <div class="ck-side">
                         <div class="ck-card">
-                            <h3 class="title-4">目前的模式</h3>
-                            <p class="body-6 ck-help" id="modeHelp"></p>
+                            <h3 class="title-4"><span class="ck-tut">目前的模式</span><span class="ck-real-only">操作</span></h3>
+                            <p class="body-6 ck-help ck-tut" id="modeHelp"></p>
                             <div class="ck-actions">
                                 <button class="btn btn-on-light caption-1" id="btnTo" type="button">起飛（TOGA）</button>
                                 <button class="btn btn-on-light caption-1" id="btnGa" type="button">重飛（GO AROUND）</button>
+                                <button class="btn btn-on-light caption-1" id="btnTko" type="button" aria-label="側桿 takeover pb：斷開 AP，再按一次清除 AP OFF 警告">AP 斷開（takeover pb）</button>
+                                <button class="btn btn-on-light caption-1" id="btnAthrDisc" type="button" aria-label="推力桿上的 A/THR instinctive disconnect pb">A/THR 斷開（推力桿按鈕）</button>
                             </div>
                         </div>
                         <div class="ck-card">
@@ -261,13 +270,13 @@
 
     <script src="config.js?v=efa2ead6"></script>
     <script src="site.js?v=a29b4eda"></script>
-    <script src="js/a320-ui.js?v=38017b00"></script>
-    <script src="js/a320-snd.js?v=49ec97d9"></script>
-    <script src="js/a320-sys.js?v=fea10b35"></script>
-    <script src="js/a320-ecam.js?v=6b81b846"></script>
-    <script src="js/a320-fault.js?v=1dfa2225"></script>
-    <script src="js/a320-mcdu.js?v=efce9d3b"></script>
-    <script src="js/a320-fcu.js?v=63cb8f2b"></script>
-    <script src="js/a320.js?v=d98ce656"></script>
+    <script src="js/a320-ui.js?v=c9f92514"></script>
+    <script src="js/a320-snd.js?v=4e357d3c"></script>
+    <script src="js/a320-sys.js?v=ef71cdea"></script>
+    <script src="js/a320-ecam.js?v=eec531ee"></script>
+    <script src="js/a320-fault.js?v=81875513"></script>
+    <script src="js/a320-mcdu.js?v=23f0584e"></script>
+    <script src="js/a320-fcu.js?v=b5aab344"></script>
+    <script src="js/a320.js?v=28bf42d7"></script>
 </body>
 </html>

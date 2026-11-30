@@ -4,6 +4,7 @@
 
     const A = root.A320;
     const $ = (id) => document.getElementById(id);
+    const ALWAYS = { always: true };   // 模擬器設定的訊息：擬真模式也顯示
 
     let speed = 1;
     let scenario = 'cruise';
@@ -30,7 +31,9 @@
         if (!quiet) A.toast(INTRO[name]);
     }
 
+    let lastFrame = 0;
     function frame(ts) {
+        lastFrame = performance.now();
         const dt = Math.min(0.1, (ts - last) / 1000 || 0);
         last = ts;
         const sim = dt * speed;
@@ -105,12 +108,15 @@
 
         document.querySelectorAll('input[name="scn"]').forEach((r) => r.addEventListener('change', () => { if (r.checked) applyScenario(r.value); }));
         document.querySelectorAll('input[name="spd"]').forEach((r) => r.addEventListener('change', () => {
-            if (r.checked) { speed = Number(r.value); A.toast(`模擬速度 ${speed}×`); }
+            if (r.checked) { speed = Number(r.value); A.toast(`模擬速度 ${speed}×`, ALWAYS); }
         }));
         $('ckReset').addEventListener('click', () => applyScenario(scenario));
         $('btnTo').addEventListener('click', () => A.fcu.takeoff());
         $('btnGa').addEventListener('click', () => A.fcu.goAround());
+        if ($('btnTko')) $('btnTko').addEventListener('click', () => A.fcu.takeover());
+        if ($('btnAthrDisc')) $('btnAthrDisc').addEventListener('click', () => A.fcu.athrDisc());
         setupApproach();
+        setupRealism();
 
         setupSound();
         root.requestAnimationFrame(frame);
@@ -133,11 +139,11 @@
             $('apWindTxt').textContent = t;
         };
         rw.addEventListener('change', () => { cfg.rwy = rw.value; applyScenario(scenario); windTxt(); });
-        wx.addEventListener('change', () => { fcu.setCfg('wx', wx.value); A.toast('天氣：' + fcu.WX[wx.value].name + '。'); });
+        wx.addEventListener('change', () => { fcu.setCfg('wx', wx.value); A.toast('天氣：' + fcu.WX[wx.value].name + '。', ALWAYS); });
         document.querySelectorAll('input[name="apType"]').forEach((r) => r.addEventListener('change', () => {
             if (!r.checked) return;
             fcu.setCfg('type', r.value);
-            A.toast(r.value === 'rnav' ? 'RNAV（GPS）進場：按 APPR，截獲 APP NAV 和 FINAL。不能自動降落，最低高度 350 呎。' : 'ILS 進場：按 APPR，截獲 LOC 和 G/S，可以自動降落。');
+            A.toast(r.value === 'rnav' ? 'RNAV（GPS）進場：按 APPR，截獲 APP NAV 和 FINAL。不能自動降落，最低高度 350 呎。' : 'ILS 進場：按 APPR，截獲 LOC 和 G/S，可以自動降落。', ALWAYS);
         }));
         const num = (id, key, lo, hi) => {
             const inp = $(id);
@@ -156,6 +162,28 @@
         windTxt();
     }
 
+    // 擬真模式：關（預設）＝教學模式，有中文說明的提示和操作提示；開＝只有駕駛艙本身的提示（ECAM、FMA、聲音、語音報讀）。
+    // 飛行員一定要看到的警告都在 ECAM／FMA 上，不靠提示訊息。選擇記在 localStorage。
+    function setupRealism() {
+        const wrap = document.querySelector('.ck-wrap');
+        const apply = (on) => {
+            A.realistic = !!on;
+            if (wrap) wrap.classList.toggle('ck-real', A.realistic);
+            if (A.ecam) A.ecam.render(true);
+        };
+        let saved = false;
+        try { saved = localStorage.getItem('a320-real') === '1'; } catch (e) { saved = false; }
+        const radio = document.querySelector(`input[name="real"][value="${saved ? 'on' : 'off'}"]`);
+        if (radio) radio.checked = true;
+        apply(saved);
+        document.querySelectorAll('input[name="real"]').forEach((r) => r.addEventListener('change', () => {
+            if (!r.checked) return;
+            apply(r.value === 'on');
+            try { localStorage.setItem('a320-real', A.realistic ? '1' : '0'); } catch (e) { /* 無痕模式等情況，忽略 */ }
+            A.toast(A.realistic ? '擬真模式：不再顯示教學說明，只看 ECAM、FMA 和聽聲音、語音報讀。' : '教學模式：會顯示中文說明和操作提示。', ALWAYS);
+        }));
+    }
+
     function setupSound() {
         const S = A.snd;
         const row = $('sndRow');
@@ -166,7 +194,7 @@
         const radio = document.querySelector(`input[name="snd"][value="${S.isOn() ? 'on' : 'off'}"]`);
         if (radio) radio.checked = true;
         document.querySelectorAll('input[name="snd"]').forEach((r) => r.addEventListener('change', () => {
-            if (r.checked) { S.setEnabled(r.value === 'on'); A.toast(r.value === 'on' ? '聲音開啟。' : '聲音關閉。'); }
+            if (r.checked) { S.setEnabled(r.value === 'on'); A.toast(r.value === 'on' ? '聲音開啟。' : '聲音關閉。', ALWAYS); }
         }));
         vol.addEventListener('input', () => {
             S.setVolume(Number(vol.value) / 100);
@@ -180,5 +208,6 @@
     else init();
 
     // 方便除錯和自動測試
-    A.testing = { apply: applyScenario, setSpeed: (v) => { speed = v; }, get speed() { return speed; } };
+    // kick：換掉 requestAnimationFrame 之後（例如背景分頁沒有 rAF 的測試環境）用它重新排下一幀
+    A.testing = { apply: applyScenario, setSpeed: (v) => { speed = v; }, get speed() { return speed; }, kick: () => { if (performance.now() - lastFrame > 500) root.requestAnimationFrame(frame); } };
 })(window);

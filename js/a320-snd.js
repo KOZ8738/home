@@ -97,6 +97,7 @@
         enabled = !!on;
         save();
         if (enabled) { applyGain(0.4); unlock(); } else if (ctx) { applyGain(0.05); syncRunning(); }
+        if (!enabled && root.speechSynthesis) { try { root.speechSynthesis.cancel(); } catch (e) { /* 忽略 */ } }
     };
 
     snd.setVolume = (v) => {
@@ -261,20 +262,80 @@
         }
     };
 
-    // 自動駕駛解除的「衝鋒號」
+    // 自動駕駛解除的「衝鋒號」：一次約 1.5 秒（要連續響就由 a320-fault.js 每 1.5 秒叫一次）
+    snd.CAVALRY_S = 1.5;
     snd.cavalry = () => {
         const seq = [523, 659, 784, 1047, 784, 1047];
-        seq.forEach((f, i) => tone(f, i === 5 ? 0.5 : 0.12, { type: 'sawtooth', v: 0.12, at: i * 0.11, lp: 2600 }));
-        seq.forEach((f, i) => tone(f, i === 5 ? 0.5 : 0.12, { type: 'sawtooth', v: 0.12, at: 1.0 + i * 0.11, lp: 2600 }));
+        seq.forEach((f, i) => tone(f, i === 5 ? 0.75 : 0.13, { type: 'sawtooth', v: 0.12, at: i * 0.13, lp: 2600 }));
     };
 
-    snd.apOn = () => { tone(1200, 0.12, { v: 0.12 }); tone(1800, 0.1, { v: 0.05, at: 0.02 }); };
-
-    // 連續重複鈴聲（火警）
+    // 連續重複鈴聲（CRC，紅色警告）：sec 秒長，a320-fault.js 一段接一段地叫
+    snd.CRC_S = 1.1;
     snd.fire = (sec) => {
         const n = Math.floor((sec || 3) / 0.22);
         for (let i = 0; i < n; i++) tone(1850, 0.18, { v: 0.14, at: i * 0.22, a: 0.004, type: 'triangle' });
     };
+    snd.crc = () => snd.fire(snd.CRC_S);
+
+    // 三聲提示（triple click）：進場能力降級、部分模式退回，0.5 秒內三下
+    snd.tripleClick = () => {
+        for (let i = 0; i < 3; i++) {
+            burst({ f: 3000, q: 1.2, v: 0.3, d: 0.02, at: i * 0.16 });
+            tone(1600, 0.05, { v: 0.12, at: i * 0.16, a: 0.002 });
+        }
+    };
+
+    // 高度提醒的 C 和弦（C、E、G），sec 秒
+    snd.cchord = (sec) => {
+        const d = sec || 1.5;
+        [523.25, 659.25, 783.99].forEach((f) => tone(f, d, { v: 0.09, a: 0.02 }));
+    };
+
+    // ---------- 合成語音（無線電高度報讀、RETARD、MINIMUM……）----------
+    // 用瀏覽器的 speechSynthesis（英文聲音）。一次只講一句：講話中又來新的，只留最新的一句排隊，
+    // 舊的就跳過（已經晚了，報出來也沒有意義）；排隊超過 1.5 秒也不講了。
+    const synth = root.speechSynthesis || null;
+    let voice = null;
+    let sayBusyUntil = 0;
+    let sayPending = null;
+    function pickVoice() {
+        if (!synth) return;
+        const vs = synth.getVoices() || [];
+        voice = vs.find((v) => /^en[-_]US/i.test(v.lang)) || vs.find((v) => /^en/i.test(v.lang)) || null;
+    }
+    if (synth) {
+        pickVoice();
+        try { synth.addEventListener('voiceschanged', pickVoice); } catch (e) { /* 舊瀏覽器 */ }
+    }
+    function speakNow(text) {
+        const u = new root.SpeechSynthesisUtterance(text);
+        u.lang = 'en-US';
+        if (voice) u.voice = voice;
+        u.rate = 1.15;
+        u.pitch = 0.9;
+        u.volume = clamp(volume, 0, 1);
+        const done = () => { sayBusyUntil = 0; flushSay(); };
+        u.onend = done;
+        u.onerror = done;
+        // 有些瀏覽器不一定會送 end 事件：用估計的長度當保險
+        sayBusyUntil = performance.now() + 300 + text.length * 75;
+        try { synth.speak(u); } catch (e) { sayBusyUntil = 0; }
+    }
+    function flushSay() {
+        if (!sayPending) return;
+        const p = sayPending;
+        sayPending = null;
+        if (performance.now() - p.at < 1500) speakNow(p.text);
+    }
+    snd.speechSupported = !!(synth && root.SpeechSynthesisUtterance);
+    snd.say = (text) => {
+        if (!enabled || !snd.speechSupported || document.hidden) return false;
+        if (performance.now() < sayBusyUntil) { sayPending = { text, at: performance.now() }; return true; }
+        speakNow(text);
+        return true;
+    };
+    // 估計的長度到了但 end 事件沒來：每次 update 檢查一下排隊的句子
+    function pollSay() { if (sayPending && performance.now() >= sayBusyUntil) { sayBusyUntil = 0; flushSay(); } }
 
     snd.clunk = () => { burst({ type: 'lowpass', f: 400, v: 0.5, d: 0.08 }); tone(90, 0.12, { v: 0.3, to: 55 }); };
 
@@ -292,6 +353,7 @@
 
     // ---------- 常駐聲音的更新（每 0.1 秒）----------
     snd.update = function (st, F) {
+        pollSay();
         if (!st || !live() || !L) { prev = {}; return; }
         const now = ctx.currentTime;
         const pw = !!st.buses.dcbat;
@@ -335,14 +397,10 @@
             }
         }
 
-        // 狀態改變時才響的提示音
-        const ap = !!(F && (F.ap1 || F.ap2));
-        const cur = { pw, ap, seat: st.sel.seat, nosmk: st.sel.nosmk, phase: F && F.phase };
+        // 狀態改變時才響的提示音（AP 接上沒有聲音；AP／A/THR 斷開的警告聲由 a320-fault.js 的警告迴圈負責）
+        const cur = { pw, seat: st.sel.seat, nosmk: st.sel.nosmk };
         if (!quiet && prev.pw !== undefined) {
-            if (cur.pw && !prev.pw) snd.clunk();
-            if (!cur.pw && prev.pw) snd.clunk();
-            if (cur.ap && !prev.ap) snd.apOn();
-            if (!cur.ap && prev.ap && prev.phase === cur.phase) snd.cavalry();
+            if (cur.pw !== prev.pw) snd.clunk();
             if (cur.seat !== prev.seat || cur.nosmk !== prev.nosmk) snd.chime(1);
         }
         prev = cur;
@@ -350,7 +408,11 @@
     };
 
     // 換情境或重置時呼叫，下一次 update 不會因為狀態突變而響提示音
-    snd.reset = () => { quiet = true; prev = {}; };
+    snd.reset = () => {
+        quiet = true; prev = {};
+        sayPending = null; sayBusyUntil = 0;
+        if (synth) { try { synth.cancel(); } catch (e) { /* 忽略 */ } }
+    };
 
     // ---------- 按鍵聲：整頁一個監聽 ----------
     function onClick(e) {

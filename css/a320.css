@@ -344,6 +344,10 @@
     gap: var(--space-200) var(--space-100);
 }
 
+/* 中央座 ENG MASTER 旁邊的 FIRE／FAULT 燈 */
+.ck-eng-m { display: flex; align-items: center; gap: var(--space-100); }
+.ck-eng-lt { display: grid; gap: 2px; min-width: 44px; }
+
 .ck-row { display: flex; flex-wrap: wrap; gap: var(--space-100); align-items: flex-end; }
 .ck-ir { display: flex; flex-direction: column; align-items: center; gap: var(--space-50); }
 .ck-row-ir { gap: var(--space-50); flex-wrap: nowrap; }
@@ -618,8 +622,12 @@
 .ck-fma-c { padding: 1px 2px; border-right: 1px solid #cfd3d6; min-width: 0; }
 .ck-fma-c:last-child { border-right: 0; }
 .ck-du-scr:has(.ck-pfd.off) .ck-fma-c { border-color: transparent; }
+/* 第 1、2 行外面可以加白框（MAN TOGA／MAN FLX 的永久白框、模式改變時的框） */
+.ck-fma-top { border: 1px solid transparent; }
+.ck-fma-top.box { border-color: var(--p-white); }
 .ck-fma-l1,
-.ck-fma-l2 {
+.ck-fma-l2,
+.ck-fma-l3 {
     margin: 0;
     min-height: 1.05rem;
     text-align: center;
@@ -872,6 +880,7 @@
 .ec-bar > span { display: block; height: 100%; transform-origin: left center; background-color: var(--p-green); }
 .ec-bar > span.a { background-color: var(--p-amber); }
 .ec-bar > span.w { background-color: var(--p-white); }
+.ec-bar > span.r { background-color: var(--p-red); }
 .ec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-100); }
 .ec-card { padding: 8px 10px; border: 1px solid currentColor; border-radius: var(--radius); font-size: 0.72rem; font-weight: 700; display: flex; justify-content: space-between; }
 .ec-card b { font-variant-numeric: tabular-nums; }
@@ -960,7 +969,8 @@
 .ck-mw-b b { font-size: 0.78rem; }
 .ck-mw-b:focus-visible { outline: var(--space-25) solid var(--accent-strong); outline-offset: 1px; }
 .ck-mw-warn.on { color: #fff; background-color: #c42b2b; border-color: #ff6b6b; animation: ckBlink 1s steps(1, end) infinite; }
-.ck-mw-caut.on { color: #1b1300; background-color: var(--p-amber); border-color: #ffd37a; animation: ckBlink 1s steps(1, end) infinite; }
+/* MASTER CAUT 真機是常亮的琥珀色，只有 MASTER WARN 會閃 */
+.ck-mw-caut.on { color: #1b1300; background-color: var(--p-amber); border-color: #ffd37a; }
 
 .ck-flt-top { display: grid; gap: var(--space-200); margin-bottom: var(--space-300); }
 .ck-flt-ctl { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-200) var(--space-300); }
@@ -1008,7 +1018,8 @@
     .ck-knob { width: 68px; height: 68px; }
     .ck-seg7 { height: 30px; }
     .ck-fma-l1,
-    .ck-fma-l2 { font-size: 0.56rem; }
+    .ck-fma-l2,
+    .ck-fma-l3 { font-size: 0.56rem; }
     .ck-du { padding: 8px 8px 6px; }
     .mc-unit { padding: 12px 8px 10px; }
     .mc-k { height: 30px; font-size: 0.74rem; }
@@ -1017,6 +1028,15 @@
     .ec-eng3 { grid-template-columns: minmax(0, 1fr); }
     .ck-tab { flex: 1; text-align: center; }
 }
+
+/* 擬真模式（a320.js 在 .ck-wrap 加上 ck-real）：只留駕駛艙本身的提示，教學說明和操作提示都藏起來 */
+.ck-real-only { display: none; }
+.ck-real .ck-real-only { display: inline; }
+.ck-real .ck-tut,
+.ck-real .ck-hint,
+.ck-real .ck-steps-sub { display: none; }
+.ck-real .ck-pfd.off::after,
+.ck-real .ck-nd.off::after { content: ""; }
 
 @media (prefers-reduced-motion: reduce) {
     .ck-mw-b.on { animation: none; }

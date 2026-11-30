@@ -259,9 +259,15 @@
             if (!/^\d{1,2}$/.test(sp)) return 'FORMAT ERROR';
             const v = Number(sp);
             if (v > 75) return 'ENTRY OUT OF RANGE';
+            if (d.flex !== v) toDataChanged();
             d.flex = v;
             api().setFlex(v);
         };
+        // 已經輸入起飛速度之後又改了 TO SHIFT、FLAPS/THS 或 FLEX 溫度：CHECK TAKE OFF DATA（DSC-22_20-20-20）
+        function toDataChanged() { if (d.v1 || d.vr || d.v2) say('CHECK TAKE OFF DATA'); }
+        const toFree = (key) => (sp) => { const r = setFree(key)(sp); if (!r) toDataChanged(); return r; };
+        // THR RED／ACC、ENG OUT ACC：跑道標高＋1500 呎（飛行程式的推力減小高度是離地 1500 呎）
+        const accAlt = String(Math.round((fl.elev || 0) + 1500));
         const mode = fl.spdMgd && !fl.spdPreset ? 'MANAGED' : 'SELECTED';
         if (name === 'TAKE OFF') {
             return {
@@ -271,10 +277,10 @@
                     [L('VR', 'TO SHIFT'), L(vSp(d.vr), free('toShift', '[M][    ]*'))],
                     [L('V2', 'FLAPS/THS'), L(vSp(d.v2), free('flaps', '[ ]/[    ]'))],
                     [L('TRANS ALT', 'FLEX TO TEMP'), L(S(d.trans, 'c', true), S(d.flex !== null ? d.flex + '°' : '[ ]°', 'c'))],
-                    [L('THR RED/ACC', 'ENG OUT ACC'), L(S('1500/1500', 'c', true), S('1500', 'c', true))],
+                    [L('THR RED/ACC', 'ENG OUT ACC'), L(S(accAlt + '/' + accAlt, 'c', true), S(accAlt, 'c', true))],
                     [L('', 'NEXT '), L('', S('PHASE>'))]
                 ],
-                lsk: Object.assign({ L1: vEntry('v1'), L2: vEntry('vr'), L3: vEntry('v2'), R2: setFree('toShift'), R3: setFree('flaps'), R4: flexEntry, L4: (sp) => { if (!/^\d{3,5}$/.test(sp || '')) return sp ? 'FORMAT ERROR' : 'NOT ALLOWED'; d.trans = sp; api().setTrans(Number(sp)); } }, prevNext('TAKE OFF'))
+                lsk: Object.assign({ L1: vEntry('v1'), L2: vEntry('vr'), L3: vEntry('v2'), R2: toFree('toShift'), R3: toFree('flaps'), R4: flexEntry, L4: (sp) => { if (!/^\d{3,5}$/.test(sp || '')) return sp ? 'FORMAT ERROR' : 'NOT ALLOWED'; d.trans = sp; api().setTrans(Number(sp)); } }, prevNext('TAKE OFF'))
             };
         }
         if (name === 'CLB' || name === 'CRZ' || name === 'DES') {
@@ -299,7 +305,7 @@
                     [L('QNH', 'FINAL'), L(S(d.qnh, 'c'), S(ty + api().runway().rwy, 'g'))],
                     [L('TEMP', 'MDA'), L(S(d.temp + '°', 'c', true), mda !== null ? S(String(mda), 'c') : S('[    ]', 'c'))],
                     [L('MAG WIND', 'DH'), L(S(`${pad(wc.windDir, 3)}°/${pad(wc.windSpd, 3)}`, 'c', true), dh === 'NO' ? S('NO', 'c') : dh !== null ? S(String(dh), 'c') : S('[    ]', 'c'))],
-                    [L('TRANS FL', 'LDG CONF'), L(S('FL110', 'c', true), S('FULL', 'g'))],
+                    [L('TRANS FL', 'LDG CONF'), L(S('FL' + pad(api().getTransFl(), 3), 'c', !d.transFlSet), S('FULL', 'g'))],
                     [L('VAPP  VLS'), L([S(String(api().vapp()).padEnd(6, ' '), 'c', true), S('123', 'g', true)], S('*CONF3', 'c', true))],
                     [L(' PREV', 'NEXT '), L(S('<PHASE'), S('PHASE>'))]
                 ],
@@ -323,6 +329,15 @@
                         if (v > 700) return 'ENTRY OUT OF RANGE';
                         api().setDH(v);
                     },
+                    // TRANS FL：可以改（例如 FL70 或 70），改過就用大字顯示
+                    L4: (sp) => {
+                        const m = /^(?:FL)?(\d{2,3})$/.exec(sp || '');
+                        if (!m) return sp ? 'FORMAT ERROR' : 'NOT ALLOWED';
+                        const v = Number(m[1]);
+                        if (v < 10 || v > 600) return 'ENTRY OUT OF RANGE';
+                        d.transFlSet = true;
+                        api().setTransFl(v);
+                    },
                     L3: () => 'NOT ALLOWED', R4: () => 'NOT ALLOWED'
                 }, prevNext('APPR'))
             };
@@ -331,7 +346,7 @@
         return {
             title: L('', '', S('GO AROUND', tcol)),
             rows: [['', ''], ['', ''], ['', ''], ['', ''],
-                [L('THR RED/ACC', 'ENG OUT ACC'), L(S('1500/1500', 'c', true), S('1500', 'c', true))],
+                [L('THR RED/ACC', 'ENG OUT ACC'), L(S(accAlt + '/' + accAlt, 'c', true), S(accAlt, 'c', true))],
                 [L(' PREV'), L(S('<PHASE'), '')]],
             lsk: prevNext('GO AROUND')
         };
@@ -501,8 +516,6 @@
         const on = !!fl.power && A.sys.dispPower('mcdu1');   // MCDU1 是顯示器，要交流電（AC ESS）
         scr.classList.toggle('off', !on);
         const all = [];
-        // 開始起飛滾行時 V1／VR／V2 還沒輸入完：暫存列提示 CHECK TAKE OFF DATA（飛行程式會用預設的 VR 150、V2）
-        if (fl.phase === 'TO' && M.lastPh !== 'TO' && !(M.d.v1 && M.d.vr && M.d.v2)) say('CHECK TAKE OFF DATA');
         M.lastPh = fl.phase;
         if (on) {
             const pg = current();

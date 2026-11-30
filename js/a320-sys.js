@@ -8,10 +8,11 @@
     const el = U.el;
     const sys = A.sys = {};
 
-    const ALIGN_T = 25, APU_T = 15, START_T = 14, DOWN_T = 60, IDLE_N2 = 63, IDLE_N1 = 19.5;
+    const ALIGN_T = 25, APU_T = 15, START_T = 14, DOWN_T = 60, IDLE_N2 = 58.5, IDLE_N1 = 19.5;
     // 發動機數字照 CFM56-5B 的大概範圍：TOGA N1 約 93%、巡航 82–86%；EGT 上限起飛 950 °C、啟動 725 °C。
     // LIGHT_PR：N2 到慢車的幾成時噴油點火（約 22% N2）。EGT 單位 °C，燃油流量 KG/H（每具）。
-    const N1_MAX = 93, LIGHT_PR = 22 / IDLE_N2, AMB = 20, IDLE_EGT = 420, START_PEAK = 640, FF_IDLE = 280, FF_TOGA = 3700;
+    // 慢車（FCOM）：N1 19.5 %、N2 58.5 %、EGT 390 °C、FF 275 KG/H
+    const N1_MAX = 93, LIGHT_PR = 22 / IDLE_N2, AMB = 20, IDLE_EGT = 390, START_PEAK = 640, FF_IDLE = 275, FF_TOGA = 3700;
     const CAB_WARN = 9550;   // 客艙高度超過這個值：CAB PR EXCESS CAB ALT
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
     const psi = (h) => 14.7 * Math.pow(1 - 6.8756e-6 * h, 5.2559);
@@ -75,7 +76,12 @@
     // sys.power：有直流電（DC ESS／電池）。頂板燈號和 FCU 面板本身用這個。
     sys.power = () => !!st.buses.dcess;
     // 顯示器（DU）要交流電：PFD1／ND1／E/WD／MCDU1 在 AC ESS，SD／PFD2／ND2／MCDU2 在 AC BUS 2。地面只有電池時全部不亮。
-    sys.dispPower = (du) => (/^(sd|pfd2|nd2|mcdu2)$/.test(du || '') ? !!st.buses.ac2 : !!st.buses.acess);
+    // 只剩電池（ELEC EMER CONFIG、EMER GEN 沒在供電，AC ESS 由靜態變流器供電）時 AC ESS SHED 卸載：ND1 和 MCDU1 也不亮，只剩 PFD1、E/WD
+    sys.dispPower = (du) => {
+        if (/^(sd|pfd2|nd2|mcdu2)$/.test(du || '')) return !!st.buses.ac2;
+        if (/^(nd1|mcdu1)$/.test(du || '') && st.emer && !st.emerGen) return false;
+        return !!st.buses.acess;
+    };
     // AP／A/THR（FMGC）要 AC BUS 1 或 2：只有電池、或 ELEC EMER CONFIG 時都不能用
     sys.apPower = () => !!(st.buses.ac1 || st.buses.ac2);
     sys.emerConfig = () => !!st.emer;
@@ -227,16 +233,17 @@
         b.batOnly = !b.dc1 && !b.dc2 && anyBat;
         b.dcbat = b.dc1 || b.dc2 || anyBat;
         b.dcess = b.dcbat;
-        // AC BUS 1 和 2 都沒電（例如兩具發動機都停了）：ELEC EMER CONFIG。
-        // 空中速度 100 節以上 RAT 自動放出（飛行中不會收回），帶動 EMER GEN 供 AC ESS；
-        // EMER GEN 沒在供電時，空中由電池經靜態變流器供 AC ESS（50 節以下就沒有）。
+        // AC BUS 1 和 2 都沒電（例如兩具發動機都停了）：ELEC EMER CONFIG（DSC-24-10-30-30）。
+        // 速度 100 節以上 RAT 自動放出（只看速度，滑跑中也會；放出後不會收回），帶動 EMER GEN 供 AC ESS；
+        // RAT 放出、EMER GEN 接上之前約 8 秒由電池供電。EMER GEN 沒在供電時由電池經靜態變流器供 AC ESS，
+        // 地面上低於 50 節 AC ESS 自動卸載（所有顯示器都暗）。
         const acLost = !b.ac1 && !b.ac2;
-        if (acLost && air && ias > 100) st.rat = true;
-        st.emer = acLost && (air || !!st.flt.elecEmer);
+        if (acLost && ias > 100 && !st.rat) { st.rat = true; st.ratAt = st.t; }
+        st.emer = acLost && (air || st.rat || !!st.flt.elecEmer);
         st.emerGen = false;
         if (st.emer) {
-            st.emerGen = st.rat && air && ias >= 125;
-            b.acess = st.emerGen || (air && ias >= 50 && anyBat);
+            st.emerGen = st.rat && ias >= 125 && st.t - (st.ratAt || 0) >= 8;
+            b.acess = st.emerGen || (anyBat && (air || ias >= 50));
             b.src = st.emerGen ? 'EMER' : '';
             b.batOnly = !st.emerGen && anyBat;
             b.dcbat = st.emerGen || anyBat;
@@ -274,9 +281,10 @@
         h.y = approach(h.y, y, 1500, dt);
 
         // 引氣
-        const apuAir = p.apubleed && a.s === 'run';
+        // APU FIRE 按鈕關掉 APU 引氣閥和 X BLEED 閥；ENG FIRE 按鈕關掉那一側的引氣閥（和 PACK 閥，見下面）
+        const apuAir = p.apubleed && a.s === 'run' && !p.fireapu;
         const eAir = (i) => (e[i].n2 >= 50 && !st.flt['bleed' + (i + 1)] && (i === 0 ? p.bleed1 && !p.fire1 : p.bleed2 && !p.fire2));
-        const xOpen = st.sel.xbleed === 'OPEN' || (st.sel.xbleed === 'AUTO' && apuAir);
+        const xOpen = !p.fireapu && (st.sel.xbleed === 'OPEN' || (st.sel.xbleed === 'AUTO' && apuAir));
         st.xbleedOpen = xOpen;
         // APU 引氣接在左側（X BLEED 閥的左邊）；右側要靠 X BLEED 打開
         const L = eAir(0) || apuAir || (xOpen && eAir(1));
@@ -304,8 +312,10 @@
         if (a.s === 'run') f.L = Math.max(0, f.L - (130 / 3600) * dt);
 
         // 客艙高度：任何一個 PACK 有引氣（左右發動機、APU、X BLEED 都可以）就能維持增壓
-        st.packFlow[0] = p.pack1 && st.air.L >= 15 && b.dcbat;
-        st.packFlow[1] = p.pack2 && st.air.R >= 15 && b.dcbat;
+        // PACK 閥：ENG FIRE 按鈕會關掉那一側的；空中只剩電池時（EMER GEN 沒在供電）PACK 閥不能動作
+        const packPwr = b.dcbat && !(air && b.batOnly);
+        st.packFlow[0] = p.pack1 && !p.fire1 && st.air.L >= 15 && packPwr;
+        st.packFlow[1] = p.pack2 && !p.fire2 && st.air.R >= 15 && packPwr;
         const pres = (st.packFlow[0] || st.packFlow[1]) && !st.flt.decomp;
         const cabTgt = pres ? Math.min(alt, 1500 + alt * 0.16) : alt;
         if (st.cabAlt === null) st.cabAlt = cabTgt;
@@ -315,7 +325,10 @@
             const dp = Math.max(0, psi(st.cabAlt) - psi(alt));
             st.cabAlt = Math.min(alt, approach(st.cabAlt, alt, clamp(300 + 220 * dp, 300, 2000) / 60, dt));
         }
-        st.cabExcess = air && st.cabAlt > (st.cabExcess ? CAB_WARN - 100 : CAB_WARN);
+        // CAB PR EXCESS CAB ALT（PRO-ABN-CAB_PR）：巡航時 9550 呎；爬升、下降時 9550 呎和「機場氣壓高度＋1000 呎」取高的
+        const ph = A.fcu && A.fcu.api ? A.fcu.api.phase() : '';
+        const lim = ph === 'CRZ' ? CAB_WARN : Math.max(CAB_WARN, ((fl && fl.elev) || 0) + 1000);
+        st.cabExcess = air && st.cabAlt > (st.cabExcess ? lim - 100 : lim);
 
         // MASTER WARN 和連續重複鈴聲由 a320-fault.js 的警告迴圈依 sys.emerConfig()／sys.cabExcess() 處理
     };
@@ -625,7 +638,8 @@
         pb('emerTest', 'EMER GEN\nTEST', null, ['TEST', 'white'], (s2) => [false, (s2.flash.emerTest || 0) > s2.t], 70, 770, 'on', 'ck-gk');
         plain('gen1Line', 'GEN 1 LINE', 145, 778, 'on', '', ['SMOKE', 'amber'], ['OFF', 'white']);
         // 紅色 FAULT：空中 AC BUS 1 和 2 都沒電、EMER GEN 又沒在供電
-        pb('ratEmer', 'RAT &\nEMER GEN', ['FAULT', 'red'], null, (s2) => [s2.emer && !s2.emerGen && !onGround(), false], 212, 778, 'on');
+        // FAULT：ELEC EMER CONFIG 而 EMER GEN 沒在供電（包括 RAT 放出到 EMER GEN 接上的約 8 秒），地面空中都一樣
+        pb('ratEmer', 'RAT &\nEMER GEN', ['FAULT', 'red'], null, (s2) => [s2.emer && !s2.emerGen, false], 212, 778, 'on');
         plain('emerMan', 'MAN ON', 272, 768, 'on', 'red', ['FAULT', 'amber'], ONL);
 
         panel(15, 828, 335, 97);
@@ -910,8 +924,11 @@
     // 電池電壓：充電中約 28 V；沒在充電時看電量（滿電約 26 V），供電中再低一點
     function batVolts(i) {
         const on = i ? st.pb.bat2 : st.pb.bat1, bs = st.buses;
-        if (on && (bs.dc1 || bs.dc2)) return 27.9;
-        return Math.max(0, 22 + 4 * st.bat[i] / 100 - (on && bs.batOnly ? 0.4 : 0));
+        if (on && (bs.dc1 || bs.dc2)) return 27.9;   // 充電中
+        // 沒在充電（PRO-NOR-SOP-04）：25.5 V 約等於 50 % 電量，充飽約 26.5 V；50 % 以下掉得比較快
+        const c = st.bat[i];
+        const v = c >= 50 ? 25.5 + (c - 50) / 50 : 22 + 3.5 * c / 50;
+        return Math.max(0, v - (on && bs.batOnly ? 0.3 : 0));
     }
     sys.batVolts = (i) => batVolts(i);
 

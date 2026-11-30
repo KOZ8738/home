@@ -29,6 +29,8 @@
         // 紅色警告（MASTER WARN）排最上面
         if (f && f.apOffWarn) L.push({ t: 'AUTO FLT AP OFF', c: 'r' });
         if (A.sys.emerConfig() && !shown('elecEmer')) L.push({ t: 'ELEC EMER CONFIG', c: 'r' });
+        // ELEC EMER CONFIG 的狀態（STATUS）：RAT 最低速度、替代法則、AP 1+2 和 A/THR 不能用
+        const emerSts = A.sys.emerConfig() ? ['MIN RAT SPEED ........ 140 KT', 'ALTN LAW: PROT LOST', 'INOP: AP 1+2, A/THR'] : [];
         if (A.sys.cabExcess() && !shown('decomp')) L.push({ t: 'CAB PR EXCESS CAB ALT', c: 'r' });
         if (A.fault) A.fault.ewd().forEach((x) => L.push(x));
         // 非正常斷開 A/THR（FCU 鈕、失效）：琥珀色警戒，按 MASTER CAUT 清除（a320-fault.js 設定）
@@ -43,6 +45,7 @@
             const k = i ? 'R' : 'L';
             if (s.eng[i].s === 'run' && !s.pb[`f${k}1`] && !s.pb[`f${k}2`]) L.push({ t: `FUEL ${k} TK PUMP 1+2 LO PR`, c: 'a' });
         });
+        emerSts.forEach((t) => L.push({ t: 'STS  ' + t, c: 'b' }));
         if (L.length) L.push({ t: '', c: '' });
         // 備忘區（特殊備忘排最前面）：takeover pb 斷開 AP 的紅色 AP OFF、instinctive pb 斷開 A/THR 的琥珀色 A/THR OFF
         if (f && f.apOffMemo) L.push({ t: 'AP OFF', c: 'r' });
@@ -50,8 +53,10 @@
         const aligning = s.ir.map((r, i) => ({ r, m: s.sel['ir' + (i + 1)] })).filter((x) => x.m === 'NAV' && x.r.p < 1);
         if (aligning.length) {
             // 對準時間是壓縮過的（25 秒），備忘照實機約 10 分鐘換算成剩幾分鐘（無條件進位）
-            const left = Math.max(1, Math.ceil((1 - Math.min(...aligning.map((x) => x.r.p))) * 10));
-            L.push({ t: `IRS IN ALIGN ${left} MN`, c: 'g' });
+            // X 只在 1 < X < 10 時顯示（DSC-34-NAV-10-20）；有發動機在運轉時變琥珀色
+            const left = Math.ceil((1 - Math.min(...aligning.map((x) => x.r.p))) * 10);
+            const engRun = s.eng.some((e) => e.s === 'run' || e.s === 'start');
+            L.push({ t: left > 1 && left < 10 ? `IRS IN ALIGN ${left} MN` : 'IRS IN ALIGN', c: engRun ? 'a' : 'g' });
         }
         if (s.pb.ext && A.sys.extAvailNow()) L.push({ t: 'EXT PWR', c: 'g' });
         if (s.apu.s === 'run') L.push({ t: s.pb.apubleed ? 'APU AVAIL  APU BLEED' : 'APU AVAIL', c: 'g' });
@@ -78,8 +83,12 @@
             return '<div class="ec-eng">' + [0, 1].map((i) => {
                 const e = s.eng[i];
                 const st = e.s === 'start' ? lamp('START', 'w') : e.s === 'run' ? lamp('AVAIL', 'g') : e.s === 'down' ? lamp('SHUTDOWN', 'a') : lamp('OFF', 'w');
-                // CFM56-5B：EGT 上限起飛 950 °C、啟動 725 °C（超過變紅），接近起飛上限（915 °C 以上）變琥珀色
-                const egtC = e.egt > (e.s === 'start' ? 725 : 950) ? 'r' : e.s !== 'start' && e.egt > 915 ? 'a' : 'g';
+                // CFM56-5B（DSC-70-90-40、LIM-ENG）：紅色 950 °C 以上；琥珀色是 EGT 限制線——啟動中 725 °C、
+                // 其他時候 915 °C（MCT），起飛／重飛模式（推力桿 TOGA、FLX）時不顯示這條限制
+                const fs = A.fcu && A.fcu.state;
+                const togaMode = !!fs && (!!fs.toThr || fs.phase === 'TO');
+                const amberLim = e.s === 'start' ? 725 : togaMode ? Infinity : 915;
+                const egtC = e.egt > 950 ? 'r' : e.egt > amberLim ? 'a' : 'g';
                 return `<div class="ec-col"><h4>ENG ${i + 1} ${st}</h4>` +
                     row('N1', e.n1.toFixed(1), '%') + bar(e.n1, 100) +
                     row('EGT', Math.round(e.egt), '°C', egtC) + bar(e.egt, 1000, egtC) +
@@ -112,8 +121,8 @@
                 `<div class="ec-card ${ac(b.ac2)}">AC BUS 2<b>${b.ac2 ? '115 V' : '無電'}</b></div>` +
                 `<div class="ec-card ${ac(b.dc1)}">DC 1<b>${b.dc1 ? '28 V' : '無電'}</b></div>` +
                 `<div class="ec-card ${ac(b.dc2)}">DC 2<b>${b.dc2 ? '28 V' : '無電'}</b></div>` +
-                `<div class="ec-card ${s.pb.bat1 ? (bv(0) < 25 ? 'a' : 'g') : 'w'}">BAT 1<b>${s.pb.bat1 ? bv(0).toFixed(1) + ' V' : 'OFF'}</b></div>` +
-                `<div class="ec-card ${s.pb.bat2 ? (bv(1) < 25 ? 'a' : 'g') : 'w'}">BAT 2<b>${s.pb.bat2 ? bv(1).toFixed(1) + ' V' : 'OFF'}</b></div>` +
+                `<div class="ec-card ${s.pb.bat1 ? (bv(0) < 25 || bv(0) > 31 ? 'a' : 'g') : 'w'}">BAT 1<b>${s.pb.bat1 ? bv(0).toFixed(1) + ' V' : 'OFF'}</b></div>` +
+                `<div class="ec-card ${s.pb.bat2 ? (bv(1) < 25 || bv(1) > 31 ? 'a' : 'g') : 'w'}">BAT 2<b>${s.pb.bat2 ? bv(1).toFixed(1) + ' V' : 'OFF'}</b></div>` +
                 '</div>' + `<p class="ec-note">電源：${src}　DC ESS：${b.dcess ? '有電' : '無電'}</p>`;
         }
         if (page === 'HYD') {
@@ -147,7 +156,7 @@
         ['MASTER 1 撥到 ON，等到 AVAIL', (s) => s.eng[0].s === 'run', '頂板 ENGINE'],
         ['ENG MODE 回 NORM，關掉 APU MASTER SW 和 APU BLEED', (s) => s.sel.mode === 'NORM' && !s.pb.apubleed && !s.pb.apumaster, '頂板 ENGINE／APU'],
         ['確認 GEN 1、GEN 2、ENG 1/2 BLEED、PACK 1/2 都在正常位置', (s) => s.pb.gen1 && s.pb.gen2 && s.pb.bleed1 && s.pb.bleed2 && s.pb.pack1 && s.pb.pack2 && s.buses.src === 'GEN', '頂板'],
-        ['切到 FCU 頁，設定 SPD／HDG／ALT，按「起飛」', () => A.fcu && A.fcu.state.phase !== 'GND', 'FCU']
+        ['切到 FCU 頁，在 MCDU PERF TAKE OFF 輸入 V1／VR／V2（沒有 V2 就沒有 SRS），設定 SPD／HDG／ALT，按「起飛」', () => A.fcu && A.fcu.state.phase !== 'GND', 'FCU']
     ];
 
     function listHtml() {

@@ -24,7 +24,7 @@
     <script>document.documentElement.classList.add('js');try{var t=localStorage.getItem('theme');if(t!=='light'&&t!=='dark'){t=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.setAttribute('data-theme',t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=t==='dark'?'#181818':'#e0e0e0';}catch(e){}</script>
     <!-- /shared:head -->
     <link rel="preload" href="fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
     <link rel="stylesheet" href="style.css?v=f3a035b5">
 </head>
 <body>
@@ -188,11 +188,11 @@
         <div class="fm-card" id="fmCard" tabindex="-1"></div>
     </div>
 
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
     <script src="config.js?v=efa2ead6"></script>
     <script src="vatsim-history.js"></script>
     <script src="site.js?v=a29b4eda"></script>
     <script src="js/place.js?v=f23a5d66"></script>
-    <script src="js/flights.js?v=f67c121f"></script>
+    <script src="js/flights.js?v=64b2f0d9"></script>
 </body>
 </html>

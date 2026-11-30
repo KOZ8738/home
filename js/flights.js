@@ -138,7 +138,10 @@ function renderWorld(flights) {
         const dot = L.circleMarker([AP[code][0], AP[code][1]], {
             radius: 5 + Math.min(5, Math.sqrt(n)), color: '#ffffff', weight: 1.5, fillColor: '#ff9ed9', fillOpacity: 0.95
         }).addTo(worldLayer);
-        dot.bindTooltip(`${code} ${AP[code][2]}，${n} 趟，點一下篩選`, { className: 'world-tip', direction: 'top' });
+        // 機場名稱來自外部資料（SimBrief），用 textContent 放進去，不當成 HTML 解讀
+        const tip = document.createElement('span');
+        tip.textContent = `${code} ${AP[code][2]}，${n} 趟，點一下篩選`;
+        dot.bindTooltip(tip, { className: 'world-tip', direction: 'top' });
         dot.on('click', () => {
             $('fSearch').value = code;
             filters.q = code;
@@ -1365,8 +1368,9 @@ async function check() {
         if (pilot) {
             await refreshServerTrail();
             setStatus('online');
-            renderLive(pilot, updatedAt);
+            // 先讓即時區塊顯示出來再畫：Leaflet 在隱藏（尺寸 0）的容器裡建地圖會一片空白、中心也會偏掉
             show('live');
+            renderLive(pilot, updatedAt);
             return true;
         }
         setStatus('offline');

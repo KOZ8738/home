@@ -145,11 +145,72 @@ await test('snoozes and timers are each device\'s: another device\'s post leaves
   assert.deepEqual(jobIds(c), ['alarm:' + U + ':a1', 'alarm:' + U + ':dA:za1']);
   await sync(c, { alarms: [], dead: [], dev: 'dA', eph: [] });
   assert.deepEqual(jobIds(c), ['alarm:' + U + ':a1']);
-  /* a snooze that has rung is not kept */
-  await sync(c, { alarms: [], dead: [], dev: 'dA', eph: [{ id: 'za1', kind: 'alarm', at: NOW + MIN, hm: '06:01' }] });
-  NOW += 5 * MIN; await sync(c, { alarms: [], dead: [], dev: 'dB', eph: [] });
+  /* one already past is not taken */
+  await sync(c, { alarms: [], dead: [], dev: 'dA', eph: [{ id: 'timer', kind: 'timer', at: NOW - 1000 }] });
   assert.equal(c.rows('SELECT * FROM aleph').length, 0);
   NOW = Date.UTC(2026, 10, 30, 6, 0);
+});
+
+/* the pushes the object sends, counted (the outbox needs devices; what matters here is how often it is asked) */
+const counted = (c) => { const sent = []; const e = c.enqueue.bind(c); c.enqueue = (to, cat, p) => { sent.push(p); return e(to, cat, p); }; return sent; };
+
+await test('a timer or snooze rings once: a sync in the minute after it rang does not book it again', async () => {
+  const c = mkCrew(), sent = counted(c), at = NOW + 5 * MIN;
+  await sync(c, { alarms: [], dead: [], dev: 'dA', eph: [{ id: 'timer', kind: 'timer', at, label: 'Tea' }] });
+  NOW = at; await c.alarm();
+  assert.equal(sent.length, 1); assert.equal(c.rows('SELECT * FROM aleph').length, 0, 'it left the device\'s list');
+  /* within the minute: the other device syncs, and this one re-sends its (ended) timer */
+  NOW += 20_000; await sync(c, { alarms: [], dead: [], dev: 'dB', eph: [] });
+  await sync(c, { alarms: [], dead: [], dev: 'dA', eph: [{ id: 'timer', kind: 'timer', at, label: 'Tea' }] });
+  await c.alarm(); assert.equal(sent.length, 1, 'rang once'); assert.deepEqual(jobIds(c), []);
+  /* a snooze already due but not sent yet when another sync comes in still rings, once */
+  const z = NOW + MIN; await sync(c, { alarms: [], dead: [], dev: 'dA', eph: [{ id: 'za1', kind: 'alarm', at: z, hm: '06:06' }] });
+  NOW = z + 2000; await sync(c, { alarms: [], dead: [], dev: 'dB', eph: [] });
+  assert.deepEqual(jobIds(c), ['alarm:' + U + ':dA:za1']);
+  await c.alarm(); assert.equal(sent.length, 2);
+  await sync(c, { alarms: [], dead: [], dev: 'dB', eph: [] }); await c.alarm(); assert.equal(sent.length, 2);
+  NOW = Date.UTC(2026, 10, 30, 6, 0);
+});
+
+await test('a repeating alarm due but not sent yet when a sync comes in still rings, then books its next day', async () => {
+  const c = mkCrew(), sent = counted(c);
+  await sync(c, { alarms: [al('r1', '06:20', NOW, { rep: [0, 1, 2, 3, 4, 5, 6] })], dead: [], dev: 'dA', eph: [] });
+  NOW = Date.UTC(2026, 10, 30, 6, 20, 30); await sync(c, { alarms: [], dead: [], dev: 'dB', eph: [] });
+  assert.equal(c.one('SELECT at FROM jobs WHERE id = ?', 'alarm:' + U + ':r1').at, Date.UTC(2026, 10, 30, 6, 20), 'not moved to tomorrow');
+  await c.alarm(); assert.equal(sent.length, 1);
+  assert.equal(c.one('SELECT at FROM jobs WHERE id = ?', 'alarm:' + U + ':r1').at, Date.UTC(2026, 11, 1, 6, 20));
+  NOW = Date.UTC(2026, 10, 30, 6, 0);
+});
+
+await test('an old EFB that stops listing an alarm a new EFB changed, then lists its stale copy again, does not undo the change', async () => {
+  const c = mkCrew(), old = (list) => sync(c, { list }), a07 = { id: 'a1', kind: 'alarm', hm: '07:00', tz: 'UTC', rep: [1], label: '' };
+  await old([a07]);
+  NOW += MIN; await sync(c, { alarms: [al('a1', '08:00', NOW, { rep: [1] })], dead: [], dev: 'dB', eph: [] });
+  NOW += MIN; let r = await old([]);
+  assert.equal(byId(r, 'a1').hm, '08:00'); assert.equal(byId(r, 'a1').on, true, 'not the old EFB\'s to switch off');
+  NOW += MIN; r = await old([a07]);
+  assert.equal(byId(r, 'a1').hm, '08:00', 'the old EFB\'s 07:00 is what it sent before: unchanged there');
+  /* the old EFB really changing it is still taken */
+  NOW += MIN; r = await old([{ ...a07, hm: '09:00' }]);
+  assert.equal(byId(r, 'a1').hm, '09:00');
+  NOW = Date.UTC(2026, 10, 30, 6, 0);
+});
+
+await test('each alarm keeps the zone its time was set in; the push rings at that zone\'s hh:mm', async () => {
+  const c = mkCrew();
+  let r = await sync(c, { alarms: [al('t1', '07:00', NOW, { tz: 'Asia/Tokyo', rep: [0, 1, 2, 3, 4, 5, 6] }), al('t2', '07:00', NOW, { tz: 'Not/AZone' })], dead: [], dev: 'dA', eph: [] });
+  assert.equal(byId(r, 't1').tz, 'Asia/Tokyo'); assert.equal(byId(r, 't2').tz, '', 'not a zone');
+  assert.equal(c.one('SELECT at FROM jobs WHERE id = ?', 'alarm:' + U + ':t1').at, Date.UTC(2026, 10, 30, 22, 0), '07:00 in Tokyo');
+  r = await sync(c, { list: [{ id: 'o9', kind: 'alarm', at: NOW + 3600_000, hm: '07:00', label: '' }] });
+  assert.equal(byId(r, 'o9').tz, '', 'an old EFB\'s one-off: zone not known');
+});
+
+await test('a device signed in as another pilot stops the timer the pilot before left running on it', async () => {
+  const c = mkCrew();
+  await sync(c, { alarms: [], dead: [], dev: 'dX', eph: [{ id: 'timer', kind: 'timer', at: NOW + 10 * MIN }] });
+  assert.deepEqual(jobIds(c), ['alarm:' + U + ':dX:timer']);
+  await sync(c, { alarms: [], dead: [], dev: 'dX', eph: [] }, 'PAW0002');
+  assert.deepEqual(jobIds(c), []); assert.equal(c.rows('SELECT * FROM aleph').length, 0);
 });
 
 await test('a one-off alarm the server rang is switched off in the list, and a stale device does not switch it on again', async () => {
@@ -199,7 +260,15 @@ const SRC = readFileSync(new URL(app, efb), 'utf8');
 /* one statement of the script: a line, or a function / call to its closing bracket */
 function grab(start) {
   const i = SRC.indexOf(start); assert.ok(i >= 0, 'not in ' + app + ': ' + start);
-  if (/^(const|let) /.test(start)) return SRC.slice(i, SRC.indexOf('\n', i));
+  if (/^(const|let) /.test(start)) {   // to the end of the line where every bracket is closed
+    let d = 0, q = '', k = i;
+    for (; k < SRC.length; k++) {
+      const ch = SRC[k];
+      if (q) { if (ch === '\\') k++; else if (ch === q) q = ''; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') q = ch; else if ('({['.includes(ch)) d++; else if (')}]'.includes(ch)) d--; else if (ch === '\n' && d === 0) break;
+    }
+    return SRC.slice(i, k);
+  }
   const open = start.startsWith('setInterval') ? '(' : '{', close = open === '(' ? ')' : '}';
   let k = SRC.indexOf(open, start.startsWith('setInterval') ? i : SRC.indexOf(')', i)), d = 0, q = '';
   for (; k < SRC.length; k++) {
@@ -211,18 +280,20 @@ function grab(start) {
   }
   return SRC.slice(i, k + 1) + ';';
 }
-const PARTS = ['const AL_DEAD_MS=', 'const alGet=', 'const alDeadGet=', 'const alSame=', 'function alStamp(', 'const alSet=', 'function alMerge(', 'function alAdopt(',
-  'const ckNowKey=', 'const alArm=', 'const alNextLocal=', 'const alOn=', 'const alUser=', 'const alDev=', 'let ckSyncT=0;', 'function ckSync(', 'let alPullAt=0', 'async function alPull(',
+const PARTS = ['function tzP(', 'const AL_DEAD_MS=', 'const alGet=', 'const alDeadGet=', 'const alRk=', 'const alSame=', 'function alStamp(', 'const alSet=', 'function alSheetMerge(', 'function alMerge(', 'function alAdopt(',
+  'function alWall(', 'const alArm=', 'const alNextLocal=', 'const alOn=', 'const alUser=', 'const alDev=', 'const AL_OWNER0=', 'const alRedraw=', 'function alOwn(', 'let ckSyncT=0;', 'function ckSync(', 'let alPullAt=0', 'async function alPull(',
   'setInterval(()=>{if(document.hidden||CK.ring)return;const cm='];
 const CODE = PARTS.map(grab).join('\n');
-/* a device: its own storage, page state and clock, its fetch going to the route as the signed-in pilot */
-function mkDevice(name) {
-  const mem = new Map(), dev = { name, timers: [], pending: [], rang: [], renders: 0, push: false };
+/* a device: its own storage, page state, zone and clock (skew: how far its clock runs ahead), its fetch going to the
+   route as the signed-in pilot. synU: the pilot who last synced a plan on it (before this build); local: what its
+   storage already holds */
+function mkDevice(name, { tz = 'UTC', skew = 0, synU = '', local = {}, u = U } = {}) {
+  const mem = new Map(Object.entries({ synU, ...local }).map(([k, v]) => [k, JSON.stringify(v)])), dev = { name, timers: [], pending: [], rang: [], renders: 0, push: false };
   const sb = {
-    __now: () => NOW, console,
+    __now: () => NOW + skew, console,
     store: { get: (k, d) => (mem.has(k) ? JSON.parse(mem.get(k)) : d), set: (k, v) => { mem.set(k, JSON.stringify(v)); } },
     CK: { edit: false, sheet: null, del: -1, ring: null, fired: {}, lastSync: '' },
-    AUTH: { tok: { u: U, t: 'tok', exp: Infinity } }, LOCAL_TZ: 'UTC', cd: { end: null }, cur: 'timer', clockTab: 'alarm',
+    AUTH: { tok: { u, t: 'tok', exp: Infinity } }, LOCAL_TZ: tz, cd: { dur: 300, end: null, remain: null }, cur: 'timer', clockTab: 'alarm',
     synOn: () => true, pushOn: () => dev.push, authSrv: () => 'https://efb.example.test',
     render: () => { dev.renders++; }, ckRing: (r) => { sb.CK.ring = r; dev.rang.push(r); }, toast: () => {}, pad: (n) => String(n).padStart(2, '0'), document: { hidden: false },
     setTimeout: (f) => { dev.timers.push(f); return dev.timers.length; }, clearTimeout: () => {}, setInterval: (f) => { dev.tick = f; return 1; },
@@ -230,7 +301,7 @@ function mkDevice(name) {
   };
   const ctx = vm.createContext(sb);
   vm.runInContext('{const D=Date;globalThis.Date=class extends D{constructor(...a){a.length?super(...a):super(__now())}static now(){return __now()}}}', ctx);
-  dev.api = vm.runInContext(CODE + '\n;({alGet,alSet,alDeadGet,alAdopt,ckSync,alPull})', ctx);
+  dev.api = vm.runInContext(CODE + '\n;({alGet,alSet,alDeadGet,alAdopt,ckSync,alPull,alSheetMerge,alNextLocal})', ctx);
   dev.sb = sb; dev.mem = mem;
   /* the sync that was asked for (ckSyncSoon), and its answer */
   dev.settle = async () => { for (let n = 0; n < 4; n++) { const T = dev.timers.splice(0); T.forEach((f) => f()); await Promise.allSettled(dev.pending.splice(0)); for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); } };
@@ -242,12 +313,11 @@ const every = [0, 1, 2, 3, 4, 5, 6];
 
 await test('the EFB: two devices end up with the same alarms, a delete reaches the other, a switch-off too', async () => {
   NOW = Date.UTC(2026, 10, 30, 6, 0);
-  const A = mkDevice('iPad'), B = mkDevice('phone');
+  /* B had an alarm from before this build (no time), made by this pilot (the last to sync a plan on it) */
+  const A = mkDevice('iPad'), B = mkDevice('phone', { synU: U, local: { alarms: [{ id: 'b1', hm: '08:00', rep: [], label: '', snooze: true, on: false }] } });
   A.api.alSet([{ id: 'a1', hm: '07:00', rep: every, label: 'Wake', snooze: true, on: true }]);
   assert.equal(A.get('a1').upd, NOW, 'a new alarm gets its time');
   await A.settle();
-  /* B had an alarm from before this build (no time) */
-  B.sb.store.set('alarms', [{ id: 'b1', hm: '08:00', rep: [], label: '', snooze: true, on: false }]);
   NOW += 1000; await B.api.alPull(true); await B.settle();
   assert.deepEqual(B.list(), ['a1', 'b1']);
   NOW += 1000; await A.api.alPull(true); await A.settle();
@@ -306,6 +376,85 @@ await test('the EFB: snoozes and the timer go up only while push is on; another 
   const mine = A.list(); assert.ok(mine.length > 0);
   A.sb.AUTH.tok.u = 'PAW0002'; await A.api.alPull(true); await A.settle();
   assert.deepEqual(A.list(), [], 'the other pilot\'s list, not this one\'s'); assert.deepEqual(ids(await server.call({ op: 'alarmGet', u: U })).length, mine.length);
+});
+
+const plain = (v) => JSON.parse(JSON.stringify(v));   // out of the page's realm, for deepEqual
+const jobAt = (id) => (server.one('SELECT at FROM jobs WHERE id = ?', id) || {}).at;
+
+await test('the EFB: a device whose clock runs fast takes the server\'s time for its change, so the other device\'s later edit still wins there', async () => {
+  NOW = Date.UTC(2026, 11, 2, 9, 0);
+  const F = mkDevice('fast clock', { skew: 10 * MIN, u: 'PAW0020' }), S = mkDevice('right clock', { u: 'PAW0020' });
+  await F.api.alPull(true); await F.settle(); await S.api.alPull(true); await S.settle();
+  F.api.alSet([{ id: 'k1', hm: '10:00', rep: every, label: 'fast', snooze: true, on: true }]);
+  assert.equal(F.get('k1').upd, NOW + 10 * MIN, 'stamped by its own clock');
+  await F.settle(); assert.equal(F.get('k1').upd, NOW + MIN, 'then the server\'s (kept a minute ahead at most)');
+  NOW += 2 * MIN; await S.api.alPull(true); await S.settle();
+  const L = S.api.alGet(); L[0].label = 'right'; S.api.alSet(L); await S.settle();
+  NOW += 1000; await F.api.alPull(true); await F.settle();
+  assert.equal(F.get('k1').label, 'right', 'the later edit, made on the other device, is shown on the fast one');
+});
+
+await test('the EFB: an alarm rings at its own zone\'s hh:mm on every device and in the push; only setting its time moves it to this zone', async () => {
+  NOW = Date.UTC(2026, 11, 2, 12, 0);
+  const T = 'PAW0021', B = mkDevice('Tokyo phone', { tz: 'Asia/Tokyo', u: T }), A = mkDevice('UTC iPad', { u: T });
+  await B.api.alPull(true); await B.settle(); await A.api.alPull(true); await A.settle();
+  B.api.alSet([{ id: 'j1', hm: '07:00', rep: every, label: 'Tokyo', snooze: true, on: true }]); await B.settle();
+  assert.equal(B.get('j1').tz, 'Asia/Tokyo'); assert.equal(jobAt('alarm:' + T + ':j1'), Date.UTC(2026, 11, 2, 22, 0), 'the push: 07:00 in Tokyo');
+  NOW += 1000; await A.api.alPull(true); await A.settle();
+  assert.equal(A.get('j1').tz, 'Asia/Tokyo'); assert.equal(A.api.alNextLocal(A.get('j1')), Date.UTC(2026, 11, 2, 22, 0));
+  /* switched off and on on the UTC device: still Tokyo's 07:00, here and in the push */
+  let L = A.api.alGet(); L[0].on = false; A.api.alSet(L); await A.settle(); L = A.api.alGet(); L[0].on = true; A.api.alSet(L); await A.settle();
+  assert.equal(A.get('j1').tz, 'Asia/Tokyo'); assert.equal(jobAt('alarm:' + T + ':j1'), Date.UTC(2026, 11, 2, 22, 0));
+  NOW = Date.UTC(2026, 11, 3, 7, 0, 5); A.tick(); assert.equal(A.rang.length, 0, 'not at 07:00 here');
+  NOW = Date.UTC(2026, 11, 3, 22, 0, 5); A.tick(); assert.equal(A.rang.at(-1).id, 'j1', 'at 07:00 in Tokyo');
+  await server.alarm();   // the object sends what is due (the pushes of these days)
+  assert.equal(jobAt('alarm:' + T + ':j1'), Date.UTC(2026, 11, 4, 22, 0));
+  /* its time set here: now this device's zone */
+  A.sb.CK.ring = null; L = A.api.alGet(); L[0].hm = '08:00'; A.api.alSet(L); await A.settle();
+  assert.equal(A.get('j1').tz, 'UTC'); assert.equal(jobAt('alarm:' + T + ':j1'), Date.UTC(2026, 11, 4, 8, 0));
+  NOW += 1000; await B.api.alPull(true); await B.settle(); assert.equal(B.get('j1').tz, 'UTC');
+});
+
+await test('the EFB: alarms from before this build go up only for the pilot they belong to', async () => {
+  NOW = Date.UTC(2026, 11, 2, 13, 0);
+  const pre = (id) => ({ id, hm: '06:00', rep: [], label: 'from before', snooze: true, on: true });
+  /* the device was last synced by PAW0031; PAW0032 signs in */
+  const P = mkDevice('shared', { u: 'PAW0032', synU: 'PAW0031', local: { alarms: [pre('p1')] } });
+  await P.api.alPull(true); await P.settle();
+  assert.deepEqual(P.list(), []); assert.deepEqual(ids(await server.call({ op: 'alarmGet', u: 'PAW0032' })), [], 'not sent as PAW0032\'s');
+  assert.equal(P.sb.store.get('alKeep').u, 'PAW0031');
+  /* their pilot signs in on it again: back, and up as theirs */
+  P.sb.AUTH.tok.u = 'PAW0031'; await P.api.alPull(true); await P.settle();
+  assert.deepEqual(P.list(), ['p1']); assert.deepEqual(ids(await server.call({ op: 'alarmGet', u: 'PAW0031' })), ['p1']);
+  /* nobody known: set aside and offered on the screen, nothing sent; one made with this build before signing in goes with the pilot */
+  const Q = mkDevice('unknown', { u: 'PAW0033', local: { alarms: [pre('q1'), { ...pre('q2'), upd: NOW - MIN }] } });
+  await Q.api.alPull(true); await Q.settle();
+  assert.deepEqual(Q.list(), ['q2']); assert.equal(Q.sb.store.get('alKeep').u, '');
+  assert.deepEqual(ids(await server.call({ op: 'alarmGet', u: 'PAW0033' })), ['q2']);
+});
+
+await test('the EFB: another pilot signing in stops the countdown left running, and it is not sent as theirs', async () => {
+  NOW = Date.UTC(2026, 11, 2, 14, 0);
+  const R = mkDevice('crew room', { u: 'PAW0041' }); R.push = true;
+  await R.api.alPull(true); await R.settle();
+  R.sb.cd = { dur: 600, end: NOW + 10 * MIN, remain: null, label: 'Tea' }; R.api.ckSync(); await R.settle();
+  const dev = R.sb.store.get('alDev'); assert.ok(jobAt('alarm:PAW0041:' + dev + ':timer'));
+  R.sb.AUTH.tok.u = 'PAW0042'; R.api.ckSync(); await R.settle();
+  assert.equal(R.sb.cd.end, null, 'stopped here');
+  assert.equal(jobAt('alarm:PAW0042:' + dev + ':timer'), undefined, 'not PAW0042\'s'); assert.equal(jobAt('alarm:PAW0041:' + dev + ':timer'), undefined, 'and PAW0041\'s push from it stops');
+});
+
+await test('the EFB: saving the edit sheet keeps what the other device changed meanwhile, where it was not touched here', async () => {
+  NOW = Date.UTC(2026, 11, 2, 15, 0);
+  const D = mkDevice('sheet', { u: 'PAW0051' }), o = { id: 's1', hm: '07:00', rep: [1], label: 'old', snooze: true, on: true, upd: NOW - 2 * MIN, tz: 'UTC' };
+  const kept = { ...o, label: 'renamed there', rep: [1, 2], upd: NOW - MIN };
+  let r = plain(D.api.alSheetMerge(kept, o, { ...o, hm: '07:30' }));
+  assert.equal(r.hm, '07:30', 'the time set here'); assert.equal(r.label, 'renamed there'); assert.deepEqual(r.rep, [1, 2]);
+  r = plain(D.api.alSheetMerge({ ...o }, o, { ...o, label: 'mine' })); assert.equal(r.label, 'mine', 'not changed meanwhile: the sheet as it is');
+  r = plain(D.api.alSheetMerge(kept, o, { ...o, label: 'mine too' })); assert.equal(r.label, 'mine too'); assert.deepEqual(r.rep, [1, 2]);
+  /* saved: newer than the other device's change */
+  D.sb.store.set('alarms', [kept]); const m = D.api.alSheetMerge(D.api.alGet()[0], o, { ...o, hm: '07:30' }); D.api.alSet([m]);
+  assert.ok(D.get('s1').upd > kept.upd); assert.equal(D.get('s1').label, 'renamed there');
 });
 
 Date.now = realNow;

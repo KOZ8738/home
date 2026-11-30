@@ -520,7 +520,12 @@ export class Crew {
     } else if (j.kind === 'alarm') {
       const t = d.kind === 'timer';
       this.enqueue({ u: j.u }, 'alarm', { title: t ? 'Timer' : 'Alarm · ' + (d.hm || hhmmTz(j.at, d.tz)), body: d.label || (t ? 'Your timer is done.' : 'Polaris EFB alarm'), url: '#timer', tag: 'alarm-' + d.id, ttl: 900 });
-      if (!t && Array.isArray(d.rep) && d.rep.length) { const nx = alarmNext(d, Date.now() + 60_000); if (nx) this.job(j.id, nx, 'alarm', j.u, d); }
+      if (d.dev != null) {
+        /* a device's timer or snooze rings once: it goes from the device's list, so no later sync books it again */
+        const e = this.one('SELECT list FROM aleph WHERE u = ? AND dev = ?', j.u, d.dev), L = e ? JSON.parse(e.list).filter((x) => !(x.id === d.id && x.at === d.at)) : [];
+        if (L.length) this.sql.exec('UPDATE aleph SET list = ? WHERE u = ? AND dev = ?', JSON.stringify(L), j.u, d.dev);
+        else this.sql.exec('DELETE FROM aleph WHERE u = ? AND dev = ?', j.u, d.dev);
+      } else if (!t && Array.isArray(d.rep) && d.rep.length) { const nx = alarmNext(d, Date.now() + 60_000); if (nx) this.job(j.id, nx, 'alarm', j.u, d); }
       else if (!t) {
         /* a one-off alarm that rang is switched off in the pilot's list (as iOS does), so every device shows it off and
            the next sync does not ring it again */
@@ -550,7 +555,9 @@ export class Crew {
      An EFB from before this change posts { list } instead: only its switched-on alarms (and its snoozes and timer),
      with no times and no device id. Such an alarm counts as changed now, but only when it differs from what an old
      EFB posted for it last time (lg), and never over a tombstone; one it no longer lists is switched off (never
-     deleted), and only when an old EFB made its latest version. Returns the merged list, for the EFB to adopt. */
+     deleted), and only when an old EFB made its latest version (lg is kept on a new EFB's version, so the old one's
+     stale copy, listed again later, still counts as unchanged). Each alarm keeps the zone (tz) its hh:mm is in: the
+     zone of the device that last set its time. Returns the merged list, for the EFB to adopt. */
   alarmSync(u, a) {
     if (!u) throw new CrewError(400, 'No pilot');
     a = a || {};
@@ -576,7 +583,11 @@ export class Crew {
         const r = have.get(id); if (r && (r.dead ? t <= r.t : t < r.t)) continue;
         put(id, t, 1, 0, '', {});
       }
-      if (Array.isArray(a.eph)) { eph = a.eph; dev = alId(a.dev) || 'x'; }
+      if (Array.isArray(a.eph)) {
+        eph = a.eph; dev = alId(a.dev) || 'x';
+        /* this device is now this pilot's: a timer or snooze the pilot before left running on it stops */
+        if (dev !== 'x') for (const r of this.rows('SELECT u FROM aleph WHERE dev = ? AND u != ?', dev, u)) { this.sql.exec('DELETE FROM aleph WHERE u = ? AND dev = ?', r.u, dev); this.alarmJobs(r.u); }
+      }
     } else {
       const seen = new Set(); eph = [];
       for (const x of (Array.isArray(a.list) ? a.list : []).slice(0, 30)) {
@@ -592,7 +603,9 @@ export class Crew {
         if (r.dead || !r.lg || seen.has(r.id)) continue;
         const d = JSON.parse(r.data);
         if (r.old && d.on) { d.on = false; put(r.id, Math.max(now, r.t + 1), 0, 1, '', d); }
-        else { r.lg = ''; this.sql.exec("UPDATE al SET lg = '' WHERE u = ? AND id = ?", u, r.id); }
+        else if (r.old) { r.lg = ''; this.sql.exec("UPDATE al SET lg = '' WHERE u = ? AND id = ?", u, r.id); }
+        /* a new EFB made its latest version: lg stays, so the old EFB's stale copy, when it lists it again, is still
+           seen as unchanged and does not undo that */
       }
     }
     if (eph) {
@@ -606,19 +619,22 @@ export class Crew {
     for (const r of this.rows('SELECT id FROM al WHERE u = ? AND dead = 1 ORDER BY t DESC', u).slice(AL_DEAD_MAX)) this.sql.exec('DELETE FROM al WHERE u = ? AND id = ?', u, r.id);
     return { ok: true, n: this.alarmJobs(u), ...this.alarmOut(u) };
   }
-  /* the pushes of one pilot's alarms: the switched-on alarms of the list, and every device's timer and snoozes */
+  /* the pushes of one pilot's alarms: the switched-on alarms of the list, and every device's timer and snoozes. A push
+     already due but not yet sent (the object's alarm runs a moment late) is left to ring once; the rest is booked again. */
   alarmJobs(u) {
-    this.sql.exec("DELETE FROM jobs WHERE u = ? AND kind = 'alarm'", u);
-    let n = 0; const now = Date.now();
-    const at = (jid, d) => { const t = alarmNext(d, now); if (!t || t > now + 8 * DAY) return; this.job(jid, t, 'alarm', u, d); n++; };
+    const now = Date.now(), due = new Set(this.rows("SELECT id FROM jobs WHERE u = ? AND kind = 'alarm' AND at <= ?", u, now).map((j) => j.id));
+    this.sql.exec("DELETE FROM jobs WHERE u = ? AND kind = 'alarm' AND at > ?", u, now);
+    let n = due.size;
+    const at = (jid, d) => { if (due.has(jid)) return; const t = alarmNext(d, now); if (!t || t > now + 8 * DAY) return; this.job(jid, t, 'alarm', u, d); n++; };
     for (const r of this.rows('SELECT id, data FROM al WHERE u = ? AND dead = 0', u)) {
       const x = JSON.parse(r.data); if (!x.on) continue;
       at('alarm:' + u + ':' + r.id, { id: r.id, kind: 'alarm', label: x.label || '', hm: x.hm, tz: x.tz || 'UTC', rep: x.rep || [], at: x.rep && x.rep.length ? 0 : x.at || 0 });
     }
+    /* a timer or snooze is booked only while it is still to come: one that rang has left its device's list (runJob) */
     for (const e of this.rows('SELECT dev, list FROM aleph WHERE u = ?', u)) {
-      const L = JSON.parse(e.list).filter((x) => x.at > now - 60_000);
+      const L = JSON.parse(e.list).filter((x) => x.at > now || due.has('alarm:' + u + ':' + e.dev + ':' + x.id));
       if (!L.length) { this.sql.exec('DELETE FROM aleph WHERE u = ? AND dev = ?', u, e.dev); continue; }
-      for (const x of L) at('alarm:' + u + ':' + e.dev + ':' + x.id, x);
+      for (const x of L) { const jid = 'alarm:' + u + ':' + e.dev + ':' + x.id; if (x.at > now && !due.has(jid)) { this.job(jid, x.at, 'alarm', u, { ...x, dev: e.dev }); n++; } }
     }
     return n;
   }
@@ -627,7 +643,7 @@ export class Crew {
     const alarms = [], dead = [];
     for (const r of this.rows('SELECT id, t, dead, data FROM al WHERE u = ? ORDER BY t', u)) {
       if (r.dead) { dead.push({ id: r.id, del: r.t }); continue; }
-      const x = JSON.parse(r.data); alarms.push({ id: r.id, hm: x.hm, rep: x.rep || [], label: x.label || '', on: !!x.on, snooze: x.snooze !== false, upd: r.t });
+      const x = JSON.parse(r.data); alarms.push({ id: r.id, hm: x.hm, rep: x.rep || [], label: x.label || '', on: !!x.on, snooze: x.snooze !== false, tz: x.tz || '', upd: r.t });
     }
     return { alarms, dead };
   }
@@ -773,12 +789,15 @@ const alTime = (v, now) => { const n = Math.round(Number(v)); return Number.isFi
 function alClean(x, on) {
   if (!x || typeof x !== 'object') return null;
   const id = alId(x.id), hm = /^\d{2}:\d{2}$/.test(x.hm || '') ? x.hm : ''; if (!id || !hm) return null;
-  return { hm, rep: alRep(x.rep), label: String(x.label || '').slice(0, 60), on: !!on, snooze: x.snooze !== false, tz: String(x.tz || 'UTC').slice(0, 40), at: Number(x.at) || 0 };
+  return { hm, rep: alRep(x.rep), label: String(x.label || '').slice(0, 60), on: !!on, snooze: x.snooze !== false, tz: alTz(x.tz), at: Number(x.at) || 0 };
 }
-/* a device's running timer or snooze: it rings once, at its time */
+/* the time zone an alarm's hh:mm is in: the zone of the device that last set its time. '' when not known (an old
+   EFB's one-off): each device then reads it in its own zone, and its push goes at the time the EFB sent */
+function alTz(v) { const z = String(v || '').slice(0, 40); if (!z) return ''; try { new Intl.DateTimeFormat('en-US', { timeZone: z }); return z; } catch (e) { return ''; } }
+/* a device's running timer or snooze: it rings once, at its time (one already past is not taken) */
 function alEph(x, now) {
   if (!x || typeof x !== 'object') return null;
-  const id = alId(x.id), at = Number(x.at) || 0; if (!id || !(at > now - 60_000)) return null;
+  const id = alId(x.id), at = Number(x.at) || 0; if (!id || !(at > now)) return null;
   return { id, kind: x.kind === 'timer' || id === 'timer' ? 'timer' : 'alarm', label: String(x.label || '').slice(0, 60), hm: /^\d{2}:\d{2}$/.test(x.hm || '') ? x.hm : '', tz: String(x.tz || 'UTC').slice(0, 40), rep: [], at };
 }
 export function alarmNext(d, after) {

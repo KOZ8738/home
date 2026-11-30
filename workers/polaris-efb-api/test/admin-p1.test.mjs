@@ -306,7 +306,9 @@ const { ADMIN_HTML } = await import('../src/admin.js');
 /* the part of the admin page from a to the first b after it */
 const slice = (a, b, what) => { const i = ADMIN_HTML.indexOf(a), j = ADMIN_HTML.indexOf(b, i + a.length); assert.ok(i > 0 && j > i, what || a); return ADMIN_HTML.slice(i, j); };
 await test('P1-2 admin page: every upload is sent with the type its endpoint wants (charts as PDF, covers as JPEG, attachments as bytes, the desk as JSON)', async () => {
-  for (const [re, what] of [[/fetch\("\/admin\/api\/navdata\/jpcharts\/put\?[^)]*headers:\{"Content-Type":"application\/pdf"\}/, 'Japan charts'], [/fetch\("\/admin\/api\/navdata\/cncharts\/put\?[^)]*headers:\{"Content-Type":"application\/pdf"\}/, 'China charts'],
+  /* the charts (Japan's and China's) go up through one function since Dec 2026 (ndChartUp) */
+  assert.match(ADMIN_HTML, /await ndChartUp\("jpcharts"/, 'Japan charts'); assert.match(ADMIN_HTML, /await ndChartUp\("cncharts"/, 'China charts');
+  for (const [re, what] of [[/fetch\("\/admin\/api\/navdata\/"\+kind\+"\/put\?[\s\S]{0,300}?headers:\{"Content-Type":"application\/pdf"\}/, 'charts'],
     [/fetch\("\/admin\/api\/docs\/cover\?[\s\S]{0,120}?headers:\{"Content-Type":"image\/jpeg"\}/, 'covers'], [/api\("\/admin\/api\/mail\/att",\{method:"POST",headers:\{"Content-Type":"application\/octet-stream"/, 'attachments'],
     [/api\("\/admin\/api\/desk",\{method:"POST",headers:\{"Content-Type":"application\/json"\}/, 'the desk']]) assert.match(ADMIN_HTML, re, what);
 });
@@ -360,9 +362,11 @@ await test('P1-3 POST /admin/api/mail with attIds: a 5 MB attachment moves into 
   assert.deepEqual(m.att.map((x) => [x.name, x.type, x.size]), [['Manual.pdf', 'application/pdf', big.length], ['map.png', 'image/png', small.length]]);
   assert.equal(W.n.atob, 0, 'no atob'); assert.ok(W.n.cc < 2000, 'no byte-by-byte decoding (' + W.n.cc + ' charCodeAt calls)');
   assert.ok(JSON.stringify(body).length < 400, 'the mail itself is small');
-  assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':0'), big); assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':1'), small);
+  /* each under its own key (Dec 2026), never its place */
+  const K = kv.json(MIDX)[0].att.map((x) => x.k); assert.ok(K.every((k) => /^a[0-9a-f]{16}$/.test(k)));
+  assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':' + K[0]), big); assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':' + K[1]), small);
   assert.equal(kv.m.has(TMPK(a.id)), false); assert.equal(kv.m.has(TMPK(b.id)), false);
-  assert.deepEqual(kv.json(MIDX)[0].att, [{ name: 'Manual.pdf', type: 'application/pdf', size: big.length }, { name: 'map.png', type: 'image/png', size: small.length }]);
+  assert.deepEqual(kv.json(MIDX)[0].att, [{ name: 'Manual.pdf', type: 'application/pdf', size: big.length, k: K[0] }, { name: 'map.png', type: 'image/png', size: small.length, k: K[1] }]);
 });
 
 await test('P1-3 POST /admin/api/mail: an attachment gone from the server (an hour went by), or uploaded by someone else, is 410 and nothing is saved', async () => {
@@ -383,23 +387,25 @@ await test('P1-3 legacy: a small attachment as base64 in the JSON (a page from b
   later();
   const kv = mkKv({ [MIDX]: [] }), txt = new TextEncoder().encode('hello pilots');
   const r = await admin(kv, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: { ...newMail('Legacy'), newAtt: [{ name: 'a.txt', type: 'text/plain', data: Buffer.from(txt).toString('base64') }] } });
-  assert.equal(r.status, 200); const m = (await r.json()).mail; assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':0'), txt);
+  assert.equal(r.status, 200); const m = (await r.json()).mail; assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':' + kv.json(MIDX)[0].att[0].k), txt);
   const W = watchDecode(); let big;
   try { big = await admin(kv, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: { ...newMail('Legacy big'), newAtt: [{ name: 'b.pdf', type: 'application/pdf', data: Buffer.from(bytesOf(200_000)).toString('base64') }] } }); } finally { W.stop(); }
   assert.equal(big.status, 413); assert.equal(W.n.atob, 0, 'refused before decoding'); assert.match((await big.json()).error, /reload the page/);
   assert.equal(kv.json(MIDX).length, 1);
 });
 
-await test('P1-3 an edited mail: the attachments kept move up in step with their bytes; one added by id comes after; the place left over is deleted', async () => {
+await test('P1-3 an edited mail: the attachments kept keep their keys and bytes (by key since Dec 2026); one added by id comes after; the one dropped is deleted', async () => {
   later();
   const kv = mkKv({ [MIDX]: [] });
   const one = (await (await stage(kv, 'boss@p.test', bytesOf(10, 1), { name: '1.pdf' })).json()).att, two = (await (await stage(kv, 'boss@p.test', bytesOf(20, 2), { name: '2.pdf' })).json()).att;
   const m = (await (await admin(kv, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: { ...newMail('Edit me'), attIds: [one.id, two.id] } })).json()).mail;
   const three = (await (await stage(kv, 'boss@p.test', bytesOf(30, 3), { name: '3.pdf' })).json()).att;
-  const r = await admin(kv, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: { ...newMail('Edit me'), id: m.id, keepAtt: [1], attIds: [three.id] } });
+  const K0 = kv.json(MIDX)[0].att.map((x) => x.k);
+  const r = await admin(kv, 'boss@p.test', '/admin/api/mail', { method: 'POST', body: { ...newMail('Edit me'), id: m.id, keepAtt: [K0[1]], attIds: [three.id] } });
   assert.equal(r.status, 200);
-  assert.deepEqual(kv.json(MIDX)[0].att.map((a) => a.name), ['2.pdf', '3.pdf']);
-  assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':0'), bytesOf(20, 2)); assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':1'), bytesOf(30, 3));
+  const A = kv.json(MIDX)[0].att; assert.deepEqual(A.map((a) => a.name), ['2.pdf', '3.pdf']); assert.equal(A[0].k, K0[1]);
+  assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':' + K0[1]), bytesOf(20, 2)); assert.deepEqual(kv.bytes('mail:v1:att:' + m.id + ':' + A[1].k), bytesOf(30, 3));
+  assert.equal(kv.bytes('mail:v1:att:' + m.id + ':' + K0[0]), null, '1.pdf, dropped, is deleted');
 });
 
 await test('P1-3 admin page: the composer keeps each file as it is and uploads it on its own (no FileReader, no base64 in the mail)', async () => {

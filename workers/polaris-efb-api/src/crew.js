@@ -6,7 +6,8 @@
      - an outbox of pushes, sent in small batches from the object's alarm (a Worker may make only so many requests
        at once, and a notice to every pilot can mean many devices),
      - the track of a checked-in flight, read from the vAMSYS flight map every few minutes while it flies, so the
-       logbook can draw it even when vAMSYS has no position reports for a PIREP.
+       logbook can draw it even when vAMSYS has no position reports for a PIREP,
+     - each pilot's Clock alarms, merged by id from all their devices, which it rings by push (alarmSync).
    Push messages are encrypted for each device (RFC 8291, aes128gcm) and signed with VAPID (RFC 8292); the push
    services (Apple, Google, Mozilla) see only ciphertext.
 
@@ -114,6 +115,10 @@ export class Crew {
     /* every Polaris flight's track for Flight Watch: points [lat, lon, ft, unix s] (see ltrk) */
     x("CREATE TABLE IF NOT EXISTS ltrk (k TEXT PRIMARY KEY, cs TEXT NOT NULL, dep TEXT NOT NULL DEFAULT '', arr TEXT NOT NULL DEFAULT '', t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, pts TEXT NOT NULL DEFAULT '[]')");
     x('CREATE INDEX IF NOT EXISTS ltrk_cs ON ltrk (cs, t1)');
+    /* Clock alarms, the same on every device of a pilot (see alarmSync): one row per alarm or tombstone, and the
+       running timer and snoozes of each device */
+    x("CREATE TABLE IF NOT EXISTS al (u TEXT NOT NULL, id TEXT NOT NULL, t INTEGER NOT NULL, dead INTEGER NOT NULL DEFAULT 0, old INTEGER NOT NULL DEFAULT 0, lg TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (u, id))");
+    x("CREATE TABLE IF NOT EXISTS aleph (u TEXT NOT NULL, dev TEXT NOT NULL, at INTEGER NOT NULL, list TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (u, dev))");
   }
   rows(q, ...b) { return this.sql.exec(q, ...b).toArray(); }
   one(q, ...b) { return this.rows(q, ...b)[0] || null; }
@@ -162,7 +167,8 @@ export class Crew {
       case 'ltrk': return this.ltrk(a);
       case 'jobClaim': return this.jobClaim(a);
       case 'jobSet': return this.jobSet(a);
-      case 'alarmSync': { const r = this.alarmSync(String(a.u || ''), a.list); await this.wake(); return r; }
+      case 'alarmSync': { const r = this.alarmSync(String(a.u || ''), a); await this.wake(); return r; }
+      case 'alarmGet': { if (!a.u) throw new CrewError(400, 'No pilot'); return { ok: true, ...this.alarmOut(String(a.u)) }; }
       default: throw new CrewError(400, 'Unknown call');
     }
   }
@@ -515,6 +521,12 @@ export class Crew {
       const t = d.kind === 'timer';
       this.enqueue({ u: j.u }, 'alarm', { title: t ? 'Timer' : 'Alarm · ' + (d.hm || hhmmTz(j.at, d.tz)), body: d.label || (t ? 'Your timer is done.' : 'Polaris EFB alarm'), url: '#timer', tag: 'alarm-' + d.id, ttl: 900 });
       if (!t && Array.isArray(d.rep) && d.rep.length) { const nx = alarmNext(d, Date.now() + 60_000); if (nx) this.job(j.id, nx, 'alarm', j.u, d); }
+      else if (!t) {
+        /* a one-off alarm that rang is switched off in the pilot's list (as iOS does), so every device shows it off and
+           the next sync does not ring it again */
+        const r = this.one('SELECT t, data FROM al WHERE u = ? AND id = ? AND dead = 0', j.u, d.id), x = r ? JSON.parse(r.data) : null;
+        if (x && x.on && x.at === d.at) { x.on = false; this.sql.exec('UPDATE al SET t = ?, data = ? WHERE u = ? AND id = ?', Math.max(Date.now(), r.t + 1), JSON.stringify(x), j.u, d.id); }
+      }
     } else if (j.kind === 'trail') {
       await this.trail(j.u, d);
     } else if (j.kind === 'ls') {
@@ -528,19 +540,96 @@ export class Crew {
       ci.lsSent = Date.now(); this.sql.exec('UPDATE ci SET data = ? WHERE u = ?', JSON.stringify(ci), j.u);
     }
   }
-  /* the alarms and running timer of one pilot, as the EFB last sent them (it sends the whole list each time) */
-  alarmSync(u, list) {
+  /* The alarms of one pilot, the same on every device. Each alarm is kept with the time of its latest change (t); a
+     delete is kept as a tombstone (dead = 1) for AL_DEAD_MS, so a device that has not heard of it cannot bring the
+     alarm back. A post merges by id: the newer version of each alarm wins, and one no newer than what is kept is
+     ignored for that id (a delete made at the same moment as a change wins). Nothing is deleted because a post
+     lacks it. The running timer and snoozes belong to the device that has them (aleph, by device id): a post
+     replaces only that device's.
+       a: { alarms: [{ id, hm, rep, label, on, snooze, upd, tz, at }], dead: [{ id, del }], eph: [...] | absent, dev }
+     An EFB from before this change posts { list } instead: only its switched-on alarms (and its snoozes and timer),
+     with no times and no device id. Such an alarm counts as changed now, but only when it differs from what an old
+     EFB posted for it last time (lg), and never over a tombstone; one it no longer lists is switched off (never
+     deleted), and only when an old EFB made its latest version. Returns the merged list, for the EFB to adopt. */
+  alarmSync(u, a) {
     if (!u) throw new CrewError(400, 'No pilot');
+    a = a || {};
+    const now = Date.now(), have = new Map(this.rows('SELECT * FROM al WHERE u = ?', u).map((r) => [r.id, r]));
+    const put = (id, t, dead, old, lg, data) => {
+      const r = { u, id, t, dead, old, lg, data: JSON.stringify(data) }; have.set(id, r);
+      this.sql.exec('INSERT OR REPLACE INTO al (u, id, t, dead, old, lg, data) VALUES (?, ?, ?, ?, ?, ?, ?)', u, id, t, dead, old, lg, r.data);
+    };
+    const alive = () => { let n = 0; for (const r of have.values()) if (!r.dead) n++; return n; };
+    let eph = null, dev = '';
+    if (Array.isArray(a.alarms)) {
+      for (const x of a.alarms.slice(0, AL_MAX)) {
+        const d = alClean(x, !!(x && x.on)); if (!d) continue;
+        const id = alId(x.id), r = have.get(id); let t = alTime(x.upd, now);
+        /* no time: the alarm was made before this EFB kept times, so on this very device; that beats what an old EFB
+           (this one, before it updated) could send about it */
+        if (r && !t && r.old && !r.dead) t = Math.max(now, r.t + 1);
+        if (r ? t <= r.t : alive() >= AL_MAX) continue;
+        put(id, t, 0, 0, r ? r.lg : '', d);
+      }
+      for (const x of (Array.isArray(a.dead) ? a.dead : []).slice(0, AL_DEAD_MAX)) {
+        const id = alId(x && x.id), t = alTime(x && x.del, now); if (!id || !t || now - t > AL_DEAD_MS) continue;
+        const r = have.get(id); if (r && (r.dead ? t <= r.t : t < r.t)) continue;
+        put(id, t, 1, 0, '', {});
+      }
+      if (Array.isArray(a.eph)) { eph = a.eph; dev = alId(a.dev) || 'x'; }
+    } else {
+      const seen = new Set(); eph = [];
+      for (const x of (Array.isArray(a.list) ? a.list : []).slice(0, 30)) {
+        const id = alId(x && x.id); if (!id) continue;
+        if (id === 'timer' || x.kind === 'timer' || /^z/.test(id)) { eph.push(x); continue; }   // its timer and snoozes
+        const d = alClean({ ...x, snooze: true }, true); if (!d) continue;
+        seen.add(id);
+        const r = have.get(id), fp = JSON.stringify([d.hm, d.rep, d.label]);
+        if (r && (r.dead || r.lg === fp)) continue;   // deleted on another device, or not changed on the old EFB
+        put(id, Math.max(now, r ? r.t + 1 : 0), 0, 1, fp, d);
+      }
+      for (const r of [...have.values()]) {
+        if (r.dead || !r.lg || seen.has(r.id)) continue;
+        const d = JSON.parse(r.data);
+        if (r.old && d.on) { d.on = false; put(r.id, Math.max(now, r.t + 1), 0, 1, '', d); }
+        else { r.lg = ''; this.sql.exec("UPDATE al SET lg = '' WHERE u = ? AND id = ?", u, r.id); }
+      }
+    }
+    if (eph) {
+      const E = eph.slice(0, 20).map((x) => alEph(x, now)).filter(Boolean);
+      if (E.length) this.sql.exec('INSERT OR REPLACE INTO aleph (u, dev, at, list) VALUES (?, ?, ?, ?)', u, dev, now, JSON.stringify(E));
+      else this.sql.exec('DELETE FROM aleph WHERE u = ? AND dev = ?', u, dev);
+      for (const r of this.rows('SELECT dev FROM aleph WHERE u = ? ORDER BY at DESC', u).slice(AL_DEV_MAX)) this.sql.exec('DELETE FROM aleph WHERE u = ? AND dev = ?', u, r.dev);
+    }
+    /* tombstones: a month, and at most AL_DEAD_MAX a pilot */
+    this.sql.exec('DELETE FROM al WHERE u = ? AND dead = 1 AND t < ?', u, now - AL_DEAD_MS);
+    for (const r of this.rows('SELECT id FROM al WHERE u = ? AND dead = 1 ORDER BY t DESC', u).slice(AL_DEAD_MAX)) this.sql.exec('DELETE FROM al WHERE u = ? AND id = ?', u, r.id);
+    return { ok: true, n: this.alarmJobs(u), ...this.alarmOut(u) };
+  }
+  /* the pushes of one pilot's alarms: the switched-on alarms of the list, and every device's timer and snoozes */
+  alarmJobs(u) {
     this.sql.exec("DELETE FROM jobs WHERE u = ? AND kind = 'alarm'", u);
     let n = 0; const now = Date.now();
-    for (const x of (Array.isArray(list) ? list : []).slice(0, 30)) {
-      const d = { id: String(x.id || '').replace(/[^\w-]/g, '').slice(0, 24), kind: x.kind === 'timer' ? 'timer' : 'alarm', label: String(x.label || '').slice(0, 60),
-        hm: /^\d{2}:\d{2}$/.test(x.hm || '') ? x.hm : '', tz: String(x.tz || 'UTC').slice(0, 40), rep: Array.isArray(x.rep) ? x.rep.filter((k) => Number.isInteger(k) && k >= 0 && k <= 6).slice(0, 7) : [], at: Number(x.at) || 0 };
-      if (!d.id) continue;
-      const at = alarmNext(d, now); if (!at || at > now + 8 * 86400_000) continue;
-      this.job('alarm:' + u + ':' + d.id, at, 'alarm', u, d); n++;
+    const at = (jid, d) => { const t = alarmNext(d, now); if (!t || t > now + 8 * DAY) return; this.job(jid, t, 'alarm', u, d); n++; };
+    for (const r of this.rows('SELECT id, data FROM al WHERE u = ? AND dead = 0', u)) {
+      const x = JSON.parse(r.data); if (!x.on) continue;
+      at('alarm:' + u + ':' + r.id, { id: r.id, kind: 'alarm', label: x.label || '', hm: x.hm, tz: x.tz || 'UTC', rep: x.rep || [], at: x.rep && x.rep.length ? 0 : x.at || 0 });
     }
-    return { ok: true, n };
+    for (const e of this.rows('SELECT dev, list FROM aleph WHERE u = ?', u)) {
+      const L = JSON.parse(e.list).filter((x) => x.at > now - 60_000);
+      if (!L.length) { this.sql.exec('DELETE FROM aleph WHERE u = ? AND dev = ?', u, e.dev); continue; }
+      for (const x of L) at('alarm:' + u + ':' + e.dev + ':' + x.id, x);
+    }
+    return n;
+  }
+  /* the list as the EFB keeps it: alarms (upd: the time of the latest change) and tombstones (del) */
+  alarmOut(u) {
+    const alarms = [], dead = [];
+    for (const r of this.rows('SELECT id, t, dead, data FROM al WHERE u = ? ORDER BY t', u)) {
+      if (r.dead) { dead.push({ id: r.id, del: r.t }); continue; }
+      const x = JSON.parse(r.data); alarms.push({ id: r.id, hm: x.hm, rep: x.rep || [], label: x.label || '', on: !!x.on, snooze: x.snooze !== false, upd: r.t });
+    }
+    return { alarms, dead };
   }
   async trail(u, d) {
     const t = this.one('SELECT * FROM trk WHERE bid = ?', d.bid); if (!t) return;
@@ -675,6 +764,23 @@ export async function crew(env, a) {
 /* when an alarm next rings: a one-off at its time; a repeating one at hh:mm in its time zone on its weekdays (0 = Sunday) */
 function tzWall(t, tz) { try { const o = {}; new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', weekday: 'short' }).formatToParts(new Date(t)).forEach((p) => (o[p.type] = p.value)); return { y: +o.year, mo: +o.month, d: +o.day, h: +o.hour % 24, m: +o.minute, wd: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(o.weekday) }; } catch (e) { return null; } }
 function hhmmTz(t, tz) { const w = tzWall(t, tz || 'UTC'); return w ? String(w.h).padStart(2, '0') + ':' + String(w.m).padStart(2, '0') : ''; }
+/* Clock alarms (alarmSync): tombstones kept a month; at most so many alarms, tombstones and devices with a timer per pilot */
+const AL_DEAD_MS = 30 * DAY, AL_MAX = 50, AL_DEAD_MAX = 200, AL_DEV_MAX = 6;
+const alId = (v) => String(v || '').replace(/[^\w-]/g, '').slice(0, 24);
+const alRep = (r) => (Array.isArray(r) ? [...new Set(r.filter((k) => Number.isInteger(k) && k >= 0 && k <= 6))].sort().slice(0, 7) : []);
+/* a time an EFB sent, kept no later than a minute from now: a device whose clock runs ahead cannot win every merge */
+const alTime = (v, now) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(n, now + 60_000) : 0; };
+function alClean(x, on) {
+  if (!x || typeof x !== 'object') return null;
+  const id = alId(x.id), hm = /^\d{2}:\d{2}$/.test(x.hm || '') ? x.hm : ''; if (!id || !hm) return null;
+  return { hm, rep: alRep(x.rep), label: String(x.label || '').slice(0, 60), on: !!on, snooze: x.snooze !== false, tz: String(x.tz || 'UTC').slice(0, 40), at: Number(x.at) || 0 };
+}
+/* a device's running timer or snooze: it rings once, at its time */
+function alEph(x, now) {
+  if (!x || typeof x !== 'object') return null;
+  const id = alId(x.id), at = Number(x.at) || 0; if (!id || !(at > now - 60_000)) return null;
+  return { id, kind: x.kind === 'timer' || id === 'timer' ? 'timer' : 'alarm', label: String(x.label || '').slice(0, 60), hm: /^\d{2}:\d{2}$/.test(x.hm || '') ? x.hm : '', tz: String(x.tz || 'UTC').slice(0, 40), rep: [], at };
+}
 export function alarmNext(d, after) {
   if (!d.rep || !d.rep.length) return d.at && d.at > after - 60_000 ? d.at : null;
   const [hh, mm] = (d.hm || '').split(':').map(Number); if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
@@ -740,6 +846,7 @@ export async function crewPublic(req, url, env, h, me, deps) {
     if (req.method === 'GET' && path === '/api/efb/gsx') return res(await crew(env, { op: 'gsxGet', u: me.u }));
     if (req.method === 'GET' && path === '/api/efb/crew/sync') return res({ sync: syncOut((await crew(env, { op: 'syncGet', u: me.u })).sync) });
     if (req.method === 'GET' && path === '/api/efb/crew/sync/ofp') return await syncOfpGet(env, h, me);
+    if (req.method === 'GET' && path === '/api/efb/crew/alarms') return res(await crew(env, { op: 'alarmGet', u: me.u }));
     if (req.method !== 'POST') throw new CrewError(405, 'Method not allowed');
     if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new CrewError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new CrewError(400, 'Bad body'); }
@@ -762,7 +869,7 @@ export async function crewPublic(req, url, env, h, me, deps) {
       case '/api/efb/crew/ofp': return res(await crew(env, { op: 'ciOfp', u: me.u, bookingId: String(b.bookingId || ''), w: cleanWeights(b.w) }));
       case '/api/efb/crew/checkout': csForget(me.u); return res(await crew(env, { op: 'checkout', u: me.u }));
       case '/api/efb/crew/sync': return res(await syncPost(env, me, b));
-      case '/api/efb/crew/alarms': return res(await crew(env, { op: 'alarmSync', u: me.u, list: b.list }));
+      case '/api/efb/crew/alarms': return res(await crew(env, { op: 'alarmSync', u: me.u, list: b.list, alarms: b.alarms, dead: b.dead, eph: b.eph, dev: b.dev }));
     }
     throw new CrewError(404, 'Not found');
   } catch (e) { return res({ error: e.message || 'Error' }, e.status || 500); }

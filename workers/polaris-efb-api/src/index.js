@@ -1007,7 +1007,7 @@ async function windRoute(url, ctx, h) {
    slow, so the shared cache matters most there). The app turns the grey picture into cloud-only on the device. */
 const SAT_SRC = { ge: ['gibs', 'GOES-East_ABI_Band13_Clean_Infrared'], gw: ['gibs', 'GOES-West_ABI_Band13_Clean_Infrared'], hi: ['gibs', 'Himawari_AHI_Band13_Clean_Infrared'], mf: ['eum', 'msg_fes:ir108'], mi: ['eum', 'msg_iodc:ir108'] };
 async function satRoute(url, ctx, h) {
-  const id = url.searchParams.get('l'), z = +url.searchParams.get('z'), x = +url.searchParams.get('x'), y = +url.searchParams.get('y'), S = SAT_SRC[id];
+  const id = url.searchParams.get('l'), z = +url.searchParams.get('z'), x = +url.searchParams.get('x'), y = +url.searchParams.get('y'), S = Object.hasOwn(SAT_SRC, String(id)) ? SAT_SRC[id] : null;
   if (!S || !Number.isInteger(z) || !Number.isInteger(x) || !Number.isInteger(y) || z < 0 || z > (S[0] === 'eum' ? 7 : 6) || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) throw new HttpError(400, 'l, z, x, y');
   const slot = Math.floor(Date.now() / 600000), cache = caches.default, ck = new Request(`https://sat-cache.local/v1/${slot}/${id}/${z}/${x}/${y}.png`);
   let r = await cache.match(ck);
@@ -1056,7 +1056,7 @@ function gwxValue(f, lv, hr) {
   return null;
 }
 async function gwxRoute(url, ctx, h) {
-  const f = String(url.searchParams.get('f') || ''); if (!GWX_F[f]) throw new HttpError(400, 'f must be one of ' + Object.keys(GWX_F).join(', '));
+  const f = String(url.searchParams.get('f') || ''); if (!Object.hasOwn(GWX_F, f)) throw new HttpError(400, 'f must be one of ' + Object.keys(GWX_F).join(', '));
   const lv = +(url.searchParams.get('lv') || 250); if ((f === 'isa' || f === 'vv') && !GWX_LV.includes(lv)) throw new HttpError(400, 'lv must be one of ' + GWX_LV.join(', '));
   const blocks = String(url.searchParams.get('blocks') || '').split(';').map((c) => c.match(/^(-?\d{1,2}),(-?\d{1,3})$/)).filter(Boolean)
     .map((m) => [+m[1], +m[2]]).filter(([la, lo]) => !(la % 30) && !(lo % 30) && la >= -90 && la <= 60 && lo >= -180 && lo <= 150).slice(0, 10);

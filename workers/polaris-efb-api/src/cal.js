@@ -8,11 +8,16 @@
    KV (STORE):  cal:v1:index -> [{ id, title, type, s, e, allDay, rep: '' | 'weekly', until, loc, body,
                                    to: null | { list: 1, m } | { crew: 1, cs, m }, efb, remind, t, by, ed, edBy }]
                 cal:v1:vam   -> { [vAMSYS event id]: { hide, note, at, by } }
-   Both are changed through the ops ledger (ledger.js, its "doc:cal" object) and copied to KV, which everyone reads. */
+   Both are changed through the ops ledger (ledger.js, its "doc:cal" object) and copied to KV, which the pilots' side
+   reads; /admin reads the ledger's (KV can be a minute behind). An entry's ver (Dec 2026: its last change, ms) is what
+   the editor opened: a save that sends it back as base after another change of the entry is refused (409, with the
+   entry as it is now). */
 import { crew, crewTo, calNext, calFor } from './crew.js';
-import { docEdit } from './ledger.js';
+import { docEdit, docView, hasLedger } from './ledger.js';
 
-class CalError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+class CalError extends Error { constructor(status, msg, extra) { super(msg); this.status = status; if (extra) Object.assign(this, extra); } }
+const verOf = (v) => +(v && (v.ver || v.ed || v.t)) || 0;
+const withVer = (v) => ({ ...v, ver: verOf(v) });
 const IDX = 'cal:v1:index', VAM = 'cal:v1:vam', CAL_MAX = 500, BODY_MAX = 4000;
 export const CAL_TYPES = ['group', 'training', 'meeting', 'event', 'notice', 'maint'];
 const REMINDS = [0, 15, 30, 60, 120, 1440];
@@ -122,7 +127,11 @@ export async function calAdmin(req, url, path, env, who, events) {
     if (req.method === 'GET' && path === '/admin/api/cal') {
       let ev = null, evErr = '';
       try { ev = events ? await events() : null; } catch (e) { evErr = 'vAMSYS events are not available right now: ' + e.message; }
-      return jsonRes({ items: await readIndex(kv), vam: await readVam(kv), vamsys: ev ? [].concat(ev.current || [], ev.past || []) : [], vamsysErr: evErr, now: Date.now() });
+      /* the ledger's calendar (a save a moment ago in another location is in it); without the ledger, KV's */
+      let items, vam;
+      if (hasLedger(env)) { const { v } = await docView(env, 'cal', { Err: CalError, msg: CAL_DOWN }); items = Array.isArray(v[IDX]) ? v[IDX] : []; vam = v[VAM] && typeof v[VAM] === 'object' ? v[VAM] : {}; }
+      else { items = await readIndex(kv); vam = await readVam(kv); }
+      return jsonRes({ items: items.map(withVer), vam, vamsys: ev ? [].concat(ev.current || [], ev.past || []) : [], vamsysErr: evErr, now: Date.now() });
     }
     if (req.method === 'DELETE' && path === '/admin/api/cal') {
       const id = String(url.searchParams.get('id') || '');
@@ -141,8 +150,11 @@ export async function calAdmin(req, url, path, env, who, events) {
       const { v } = await calEdit(env, (list) => {
         const old = b.id ? list.find((x) => x.id === b.id) : null;
         if (b.id && !old) throw new CalError(404, 'That entry no longer exists');
-        const v = cleanItem(b, old, who), base = old ? list : calFit(list, Date.now());
-        return { v, list: [...base.filter((x) => x.id !== v.id), v] };
+        /* base: the entry's ver as the editor opened it; another change of it since refuses this one */
+        if (old && b.base != null && +b.base !== verOf(old)) throw new CalError(409, 'Someone else changed this entry since you opened it. Reload it to see their change, then make yours again.', { current: withVer(old) });
+        const v = cleanItem(b, old, who), keep = old ? list : calFit(list, Date.now());
+        v.ver = Math.max(Date.now(), verOf(old) + 1);
+        return { v, list: [...keep.filter((x) => x.id !== v.id), v] };
       });
       await remindJob(env, v);
       return jsonRes({ ok: true, item: v });
@@ -157,5 +169,5 @@ export async function calAdmin(req, url, path, env, who, events) {
       return jsonRes({ ok: true, vam: vam[id] || null });
     }
     return jsonRes({ error: 'Not found' }, 404);
-  } catch (e) { return jsonRes({ error: e.message || 'Error' }, e.status || 500); }
+  } catch (e) { return jsonRes({ error: e.message || 'Error', ...(e.current ? { current: e.current } : {}) }, e.status || 500); }
 }

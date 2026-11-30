@@ -408,7 +408,7 @@ export async function standsAdmin(req, url, path, env, who, deps, lim) {
     }
     if (req.method !== 'POST') return jsonRes({ error: 'Method not allowed' }, 405);
     /* same-origin only: the admin page posts as JSON, which a form on another site cannot send */
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new StandError(415, 'Send JSON');
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new StandError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new StandError(400, 'Bad body'); }
     if (path === '/admin/api/stands') return await savePlan(env, b, who, lim);
     /* which stand a flight would get now (nothing is sent) */

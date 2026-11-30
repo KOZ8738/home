@@ -230,7 +230,7 @@ await test('saving: the editor (v: 2) keeps the simple format, a field can stay 
   const body = 'REL {RELNO}\nTRIP  {TRIP}\nCONT  {CONT}';
   let r = await call(env, '/admin/api/aoctpl', { kind: 'rel', fields: { title: 'RELEASE', body }, v: 2 });
   assert.equal(r.status, 200); assert.equal(r.j.fields.old, undefined);
-  assert.deepEqual(env.STORE.json(TPL).m.rel, { title: 'RELEASE', body, v: 2 });
+  { const { at, ...s } = env.STORE.json(TPL).m.rel; assert.deepEqual(s, { title: 'RELEASE', body, v: 2 }); assert.ok(at > 0, 'when it was saved: its ver'); assert.equal(r.j.fields.ver, at); }
   assert.equal(aocMsg(await aocTpl(env, true), 'rel', { ...R.sample, CONT: '' }).body, 'REL PAW703/23NOV/R1\nTRIP     3,950', 'the simple rules: the CONT line is left out, TRIP still set in the table');
   /* a page loaded before the simple format shows the wording it read (here the simple one) and saves it with no v:
      saved for the old rules it would print "CONT" with no figure. Refused, nothing written, the wording kept as it is */
@@ -247,7 +247,7 @@ await test('saving: the editor (v: 2) keeps the simple format, a field can stay 
   assert.match(SCRIPT, /catch\(er\)\{t\.disabled=false;if\(er\.status===409\)auUi\(\);auSay\(er\.message\)\}\}\}\);/);
   assert.match(SCRIPT, /api\("\/admin\/api\/aoctpl",\{method:"POST",headers:\{"Content-Type":"application\/json"\},body:JSON\.stringify\(\{kind:k,fields:AT\.ed\[k\],v:2,old:AT\.ed\[k\]\.old\|\|\[\]\}\)\}\)/, 'this page saves with v: 2');
   r = await call(env, '/admin/api/aoctpl', { kind: 'rel', fields: { title: 'RELEASE', body }, v: 2, old: ['body', 'nope'] });
-  assert.deepEqual(env.STORE.json(TPL).m.rel, { title: 'RELEASE', body, v: 2, old: ['body'] });
+  { const { at, ...s } = env.STORE.json(TPL).m.rel; assert.deepEqual(s, { title: 'RELEASE', body, v: 2, old: ['body'] }); }
   assert.deepEqual((await aocTpl(env, true)).rel.old, ['body']);
   assert.equal(aocMsg(await aocTpl(env, true), 'rel', { ...R.sample, CONT: '' }).body, 'REL PAW703/23NOV/R1\nTRIP  3,950\nCONT', 'the body kept in the old format');
   /* a reset reads the same from either page: it goes through without v */

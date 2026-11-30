@@ -264,7 +264,7 @@ await test('A2 ACT_PAGES: every change but publishing tasks is tied to pages, an
   const RL = vm.runInNewContext(m[1]);
   for (const [k, , , pg] of RL) { if (k === 'tasks') { assert.equal(ACT_PAGES[k], undefined); continue; } assert.ok(ACT_PAGES[k] && ACT_PAGES[k].includes(pg), k + ' -> ' + pg); }
   assert.deepEqual(Object.keys(ACT_PAGES).sort(), ROLE_ACTS.filter((a) => a !== 'tasks').sort());
-  assert.deepEqual(ACT_PAGES.live, ['bc', 'fw']); assert.deepEqual(ACT_PAGES.settings, ['settings', 'gates', 'comms']); assert.deepEqual(ACT_PAGES.delay, ['fw', 'reports']);
+  assert.deepEqual(ACT_PAGES.live, ['bc', 'fw']); assert.deepEqual(ACT_PAGES.settings, ['settings', 'comms']); assert.deepEqual(ACT_PAGES.delay, ['fw', 'reports']);
 });
 
 await test('A2 a role that may change something without seeing any of its pages may not change it (403), and /admin/api/me does not offer it; with a page, it may; administrators always', async () => {
@@ -279,7 +279,9 @@ await test('A2 a role that may change something without seeing any of its pages 
   const me = async (e) => (await (await admin(kv, e, '/admin/api/me', { env })).json()).can;
   assert.deepEqual(await me('blind@p.test'), ['pilots', 'tasks']);
   assert.deepEqual(await me('fw@p.test'), ['msg', 'gates', 'delay', 'live']);
-  assert.deepEqual(await me('gp@p.test'), ['settings']);
+  /* "settings" with Gates alone (Dec 2026): nothing. The switches and wording want Automatic messages, the From names
+     Messages (admin-fix.test.mjs) */
+  assert.deepEqual(await me('gp@p.test'), []);
   const aoc = await admin(kv, 'blind@p.test', '/admin/api/aoc', { method: 'POST', body: { title: 'X', body: 'Y', to: null }, env });
   assert.equal(aoc.status, 403); assert.match((await aoc.json()).error, /cannot send messages/);
   assert.equal((await admin(kv, 'blind@p.test', '/admin/api/cal', { method: 'POST', body: {}, env })).status, 403);
@@ -288,8 +290,7 @@ await test('A2 a role that may change something without seeing any of its pages 
   /* "live" with Flight Watch: the pilots' camera links, never Broadcast's own desk */
   const desk = await admin(kv, 'fw@p.test', '/admin/api/desk', { method: 'POST', body: { op: 'cfg', cfg: {} }, env });
   assert.equal(desk.status, 403); assert.equal(D.calls.length, 0, 'the desk was never asked');
-  /* settings with Gates: the gate plan's switches */
-  const gpr = await admin(kv, 'gp@p.test', '/admin/api/settings', { method: 'POST', body: { froms: ['Ops'], tpl: [] }, env }); assert.equal(gpr.status, 200);
+  const gpr = await admin(kv, 'gp@p.test', '/admin/api/settings', { method: 'POST', body: { froms: ['Ops'], tpl: [] }, env }); assert.equal(gpr.status, 403);
   /* settings with Messages: the From names and AOC templates, edited on Messages (#cmSet) */
   assert.deepEqual(await me('cm@p.test'), ['msg', 'settings']);
   assert.equal((await admin(kv, 'cm@p.test', '/admin/api/settings', { env })).status, 200);
@@ -346,13 +347,13 @@ await test('A5 mail: a KV location that still answers with the index from before
   assert.deepEqual(kv.json(MIDX).map((m) => m.subject), ['C', 'B', 'A']);
   NOW += 1000; await save({ id: b.id, subject: 'B edited' });
   const list = async () => (await (await admin(kv, 'boss@p.test', '/admin/api/mail')).json()).mails.map((m) => m.subject);
-  assert.deepEqual(await list(), ['B edited', 'C', 'A'], 'newest first, as kept (the edit is sent again now)');
+  /* (Dec 2026: a sent notice edited without a send time keeps the time it went, so it stays where it was) */
+  assert.deepEqual(await list(), ['C', 'B edited', 'A'], 'newest first, as kept (the edit read back edited)');
   assert.equal((await admin(kv, 'boss@p.test', '/admin/api/mail?id=' + a.id, { method: 'DELETE' })).status, 200);
   NOW += 1000; await save({ subject: 'D' });
-  /* (an edit without a send time is sent again now: B edited is newer than C) */
-  assert.deepEqual(kv.json(MIDX).map((m) => m.subject), ['D', 'B edited', 'C']); assert.deepEqual(await list(), ['D', 'B edited', 'C']);
+  assert.deepEqual(kv.json(MIDX).map((m) => m.subject), ['D', 'C', 'B edited']); assert.deepEqual(await list(), ['D', 'C', 'B edited']);
   /* two minutes on, what KV says is what is read */
-  NOW += 121_000; kv.stale.clear(); assert.deepEqual(await list(), ['D', 'B edited', 'C']); void c;
+  NOW += 121_000; kv.stale.clear(); assert.deepEqual(await list(), ['D', 'C', 'B edited']); void c;
 });
 
 await test('A5 mail: from a KV location a write behind, a mail just sent is first in what pilots read (never past their first 100)', async () => {
@@ -460,9 +461,10 @@ await test('A6 errors: an upstream failure says its first line only (no stack); 
   const kv = mkKv(), boom = () => { const e = new Error('upstream exploded\n    at secretFn (internal.js:1:1)'); throw e; };
   const r = await admin(kv, 'boss@p.test', '/admin/api/live', { opts: { live: boom } });
   assert.equal(r.status, 502); assert.equal((await r.json()).error, 'Live flights are not available right now: upstream exploded');
+  /* (Dec 2026: the settings are read as the other stored records are, a storage error a plain 503) */
   kv.fail.add('admin:v1:settings'); warned.length = 0;
   const s = await admin(kv, 'boss@p.test', '/admin/api/settings'), j = await s.json();
-  assert.equal(s.status, 500); assert.equal(j.error, 'Something went wrong on the server. Please try again.'); assert.doesNotMatch(JSON.stringify(j), /KV GET failed/);
+  assert.equal(s.status, 503); assert.equal(j.error, 'The From names and templates are temporarily unavailable; please try again'); assert.doesNotMatch(JSON.stringify(j), /KV GET failed/);
   assert.ok(warned.some((w) => /KV GET failed/.test(w)), 'logged for staff who read the logs');
   const k2 = mkKv({ [DIDX]: 'not json' }), dr = await docsAdmin(new Request(ORIGIN + '/admin/api/docs'), new URL(ORIGIN + '/admin/api/docs'), '/admin/api/docs', { STORE: k2 }, 'boss@p.test', null);
   assert.equal(dr.status, 500); assert.equal((await dr.json()).error, 'Something went wrong on the server. Please try again.');
@@ -510,7 +512,8 @@ await test('B13 api(): a request with no answer in its time (45 s, or opt.timeou
   assert.deepEqual(clone(await g.__api('/quick')), { ok: 1 });
   assert.match(src, /\+o\.timeout\|\|45000/, 'the default: 45 s');
   for (const re of [/api\("\/admin\/api\/mail\/att",\{[^}]*\},body:f\.file,timeout:120000\}/, /api\("\/admin\/api\/navdata\/check",\{method:"POST",headers:\{"Content-Type":"application\/json"\},body:JSON\.stringify\(body\),timeout:120000\}\)/, /const ndPost=\(u,b\)=>api\(u,\{method:"POST",headers:\{"Content-Type":"application\/json"\},body:JSON\.stringify\(b\),timeout:120000\}\)/,
-    /fetch\("\/admin\/api\/navdata\/jpcharts\/put\?[^)]*signal:ndTmo\(120000\)\}/, /fetch\("\/admin\/api\/navdata\/cncharts\/put\?[^)]*signal:ndTmo\(120000\)\}/]) assert.match(ADMIN_HTML, re);
+    /* the charts (one function since Dec 2026): two minutes a PDF, or the upload's own stop */
+    /fetch\("\/admin\/api\/navdata\/"\+kind\+"\/put\?[\s\S]{0,300}?signal:sig\(\)\}/, /const sig=\(\)=>\{const t=ndTmo\(120000\)/]) assert.match(ADMIN_HTML, re);
 });
 
 await test('B13 dcPut: a document piece gets 2 minutes (XHR timeout), then fails with a clear message rather than waiting for ever', async () => {

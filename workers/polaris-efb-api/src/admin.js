@@ -1289,6 +1289,16 @@ const api=async(path,opt)=>{const o={...(opt||{})},ms=+o.timeout||45000;delete o
  catch(e){if(c&&c.signal.aborted)throw late();throw e}finally{if(T)clearTimeout(T)}
  if(!r.ok)throw Object.assign(new Error((j&&j.error)||("HTTP "+r.status)),{status:r.status,data:j});return j};
 const say=(t,ok)=>{$("#msg").innerHTML=t?'<div class="msg '+(ok?"ok":"err")+'">'+esc(t)+"</div>":""};
+/* Version checks (Dec 2026): each editor sends base, the ver of the record as it read it; a save over someone else's
+   newer one is refused (409, with current: the record as it is now) and nothing is changed. The editor then keeps what
+   was typed, takes their ver as its base (so Save again knowingly replaces theirs), and offers theirs: this message,
+   with a button (attr: what the editor's own click handler acts on) */
+const stale=er=>!!(er&&er.status===409&&er.data&&er.data.current);
+const staleHtml=(er,attr)=>'<div class="msg err">'+esc(er.message+" What you wrote is still here: Save again to replace theirs with it, or load theirs.")+' <button type="button" '+attr+">Load their version</button></div>";
+/* XML's entities, in one pass (the AIP's AIXM and Japan's KML): &amp;lt; stays &lt;, and &#…; and &#x…; are any
+   character (fromCodePoint: past U+FFFF too); one that is no character is left as it was */
+const XML_ENT={lt:"<",gt:">",quot:'"',apos:"'",amp:"&"};
+const xmlUnx=s=>String(s).replace(/&(?:(lt|gt|quot|apos|amp)|#(\\d{1,7})|#[xX]([0-9a-fA-F]{1,6}));/g,(m,n,d,h)=>{if(n)return XML_ENT[n];const c=d?+d:parseInt(h,16);return c>0&&c<=0x10FFFF&&!(c>=0xD800&&c<=0xDFFF)?String.fromCodePoint(c):m});
 const fmt=ms=>new Date(ms).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"})+" "+new Date(ms).toISOString().slice(11,16)+"Z";
 const kb=n=>n>1048576?(n/1048576).toFixed(1)+" MB":Math.max(1,Math.round(n/1024))+" KB";
 /* ---------- pages: the sidebar's sections, one at a time (Nov 2026). Old addresses (#mail, #live, #ot, #inbox,
@@ -1372,8 +1382,10 @@ function setApply(s){if(!s||!Array.isArray(s.froms))return;SETV=s;
 const tplFill=(b,f)=>String(b||"").replace(/\\{CS\\}/g,(f&&f.cs)||"___").replace(/\\{DEP\\}/g,(f&&f.dep)||"___").replace(/\\{ARR\\}/g,(f&&f.arr)||"___");
 /* put the caret on the first ___ */
 function tplCaret(ta){if(!ta)return;const i=ta.value.indexOf("___");ta.focus();if(i>=0)ta.setSelectionRange(i,i+3);else ta.setSelectionRange(ta.value.length,ta.value.length)}
+/* an attachment of a mail as it is, by its key (the server's, Dec 2026; a server from before gives only its place) */
+const attK=a=>a.key!=null?String(a.key):String(a.n);
 function attsUi(){const old=S.edit?(S.mails.find(m=>m.id===S.edit)||{}).att||[]:[];
- $("#atts").innerHTML=old.filter(a=>S.keep.includes(a.n)).map(a=>'<li>📎 '+esc(a.name)+' <span class="hint" style="margin:0">'+kb(a.size)+'</span><button data-rmk="'+a.n+'">Remove</button></li>').join("")+S.add.map((f,i)=>'<li>📎 '+esc(f.name)+' <span class="hint" style="margin:0">'+kb(f.size)+' · new</span><button data-rma="'+i+'">Remove</button></li>').join("")}
+ $("#atts").innerHTML=old.filter(a=>S.keep.includes(attK(a))).map(a=>'<li>📎 '+esc(a.name)+' <span class="hint" style="margin:0">'+kb(a.size)+'</span><button data-rmk="'+esc(attK(a))+'">Remove</button></li>').join("")+S.add.map((f,i)=>'<li>📎 '+esc(f.name)+' <span class="hint" style="margin:0">'+kb(f.size)+' · new</span><button data-rma="'+i+'">Remove</button></li>').join("")}
 /* recipient: all pilots, or one pilot by callsign and/or VATSIM CID */
 const toMode=()=>(document.querySelector("input[name=to]:checked")||{}).value||"all";
 function toGet(){const md=toMode();if(md==="crew")return {crew:true,cs:$("#crCs").value.toUpperCase().replace(/[^A-Z0-9]/g,""),m:S.crew.slice()};if(md!=="one")return null;return {pilot:$("#toPilot").value.toUpperCase().replace(/[^A-Z0-9]/g,""),cid:$("#toCid").value.replace(/[^0-9]/g,""),cs:$("#toCs").value,name:$("#toName").value}}
@@ -1410,13 +1422,18 @@ async function load(){if(!pgHas("comms"))return;S.loading++;let a,b;
  try{[a,b]=await Promise.allSettled([api("/admin/api/mail"),api("/admin/api/aoc")])}finally{S.loading--}
  if(a.status==="fulfilled")S.mails=a.value.mails||[];if(b.status==="fulfilled"){S.aoc=b.value.msgs||[];S.aocV=b.value}
  S.listErr=[a,b].filter(x=>x.status==="rejected").map(x=>x.reason.message).join(" · ");listUi()}
-function reset(){S.edit=null;S.keep=[];S.add=[];S.crew=[];$("#crCs").value="";$("#formTitle").textContent="New notice";$("#send").textContent="Send to all pilots";$("#cancel").hidden=true;["subject","body"].forEach(i=>$("#"+i).value="");$("#from").value=SETV.froms[0]||"Crew Management";$("#when").value="now";$("#atRow").hidden=true;$("#file").value="";attsUi();toSet(null)}
+function reset(){S.edit=null;S.base=null;S.keep=[];S.add=[];S.crew=[];$("#crCs").value="";$("#formTitle").textContent="New notice";$("#send").textContent="Send to all pilots";$("#cancel").hidden=true;["subject","body"].forEach(i=>$("#"+i).value="");$("#from").value=SETV.froms[0]||"Crew Management";$("#when").value="now";$("#atRow").hidden=true;$("#file").value="";attsUi();toSet(null)}
 const localInput=ms=>new Date(ms).toISOString().slice(0,16);
+/* a notice into the composer to edit: its attachments by key, and its version (S.base, sent back as base) */
+function mailFill(m){S.edit=m.id;S.base=m.ver!=null?m.ver:null;document.querySelector("input[name=kind][value=mail]").checked=true;S.keep=(m.att||[]).map(attK);S.add=[];toSet(m.to||null);$("#from").value=m.from;$("#subject").value=m.subject;$("#body").value=m.body;
+ const q=m.sendAt>Date.now();$("#when").value=q?"later":"now";$("#atRow").hidden=!q;if(q)$("#at").value=localInput(m.sendAt);$("#formTitle").textContent="Edit notice";$("#send").textContent=q?"Save changes":"Save changes (already sent)";$("#cancel").hidden=false;attsUi();preview()}
 document.addEventListener("click",async e=>{const t=e.target.closest("button");if(!t)return;
- if(t.dataset.rmk!=null){S.keep=S.keep.filter(n=>n!==+t.dataset.rmk);attsUi()}
+ if(t.dataset.rmk!=null){S.keep=S.keep.filter(n=>n!==t.dataset.rmk);attsUi()}
  else if(t.dataset.rma!=null){S.add.splice(+t.dataset.rma,1);attsUi()}
- else if(t.dataset.edit){const m=S.mails.find(x=>x.id===t.dataset.edit);if(!m)return;S.edit=m.id;document.querySelector("input[name=kind][value=mail]").checked=true;S.keep=m.att.map(a=>a.n);S.add=[];toSet(m.to||null);$("#from").value=m.from;$("#subject").value=m.subject;$("#body").value=m.body;
-  const q=m.sendAt>Date.now();$("#when").value=q?"later":"now";$("#atRow").hidden=!q;if(q)$("#at").value=localInput(m.sendAt);$("#formTitle").textContent="Edit notice";$("#send").textContent=q?"Save changes":"Save changes (already sent)";$("#cancel").hidden=false;attsUi();preview();say("");scrollTo({top:0,behavior:"smooth"})}
+ /* Edit asks, as New and Close do, before it puts another mail over the one being written */
+ else if(t.dataset.edit){const m=S.mails.find(x=>x.id===t.dataset.edit);if(!m)return;if(S.edit!==m.id&&cmDirty()&&!confirm("Discard the message you are writing?"))return;mailFill(m);say("");scrollTo({top:0,behavior:"smooth"})}
+ /* someone else's newer version of the notice being edited (a 409 on Save), in place of what was typed */
+ else if(t.dataset.mailtheirs!=null){const m=S.mails.find(x=>x.id===S.edit);if(!m)return;mailFill(m);say("Their version is loaded.",true)}
  else if(t.dataset.del){const m=S.mails.find(x=>x.id===t.dataset.del);if(!m||!confirm('Delete "'+m.subject+'"? Pilots will no longer see it.'))return;try{await api("/admin/api/mail?id="+encodeURIComponent(m.id),{method:"DELETE"});if(S.edit===m.id)reset();say("Deleted.",true);load()}catch(er){say(er.message)}}
  else if(t.dataset.acdel){const m=S.aoc.find(x=>x.id===t.dataset.acdel);if(!m||!confirm('Delete the AOC message "'+m.title+'"? It goes off every EFB.'))return;try{await api("/admin/api/aoc?id="+encodeURIComponent(m.id),{method:"DELETE"});say("Deleted.",true);load()}catch(er){say(er.message)}}
  else if(t.dataset.kf){S.kf=t.dataset.kf;document.querySelectorAll("[data-kf]").forEach(b=>b.setAttribute("aria-pressed",String(b===t)));listUi()}
@@ -1425,11 +1442,16 @@ document.addEventListener("click",async e=>{const t=e.target.closest("button");i
  else if(t.id==="crAddB")crAdd();
  else if(t.id==="send"&&kind()==="aoc"){const to=toGet();if(to&&to.crew){if(!to.cs){say("Add the flight's callsign (for example PAW123).");return}}else if(to&&!to.pilot&&!to.cid){say("Add the pilot's ID (for example PAW0006) or VATSIM CID.");return}const body=$("#acBody").value.trim();if(!body){say("Write the message first.");return}if(/___/.test(body)){say("Fill in the ___ first.");tplCaret($("#acBody"));return}
   t.disabled=true;try{await api("/admin/api/aoc",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:$("#acTitle").value,body,to,push:$("#acPush").checked})});$("#acBody").value="";acPreview();say("AOC message sent to "+toLabel(to)+".",true);load()}catch(er){say(er.message)}finally{t.disabled=false}}
- else if(t.id==="send"){const to=toGet();if(to&&to.crew){if(!to.cs){say("Add the flight's callsign (for example PAW123).");return}}else if(to&&!to.pilot&&!to.cid){say("Add the pilot's ID (for example PAW0006) or VATSIM CID.");return}const body={id:S.edit||undefined,to,from:$("#from").value,subject:$("#subject").value,body:$("#body").value,keepAtt:S.keep};
+ else if(t.id==="send"){const to=toGet();if(to&&to.crew){if(!to.cs){say("Add the flight's callsign (for example PAW123).");return}}else if(to&&!to.pilot&&!to.cid){say("Add the pilot's ID (for example PAW0006) or VATSIM CID.");return}const body={id:S.edit||undefined,to,from:$("#from").value,subject:$("#subject").value,body:$("#body").value,keepAtt:S.keep.slice()};
+  /* an edit says which version it was made from; a sent notice edited without a time keeps the time it went */
+  if(S.edit&&S.base!=null)body.base=S.base;
   if($("#when").value==="later"){if(!$("#at").value){say("Pick when it goes out.");return}const at=$("#at").value;body.sendAt=new Date(at+(at.length===16?":00Z":"Z")).toISOString()}
   /* the attachments first, each as it is; one the server no longer has (an hour went by) goes up again, once */
   const post=async()=>{await attUp();body.attIds=S.add.map(f=>f.id);return api("/admin/api/mail",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})};
-  t.disabled=true;try{try{await post()}catch(er){if(er.status!==410)throw er;S.add.forEach(f=>{f.id=""});await post()}const was=S.edit,later=body.sendAt&&Date.parse(body.sendAt)>Date.now();reset();say(was?"Saved.":later?"Scheduled.":"Sent to "+toLabel(to)+".",true);load()}catch(er){say(er.message)}finally{t.disabled=false}}});
+  t.disabled=true;try{try{await post()}catch(er){if(er.status!==410)throw er;S.add.forEach(f=>{f.id=""});await post()}const was=S.edit,later=body.sendAt&&Date.parse(body.sendAt)>Date.now();reset();say(was?"Saved.":later?"Scheduled.":"Sent to "+toLabel(to)+".",true);load()}
+  /* someone else changed the notice since it was opened: what was typed stays (the files uploaded too), their
+     version is the base now (Save again replaces it), and Load their version puts theirs in the composer */
+  catch(er){if(stale(er)&&S.edit===body.id){const c=er.data.current,i=S.mails.findIndex(x=>x.id===c.id);if(i>=0)S.mails[i]=c;else S.mails.unshift(c);S.base=c.ver;S.keep=S.keep.filter(k=>(c.att||[]).some(a=>attK(a)===k));attsUi();listUi();$("#msg").innerHTML=staleHtml(er,"data-mailtheirs")}else say(er.message)}finally{t.disabled=false}}});
 $("#when").addEventListener("change",()=>{$("#atRow").hidden=$("#when").value!=="later"});
 document.querySelectorAll("input[name=kind]").forEach(x=>x.addEventListener("change",kindUi));$("#crCs").addEventListener("input",toUi);$("#crAdd").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();crAdd()}});["acTitle","acBody"].forEach(i=>$("#"+i).addEventListener("input",acPreview));
 ["subject","body","from"].forEach(i=>$("#"+i).addEventListener("input",preview));
@@ -1523,7 +1545,7 @@ function dcProg(f){const p=$("#dcProg");p.hidden=f==null;if(f!=null)p.firstEleme
 function dcBusy(on){["dcFile","dcTitle","dcFolder","dcRev","dcAck","dcSave","dcCancel"].forEach(i=>{const e=$("#"+i);if(e)e.disabled=on});$("#dcSave").textContent=on?"Uploading…":DC.edit?"Save changes":"Upload";if(!on)dcProg(null)}
 function dcForm(){const d=DC.edit?dcDoc(DC.edit):null;$("#dcFormTitle").textContent=d?"Edit document":"Add a document";$("#dcFileL").firstChild.textContent=d?"Replace the file (optional) ":"PDF file ";
  $("#dcSave").textContent=d?"Save changes":"Upload";$("#dcCancel").hidden=!d}
-function dcReset(){DC.edit=null;DC.file=null;DC.cover="";DC.pages=0;["dcFile","dcTitle","dcFolder","dcRev"].forEach(i=>$("#"+i).value="");$("#dcAck").checked=false;$("#dcPre").hidden=true;dcForm();dcUi()}
+function dcReset(){DC.edit=null;DC.base=null;DC.file=null;DC.cover="";DC.pages=0;["dcFile","dcTitle","dcFolder","dcRev"].forEach(i=>$("#"+i).value="");$("#dcAck").checked=false;$("#dcPre").hidden=true;dcForm();dcUi()}
 /* one piece, with upload progress */
 function dcPut(url,blob,onp){return new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open("POST",url);x.setRequestHeader("Content-Type","application/octet-stream");
  x.timeout=120000;x.ontimeout=()=>rej(new Error("This piece took more than 2 minutes to upload. Check the connection and try again."));
@@ -1546,16 +1568,22 @@ async function dcSave(){if(DC.busy)return;const old=DC.edit?dcDoc(DC.edit):null,
  if(!old&&!DC.file){dcSay("Pick a PDF file first.");return}if(!title){dcSay("Give the document a title.");return}
  DC.busy=true;dcBusy(true);dcSay("");
  try{const body={id:old?old.id:dcId(),title,folder:$("#dcFolder").value.trim(),rev:$("#dcRev").value.trim(),ack:$("#dcAck").checked};
-  if(DC.file){const f=DC.file,v=old?old.v+1:1,n=Math.ceil(f.size/DC.piece);let sent=0;dcProg(0);
+  /* an edit or a replaced file says which version of the document it was made from */
+  if(old&&DC.base!=null)body.base=DC.base;
+  /* up: this upload's own id, on every piece and with the file: two uploads of one document at once never mix pieces */
+  if(DC.file){const f=DC.file,v=old?old.v+1:1,n=Math.ceil(f.size/DC.piece),up=ndUpId();let sent=0;dcProg(0);
    for(let i=0;i<n;i++){const part=f.slice(i*DC.piece,Math.min(f.size,(i+1)*DC.piece));
-    for(let tries=1;;tries++){try{await dcPut("/admin/api/docs/piece?id="+body.id+"&v="+v+"&i="+i+"&size="+f.size,part,l=>dcProg((sent+l)/f.size));break}
+    for(let tries=1;;tries++){try{await dcPut("/admin/api/docs/piece?id="+body.id+"&v="+v+"&i="+i+"&size="+f.size+"&up="+up,part,l=>dcProg((sent+l)/f.size));break}
      catch(er){if(tries>=3||/not a PDF|larger than|Not enough room|changed meanwhile|already|expired|signed in/i.test(er.message))throw er;await new Promise(r=>setTimeout(r,1500*tries))}}
     sent+=part.size;dcProg(sent/f.size)}
-   body.file={v,name:f.name,size:f.size,pages:DC.pages,n};if(DC.cover)body.cover=DC.cover.split(",")[1]}
+   body.file={v,name:f.name,size:f.size,pages:DC.pages,n,up};if(DC.cover)body.cover=DC.cover.split(",")[1]}
   await api("/admin/api/docs",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   const msg=old?(body.file?"Replaced. Pilots get the new version the next time their Documents check.":"Saved."):"Uploaded. Pilots see it in Flight › Documents › Polaris Airways.";
   DC.busy=false;dcBusy(false);dcReset();dcSay(msg,true);await dcLoad()}
- catch(er){dcSay(er.message)}finally{DC.busy=false;dcBusy(false)}}
+ /* someone else changed the document since it was opened (409, with current): the form stays as typed (and the file
+    picked: Save again uploads it as the next version of theirs and replaces theirs), and Load their version shows
+    theirs in the form */
+ catch(er){if(stale(er)&&old){const c=er.data.current,L=(DC.list&&DC.list.docs)||[],i=L.findIndex(d=>d.id===c.id);if(i>=0)L[i]={...L[i],...c};DC.cur=c;DC.base=c.ver;dcUi();$("#dcMsg").innerHTML=staleHtml(er,"data-dctheirs")}else dcSay(er.message)}finally{DC.busy=false;dcBusy(false)}}
 function dcUi(){const L=(DC.list&&DC.list.docs)||[];
  if(DC.err){$("#dcList").innerHTML='<div class="msg err">'+esc(DC.err)+"</div>";return}
  if(!DC.list){$("#dcList").innerHTML='<span class="empty">Loading…</span>';return}
@@ -1567,12 +1595,13 @@ function dcUi(){const L=(DC.list&&DC.list.docs)||[];
   +dcAckHtml(d)+'<div class="btns"><a class="btnl" href="/admin/api/docs/file?id='+encodeURIComponent(d.id)+'" target="_blank" rel="noopener">Open</a><button data-dcedit="'+esc(d.id)+'">Edit</button><button data-dcrep="'+esc(d.id)+'">Replace file</button><button class="warn" data-dcdel="'+esc(d.id)+'">Delete</button></div></div>').join("")).join("")
   :'<p class="empty">No documents yet. Upload a manual or an SOP on the left; pilots see it in the EFB under Flight › Documents.</p>'}
 async function dcLoad(){if(!pgHas("docs"))return;DC.err="";if(!PL.list)api("/admin/api/pilots").then(j=>{if(!PL.list){PL.list=j;dcUi()}}).catch(()=>{});try{const j=await api("/admin/api/docs");DC.list=j;DC.piece=j.piece||DC.piece;DC.fileMax=j.fileMax||DC.fileMax}catch(e){DC.err=e.message}dcUi()}
-document.addEventListener("click",async e=>{const b=e.target.closest("[data-dcedit],[data-dcrep],[data-dcdel],#dcSave,#dcCancel");if(!b)return;
- if(b.id==="dcSave"){dcSave();return}if(b.id==="dcCancel"){dcReset();dcSay("");return}
+document.addEventListener("click",async e=>{const b=e.target.closest("[data-dcedit],[data-dcrep],[data-dcdel],[data-dctheirs],#dcSave,#dcCancel");if(!b)return;
+ if(b.id==="dcSave"){dcSave();return}if(b.id==="dcCancel"){DC.cur=null;dcReset();dcSay("");return}
+ if(b.hasAttribute("data-dctheirs")){const d=DC.cur&&dcDoc(DC.cur.id);DC.cur=null;if(!d||DC.edit!==d.id||DC.busy)return;$("#dcTitle").value=d.title;$("#dcFolder").value=d.folder||"";$("#dcRev").value=d.rev||"";$("#dcAck").checked=!!d.ack;dcForm();dcUi();dcSay("Their version is loaded. A file you picked is still to be uploaded with Save; Cancel leaves it.",true);return}
  const id=b.dataset.dcedit||b.dataset.dcrep||b.dataset.dcdel,d=dcDoc(id);if(!d||DC.busy)return;
  if(b.dataset.dcdel){if(!confirm('Delete "'+d.title+'"? Pilots will no longer see it, and the copies on their devices are removed the next time their Documents check.'))return;
   b.disabled=true;try{await api("/admin/api/docs?id="+encodeURIComponent(id),{method:"DELETE"});if(DC.edit===id)dcReset();dcSay("Deleted.",true);await dcLoad()}catch(er){dcSay(er.message);b.disabled=false}return}
- DC.edit=id;DC.file=null;DC.cover="";DC.pages=0;$("#dcFile").value="";$("#dcPre").hidden=true;$("#dcTitle").value=d.title;$("#dcFolder").value=d.folder||"";$("#dcRev").value=d.rev||"";$("#dcAck").checked=!!d.ack;dcForm();dcUi();dcSay("");
+ DC.edit=id;DC.base=d.ver;DC.cur=null;DC.file=null;DC.cover="";DC.pages=0;$("#dcFile").value="";$("#dcPre").hidden=true;$("#dcTitle").value=d.title;$("#dcFolder").value=d.folder||"";$("#dcRev").value=d.rev||"";$("#dcAck").checked=!!d.ack;dcForm();dcUi();dcSay("");
  scrollTo({top:0,behavior:"smooth"});if(b.dataset.dcrep)$("#dcFile").click();else $("#dcTitle").focus()});
 PG_LOAD.docs=()=>dcLoad();
 /* ---------- Gates (Nov 2026): the gate plan of each airport drawn on its map from OpenStreetMap, the rules, a try-out,
@@ -1869,7 +1898,9 @@ const SE={tpl:null,dirty:false};
 const seSay=(id,t,ok)=>{const m=$(id);if(m)m.innerHTML=t?'<div class="msg '+(ok?"ok":"err")+'">'+esc(t)+"</div>":""};
 function setTplUi(){const el=$("#setTpl");if(!el)return;if(!SE.tpl){el.innerHTML='<span class="empty">Loading…</span>';return}
  el.innerHTML=SE.tpl.length?SE.tpl.map((t,i)=>'<div class="set-t"><input type="text" data-sett="'+i+'" data-f="title" value="'+esc(t.title)+'" maxlength="40" placeholder="TITLE" spellcheck="false" aria-label="Title"><span class="b">'+(i?'<button type="button" data-setup="'+i+'" title="Move up" aria-label="Move up">↑</button>':"")+'<button type="button" data-setrm="'+i+'" title="Remove" aria-label="Remove">✕</button></span><textarea data-sett="'+i+'" data-f="body" maxlength="2000" placeholder="{CS} {DEP}-{ARR} … (empty: staff write it all)" spellcheck="false" aria-label="Message">'+esc(t.body)+"</textarea></div>").join(""):'<p class="hint" style="margin:0">No templates.</p>'}
-async function setLoad(){try{const j=await opsGet("set",0);setApply(j.settings);if(!SE.dirty){SE.tpl=j.settings.tpl.map(t=>({...t}));$("#setFroms").value=j.settings.froms.join("\\n")}seSay("#setMsg","")}
+/* SE.ver: the version of the From names and templates the editor was filled from (sent back as base); SE.cur: someone
+   else's newer one, after a 409 */
+async function setLoad(){try{const j=await opsGet("set",0);setApply(j.settings);if(!SE.dirty){SE.tpl=j.settings.tpl.map(t=>({...t}));$("#setFroms").value=j.settings.froms.join("\\n");SE.ver=j.settings.ver;SE.cur=null}seSay("#setMsg","")}
  catch(e){seSay("#setMsg",e.message)}setTplUi()}
 document.addEventListener("input",e=>{const t=e.target;if(!t.closest||!t.closest("#cmSet"))return;
  if(t.dataset.sett!=null){SE.tpl[+t.dataset.sett][t.dataset.f]=t.value;SE.dirty=true;seSay("#setMsg","");return}
@@ -1880,9 +1911,11 @@ document.addEventListener("click",async e=>{const b=e.target.closest&&e.target.c
  if(b.dataset.setup!=null){const k=+b.dataset.setup;[SE.tpl[k-1],SE.tpl[k]]=[SE.tpl[k],SE.tpl[k-1]];SE.dirty=true;setTplUi();return}
  if(b.id==="setSave"){const froms=$("#setFroms").value.split("\\n").map(s=>s.trim()).filter(Boolean),tpl=(SE.tpl||[]).filter(t=>t.title.trim());
   if(!froms.length){seSay("#setMsg","Keep at least one From name.");return}
-  b.disabled=true;try{const j=await api("/admin/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({froms,tpl})});
-   OPS.set={at:Date.now(),v:{settings:j.settings},p:null,err:""};SE.dirty=false;SE.tpl=j.settings.tpl.map(t=>({...t}));$("#setFroms").value=j.settings.froms.join("\\n");setTplUi();setApply(j.settings);seSay("#setMsg","Saved. The composers use these now.",true)}
-  catch(er){seSay("#setMsg",er.message)}finally{b.disabled=false}}});
+  b.disabled=true;try{const j=await api("/admin/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({froms,tpl,...(SE.ver!=null?{base:SE.ver}:{})})});
+   OPS.set={at:Date.now(),v:{settings:j.settings},p:null,err:""};SE.dirty=false;SE.ver=j.settings.ver;SE.cur=null;SE.tpl=j.settings.tpl.map(t=>({...t}));$("#setFroms").value=j.settings.froms.join("\\n");setTplUi();setApply(j.settings);seSay("#setMsg","Saved. The composers use these now.",true)}
+  /* someone else saved meanwhile: the names and templates typed stay; theirs are the base now, and can be loaded */
+  catch(er){if(stale(er)){const c=er.data.current;SE.cur=c;SE.ver=c.ver;OPS.set={at:Date.now(),v:{settings:c},p:null,err:""};setApply(c);const m=$("#setMsg");if(m)m.innerHTML=staleHtml(er,"data-settheirs")}else seSay("#setMsg",er.message)}finally{b.disabled=false}return}
+ if(b.dataset.settheirs!=null){const c=SE.cur;if(!c)return;SE.cur=null;SE.dirty=false;SE.ver=c.ver;SE.tpl=c.tpl.map(t=>({...t}));$("#setFroms").value=c.froms.join("\\n");setTplUi();seSay("#setMsg","Their version is loaded.",true)}});
 window.addEventListener("beforeunload",e=>{if(SE.dirty){e.preventDefault();e.returnValue=""}});
 /* ---------- Settings: People and Roles (Nov 2026) ----------
    Which pages a role sees (no-p-*) and what it may change (no-a-*): classes on the page that hide what is not
@@ -1982,7 +2015,9 @@ function otLogUi(L){const el=$("#otLog");
 function otUi(){const L=otRows();otKpiUi(L);otWhyUi(L);otLiveUi();otLogUi(L);$("#otErr").innerHTML=OT.err?'<div class="msg err">'+esc(OT.err)+"</div>":""}
 async function otLoad(){if(!pgHas("reports"))return;try{const j=await api("/admin/api/ooo");OT.live=j.live||[];OT.log=j.log||[];OT.reasons=j.reasons||[];OT.err=""}catch(e){OT.err=e.message}OT.loaded=true;
  const a=document.activeElement;if(a&&a.closest&&a.closest("#otLog select"))return;otUi()}
-function otCsv(){const L=otRows(),iso=t=>t?new Date(t).toISOString().slice(0,16).replace("T"," "):"",q=v=>{const s=String(v==null?"":v);return /[",]/.test(s)?'"'+s.split('"').join('""')+'"':s};
+/* a cell that starts with = + - @ (or a tab or a return) is read as a formula by a spreadsheet: a callsign or a name
+   from vAMSYS must never run as one, so it gets a ' in front (numbers, a negative delay, stay numbers) */
+function otCsv(){const L=otRows(),iso=t=>t?new Date(t).toISOString().slice(0,16).replace("T"," "):"",q=v=>{let s=String(v==null?"":v);if(typeof v!=="number"&&/^[=+@\\t\\r-]/.test(s))s="'"+s;return /[",]/.test(s)?'"'+s.split('"').join('""')+'"':s};
  const head=["date","callsign","pilot","name","aircraft","dep","arr","std_utc","out_utc","off_utc","on_utc","in_utc","sta_utc","block_min","dep_delay_min","arr_delay_min","delay_reason"];
  const rows=L.map(r=>[iso(r.in||r.done).slice(0,10),r.cs,r.pilot,r.name,r.ac,r.dep,r.arr,iso(r.std),iso(r.out),iso(r.off),iso(r.on),iso(r.in),iso(r.sta),r.out&&r.in?Math.round((r.in-r.out)/6e4):"",otLate(r.out,r.std),otLate(r.in,r.sta),r.reason?otReason(r.reason):""]);
  const txt=[head,...rows].map(a=>a.map(q).join(",")).join(String.fromCharCode(10)),a=document.createElement("a");
@@ -2005,7 +2040,10 @@ const caType=k=>CA_TYPES.find(x=>x[0]===k)||CA_TYPES[3];
 const caZ=t=>new Date(t).toISOString().slice(11,16).replace(":","")+"Z";
 const caDate=t=>new Date(t).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
 const caLocal=t=>new Date(t).toLocaleString(undefined,{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
-const caPlain=h=>{const d=document.createElement("div");d.innerHTML=String(h||"");return (d.textContent||"").replace(/[ ]+/g," ").trim()};
+/* a vAMSYS event's description (HTML written elsewhere) as plain text. Parsed into a document of its own that runs
+   nothing and loads nothing (DOMParser): put in a page element, even one never shown, <img src=x onerror=…> would run
+   its script here, with the rights of whoever is signed in */
+const caPlain=h=>{let t="";try{t=new DOMParser().parseFromString(String(h||""),"text/html").body.textContent||""}catch(e){t=String(h||"").replace(/<[^>]*>/g," ")}return t.replace(/[ ]+/g," ").trim()};
 const caMonth0=t=>{const d=new Date(t);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1)};
 const caDay0=t=>{const d=new Date(t);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())};
 /* every occurrence that touches [a, b): { id, k (vAMSYS: "v"), s, e, v } */
@@ -2052,7 +2090,7 @@ function caVamHtml(x){const st=CA.vam[x.id]||{},s=Date.parse(x.start||""),e=Date
   '<label class="ca-chk"><input type="checkbox" id="caVShow"'+(st.hide?"":" checked")+"> Show in the EFB calendar</label>"+
   '<label for="caVNote">Polaris note <span class="hint" style="margin:0">shown with the event in the EFB</span></label><textarea id="caVNote" maxlength="1000" style="min-height:80px">'+esc(st.note||"")+"</textarea>"+
   '<div class="actions"><button type="button" class="primary" data-ca="vsave">Save</button><button type="button" data-ca="close">Close</button></div><div id="caMsg"></div><p class="hint">This event is managed in vAMSYS; changes there show here by themselves.</p>'}
-function caFormHtml(){const f=CA.form,d=t=>new Date(t).toISOString().slice(0,10),hm=t=>new Date(t).toISOString().slice(11,16);
+function caFormHtml(){const f=CA.form,d=t=>isFinite(t)?new Date(t).toISOString().slice(0,10):"",hm=t=>isFinite(t)?new Date(t).toISOString().slice(11,16):"";
  return "<h3>"+(f.id?"Edit entry":"New entry")+'</h3><div class="sub">All times UTC</div>'+
   '<label for="caT">Title</label><input type="text" id="caT" maxlength="100" value="'+esc(f.title||"")+'" placeholder="Group flight RCTP–RJAA" autocomplete="off">'+
   '<label for="caType">Type</label><select id="caType">'+CA_TYPES.map(t=>'<option value="'+t[0]+'"'+(t[0]===f.type?" selected":"")+">"+t[1]+"</option>").join("")+"</select>"+
@@ -2081,8 +2119,10 @@ function caWhoUi(){const f=CA.form,md=caWhoMode(),w=$("#caWho");w.hidden=md==="a
 function caAddP(){const i=$("#caAdd"),v=i.value.trim().toUpperCase().replace(/[^A-Z0-9]/g,"");if(!v)return;i.value="";const f=CA.form;f.m=f.m||[];
  const cid=/^[0-9]{4,9}$/.test(v),x=cid?{pilot:"",cid:v,name:""}:{pilot:v,cid:"",name:(typeof PLN!=="undefined"&&PLN[v])||""};
  if(f.m.some(y=>(x.pilot&&y.pilot===x.pilot)||(x.cid&&y.cid===x.cid)))return;f.m.push(x);caWhoUi();const n=$("#caAdd");if(n)n.focus()}
+/* the times as the fields have them: a start date cleared stays cleared (NaN), so Save says so rather than keep the
+   date it had */
 function caKeep(){const f=CA.form;if(!f||!$("#caT"))return;const r=caRead();
- Object.assign(f,{title:$("#caT").value,type:$("#caType").value,allDay:$("#caAll").checked,s:isFinite(r.s)?r.s:f.s,e:isFinite(r.e)?r.e:f.e,rep:$("#caRep").value,until:$("#caUntil").value?Date.parse($("#caUntil").value+"T23:59:00Z"):0,loc:$("#caLoc").value,body:$("#caBody").value,remind:+$("#caRem").value,efb:$("#caEfb").checked});
+ Object.assign(f,{title:$("#caT").value,type:$("#caType").value,allDay:$("#caAll").checked,s:r.s,e:r.e,rep:$("#caRep").value,until:$("#caUntil").value?Date.parse($("#caUntil").value+"T23:59:00Z"):0,loc:$("#caLoc").value,body:$("#caBody").value,remind:+$("#caRem").value,efb:$("#caEfb").checked});
  const cs=$("#caCs");if(cs)f.cs=cs.value.toUpperCase().replace(/[^A-Z0-9]/g,"")}
 function caUi(){caGridUi();caSideUi()}
 /* one load at a time; one asked for meanwhile (after a save, say) runs once more when it is done, and waits for that */
@@ -2108,10 +2148,15 @@ document.addEventListener("click",async e=>{const t=e.target.closest&&e.target.c
  if(k==="vsave"){const id=+CA.sel.slice(1);t.disabled=true;try{const j=await api("/admin/api/cal/vam",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,hide:!$("#caVShow").checked,note:$("#caVNote").value})});
   if(j.vam)CA.vam[id]=j.vam;else delete CA.vam[id];caGridUi();caSay("Saved.",true)}catch(er){caSay(er.message)}finally{t.disabled=false}return}
  if(k==="save"){caKeep();const f=CA.form,md=caWhoMode();
-  if(!f.title.trim()){caSay("Give the entry a title.");return}if(!isFinite(f.s)){caSay("Pick the date it starts.");return}
+  if(!f.title.trim()){caSay("Give the entry a title.");return}if(!isFinite(f.s)){caSay("Pick the date it starts.");return}if(!isFinite(f.e)){caSay("Pick the date it ends.");return}
   if(md==="crew"&&!f.cs){caSay("Write the flight's callsign.");return}if(md==="list"&&!(f.m||[]).length){caSay("Add the pilots it is for.");return}
   const body={id:f.id,title:f.title,type:f.type,s:f.s,e:f.e,allDay:f.allDay,rep:f.rep,until:f.until,loc:f.loc,body:f.body,remind:f.remind,efb:f.efb,to:md==="all"?null:md==="crew"?{crew:true,cs:f.cs,m:f.m}:{list:true,m:f.m}};
-  t.disabled=true;try{const j=await api("/admin/api/cal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});CA.form=null;CA.sel=j.item.id;CA.m=caMonth0(j.item.s);await caLoad()}catch(er){caSay(er.message);t.disabled=false}return}});
+  /* an edit says which version of the entry it was made from (stale) */
+  if(f.id&&f.ver!=null)body.base=f.ver;
+  t.disabled=true;try{const j=await api("/admin/api/cal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});CA.form=null;CA.cur=null;CA.sel=j.item.id;CA.m=caMonth0(j.item.s);await caLoad()}
+  catch(er){t.disabled=false;if(stale(er)&&CA.form===f){const c=er.data.current;CA.cur=c;f.ver=c.ver;const i=CA.items.findIndex(x=>x.id===c.id);if(i>=0)CA.items[i]=c;caGridUi();const m=$("#caMsg");if(m)m.innerHTML=staleHtml(er,'data-ca="theirs"')}else caSay(er.message)}return}
+ /* someone else's newer entry (a 409 above), into the form in place of what was typed */
+ if(k==="theirs"){const c=CA.cur;if(!c||!CA.form||CA.form.id!==c.id)return;CA.form={...c,m:c.to&&c.to.m?c.to.m.slice():[],cs:c.to&&c.to.cs||""};CA.cur=null;caUi();caSay("Their version is loaded.",true);return}});
 document.addEventListener("input",e=>{const t=e.target;if(!t.closest||!t.closest("#caSide")||!CA.form)return;if(["caSd","caSt","caEd","caEt","caAll","caRep"].includes(t.id)){if(t.id==="caSd"){const ed=$("#caEd");if(ed&&ed.value<t.value)ed.value=t.value}caWhenUi()}});
 document.addEventListener("change",e=>{const t=e.target;if(!t.closest||!t.closest("#caSide")||!CA.form)return;if(t.name==="cato"){caKeep();caWhoUi()}if(t.id==="caAll"||t.id==="caRep")caWhenUi()});
 document.addEventListener("keydown",e=>{if(e.key==="Enter"&&e.target.id==="caAdd"){e.preventDefault();caKeep();caAddP()}});
@@ -2421,9 +2466,11 @@ function hmUi(){if(pgNow!=="home")return;const P=pgHas,N=hmNeed(),v=k=>N.include
   :'<p class="empty" style="margin:6px 0">No Polaris flight on the map right now.</p>';
  /* the calendar's next two days */
  const up=CA.loaded?caOcc(now-36e5,now+2*864e5).slice(0,6):null;
- $("#hmUp").innerHTML=!up?'<span class="empty">Loading…</span>':up.length?up.map(o=>'<a class="hm-u" href="#cal" data-hmcal="'+esc(o.id)+'" data-hms="'+o.s+'"><time>'+esc(new Date(o.s).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",timeZone:"UTC"}))+"<br>"+(o.v&&o.v.allDay?"all day":caZ(o.s))+"</time><b>"+esc(o.x?o.x.name||"Event":o.v.title)+"</b><small>"+esc(o.x?"vAMSYS event":caType(o.v.type)[1]+(o.v.loc?" · "+o.v.loc:""))+"</small></a>").join("")
+ /* a calendar that could not be read says so, with Retry, rather than "Loading…" for ever */
+ $("#hmUp").innerHTML=!up?(CA.err?'<div class="msg err" style="margin:0">'+esc(CA.err)+' <button type="button" data-hmcalre>Retry</button></div>':'<span class="empty">Loading…</span>'):up.length?up.map(o=>'<a class="hm-u" href="#cal" data-hmcal="'+esc(o.id)+'" data-hms="'+o.s+'"><time>'+esc(new Date(o.s).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",timeZone:"UTC"}))+"<br>"+(o.v&&o.v.allDay?"all day":caZ(o.s))+"</time><b>"+esc(o.x?o.x.name||"Event":o.v.title)+"</b><small>"+esc(o.x?"vAMSYS event":caType(o.v.type)[1]+(o.v.loc?" · "+o.v.loc:""))+"</small></a>").join("")
   :'<p class="empty" style="margin:6px 0">Nothing in the next two days.</p>'}
-document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-hmgo],[data-hmcal]");if(!b)return;
+document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-hmgo],[data-hmcal],[data-hmcalre]");if(!b)return;
+  if(b.hasAttribute("data-hmcalre")){b.disabled=true;CA.err="";hmUi();caLoad().finally(()=>{if(pgNow==="home")hmUi()});return}
  if(b.dataset.hmcal){CA.sel=b.dataset.hmcal;CA.day=null;CA.form=null;CA.m=caMonth0(+b.dataset.hms);return}
  const g=b.dataset.hmgo;
  if(g.startsWith("fw:")){location.hash="#fw";if(window.pmLive)window.pmLive.show(g.slice(3));return}
@@ -2504,7 +2551,8 @@ function tkFormUi(){const f=$("#tkForm"),F=TK.form;f.hidden=!F;if(!F){f.innerHTM
   +'<div><label for="tkFWho">Person</label><select id="tkFWho"><option value="">Anyone in the department</option>'+ppl.map(p=>'<option value="'+esc(p.email)+'"'+(p.email===F.who?" selected":"")+">"+esc(p.email)+"</option>").join("")+"</select></div>"
   +'<div><label for="tkFPri">Priority</label><select id="tkFPri">'+TK_PRI.map((n,i)=>'<option value="'+i+'"'+(i===F.pri?" selected":"")+">"+n+"</option>").join("")+"</select></div>"
   +'<div><label for="tkFDue">Due <small>UTC, optional</small></label><input type="datetime-local" id="tkFDue" value="'+(F.due?new Date(F.due).toISOString().slice(0,16):"")+'"></div></div>'
-  +'<div class="actions"><button class="primary" type="button" id="tkFSave">'+(F.id?"Save":"Publish")+'</button><button type="button" id="tkFCancel">Cancel</button></div>'}
+  +'<div class="actions"><button class="primary" type="button" id="tkFSave">'+(F.id?"Save":"Publish")+'</button><button type="button" id="tkFCancel">Cancel</button></div>'
+  +(F.cur?staleHtml({message:F.curErr||"Someone else changed this task after you opened it, so yours was not saved."},"data-tktheirs"):"")}
 function tkFormRead(){const F=TK.form;if(!F||!$("#tkTitle"))return;F.title=$("#tkTitle").value;F.body=$("#tkBodyIn").value;F.dept=$("#tkFDept").value;F.who=$("#tkFWho").value;F.pri=+$("#tkFPri").value||0;
  const v=$("#tkFDue").value,d=v?Date.parse(v+":00Z"):0;F.due=isFinite(d)?d:0}
 async function tkOpen(id){TK.sel=id;if(!TK.det||TK.det.task.id!==id)TK.det=null;tkSay(null);tkUi();
@@ -2520,11 +2568,16 @@ async function tkPost1(body,el,ok){TK.busy=true;TK.lq=(TK.lq||0)+1;if(el)el.disa
   tkSay(null);if(j.task){tkMerge(j.task);if(TK.sel===j.task.id)TK.det={task:j.task,evs:j.evs||[]}}
   if(body.op==="del"){TK.list=(TK.list||[]).filter(t=>t.id!==body.id);if(TK.sel===body.id){TK.sel="";TK.det=null}}
   if(ok)ok(j);return j}
- catch(e){tkSay(e.message,false,["state","who","note"].includes(body.op)&&!!TK.sel);return null}
+ catch(e){
+  /* an edit over someone else's newer change of the task (409, with current): the form stays as typed, theirs is the
+     base now (Save again replaces it) and Load their version puts it in the form */
+  if(stale(e)&&body.op==="edit"&&TK.form&&TK.form.id===body.id){const c=e.data.current;tkFormRead();TK.form.ver=c.ver;TK.form.who0=c.who||"";TK.form.dept0=c.dept;TK.form.cur=c;TK.form.curErr=e.message;tkMerge(c);if(TK.det&&TK.det.task.id===c.id)TK.det.task=c;tkSay(null);tkFormUi();return null}
+  tkSay(e.message,false,["state","who","note"].includes(body.op)&&!!TK.sel);return null}
  finally{TK.busy=false;TK.lq++;if(el)el.disabled=false;tkCount();tkUi();if(pgNow==="home")hmUi()}}
 async function tkTick(){await tkLoad();if(!TK.sel||pgNow!=="tasks")return;
  try{const id=TK.sel,q=TK.lq,j=await api("/admin/api/tasks?id="+encodeURIComponent(id));if(TK.sel===id&&!TK.busy&&q===TK.lq){TK.det=j;tkMerge(j.task);if(!tkBusyIn())tkDetUi()}}catch(e){}}
-document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-tk],[data-tknew],[data-tkmine],[data-tkx],[data-tkst],[data-tkedit],[data-tkdel],#tkNoteAdd,#tkFSave,#tkFCancel,[data-hmtk],[data-hmdept]");if(!b)return;
+document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-tk],[data-tknew],[data-tkmine],[data-tkx],[data-tkst],[data-tkedit],[data-tkdel],#tkNoteAdd,#tkFSave,#tkFCancel,[data-tktheirs],[data-hmtk],[data-hmdept]");if(!b)return;
+ if(b.hasAttribute("data-tktheirs")){const F=TK.form,c=F&&F.cur;if(!c)return;TK.form={id:c.id,title:c.title,body:c.body,dept:c.dept,who:c.who,who0:c.who||"",dept0:c.dept,pri:c.pri,due:c.due,ver:c.ver};tkFormUi();tkSay("Their version is loaded.",true);tkUi();return}
  if(b.dataset.tk){tkOpen(b.dataset.tk);return}
  if(b.dataset.hmtk){TK.sel=b.dataset.hmtk;TK.det=null;location.hash="#tasks";return}
  if(b.dataset.hmdept!=null){TK.dept=b.dataset.hmdept;TK.mine=false;TK.sel="";TK.det=null;location.hash="#tasks";return}
@@ -2533,11 +2586,16 @@ document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest
  if(b.hasAttribute("data-tkx")){TK.sel="";TK.det=null;tkSay(null);tkUi();return}
  const t=TK.det&&TK.det.task;
  if(b.dataset.tkst){if(t)tkPost({op:"state",id:t.id,state:b.dataset.tkst},b);return}
- if(b.hasAttribute("data-tkedit")){if(!t)return;TK.form={id:t.id,title:t.title,body:t.body,dept:t.dept,who:t.who,pri:t.pri,due:t.due};tkSay(null);tkFormUi();tkUi();$("#tkForm").scrollIntoView({block:"nearest"});$("#tkTitle").focus();return}
+ /* an edit keeps the version it was made from (ver, sent as base) and the person as it read them (who0) */
+ if(b.hasAttribute("data-tkedit")){if(!t)return;TK.form={id:t.id,title:t.title,body:t.body,dept:t.dept,who:t.who,who0:t.who||"",dept0:t.dept,pri:t.pri,due:t.due,ver:t.ver};tkSay(null);tkFormUi();tkUi();$("#tkForm").scrollIntoView({block:"nearest"});$("#tkTitle").focus();return}
  if(b.hasAttribute("data-tkdel")){if(!t||!confirm('Delete the task "'+t.title+'"? Its notes go with it.'))return;tkPost({op:"del",id:t.id},b,()=>tkSay("Deleted "+t.title+".",true));return}
  if(b.id==="tkNoteAdd"){if(!t)return;const v=$("#tkNote").value.trim();if(!v){tkSay("Write the note first",false,true);tkUi();return}tkPost({op:"note",id:t.id,text:v},b,()=>{$("#tkNote").value=""});return}
  if(b.id==="tkFSave"){tkFormRead();const F=TK.form;if(!F.title.trim()){tkSay("Give the task a title");tkUi();$("#tkTitle").focus();return}
-  tkPost({op:F.id?"edit":"new",id:F.id||undefined,title:F.title,body:F.body,dept:F.dept,who:F.who,pri:F.pri,due:F.due},b,j=>{TK.form=null;tkFormUi();tkSay(F.id?"Saved.":"Published to "+tkDept(F.dept)+".",true);if(j.task&&!F.id&&innerWidth>1100){TK.sel=j.task.id;TK.det={task:j.task,evs:j.evs||[]}}});return}
+  /* an edit sends the person only when it was changed here (or the department was, which leaves it for anyone): never
+     the one it read put back over someone who took the task meanwhile; and base, the version it was made from */
+  const tb={op:F.id?"edit":"new",id:F.id||undefined,title:F.title,body:F.body,dept:F.dept,pri:F.pri,due:F.due};
+  if(!F.id||(F.who||"")!==F.who0||F.dept!==F.dept0)tb.who=F.who;if(F.id&&F.ver!=null)tb.base=F.ver;
+  tkPost(tb,b,j=>{TK.form=null;tkFormUi();tkSay(F.id?"Saved.":"Published to "+tkDept(F.dept)+".",true);if(j.task&&!F.id&&innerWidth>1100){TK.sel=j.task.id;TK.det={task:j.task,evs:j.evs||[]}}});return}
  if(b.id==="tkFCancel"){TK.form=null;tkSay(null);tkFormUi();tkUi();return}});
 document.addEventListener("change",e=>{const t=e.target;
  if(t.id==="tkDept"){TK.dept=t.value;tkUi();return}
@@ -2610,7 +2668,7 @@ const CNP=(()=>{
   return{meta,files,sha:zs,cycle:meta.pub.slice(2),checked:base.length}}
  /* ---- AIXM, read with patterns: each file holds one feature type, one per message:hasMember ---- */
  const RX=new Map(),rx=(k,s,f)=>{let r=RX.get(k);if(!r){r=new RegExp(s,f||"");RX.set(k,r)}return r};
- const unx=s=>s.replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&#(\\d+);/g,(m,n)=>String.fromCharCode(+n)).replace(/&amp;/g,"&");
+ const unx=xmlUnx;
  const mem=t=>t?t.split("<message:hasMember>").slice(1):[];
  const raw=(s,n)=>{const m=rx("r"+n,"<aixm:"+n+"(\\\\s[^>]*)?>([^<]*)</aixm:"+n+">").exec(s);return m?{t:unx(m[2].trim()),a:m[1]||""}:null};
  const val=(s,n)=>{const x=raw(s,n);return x&&x.t!==""?x.t:null};
@@ -2726,7 +2784,8 @@ const CNP=(()=>{
      const A1=mk(a=>a),A2=mk(a=>90-a),prev=out.length?out[out.length-1]:null,nx=k+1<segs.length?ptsOf(segs[k+1][0])[0]:null;
      const err=o=>(prev?km(prev,o[0]):0)+(nx?km(nx,o[o.length-1]):0);let o=A1;if((prev||nx)&&err(A2)+0.05<err(A1)){o=A2;arcFlip++}
      out.push(...o);continue}
-    out.push(...ptsOf(x))}
+    /* one at a time: a long posList (tens of thousands of points) spread as arguments goes past what a call takes */
+    for(const p of ptsOf(x))out.push(p)}
    if(out.length<3)return null;const f=out[0],l=out[out.length-1];if(km(f,l)>0.01)out.push([f[0],f[1]]);
    /* drop points closer than 30 m to the one before */
    const o2=[out[0]];for(let i=1;i<out.length;i++)if(km(o2[o2.length-1],out[i])>0.03||i===out.length-1)o2.push(out[i]);return o2}
@@ -2768,7 +2827,7 @@ const CNP=(()=>{
    goes to the server, one AIRAC at a time (POST /admin/api/navdata/jp). */
 const JPP=(()=>{
  const r4=x=>Math.round(x*1e4)/1e4,r5=x=>Math.round(x*1e5)/1e5;
- const unx=s=>String(s).replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&#(\\d+);/g,(m,n)=>String.fromCharCode(+n)).replace(/&amp;/g,"&").replace(/[\\s　]+/g," ").trim();
+ const unx=s=>xmlUnx(String(s)).replace(/[\\s　]+/g," ").trim();
  /* 20261126 -> AIRAC "2612" (28-day cycles counted from AIRAC 2601, 22 Jan 2026) */
  const E0=Date.UTC(2026,0,22),CY=28*864e5;
  const airac=ymd=>{const t=Date.UTC(+ymd.slice(0,4),+ymd.slice(4,6)-1,+ymd.slice(6,8)),n=Math.floor((t-E0)/CY),f=E0+n*CY,yr=new Date(f).getUTCFullYear(),first=E0+Math.ceil((Date.UTC(yr,0,1)-E0)/CY)*CY;
@@ -2971,6 +3030,28 @@ const ndJpFile=f=>ndRun("jp",async c=>{if(!/\\.zip$/i.test(f.name))throw new Err
   const r=await ndPost("/admin/api/navdata/jp",{meta:{pub:y.pub,eff:y.eff,product:"AIP-JP"},file:f.name,size:f.size,st:d.st,apt:{},asp:d.asp,cells});
   done.push("AIRAC "+y.pub.slice(2)+(r.active===r.cycle?" (in use now)":Date.parse(r.eff)>Date.now()?" (from "+ndZ(Date.parse(r.eff))+")":"")+": "+d.st.asp+" airspaces, "+d.st.seg+" airway legs, "+d.st.fix+" fixes, "+d.st.nav+" navaids")}
  return "Uploaded. "+done.join(". ")+"."});
+/* One aerodrome's charts for one AIRAC (x: { a, F: [{ name, file }] }), four PDFs at a time, then the commit that puts
+   them in use (Dec 2026). Each upload has an id of its own (up, [a-z0-9]{8,24}, sent with every PDF and with the
+   commit; one the server answers with in its place is used from then on): the
+   server keeps its PDFs apart until that commit, so two uploads of one aerodrome, or one given up half way, never mix
+   their files with each other's or with those in use. The first PDF that fails (after its tries) stops the rest: no
+   more are sent, those on their way are cut off, and nothing is committed. kind: jpcharts | cncharts; row(i, f): the
+   file's entry in the commit; prog(f): one more sent */
+async function ndChartUp(kind,x,eff,row,prog){
+ let up=ndUpId();const ctl=typeof AbortController==="function"?new AbortController():null,files=[];let next=0,stop=null;
+ const sig=()=>{const t=ndTmo(120000);return ctl&&typeof AbortSignal!=="undefined"&&typeof AbortSignal.any==="function"&&t?AbortSignal.any([t,ctl.signal]):ctl&&!t?ctl.signal:t};
+ const one=async()=>{for(;;){if(stop)return;const i=next++;if(i>=x.F.length)return;const f=x.F[i];
+  for(let tr=0;;tr++){if(stop)return;
+   try{const r=await fetch("/admin/api/navdata/"+kind+"/put?apt="+encodeURIComponent(x.a)+"&eff="+encodeURIComponent(eff)+"&i="+i+"&up="+encodeURIComponent(up),{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/pdf"},body:f.file,signal:sig()});
+    let j=null;try{j=await r.json()}catch(e){}
+    if(!r.ok)throw new Error((j&&j.error)||"HTTP "+r.status);if(j&&typeof j.up==="string"&&/^[a-z0-9]{8,24}$/.test(j.up))up=j.up;break}
+   catch(e){if(stop)return;if(tr>=2){stop=new Error(x.a+" "+f.name+": "+e.message);if(ctl)try{ctl.abort()}catch(z){}return}}}
+  if(stop)return;files[i]=row(i,f);prog(f)}};
+ /* every loop has stopped before this goes on: none is still writing when the error shows */
+ await Promise.allSettled([one(),one(),one(),one()]);if(stop)throw stop;
+ await ndPost("/admin/api/navdata/"+kind+"/commit",{apt:x.a,eff,up,files})}
+/* an upload's id for the server ([a-z0-9]{8,24}): 24 random hex digits */
+const ndUpId=()=>typeof crypto!=="undefined"&&crypto.randomUUID?crypto.randomUUID().replace(/-/g,"").slice(0,24):(dcId()+dcId()).slice(0,24);
 /* Japan's charts: the aerodrome folders (RJTT__20261126/RJTT__IAC (…)_20260416.pdf); a folder already here is skipped */
 const ndJcFiles=items=>ndRun("jpc",async c=>{const G={};
  for(const it of items){const p=String(it.path||"").split("/");if(p.some(x=>/^AD2_Combine$/i.test(x)))continue;
@@ -2986,14 +3067,7 @@ const ndJcFiles=items=>ndRun("jpc",async c=>{const G={};
   E.filter(e=>!act||e>=act).forEach(e=>{const F=G[a+"|"+e],h=(have[a]||[]).find(v=>v.eff===e),size=F.reduce((s,x)=>s+x.file.size,0);
    if(h&&h.n===F.length&&h.size===size)skip++;else todo.push({a,e,F,size})})});
  const total=todo.reduce((s,x)=>s+x.F.length,0),bytes=todo.reduce((s,x)=>s+x.size,0);let sent=0,sentB=0;
- for(const x of todo){let next=0;const files=[];
-  const one=async()=>{for(;;){const i=next++;if(i>=x.F.length)return;const f=x.F[i];
-   for(let tr=0;;tr++){try{const r=await fetch("/admin/api/navdata/jpcharts/put?apt="+x.a+"&eff="+x.e+"&i="+i,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/pdf"},body:f.file,signal:ndTmo(120000)});
-     if(!r.ok){let j=null;try{j=await r.json()}catch(e){}throw new Error((j&&j.error)||"HTTP "+r.status)}break}
-    catch(e){if(tr>=2)throw new Error(x.a+" "+f.name+": "+e.message)}}
-   files[i]={i,file:f.name,s:f.file.size};sent++;sentB+=f.file.size;c.msg="Uploading "+x.a+" · "+sent+" of "+total+" charts · "+ndMB(sentB)+" of "+ndMB(bytes);ndMsg("jpc")}};
-  await Promise.all([one(),one(),one(),one()]);
-  await ndPost("/admin/api/navdata/jpcharts/commit",{apt:x.a,eff:x.e,files})}
+ for(const x of todo)await ndChartUp("jpcharts",x,x.e,(i,f)=>({i,file:f.name,s:f.file.size}),f=>{sent++;sentB+=f.file.size;c.msg="Uploading "+x.a+" · "+sent+" of "+total+" charts · "+ndMB(sentB)+" of "+ndMB(bytes);ndMsg("jpc")});
  const apts=new Set(todo.map(x=>x.a));
  return todo.length?"Uploaded "+total+" charts ("+ndMB(bytes)+") for "+apts.size+" aerodrome"+(apts.size>1?"s":"")+": "+[...apts].sort().slice(0,12).join(", ")+(apts.size>12?" …":"")+"."+(skip?" "+skip+" folder"+(skip>1?"s were":" was")+" already here.":""):"Nothing new: all "+skip+" aerodrome folders are already here."});
 /* China's charts: the eAIP Full Package folder (EAIP2026-11.V1.5_Web). Its AD index (Data/JsonPath/AD.JSON) names every
@@ -3017,14 +3091,7 @@ const ndCcFiles=items=>ndRun("cnc",async c=>{let ad=null;const byT=new Map();
  const have=(await api("/admin/api/navdata/cncharts")).apts||{},todo=[];let skip=0;
  Object.keys(G).sort().forEach(a=>{const F=G[a].slice(0,400),size=F.reduce((s,x)=>s+x.file.size,0),h=(have[a]||[]).find(v=>v.eff===eff);if(h&&h.n===F.length&&h.size===size)skip++;else todo.push({a,F,size})});
  const total=todo.reduce((s,x)=>s+x.F.length,0),bytes=todo.reduce((s,x)=>s+x.size,0);let sent=0,sentB=0;
- for(const x of todo){let next=0;const files=[];
-  const one=async()=>{for(;;){const i=next++;if(i>=x.F.length)return;const f=x.F[i];
-   for(let tr=0;;tr++){try{const r=await fetch("/admin/api/navdata/cncharts/put?apt="+x.a+"&eff="+eff+"&i="+i,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/pdf"},body:f.file,signal:ndTmo(120000)});
-     if(!r.ok){let j=null;try{j=await r.json()}catch(e){}throw new Error((j&&j.error)||"HTTP "+r.status)}break}
-    catch(e){if(tr>=2)throw new Error(x.a+" "+f.name+": "+e.message)}}
-   files[i]={i,file:f.name,s:f.file.size,chg:f.chg?1:0};sent++;sentB+=f.file.size;c.msg="AIRAC "+cyc+" · uploading "+x.a+" · "+sent+" of "+total+" charts · "+ndMB(sentB)+" of "+ndMB(bytes);ndMsg("cnc")}};
-  await Promise.all([one(),one(),one(),one()]);
-  await ndPost("/admin/api/navdata/cncharts/commit",{apt:x.a,eff,files})}
+ for(const x of todo)await ndChartUp("cncharts",x,eff,(i,f)=>({i,file:f.name,s:f.file.size,chg:f.chg?1:0}),f=>{sent++;sentB+=f.file.size;c.msg="AIRAC "+cyc+" · uploading "+x.a+" · "+sent+" of "+total+" charts · "+ndMB(sentB)+" of "+ndMB(bytes);ndMsg("cnc")});
  const apts=new Set(todo.map(x=>x.a)),when=Date.UTC(+eff.slice(0,4),+eff.slice(4,6)-1,+eff.slice(6,8))-8*36e5;
  return (todo.length?"AIRAC "+cyc+": uploaded "+total+" charts ("+ndMB(bytes)+") for "+apts.size+" aerodrome"+(apts.size>1?"s":"")+"."+(skip?" "+skip+" were already here.":""):"Nothing new: AIRAC "+cyc+" is already here for all "+skip+" aerodromes.")
   +(miss?" "+miss+" charts AD.JSON names were not in the folder.":"")+(when>Date.now()?" Pilots get it from "+ndZ(when)+" (00:00 Beijing).":"")});
@@ -3056,23 +3123,31 @@ document.addEventListener("click",async e=>{const b=e.target.closest&&e.target.c
  await ndRun(rg,async()=>{await ndPost("/admin/api/navdata/"+rg+"/delete",{cycle:cy});return "AIRAC "+cy+" removed."})});
 /* ---------- Documents: a cover for a document that has none ----------
    The cover is the first page, drawn in the browser when a PDF is uploaded. A document whose cover could not be drawn
-   then gets one here, the next time the Documents page is open: one at a time, each tried once per visit. */
+   then gets one here, the next time the Documents page is open: one at a time, each tried once per visit, and only by
+   a role that may change documents (the server refuses anyone else). A version whose cover cannot be made (pdf.js
+   cannot draw it, or the server refuses the picture) is remembered in this browser (localStorage pmCovFail) and not
+   tried again on the next visits; a new version of the document is tried afresh. A network or server error is not
+   remembered: that one is tried again next time. */
 const DCC={busy:false,tried:new Set()};
-async function dcCovFill(){if(DCC.busy||!DC.list||!Array.isArray(DC.list.docs))return;const L=DC.list.docs.filter(d=>!d.cover&&d.size<=60*1048576&&!DCC.tried.has(d.id+":"+d.v));if(!L.length)return;DCC.busy=true;let made=0;
+const dcCovFail={get(){try{const v=JSON.parse(localStorage.getItem("pmCovFail")||"{}");return v&&typeof v==="object"?v:{}}catch(e){return{}}},
+ add(k){try{const v=this.get();v[k]=Date.now();const o={};Object.keys(v).sort((a,b)=>v[b]-v[a]).slice(0,200).forEach(x=>{o[x]=v[x]});localStorage.setItem("pmCovFail",JSON.stringify(o))}catch(e){}}};
+async function dcCovFill(){if(DCC.busy||!DC.list||!Array.isArray(DC.list.docs)||(PERM&&!PERM.can.has("docs")))return;const fail=dcCovFail.get();
+ const L=DC.list.docs.filter(d=>!d.cover&&d.size<=60*1048576&&!DCC.tried.has(d.id+":"+d.v)&&!fail[d.id+":"+d.v]);if(!L.length)return;DCC.busy=true;let made=0;
  try{const lib=await dcLib();
-  for(const d of L){DCC.tried.add(d.id+":"+d.v);let task=null;
-   try{const r=await fetch("/admin/api/docs/file?id="+encodeURIComponent(d.id),{credentials:"same-origin"});if(!r.ok)continue;
-    task=lib.getDocument({data:await r.arrayBuffer(),isEvalSupported:false});const doc=await task.promise,pg=await doc.getPage(1),v=pg.getViewport({scale:1}),vp=pg.getViewport({scale:Math.min(480/v.width,640/v.height)}),c=document.createElement("canvas");
+  for(const d of L){const key=d.id+":"+d.v;DCC.tried.add(key);let task=null,got=false;
+   try{const r=await fetch("/admin/api/docs/file?id="+encodeURIComponent(d.id),{credentials:"same-origin"});if(!r.ok)continue;const ab=await r.arrayBuffer();got=true;
+    task=lib.getDocument({data:ab,isEvalSupported:false});const doc=await task.promise,pg=await doc.getPage(1),v=pg.getViewport({scale:1}),vp=pg.getViewport({scale:Math.min(480/v.width,640/v.height)}),c=document.createElement("canvas");
     c.width=Math.round(vp.width);c.height=Math.round(vp.height);const g=c.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,c.width,c.height);await pg.render({canvasContext:g,viewport:vp}).promise;
     let q=.82,blob=null;for(;;){blob=await new Promise(res=>c.toBlob(res,"image/jpeg",q));if(!blob||blob.size<=380000||q<=.4)break;q-=.15}
-    if(!blob)continue;const p=await fetch("/admin/api/docs/cover?id="+encodeURIComponent(d.id)+"&v="+d.v,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"image/jpeg"},body:blob});if(p.ok)made++}
-   catch(e){}finally{try{if(task)task.destroy()}catch(e){}}}}
+    if(!blob){dcCovFail.add(key);continue}got=false;const p=await fetch("/admin/api/docs/cover?id="+encodeURIComponent(d.id)+"&v="+d.v,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"image/jpeg"},body:blob});
+    if(p.ok)made++;else if([400,413,415,422].includes(p.status))dcCovFail.add(key)}
+   catch(e){if(got)dcCovFail.add(key)}finally{try{if(task)task.destroy()}catch(e){}}}}
  catch(e){}DCC.busy=false;if(made){try{DC.list=await api("/admin/api/docs")}catch(e){}dcUi()}}
 {const _l=dcLoad;dcLoad=async function(){const r=await _l.apply(this,arguments);dcCovFill();return r}}
 /* ---------- Automatic messages (Nov 2026): the AOC messages the server sends crews by itself. Each is on or off (kept
    with the gate plan, stands.js), the arrival gate has its timing, and each has its wording (aoctpl.js). ---------- */
 const AU_K=[["gate","on","Arrival gate","Before landing: a free gate at the destination, from the gate plan"],["dep","dep","Departure gate","When the crew check in: a free gate at the departure airport"],["ls","ls","Final loadsheet","15 minutes before STD, to crews who checked in with their SimBrief plan"],["sig","sig","SIGMET on the route","In flight: a SIGMET at their level within the next 900 nm, once per FIR and hazard"],["inr","inr","Arrival report","At the gate: OOOI times, block and air time, on time or late, the gate and the METAR"],["rel","rel","Dispatch release","When the crew’s plan is in: checked against the dispatch policy, then released, or not, with what to change"]];
-const AT={v:null,ed:{},dirty:{},pt:0,foc:null,open:"",more:{},err:"",emp:"",tip:0};
+const AT={v:null,ed:{},dirty:{},ver:{},cur:{},pt:0,foc:null,open:"",more:{},err:"",emp:"",tip:0};
 const auSay=(t,ok)=>{const m=$("#auEdMsg")||$("#auMsg");if(m)m.innerHTML=t?'<div class="msg '+(ok?"ok":"err")+'">'+esc(t)+"</div>":""};
 const auTop=(t,ok)=>{const m=$("#auMsg");if(m)m.innerHTML=t?'<div class="msg '+(ok?"ok":"err")+'">'+esc(t)+"</div>":""};
 const auKind=k=>AT.v&&AT.v.kinds.find(x=>x.k===k);
@@ -3093,7 +3168,10 @@ function dpLogHtml(){const L=(DP.v&&DP.v.log)||[];
 function auLast(l){if(!l)return"Not sent lately";const d=new Date(l.t),today=d.toISOString().slice(0,10)===new Date().toISOString().slice(0,10);
  return "Last: "+(l.cs?l.cs+" · ":"")+(today?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short",timeZone:"UTC"})+" ")+stZ(l.t)}
 async function atLoad(){if(!["gates","auto"].some(pgHas))return;if(AT.v&&Object.keys(AT.dirty).length)return;
- try{const v=await api("/admin/api/aoctpl");AT.v=v;AT.ed={};v.kinds.forEach(x=>{AT.ed[x.k]={...v.tpl[x.k]}});AT.dirty={};AT.err=""}catch(e){AT.err=e.message}if(pgNow==="auto")auUi()}
+ try{const v=await api("/admin/api/aoctpl");AT.v=v;AT.ed={};AT.ver={};AT.cur={};v.kinds.forEach(x=>{AT.ed[x.k]={...v.tpl[x.k]};AT.ver[x.k]=atVerOf(x,v.tpl[x.k],v.ver&&v.ver[x.k])});AT.dirty={};AT.err=""}catch(e){AT.err=e.message}if(pgNow==="auto")auUi()}
+/* each message's version (aoctpl.js, Dec 2026: ver on each kind), sent back as base with its wording; the first
+   number found of the places a server may give it, none (a server from before): no base, saved as before */
+const atVerOf=(...a)=>{for(const x of a){if(typeof x==="number")return x;if(x&&typeof x.ver==="number")return x.ver}return null};
 /* the editor's highlighting (Dec 2026): the textarea's text with its fields marked, drawn behind it. The textarea's
    own text is transparent and it stays a plain textarea, so typing, copy and paste and undo are the browser's own; the
    mirror follows its scrolling, and a field's description shows on hover. The old syntax ({X:9}, [[ ]]) is marked
@@ -3177,14 +3255,14 @@ document.addEventListener("change",e=>{const t=e.target;if(!t||!t.dataset||t.dat
 document.addEventListener("focusin",e=>{const t=e.target;if(t&&t.dataset&&t.dataset.atf)AT.foc=t.dataset.atf});
 document.addEventListener("toggle",e=>{const d=e.target;if(d&&d.dataset&&d.dataset.aumore)AT.more[d.dataset.aumore]=d.open},true);
 document.addEventListener("click",async e=>{const t=e.target.closest&&e.target.closest("#auto [data-aued],#auto [data-attk],#auto [data-ausave],#auto [data-aureset],#auto [data-auconv]");if(!t||t.disabled)return;const d=t.dataset;
- if(d.aued){const k=d.aued;if(AT.open&&AT.dirty[AT.open]){if(!confirm("Discard the changes to the wording of “"+auKind(AT.open).name+"”?"))return;AT.ed[AT.open]={...AT.v.tpl[AT.open]};delete AT.dirty[AT.open]}
+ if(d.aued){const k=d.aued;if(AT.open&&AT.dirty[AT.open]){if(!confirm("Discard the changes to the wording of “"+auKind(AT.open).name+"”?"))return;if(AT.cur[AT.open])atTheirs(AT.open);else AT.ed[AT.open]={...AT.v.tpl[AT.open]};delete AT.dirty[AT.open]}
   AT.open=AT.open===k?"":k;AT.foc=null;AT.emp="";auTop("");auUi();if(AT.open){const r=$('[data-auk="'+k+'"]');if(r)r.scrollIntoView({block:"nearest",behavior:"smooth"})}return}
  const k=AT.open,K=auKind(k);if(!K)return;
  if(d.attk){const f=AT.foc&&K.fields.some(x=>x[0]===AT.foc)?AT.foc:(K.fields.find(x=>x[2]>1)||K.fields[0])[0],el=document.querySelector('#auto [data-atf="'+f+'"]');if(!el)return;
   const a=el.selectionStart==null?el.value.length:el.selectionStart,b=el.selectionEnd==null?a:el.selectionEnd,ins="{"+d.attk+"}";el.value=el.value.slice(0,a)+ins+el.value.slice(b);el.focus();el.setSelectionRange(a+ins.length,a+ins.length);
   el.dispatchEvent(new Event("input",{bubbles:true}));return}
  if(d.aureset){if(!confirm("Put the original wording of “"+K.name+"” back?"))return;t.disabled=true;
-  try{const r=await api("/admin/api/aoctpl",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,reset:true})});AT.ed[k]={...r.fields};AT.v.tpl[k]={...r.fields};K.changed=r.changed;K.preview=r.preview;delete AT.dirty[k];auUi();auSay("The original wording is back.",true)}
+  try{const r=await atapi("/admin/api/aoctpl",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,reset:true})});if(!r){t.disabled=false;return}AT.ed[k]={...r.fields};AT.v.tpl[k]={...r.fields};AT.ver[k]=atVerOf(r,r.fields);K.changed=r.changed;K.preview=r.preview;delete AT.dirty[k];auUi();auSay("The original wording is back.",true)}
   catch(er){t.disabled=false;auSay(er.message)}return}
  /* old wording in the simple format: into the editor to check (the preview, and what reads differently), saved only with Save */
  if(d.auconv){t.disabled=true;
@@ -3196,9 +3274,22 @@ document.addEventListener("click",async e=>{const t=e.target.closest&&e.target.c
     if(lead!==(ST.saved.lead||30)||miss!==(ST.saved.miss||"skip")){await auPlan({lead,miss});done.push("timing")}}
    if(k==="rel"&&DP.v){const P=DP.v.policy,b={};document.querySelectorAll("#auto [data-dpf]").forEach(el=>{const v=el.type==="checkbox"?el.checked:+el.value;if(v!==P[el.dataset.dpf]||P.bad)b[el.dataset.dpf]=v});
     if(Object.keys(b).length){const r=await api("/admin/api/dispatch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({policy:b})});DP.v.policy=r.policy;done.push("policy")}}
-   if(AT.dirty[k]){const r=await api("/admin/api/aoctpl",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,fields:AT.ed[k],v:2,old:AT.ed[k].old||[]})});AT.ed[k]={...r.fields};AT.v.tpl[k]={...r.fields};K.changed=r.changed;K.preview=r.preview;delete AT.dirty[k];done.push("wording")}
+   if(AT.dirty[k]){const r=await atapi("/admin/api/aoctpl",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:k,fields:AT.ed[k],v:2,old:AT.ed[k].old||[]})});if(!r){t.disabled=false;return}AT.ed[k]={...r.fields};AT.v.tpl[k]={...r.fields};AT.ver[k]=atVerOf(r,r.fields);K.changed=r.changed;K.preview=r.preview;delete AT.dirty[k];done.push("wording")}
    auUi();auSay(done.length?"Saved. “"+K.name+"” is sent with this "+done.join(" and ")+" from now on.":"Nothing was changed.",true)}
   catch(er){t.disabled=false;if(er.status===409)auUi();auSay(er.message)}}});
+/* A save of one message's wording (or its reset), with base: the ver of the wording the editor was filled from
+   (aoctpl.js, Dec 2026; none from a server from before: saved as before). Someone else saved it since (409, with
+   current { kind, fields (with ver), changed, preview }): nothing was changed; what was typed stays, theirs is the base
+   now (Save again replaces it), the message says so with Load their version, and this answers null. A 409 without
+   current is a page from before the simple format (aoctpl.js): thrown, as before */
+async function atapi(u,o){const b=JSON.parse(o.body),k=b.kind;if(AT.ver[k]!=null)b.base=AT.ver[k];
+ try{const r=await api(u,{...o,body:JSON.stringify(b)});delete AT.cur[k];return r}
+ catch(er){if(!stale(er))throw er;const c=er.data.current;AT.cur[k]=c;AT.ver[k]=atVerOf(c,c.fields);const m=$("#auEdMsg")||$("#auMsg");if(m)m.innerHTML=staleHtml(er,'data-autheirs="'+esc(k)+'"');return null}}
+/* their wording (the 409 above), into the editor in place of what was typed */
+/* the wording someone else saved (a 409's current) becomes the one shown and saved against: Load theirs, and Discard after a 409 (else the next save sends the newer base with the older wording, replacing theirs unseen) */
+function atTheirs(k){const c=AT.cur[k],K=auKind(k);if(!c||!K)return false;const f=c.fields||(c.tpl&&c.tpl[k])||c;AT.ed[k]={...f};delete AT.ed[k].ver;AT.v.tpl[k]={...AT.ed[k]};AT.ver[k]=atVerOf(c,f);if(typeof c.changed==="boolean")K.changed=c.changed;if(c.preview)K.preview=c.preview;delete AT.cur[k];delete AT.dirty[k];return true}
+document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("#auto [data-autheirs]");if(!t)return;const k=t.dataset.autheirs,c=AT.cur[k],K=auKind(k);if(!c||!K||AT.open!==k)return;
+ atTheirs(k);auUi();auSay("Their wording is loaded.",true)});
 window.addEventListener("beforeunload",e=>{if(Object.keys(AT.dirty).length){e.preventDefault();e.returnValue=""}});
 PG_LOAD.auto=()=>{auUi();stLoad();atLoad();dpLoad()};
 
@@ -3303,7 +3394,8 @@ function bcStatus(){const el=$("#bcSt");if(!el)return;const c=BC.cfg,ch=(k,t)=>'
 function bcClock(){const e=$("#bcClock"),s=bcSt();if(e&&s&&s.stream&&s.stream.on)e.lastChild.textContent="ON AIR "+bcDur(s.stream.dur+(Date.now()-(BC.pc.statsAt||Date.now())))}
 /* Setup: the fields keep what is being typed */
 function bcSetUi(force){const c=BC.cfg;if(!c)return;const d=bcDir();
- if(force||!BC.dirty){$("#bcOnC").checked=!!c.on;$("#bcPilot").value=c.pilot||"";$("#bcTitle").value=c.title||"";$("#bcSub").value=c.sub||"";BC.dirty=false}
+ /* BC.base: the version of the setup the form was filled from (Setup › Save sends it as base) */
+ if(force||!BC.dirty){$("#bcOnC").checked=!!c.on;$("#bcPilot").value=c.pilot||"";$("#bcTitle").value=c.title||"";$("#bcSub").value=c.sub||"";BC.dirty=false;BC.base=c.ver}
  const auto=bcScenes().find(s=>BC_SLATE.test(s)),L=bcScenes().slice();if(c.slate&&!L.includes(c.slate))L.unshift(c.slate);
  const want=BC.dirty?$("#bcSlate").value:c.slate||"";
  {const sl=$("#bcSlate"),h='<option value="">'+esc(auto?"Automatic: "+auto:bcScenes().length?"Automatic: none sounds like it":"Automatic (from OBS’s scenes)")+"</option>"+L.map(s=>'<option value="'+esc(s)+'"'+(s===want?" selected":"")+">"+esc(s)+"</option>").join("");
@@ -3379,7 +3471,12 @@ function bcCmd(op,name,x,done){if(!bcDir())return;const w=BC.ws;if(!w||w.readySt
 function bcPick(name){if(!bcDir()||!bcScenes().includes(name))return;BC.pvw=name;bcTiles();bcMon();try{BC.ws.send(JSON.stringify({pvw:name}))}catch(e){}}
 function bcTake(){const p=BC.pvw,g=bcObsOn()?BC.pc.pgm:"";if(!bcDir()||!p||p===g)return;bcCmd("scene",p,{swap:true})}
 function bcBrb(){const s=bcSlate();if(!s){bcSay("No “Back soon” scene yet: pick one under Setup (or name one Back soon in OBS)");return}bcCmd("scene",s,{swap:false})}
-async function bcPost(body,okMsg){try{const j=await api("/admin/api/desk",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(j&&j.cfg)BC.cfg=j.cfg;if(okMsg)bcSay(okMsg,true);return true}catch(e){bcSay(e.message);return false}finally{bcSetUi(false);bcStatus();bcOvs();bcAuto();bcEm();bcCamLink()}}
+/* a change this page makes itself (a switch, the rules) moves the setup's version on: the form being typed in takes
+   it as its base too, so only someone else's change is a 409 on Save. A 409 on Setup › Save (with current): what was
+   typed stays, theirs is the base now (Save again replaces it), and Load their version puts it in the form */
+async function bcPost(body,okMsg){const was=BC.cfg&&BC.cfg.ver;try{const j=await api("/admin/api/desk",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(j&&j.cfg){BC.cfg=j.cfg;if(body.base==null&&BC.base===was)BC.base=j.cfg.ver}if(okMsg)bcSay(okMsg,true);return true}
+ catch(e){if(stale(e)&&body.base!=null){BC.cur=e.data.current;BC.base=BC.cur.ver;const m=$("#bcMsg");if(m)m.innerHTML=staleHtml(e,"data-bctheirs")}else bcSay(e.message);return false}finally{bcSetUi(false);bcStatus();bcOvs();bcAuto();bcEm();bcCamLink()}}
+document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-bctheirs]");if(!b||!BC.cur)return;BC.cfg={...(BC.cfg||{}),...BC.cur};BC.cur=null;BC.dirty=false;bcSetUi(true);bcSay("Their setup is loaded.",true)});
 const bcCfg=(cfg,okMsg)=>bcPost({op:"cfg",cfg},okMsg);
 /* (P2, Nov 2026) a rule changed shows at once (BC.rw: the rules as they will be), and goes to the desk one change after
    another, each with all those before it: rapid × and + Add never undo each other. One refused puts back the rules the
@@ -3404,7 +3501,7 @@ document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest
   case "bcTake":bcTake();break;
   case "bcBrb":case "bcBrb2":bcBrb();break;
   case "bcRef":bcCmd("refresh","",null,j=>{if(j.ok)bcSay("OBS asked again for its scenes",true)});break;
-  case "bcSave":bcCfg({on:$("#bcOnC").checked,pilot:$("#bcPilot").value.trim().toUpperCase(),title:$("#bcTitle").value,sub:$("#bcSub").value,slate:$("#bcSlate").value},"Saved").then(ok=>{if(ok){BC.dirty=false;bcSetUi(true)}});break;
+  case "bcSave":bcPost({op:"cfg",cfg:{on:$("#bcOnC").checked,pilot:$("#bcPilot").value.trim().toUpperCase(),title:$("#bcTitle").value,sub:$("#bcSub").value,slate:$("#bcSlate").value},...(BC.base!=null?{base:BC.base}:{})},"Saved").then(ok=>{if(ok){BC.cur=null;BC.dirty=false;bcSetUi(true)}});break;
   case "bcCopy":{const u=$("#bcUrl").value;(navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(()=>bcSay("The overlay link is copied",true),()=>{$("#bcUrl").select();bcSay("Copy the selected link")});break}
   case "bcTok":if(BC.arm==="bcTok"&&Date.now()-BC.armT<5000){BC.arm="";t.textContent="New link";bcPost({op:"token"},"A new overlay link: put it in OBS’s Browser source").then(()=>{})}else{BC.arm="bcTok";BC.armT=Date.now();t.textContent="Press again: the old link stops";setTimeout(()=>{if(BC.arm==="bcTok"){BC.arm="";t.textContent="New link"}},5000)}break;
   case "bcStart":bcArm("bcStart",()=>bcCmd("start"));break;

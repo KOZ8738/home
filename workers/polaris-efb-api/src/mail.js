@@ -7,9 +7,17 @@
    mails to all pilots; a mail to one pilot goes only to the session whose pilot ID or VATSIM CID matches. Attachment
    links carry a short signature that lasts 6 to 12 hours, because a link opened in a new tab cannot send the sign-in.
 
-   KV (STORE):  mail:v1:index          -> [{ id, t, sendAt, from, subject, body, att:[{ name, type, size }], to, by, edited }]
-                mail:v1:att:<id>:<n>   -> attachment bytes
+   KV (STORE):  mail:v1:index          -> [{ id, t, sendAt, from, subject, body, att:[{ name, type, size, k }], to, by, edited }]
+                mail:v1:att:<id>:<k>   -> attachment bytes, under the attachment's own key k (Dec 2026: an attachment kept
+                                          when the mail is edited keeps its key, so a change made at the same time never
+                                          keeps or drops the wrong file). One saved before keys has no k: its key is
+                                          the place it had then (keyOf), and the next edit writes that down as its k
                 mail:v1:tmp:<id>       -> an attachment uploaded for a mail being written (an hour; metadata { name, type, size, by })
+                mail:v1:tmpby:<email>  -> [{ id, size, at }] what that person uploaded and has not sent yet (an hour)
+   The index is kept in the ops ledger (ledger.js, document "mail"; KV keeps the copy the pilots read), and so is the
+   From names and AOC templates record (document "settings"). Each mail, and that record, has a version (ver: when it
+   last changed); a save that says what it was made from (base) is refused (409, with the record as it is now) when
+   someone else changed it since.
    Vars:        ACCESS_TEAM_DOMAIN (e.g. polaris.cloudflareaccess.com), ACCESS_AUD (the Access application's AUD tag),
                 ADMIN_EMAILS (optional extra allow list, comma separated),
                 ADMIN_OWNERS (optional secret, comma separated: the break-glass, always administrators once through
@@ -30,14 +38,27 @@ import { oooAdmin } from './ooo.js';
 import { tasksAdmin } from './tasks.js';
 import { taskMailReady } from './taskmail.js';
 import { kvJson, plainObj, queue } from './kvread.js';
-import { docEdit, docRead, hasLedger } from './ledger.js';
+import { docEdit, docRead, hasLedger, DOCS, kvRetire } from './ledger.js';
 
-class MailError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+/* extra: more of the answer that goes with the error (a 409's current record) */
+class MailError extends Error { constructor(status, msg, extra) { super(msg); this.status = status; if (extra) this.extra = extra; } }
 const MAIL_MAX = 300, BODY_MAX = 20000, ATT_MAX = 5 * 1024 * 1024, ATT_COUNT = 5;
 /* attachments: uploaded one by one as they are (POST /admin/api/mail/att), kept an hour for the mail they go with;
    base64 in the mail's JSON only for a small one (a page from before Nov 2026): decoding it costs CPU byte by byte */
 const TMP = 'mail:v1:tmp:', TMP_TTL = 3600, B64_MAX = 64 * 1024;
 const ATT_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'text/plain'];
+/* what one person may have uploaded and not sent yet, within the hour (attStage): two full mails' worth, not a way to
+   fill KV */
+const TMP_BY = 'mail:v1:tmpby:', TMP_N = 10, TMP_BYTES = 25 * 1024 * 1024;
+/* the index, kept whole in one part of the ledger (2 MB at most, ledger.js): past MAIL_BYTES the oldest mails go, as
+   past MAIL_MAX */
+const MIDX = 'mail:v1:index', MAIL_BYTES = 1_500_000, MAIL_DOWN = 'Polaris Mail is temporarily unavailable; please try again';
+/* an attachment's key in storage: its own (k), or for one saved before keys, the place it had then */
+const keyOf = (a, i) => String((a && a.k) || i);
+const attKey = (id, a, i) => 'mail:v1:att:' + id + ':' + keyOf(a, i);
+const newKey = () => 'a' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+/* a 409: someone else changed it since the page read it; nothing was changed */
+const STALE_MSG = (what, by) => (by ? String(by).split('@')[0] : 'Someone else') + ' changed ' + what + ' after you opened it, so yours was not saved.';
 const jsonRes = (body, status, headers) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers } });
 
 /* ---- Cloudflare Access: who is signed in on /admin ---- */
@@ -89,7 +110,7 @@ const MINE_MS = 120_000, MINE = new WeakMap();
 const mineOf = (kv) => { let x = MINE.get(kv); if (!x) MINE.set(kv, (x = { add: new Map(), del: new Map() })); return x; };
 const mailV = (m) => (m && (m.edited || m.t)) || 0;
 async function readIndex(kv) {
-  const list = (await kvJson(kv, 'mail:v1:index', { shape: 'array', msg: 'Polaris Mail is temporarily unavailable; please try again', Err: MailError })) || [], now = Date.now(), mine = mineOf(kv);
+  const list = (await kvJson(kv, MIDX, { shape: 'array', msg: 'Polaris Mail is temporarily unavailable; please try again', Err: MailError })) || [], now = Date.now(), mine = mineOf(kv);
   for (const [id, x] of mine.add) if (now - x.at > MINE_MS) mine.add.delete(id);
   for (const [id, at] of mine.del) if (now - at > MINE_MS) mine.del.delete(id);
   if (!mine.add.size && !mine.del.size) return list;
@@ -102,23 +123,61 @@ async function readIndex(kv) {
   /* newest first, as the index is kept: a mail just sent is never past the pilots' first 100 (mailPublic) */
   return out.sort((a, b) => (b.sendAt || b.t) - (a.sendAt || a.t));
 }
-/* the index, newest first and MAIL_MAX at most: the mails let go past that take their attachments with them */
-async function writeIndex(kv, list) {
-  list.sort((a, b) => (b.sendAt || b.t) - (a.sendAt || a.t));
-  const keep = list.slice(0, MAIL_MAX), gone = list.slice(MAIL_MAX);
-  await kv.put('mail:v1:index', JSON.stringify(keep)); memIdx = null;
-  const mine = mineOf(kv), now = Date.now();
-  for (const m of gone) {
-    if (!m || !m.id) continue;
-    mine.add.delete(m.id); mine.del.set(m.id, now);
-    for (let i = 0; i < (m.att || []).length; i++) { try { await kv.delete('mail:v1:att:' + m.id + ':' + i); } catch (e) { /* best effort: KV error */ } }
-  }
-  return keep;
+/* the index, newest first: MAIL_MAX mails at most, and MAIL_BYTES (the newest is always kept). -> { keep, gone }.
+   Counted in UTF-8 bytes, as the ledger counts what it keeps: a notice in Chinese or Japanese is up to three bytes a
+   character, so counting characters let the index pass the ledger's 1.9 MB while nothing was trimmed (every save 503) */
+const newest = (a, b) => (b.sendAt || b.t) - (a.sendAt || a.t);
+const ENC = new TextEncoder(), utf8 = (x) => ENC.encode(JSON.stringify(x)).length;
+export function trimIndex(list) {
+  list.sort(newest);
+  let n = 2, i = 0;
+  for (; i < list.length && i < MAIL_MAX; i++) { n += utf8(list[i]) + 1; if (i && n > MAIL_BYTES) break; }
+  return { keep: list.slice(0, i), gone: list.slice(i) };
 }
-/* a save or a delete reads the index from KV itself (never memIdx, the pilots' 20-second copy) and writes it back, one
-   after another in this isolate (kvread.js queue), so two staff saving at once both keep their mail */
+/* the index's document in the ops ledger (ledger.js DOCS): registered here, as only this module writes it */
+/* (ledger.js lists it as "mail"; given here too only where it does not, so this module works on its own) */
+if (!DOCS.mail) DOCS.mail = { [MIDX]: { id: (x) => x.id, sort: newest } };
+/* A change to the index. fn(list) only works out the change (through the ledger it is made again on the newer list
+   when another change beat it there, so it writes nothing) and returns { next: the whole new list, ... }, or no next
+   for nothing to change; it may throw (404, 409). The list is trimmed (trimIndex) and kept: through the ops ledger,
+   one change after another from every isolate (KV's copy is written after), or without one in KV, one change after
+   another in this isolate (kvread.js queue), on the index read with what this isolate saved lately (readIndex), never
+   on memIdx, the pilots' 20-second copy. The mails let go take their attachments with them.
+   -> what fn returned, with keep (the index kept) and gone */
 const mailChange = queue();
+async function mailEdit(env, kv, fn) {
+  const run = async (list) => { const r = await fn(list); if (!r || !r.next) return r; const t = trimIndex(r.next); return { ...r, ...t, put: { [MIDX]: t.keep } }; };
+  const r = hasLedger(env)
+    ? await docEdit(env, 'mail', (v) => { if (v[MIDX] != null && !Array.isArray(v[MIDX])) throw new MailError(503, MAIL_DOWN); return run(v[MIDX] || []); }, { Err: MailError, msg: MAIL_DOWN })
+    : await mailChange(async () => { const x = await run(await readIndex(kv)); if (x && x.put) await kv.put(MIDX, JSON.stringify(x.keep)); return x; });
+  if (r && r.put) {
+    memIdx = null;
+    const mine = mineOf(kv), now = Date.now();
+    for (const m of r.gone) {
+      if (!m || !m.id) continue;
+      mine.add.delete(m.id); mine.del.set(m.id, now);
+      await dropAtt(kv, r, (m.att || []).map((a, i) => attKey(m.id, a, i)));
+    }
+  }
+  return r;
+}
+/* attachments the index no longer names: deleted now once KV's copy of the index has the change (r.kvSynced, ledger.js
+   docEdit); while it has not, pilots reading it may still open them, so KV lets them go by itself in an hour (kvRetire) */
+async function dropAtt(kv, r, keys) {
+  if (!keys.length) return;
+  if (r && r.kvSynced === false) { await kvRetire(kv, keys); return; }
+  for (const k of keys) { try { await kv.delete(k); } catch (e) { /* best effort: KV error */ } }
+}
+/* the index as it is kept now, for staff: the ledger's (KV's copy can be a minute behind it), KV's without one */
+async function adminIndex(env, kv) {
+  if (!hasLedger(env)) return readIndex(kv);
+  let v; try { v = (await docRead(env, 'mail')).v[MIDX]; } catch (e) { console.warn('[mail] from the ledger:', e && e.message); throw new MailError(503, MAIL_DOWN); }
+  if (v != null && !Array.isArray(v)) throw new MailError(503, MAIL_DOWN);
+  return (v || []).filter(Boolean).sort(newest);
+}
 const pub = (m) => ({ id: m.id, t: m.sendAt || m.t, from: m.from, subject: m.subject, body: m.body, att: (m.att || []).map((a, i) => ({ n: i, name: a.name, type: a.type, size: a.size })), to: m.to ? (m.to.crew ? { cs: m.to.cs || '', crew: 1 } : { cs: m.to.cs || '', pilot: m.to.pilot || '' }) : null, edited: m.edited || 0 });
+/* a mail as staff see it: its version (ver, which a save sends back as base) and each attachment's key (keepAtt) */
+const staffView = (m) => ({ ...pub(m), att: (m.att || []).map((a, i) => ({ n: i, key: keyOf(a, i), name: a.name, type: a.type, size: a.size })), to: m.to || null, sendAt: m.sendAt || m.t, created: m.t, by: m.by || '', ver: mailV(m) });
 const LINK_MS = 6 * 3600_000;
 
 /* GET /api/efb/mail: what the pilots' Mail app shows (sent, not scheduled for later) */
@@ -145,7 +204,7 @@ export async function mailAttachment(url, env, h, linkSig) {
   if (!(e > Date.now()) || !k || k !== await linkSig(env, id + ':' + n + ':' + e)) throw new MailError(401, 'This attachment link has expired. Open the message in the EFB again.');
   const m = (await readIndex(kv)).find((x) => x.id === id);
   if (!m || (m.sendAt || m.t) > Date.now() || !m.att || !m.att[n]) throw new MailError(404, 'No such attachment');
-  const a = m.att[n], body = await kv.get('mail:v1:att:' + id + ':' + n, 'arrayBuffer');
+  const a = m.att[n], body = await kv.get(attKey(id, a, n), 'arrayBuffer');
   if (!body) throw new MailError(404, 'No such attachment');
   return new Response(body, { status: 200, headers: { ...h, 'Content-Type': a.type, 'Content-Disposition': 'inline; filename="' + a.name.replace(/[^\w.\- ]+/g, '_') + '"', 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' } });
 }
@@ -167,7 +226,28 @@ export const SET_DEF = {
     { title: 'OPS NOTICE', body: '' },
   ],
 };
-async function readSettings(kv) { const v = await kv.get(SETTINGS, 'json'); return { ...SET_DEF, ...(v && typeof v === 'object' ? v : {}) }; }
+/* the record as kept (null: never saved): the ledger's (document "settings"), KV's without one. A read that fails is
+   an error (503), never the defaults: a save is never made on them, nor a From name refused by them */
+if (!DOCS.settings) DOCS.settings = { [SETTINGS]: {} };
+const SET_DOWN = 'The From names and templates are temporarily unavailable; please try again';
+async function savedSettings(env) {
+  if (!hasLedger(env)) return kvJson(env.STORE, SETTINGS, { shape: 'object', msg: SET_DOWN, Err: MailError });
+  let v; try { v = (await docRead(env, 'settings')).v[SETTINGS]; } catch (e) { console.warn('[settings] from the ledger:', e && e.message); throw new MailError(503, SET_DOWN); }
+  if (v != null && !plainObj(v)) throw new MailError(503, SET_DOWN);
+  return v || null;
+}
+/* the record's version: when it was last saved (0: never) */
+const setVer = (v) => (v && +v.at) || 0;
+const setView = (v) => ({ ...SET_DEF, ...(plainObj(v) ? v : {}), ver: setVer(v) });
+async function readSettings(env) { return setView(await savedSettings(env)); }
+/* The From names are binding once staff have saved a list (Messages › From names and templates): a notice goes out
+   only from a name on it, or, edited, from the name it already had. Until a list is saved (or with one saved without
+   names, which the editor does not allow) any name goes, as the composer's names are then only suggestions. */
+function fromAllowed(saved, from, old) {
+  const list = saved && Array.isArray(saved.froms) ? saved.froms.map((x) => String(x).replace(/\s+/g, ' ').trim()) : [];
+  const f = String(from).replace(/\s+/g, ' ').trim();
+  return !list.length || list.includes(f) || (!!old && String(old.from).replace(/\s+/g, ' ').trim() === f);
+}
 function cleanSettings(b) {
   const one = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
   const froms = [...new Set((Array.isArray(b.froms) ? b.froms : []).map((x) => one(x, 60)).filter(Boolean))].slice(0, 20);
@@ -239,11 +319,18 @@ const roleOf = (R, email) => { if (!Object.keys(R.people).length) return 'admin'
 const roleName = (R, id) => id === 'admin' ? 'Administrator' : (own(R.roles, id) && R.roles[id].name) || id;
 /* what each change is made from (P2, Nov 2026): a role may make it only while it also sees one of these pages (as the
    admin page's role editor ties them, RL_ACTS in admin.js), so "send messages" without Messages or Flight Watch, say,
-   lets nothing through. "settings" is the automatic messages (Automatic messages, the gate plan's switches on Gates)
-   and the From names and AOC templates, edited in Messages too. Broadcast's own desk (/admin/api/desk, its channel on
-   /admin/api/cam) wants Broadcast itself.
-   Publishing tasks is from Tasks, which every role sees. Administrators may do everything. */
-export const ACT_PAGES = { live: ['bc', 'fw'], msg: ['comms', 'fw'], gates: ['gates', 'fw'], delay: ['fw', 'reports'], docs: ['docs'], docsdel: ['docs'], cal: ['cal'], navdata: ['navdata'], pilots: ['pilots'], settings: ['settings', 'gates', 'comms'] };
+   lets nothing through. "settings" ("change automatic messages") is two things, each tied to its own page (Dec 2026):
+   the automatic messages themselves (their wording, /admin/api/aoctpl; the dispatch release's policy,
+   /admin/api/dispatch; and their on/off switches and timing in the gate plan) want the Automatic messages page, and
+   the From names and AOC templates (/admin/api/settings, edited in Messages) want Messages (roleNeeds: 'auto' and
+   'settings'). So "settings" with Messages alone changes the From names and templates only, and with Gates alone
+   nothing (it once let a role that sees only Gates or Messages reword the automatic messages and switch them).
+   Broadcast's own desk (/admin/api/desk, its channel on /admin/api/cam) wants Broadcast itself.
+   Publishing tasks is from Tasks, which every role sees. Administrators (and the owners) see every page, so may do
+   everything. */
+export const ACT_PAGES = { live: ['bc', 'fw'], msg: ['comms', 'fw'], gates: ['gates', 'fw'], delay: ['fw', 'reports'], docs: ['docs'], docsdel: ['docs'], cal: ['cal'], navdata: ['navdata'], pilots: ['pilots'], settings: ['settings', 'comms'] };
+/* the page each half of "settings" is made from (above) */
+const SETTINGS_PAGE = { auto: 'settings', settings: 'comms' };
 const actOk = (a, pages) => !ACT_PAGES[a] || ACT_PAGES[a].some((p) => pages.includes(p));
 function permsOf(R, id) {
   if (id === 'admin') return { pages: ['home', 'tasks', ...ROLE_PAGES], can: [...ROLE_ACTS, 'roles', 'diag'] };
@@ -325,7 +412,8 @@ function roleNeeds(method, path) {
   if (/^\/admin\/api\/docs(\/|$)/.test(path)) return method === 'DELETE' ? 'docsdel' : 'docs';
   if (path === '/admin/api/pilots/signout') return 'pilots';
   if (/^\/admin\/api\/navdata(\/|$)/.test(path)) return 'navdata';
-  if (path === '/admin/api/settings' || path === '/admin/api/aoctpl' || path === '/admin/api/dispatch') return 'settings';
+  if (path === '/admin/api/aoctpl' || path === '/admin/api/dispatch') return 'auto';
+  if (path === '/admin/api/settings') return 'settings';
   if (path === '/admin/api/tasks') return 'task';   /* checked in tasks.js: publishers, and a department's own people */
   return 'admin';
 }
@@ -512,8 +600,15 @@ export async function mailAdmin(req, url, env, opts) {
         if (rp.length && !rp.some((p) => perm.pages.includes(p))) return jsonRes({ error: 'Your role (' + roleName(RR, role) + ') does not see ' + rp.map((p) => PAGE_NAME[p]).join(' or ') + '. An administrator can change that under Settings \u203a Roles.' }, 403);
       }
       if (ROLE_ACTS.includes(need) && !may(need)) return no(ACT_NAME[need]);
-      /* the gate plan: its gates are Gates, its automatic-message switches are Settings; what may not change is kept */
-      if (need === 'stands') { if (!may('gates') && !may('settings')) return no(ACT_NAME.gates); lim = { sw: !may('settings'), apts: !may('gates') }; }
+      /* "settings", by the page each half is made from (ACT_PAGES): the automatic messages from Automatic messages,
+         the From names and templates from Messages */
+      const sees = (p) => role === 'admin' || perm.pages.includes(p), auto = may('settings') && sees(SETTINGS_PAGE.auto);
+      const pageNo = (p, what) => jsonRes({ error: 'Your role (' + roleName(RR, role) + ') can ' + what + ' only on ' + PAGE_NAME[p] + ', which it does not see. An administrator can change that under Settings › Roles.' }, 403);
+      if (need === 'auto' && !auto) return may('settings') ? pageNo(SETTINGS_PAGE.auto, 'change automatic messages') : no(ACT_NAME.settings);
+      if (need === 'settings' && !sees(SETTINGS_PAGE.settings)) return pageNo(SETTINGS_PAGE.settings, 'change the From names and templates');
+      /* the gate plan: its gates are Gates, its automatic-message switches and timing are Automatic messages; what may
+         not change is kept */
+      if (need === 'stands') { if (!may('gates') && !auto) return no(ACT_NAME.gates); lim = { sw: !auto, apts: !may('gates') }; }
     }
   }
   /* the EFB's Admin app shows this page inside the EFB (koz8738.com); no other site may frame it */
@@ -597,40 +692,52 @@ export async function mailAdmin(req, url, env, opts) {
     if (path === '/admin/api/me') { await markSeen(kv, who); const R = (isOwner(env, who) && !RR) ? { people: {}, roles: {} } : await readRoles(env), P = permsOf(R, role); return jsonRes({ email: who, role, roleName: roleName(R, role), roles: Object.keys(R.people).length > 0, pages: P.pages, can: P.can }); }
     if (path === '/admin/api/roles') return await rolesApi(req, kv, who, env);
     /* Settings page: From names and AOC templates (written only when staff press Save) */
-    if (path === '/admin/api/settings' && req.method === 'GET') return jsonRes({ settings: await readSettings(kv) });
+    if (path === '/admin/api/settings' && req.method === 'GET') return jsonRes({ settings: await readSettings(env) });
     if (path === '/admin/api/settings' && req.method === 'POST') {
       if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new MailError(415, 'Send JSON');
       let b; try { b = await req.json(); } catch (e) { throw new MailError(400, 'Bad body'); }
-      const s = { ...cleanSettings(b), at: Date.now(), by: who }; await kv.put(SETTINGS, JSON.stringify(s));
-      return jsonRes({ ok: true, settings: s });
+      const c = cleanSettings(b);
+      /* through the ops ledger (docEdit), one save after another; with base (the ver the page read), refused (409)
+         when someone else saved since: their list stays, and the page keeps what was typed */
+      const s = await docEdit(env, 'settings', (v) => {
+        const cur = plainObj(v[SETTINGS]) ? v[SETTINGS] : null;
+        if (b.base != null && +b.base !== setVer(cur)) throw new MailError(409, STALE_MSG('the From names and templates', cur && cur.by), { current: setView(cur) });
+        const s = { ...c, at: Math.max(Date.now(), setVer(cur) + 1), by: who };
+        return { s, put: { [SETTINGS]: s } };
+      }, { Err: MailError, msg: SET_DOWN });
+      return jsonRes({ ok: true, settings: setView(s.s) });
     }
-    if (path === '/admin/api/mail' && req.method === 'GET') return jsonRes({ mails: (await readIndex(kv)).map((m) => ({ ...pub(m), to: m.to || null, sendAt: m.sendAt || m.t, created: m.t, by: m.by || '' })), now: Date.now() });
+    if (path === '/admin/api/mail' && req.method === 'GET') return jsonRes({ mails: (await adminIndex(env, kv)).map(staffView), now: Date.now() });
     if (path === '/admin/api/mail/att' && req.method === 'POST') return await attStage(req, url, kv, who);
     if (path === '/admin/api/mail' && req.method === 'POST') {
       /* same-origin only: the admin page posts as JSON, which a form on another site cannot send */
       if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new MailError(415, 'Send JSON');
       let b; try { b = await req.json(); } catch (e) { throw new MailError(400, 'Bad body'); }
-      return await mailChange(() => mailSave(b, env, kv, who));
+      return await mailSave(b, env, kv, who);
     }
     if (path === '/admin/api/mail' && req.method === 'DELETE') {
       const id = String(url.searchParams.get('id') || '');
-      return await mailChange(async () => {
-        const list = await readIndex(kv), old = list.find((m) => m.id === id);
+      const r = await mailEdit(env, kv, (list) => {
+        const old = list.find((m) => m && m.id === id);
         if (!old) throw new MailError(404, 'That mail no longer exists');
-        for (let i = 0; i < (old.att || []).length; i++) await kv.delete('mail:v1:att:' + id + ':' + i);
-        await writeIndex(kv, list.filter((m) => m.id !== id));
-        const mine = mineOf(kv); mine.add.delete(id); mine.del.set(id, Date.now());
-        return jsonRes({ ok: true });
+        return { old, next: list.filter((m) => m && m.id !== id) };
       });
+      const mine = mineOf(kv); mine.add.delete(id); mine.del.set(id, Date.now());
+      /* its files once the index no longer has it, so a pilot never opens one that is gone */
+      await dropAtt(kv, r, (r.old.att || []).map((a, i) => attKey(id, a, i)));
+      return jsonRes({ ok: true });
     }
     return jsonRes({ error: 'Not found' }, 404);
-  } catch (e) { return jsonRes({ error: adminErr(e) }, (e && e.status) || 500); }
+  } catch (e) { return jsonRes({ ...((e && e.status && e.extra) || {}), error: adminErr(e) }, (e && e.status) || 500); }
 }
 /* POST /admin/api/mail/att: one attachment for a mail being written, the file's own bytes as the body
    (application/octet-stream), its type in X-Type and its name, URI-encoded, in X-Name (or ?type= and ?name=). Kept an
    hour under mail:v1:tmp:<id> for the mail it goes with (attIds), which moves it into place. The bytes are passed on
    as they came, never looked at one by one: a 5 MB file as base64 in the mail's JSON took about 300 ms of CPU to
-   decode, and the Workers Free plan allows 10 ms a request (error 1102). */
+   decode, and the Workers Free plan allows 10 ms a request (error 1102).
+   What one person has uploaded and not sent yet is kept count of (mail:v1:tmpby:<email>, an hour): TMP_N files and
+   TMP_BYTES at most within the hour (429 past the count, 413 past the bytes), what a mail sent takes off again. */
+const tmpList = async (kv, who) => { const v = await kv.get(TMP_BY + who, 'json').catch(() => null), now = Date.now(); return (Array.isArray(v) ? v : []).filter((x) => x && x.id && now - (+x.at || 0) < TMP_TTL * 1000); };
 async function attStage(req, url, kv, who) {
   if (!/^application\/octet-stream\b/i.test(req.headers.get('Content-Type') || '')) throw new MailError(415, 'Send the file as application/octet-stream');
   const dec = (v) => { try { return decodeURIComponent(v); } catch (e) { return v; } };
@@ -638,11 +745,18 @@ async function attStage(req, url, kv, who) {
   const name = dec(String(req.headers.get('X-Name') || url.searchParams.get('name') || '')).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120) || 'attachment';
   if (!ATT_TYPES.includes(type)) throw new MailError(400, name + ': only PDF, PNG, JPG, WebP or text files');
   if (+(req.headers.get('Content-Length') || 0) > ATT_MAX) throw new MailError(413, name + ': larger than 5 MB');
+  const mine = await tmpList(kv, who), used = mine.reduce((s, x) => s + (+x.size || 0), 0);
+  const many = () => new MailError(429, name + ': you have ' + mine.length + ' attachments uploaded and not sent in the last hour, the most there may be. Send or close the mails they are for, or wait a while.');
+  const big = () => new MailError(413, name + ': your attachments uploaded and not sent in the last hour would come to more than ' + Math.round(TMP_BYTES / 1048576) + ' MB. Send or close the mails they are for, or wait a while.');
+  if (mine.length >= TMP_N) throw many();
+  if (used + +(req.headers.get('Content-Length') || 0) > TMP_BYTES) throw big();
   const buf = await req.arrayBuffer();
   if (buf.byteLength > ATT_MAX) throw new MailError(413, name + ': larger than 5 MB');
   if (!buf.byteLength) throw new MailError(400, name + ': the file is empty');
+  if (used + buf.byteLength > TMP_BYTES) throw big();
   const id = crypto.randomUUID().replace(/-/g, '');
   await kv.put(TMP + id, buf, { expirationTtl: TMP_TTL, metadata: { name, type, size: buf.byteLength, by: who } });
+  await kv.put(TMP_BY + who, JSON.stringify([...mine, { id, size: buf.byteLength, at: Date.now() }]), { expirationTtl: TMP_TTL });
   return jsonRes({ ok: true, att: { id, name, type, size: buf.byteLength } });
 }
 /* a small attachment as base64 in the mail's JSON (pages from before the uploads above): read with a plain loop */
@@ -653,10 +767,12 @@ function b64Bytes(s, name) {
   const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
   return u;
 }
-/* a mail saved (new, or edited): b as the admin page sends it */
+/* A mail saved (new, or edited): b as the admin page sends it. The new attachments' bytes are put in place first, each
+   under a key of its own, then the index is changed (mailEdit; made again on the newer index when another change beat
+   it there), and only then are the files no longer in it deleted: a pilot never opens a file that is not there yet,
+   and a change made at the same time never takes another's files. base: the mail's ver as the page read it; when it
+   was changed since, 409 with the mail as it is now, and nothing changes (the new files are let go again). */
 async function mailSave(b, env, kv, who) {
-  const list = await readIndex(kv), old = b.id ? list.find((m) => m.id === b.id) : null;
-  if (b.id && !old) throw new MailError(404, 'That mail no longer exists');
   const from = clean(b.from, 60).trim(), subject = clean(b.subject, 160).trim(), body = clean(b.body, BODY_MAX).trim();
   if (!from || !subject || !body) throw new MailError(400, 'From, subject and message are all needed');
   /* one pilot: Polaris pilot ID and/or VATSIM CID (callsign and name are labels for staff) */
@@ -668,45 +784,70 @@ async function mailSave(b, env, kv, who) {
     if (!tp && !tcid) throw new MailError(400, "Add the pilot's ID (for example PAW0006) or VATSIM CID");
     to = { pilot: tp, cid: tcid, cs: up(b.to.cs, 10), name: clean(b.to.name, 60).trim() };
   }
-  let sendAt = b.sendAt ? Date.parse(b.sendAt) : Date.now(); if (!isFinite(sendAt)) throw new MailError(400, 'The send time is not a date');
-  if (old && (old.sendAt || old.t) <= Date.now() && sendAt > Date.now()) sendAt = old.sendAt || old.t; // a sent mail stays sent
-  const id = old ? old.id : Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  /* attachments, in this order: the ones kept (keepAtt: their places in the mail as it was), the ones uploaded for it
-     (attIds, see attStage: their bytes move from mail:v1:tmp:<id> as they are) and small ones sent as base64 (newAtt) */
-  const keep = (old && old.att || []).map((a, i) => ({ a, i })).filter((x) => (b.keepAtt || []).includes(x.i));
+  const asked = b.sendAt ? Date.parse(b.sendAt) : null; if (asked !== null && !isFinite(asked)) throw new MailError(400, 'The send time is not a date');
+  const saved = await savedSettings(env);
+  const id = b.id ? String(b.id) : Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  /* the new attachments: uploaded for it (attIds, see attStage: their bytes move from mail:v1:tmp:<id> as they are)
+     and small ones sent as base64 (newAtt, pages from before) */
   const staged = Array.isArray(b.attIds) ? b.attIds.map(String) : [], add = Array.isArray(b.newAtt) ? b.newAtt : [];
-  if (keep.length + staged.length + add.length > ATT_COUNT) throw new MailError(400, 'At most ' + ATT_COUNT + ' attachments');
+  if (staged.length + add.length > ATT_COUNT) throw new MailError(400, 'At most ' + ATT_COUNT + ' attachments');
   const files = [];
-  for (const x of keep) files.push({ meta: x.a, bytes: await kv.get('mail:v1:att:' + id + ':' + x.i, 'arrayBuffer') });
   for (const sid of staged) {
     if (!/^[a-z0-9]{8,40}$/.test(sid)) throw new MailError(400, 'Not an attachment uploaded here');
     const g = await kv.getWithMetadata(TMP + sid, 'arrayBuffer'), mt = (g && g.metadata) || {};
     /* uploaded more than an hour ago (or by someone else): the page uploads it again */
     if (!g || !g.value || mt.by !== who || !ATT_TYPES.includes(mt.type)) throw new MailError(410, (mt.name || 'An attachment') + ' is no longer on the server: attach it again');
-    files.push({ meta: { name: String(mt.name || 'attachment').slice(0, 120), type: mt.type, size: g.value.byteLength }, bytes: g.value, tmp: sid });
+    files.push({ meta: { name: String(mt.name || 'attachment').slice(0, 120), type: mt.type, size: g.value.byteLength, k: newKey() }, bytes: g.value, tmp: sid });
   }
   for (const f of add) {
     const type = String(f.type || ''), name = clean(f.name, 120).trim() || 'attachment';
     if (!ATT_TYPES.includes(type)) throw new MailError(400, name + ': only PDF, PNG, JPG, WebP or text files');
     const bin = b64Bytes(f.data, name);
-    files.push({ meta: { name, type, size: bin.length }, bytes: bin.buffer });
+    files.push({ meta: { name, type, size: bin.length, k: newKey() }, bytes: bin.buffer });
   }
-  /* one kept whose bytes are gone is left out, and the rest keep their places in step with their bytes */
-  const att = files.filter((f) => f.bytes);
-  for (let i = 0; i < att.length; i++) await kv.put('mail:v1:att:' + id + ':' + i, att[i].bytes);
-  for (let i = att.length; i < ((old && old.att) || []).length; i++) await kv.delete('mail:v1:att:' + id + ':' + i);
-  const m = { id, t: old ? old.t : Date.now(), sendAt, from, subject, body, att: att.map((f) => f.meta), to, by: old ? old.by : who };
-  if (old) { m.edited = Date.now(); m.editedBy = who; }
-  const kept = await writeIndex(kv, [m, ...list.filter((x) => x.id !== id)]);
+  /* the attachments kept: by key (keepAtt: ["a1b2…", "0"], as the admin GET gives them); a page from before keys
+     sends their places in the mail as it read it (numbers) */
+  const keepK = new Set((Array.isArray(b.keepAtt) ? b.keepAtt : []).filter((x) => typeof x === 'string').map(String));
+  const keepN = new Set((Array.isArray(b.keepAtt) ? b.keepAtt : []).filter((x) => typeof x === 'number'));
+  const put = async () => { for (const f of files) await kv.put('mail:v1:att:' + id + ':' + f.meta.k, f.bytes); };
+  const unput = async () => { for (const f of files) await kv.delete('mail:v1:att:' + id + ':' + f.meta.k).catch(() => {}); };
+  await put();
+  let r;
+  try {
+    r = await mailEdit(env, kv, (list) => {
+      const old = b.id ? list.find((m) => m && m.id === id) : null, now = Date.now();
+      if (b.id && !old) throw new MailError(404, 'That mail no longer exists');
+      if (old && b.base != null && +b.base !== mailV(old)) throw new MailError(409, STALE_MSG('this notice', old.editedBy || old.by), { current: staffView(old) });
+      if (!fromAllowed(saved, from, old)) throw new MailError(400, '“' + from + '” is not one of the From names. Pick one from the list, or add it under Messages › From names and templates.');
+      /* when: the time asked for; none asked, an edit of a mail already out keeps the time it went (it stays where
+         it is in the pilots' Mail), anything else goes now. A mail already out stays out (never sent again later) */
+      const sentAt = old ? old.sendAt || old.t : 0;
+      let sendAt = asked !== null ? asked : old && sentAt <= now ? sentAt : now;
+      if (old && sentAt <= now && sendAt > now) sendAt = sentAt;
+      const kept = ((old && old.att) || []).map((a, i) => ({ a, i, k: keyOf(a, i) })).filter((x) => keepK.has(x.k) || keepN.has(x.i));
+      if (kept.length + files.length > ATT_COUNT) throw new MailError(400, 'At most ' + ATT_COUNT + ' attachments');
+      const att = [...kept.map((x) => ({ name: x.a.name, type: x.a.type, size: x.a.size, k: x.k })), ...files.map((f) => f.meta)];
+      const m = { id, t: old ? old.t : now, sendAt, from, subject, body, att, to, by: old ? old.by : who };
+      /* the version always moves on, even for two saves in the same millisecond */
+      if (old) { m.edited = Math.max(now, mailV(old) + 1); m.editedBy = who; }
+      const dropped = ((old && old.att) || []).map((a, i) => keyOf(a, i)).filter((k) => !kept.some((x) => x.k === k));
+      return { m, old, dropped, next: [m, ...list.filter((x) => x && x.id !== id)] };
+    });
+  } catch (e) { await unput(); throw e; }
+  const { m, old } = r;
   /* read back as saved, even from a KV location that has not seen this write yet (one let go at once is not kept) */
-  if (kept.includes(m)) { const mine = mineOf(kv); mine.del.delete(id); mine.add.set(id, { at: Date.now(), m }); }
-  for (const f of att) if (f.tmp) await kv.delete(TMP + f.tmp).catch(() => {}); // else it goes by itself within the hour
+  if (r.keep.includes(m)) { const mine = mineOf(kv); mine.del.delete(id); mine.add.set(id, { at: Date.now(), m }); }
+  else await unput();
+  await dropAtt(kv, r, r.dropped.map((k) => 'mail:v1:att:' + id + ':' + k));
+  const used = files.filter((f) => f.tmp).map((f) => f.tmp);
+  for (const sid of used) await kv.delete(TMP + sid).catch(() => {}); // else it goes by itself within the hour
+  if (used.length) { try { const L = await tmpList(kv, who); await kv.put(TMP_BY + who, JSON.stringify(L.filter((x) => !used.includes(x.id))), { expirationTtl: TMP_TTL }); } catch (e) { /* only the count */ } }
   /* push: a new notice going out now, or a notice that still waits for its time (the object checks it again then) */
   try {
-    const waiting = sendAt > Date.now() + 1000;
+    const sendAt = m.sendAt, waiting = sendAt > Date.now() + 1000;
     if (waiting) await crew(env, { op: 'schedule', id: 'mail:' + id, at: sendAt, kind: 'mail', data: { id } });
     else if (!old || (old.sendAt || old.t) > Date.now()) { await crew(env, { op: 'unjob', id: 'mail:' + id }); await crew(env, { op: 'notify', to: mailTo(m), cat: 'mail', payload: mailPayload(m) }); }
   } catch (e) { console.warn('[mail push]', e && e.message); }
-  return jsonRes({ ok: true, mail: pub(m) });
+  return jsonRes({ ok: true, mail: pub(m), ver: mailV(m) });
 }
 export { MailError };

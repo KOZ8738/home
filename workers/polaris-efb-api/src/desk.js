@@ -5,7 +5,8 @@
    through here: OBS sends the stream to YouTube itself. Polaris Navdata on that PC is the go-between (its desk.js): it
    joins the desk only while the desk is on and set to that pilot, and does in OBS only what is listed below.
      GET  /admin/api/desk                  -> { cfg, pc, pvw, log, plan, oo }   (staff who see Broadcast)
-     POST /admin/api/desk  { op:'cfg', cfg } | { op:'token' }                  (staff who may direct the broadcast)
+     POST /admin/api/desk  { op:'cfg', cfg, base } | { op:'token' }            (staff who may direct the broadcast)
+                           base: cfg.ver as the page had it; changed since: 409 { error, current: cfg }
      GET  /admin/api/desk/ws               (WebSocket) the desk, live: a director's, or a watcher's (sees, changes nothing)
      GET  /api/nav/desk/ws?ticket=         (WebSocket) Polaris Navdata on the streaming PC (a ticket from /api/nav/ticket)
      GET  /api/nav/flight                  says desk: true to that PC while the desk is on and set to its pilot (nav.js)
@@ -14,7 +15,7 @@
    The director's commands to the PC: put one of OBS's scenes on air, start or stop the stream or the recording (only if
    allowed on the EFB on that PC), and the auto director's rules (Navdata switches by the flight's phase itself).
    Kept in the Durable Object's storage: cfg { on, pilot, title, sub, ov:{lt,data,map,live}, auto:{on,every,rules},
-   slate, token, by, at } and the track flown for the overlay's map (a point every 20 s, for the plan loaded).
+   slate, token, by, at, ver } and the track flown for the overlay's map (a point every 20 s, for the plan loaded).
    Not kept: OBS's pictures (the last of each scene, in memory only), its numbers, the last 100 events (in memory). */
 import { navWsTicketUser } from './auth.js';
 import { crew } from './crew.js';
@@ -44,7 +45,7 @@ export function norm(c) {
   return { on: c.on === true, pilot: pilotOk(pilot) ? pilot : '', title: line(c.title, 80), sub: line(c.sub, 120),
     ov: { lt: ov.lt !== false, data: ov.data !== false, map: ov.map !== false, live: ov.live !== false },
     auto: { on: a.on === true, every: EVERY.includes(+a.every) ? +a.every : 180, rules },
-    slate: sname(c.slate), token: tokOk(c.token) ? c.token : '', by: line(c.by, 120), at: +c.at || 0 };
+    slate: sname(c.slate), token: tokOk(c.token) ? c.token : '', by: line(c.by, 120), at: +c.at || 0, ver: Math.max(0, Math.round(+c.ver) || 0) };
 }
 /* the pilot's plan (the EFB's plan sync keeps it: crew.js), for the overlay and the flight card */
 export function planOf(j, o) {
@@ -112,7 +113,7 @@ export async function deskAdmin(req, url, env, who, direct, exp = 0) {
   if (!direct) return json({ error: 'Your role cannot direct the live broadcast' }, 403);
   const t = await req.text(); if (t.length > 20000) return json({ error: 'Too large' }, 413);
   let b; try { b = JSON.parse(t); } catch (e) { return json({ error: 'Bad body' }, 400); }
-  return stub(env).fetch('https://desk/' + (b && b.op === 'token' ? 'token' : 'cfg'), { method: 'POST', body: JSON.stringify({ who: who || '', cfg: (b && b.cfg) || {} }) });
+  return stub(env).fetch('https://desk/' + (b && b.op === 'token' ? 'token' : 'cfg'), { method: 'POST', body: JSON.stringify({ who: who || '', cfg: (b && b.cfg) || {}, ...(b && b.base != null ? { base: b.base } : {}) }) });
 }
 /* the overlay page and its WebSocket (no sign-in: the token) */
 export async function deskPublic(req, url, env) {
@@ -173,7 +174,9 @@ export class LiveDesk {
     this.to(['view'], { t: 'cfg', cfg: this.cfgOut('view') });
     this.to(['ov'], { t: 'ov', cfg: this.ovOut() }); this.send(this.pcSock(), { cfg: { auto: this.cfg.auto } });
   }
-  async saveCfg() { await this.ctx.storage.put('cfg', this.cfg); }
+  /* every change of the settings counts in ver (Dec 2026): a Save made on what a page showed before another change
+     (another director's Save, a new overlay link, the auto director turned off by a scene taken by hand) is refused */
+  async saveCfg() { this.cfg.ver = (+this.cfg.ver || 0) + 1; await this.ctx.storage.put('cfg', this.cfg); }
   /* the plan, the times and the touchdown: asked for again now and then while someone looks */
   refreshFlight(force) {
     const now = Date.now(), c = this.cfg; if (!c || !c.pilot || !this.env.CREW) return;
@@ -218,6 +221,8 @@ export class LiveDesk {
   }
   async setCfg(b) {
     const who = line(b && b.who, 120), x = (b && b.cfg) || {}, c = this.cfg;
+    /* base: the ver the page's settings had; changed since: 409 with the settings as they are now, nothing changed */
+    if (b && b.base != null && +b.base !== (+c.ver || 0)) return json({ error: 'Someone else changed the broadcast settings since you opened them. Look at theirs, then make your change again.', current: this.cfgOut('dir') }, 409);
     if (x.pilot != null && String(x.pilot) !== '' && !pilotOk(String(x.pilot).toUpperCase().replace(/\s+/g, ''))) return json({ error: 'A pilot ID looks like PAW0006' }, 400);
     const next = { ...c, ov: { ...c.ov }, auto: { ...c.auto, rules: { ...c.auto.rules } } };
     for (const k of ['on', 'title', 'sub', 'slate']) if (x[k] !== undefined) next[k] = x[k];

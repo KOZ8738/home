@@ -1050,7 +1050,7 @@ export async function crewPublic(req, url, env, h, me, deps) {
     if (req.method === 'GET' && path === '/api/efb/crew/sync/ofp') return await syncOfpGet(env, h, me);
     if (req.method === 'GET' && path === '/api/efb/crew/alarms') return res(await crew(env, { op: 'alarmGet', u: me.u }));
     if (req.method !== 'POST') throw new CrewError(405, 'Method not allowed');
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new CrewError(415, 'Send JSON');
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new CrewError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new CrewError(400, 'Bad body'); }
     switch (path) {
       case '/api/efb/push/sub': return res(await crew(env, { op: 'sub', u: me.u, cid: me.c ? String(me.c) : '', sub: b.sub, cats: b.cats, dnd: b.dnd, dndFlight: b.dndFlight }));

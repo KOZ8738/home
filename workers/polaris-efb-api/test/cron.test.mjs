@@ -169,6 +169,8 @@ await test('every minute, KV a minute behind: the gate and the SIGMET still reac
   await staleRun(W);
   assert.deepEqual(autos(W.kv), ['gate', 'sig'], 'not sent again');
   assert.ok(W.crew.calls.some((a) => a.op === 'jobClaim' && /^gate:PAW101:KLAX$/.test(a.k)));
+  /* the leg's own marks (VATSIM only, no booking: the hours nearest its estimate) hold the 12 hours (stands.js) */
+  assert.ok(W.crew.calls.some((a) => a.op === 'jobSet' && a.done && /^gate:PAW101:KLAX#h\d+$/.test(a.k) && a.ttl === 12 * 3600_000));
   assert.ok(W.crew.calls.some((a) => a.op === 'jobSet' && a.done && /^sig:PAW303:KSFO:RJTT:/.test(a.k) && a.ttl === 86400_000));
 });
 

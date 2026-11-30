@@ -682,18 +682,18 @@ export class Crew {
       const to = /^[A-Z0-9]{2,10}$/.test(cs) ? { crew: 1, cs, m: [{ pilot: j.u, cid: '', name: '' }] } : { pilot: j.u, cid: '', name: '' };
       await aocSend(this.env, { title, body, to, push: true, by: 'AUTO', auto: 'ls' }, (t, c, p) => this.enqueue(t, c, p));
       /* marked on the check-in as it is now, not on the copy read before the waits: a release or a newer plan stored
-         meanwhile (dispatch) stays. With what was sent: its edition, figures and GSX count (lsRevision) */
+         meanwhile (dispatch) stays. With what was sent: its edition and figures (lsRevision) */
       const now = this.one('SELECT bid, data FROM ci WHERE u = ?', j.u);
       if (now && String(now.bid) === String(d.bid)) {
-        const f = JSON.parse(now.data); Object.assign(f, { lsSent: Date.now(), lsEd: 1, lsFig: lsFigOf(figures), lsPax: ci.w.paxAct != null ? [ci.w.paxAct] : [] });
+        const f = JSON.parse(now.data); Object.assign(f, { lsSent: Date.now(), lsEd: 1, lsFig: lsFigOf(figures) });
         this.sql.exec('UPDATE ci SET data = ? WHERE u = ?', JSON.stringify(f), j.u);
       }
     }
   }
   /* the final loadsheet again, as its next edition, with GSX's count (lsRevision says when). Not once the flight has
-     gone: off blocks by GSX (offBlocks), or airborne by the vAMSYS flight map or VATSIM (flying). The count is marked
-     on the check-in before the message goes (nothing waits between that read and the write), so it is sent once
-     however many runs or posts come; one that then cannot be sent is not tried again */
+     gone: off blocks by GSX (offBlocks), or airborne by the vAMSYS flight map or VATSIM (flying). Its figures are
+     marked on the check-in before the message goes (nothing waits between that read and the write), so it is sent
+     once however many runs or posts come; one that then cannot be sent is not tried again */
   async lsAgain(u, bid) {
     const read = () => { const r = this.one('SELECT bid, data, at FROM ci WHERE u = ?', u); return r && String(r.bid) === bid ? { ci: JSON.parse(r.data), at: r.at } : null; };
     let r = read(); if (!r || !lsRevision(r.ci, Date.now()) || this.offBlocks(u, r.at)) return;
@@ -704,7 +704,7 @@ export class Crew {
     r = read(); if (!r || this.offBlocks(u, r.at)) return;
     const ci = r.ci, ed = lsRevision(ci, Date.now()); if (!ed) return;
     const { title, body, figures } = loadsheetMsg(ci, ci.w, Date.now(), T, ed);
-    Object.assign(ci, { lsEd: ed, lsFig: lsFigOf(figures), lsPax: [...(Array.isArray(ci.lsPax) ? ci.lsPax : []), ci.w.paxAct], lsRev: Date.now() });
+    Object.assign(ci, { lsEd: ed, lsFig: lsFigOf(figures), lsRev: Date.now() });
     this.sql.exec('UPDATE ci SET data = ? WHERE u = ?', JSON.stringify(ci), u);
     const cs = String(ci.callsign || ci.flight || '').replace(/\s+/g, '').toUpperCase();
     const to = /^[A-Z0-9]{2,10}$/.test(cs) ? { crew: 1, cs, m: [{ pilot: u, cid: '', name: '' }] } : { pilot: u, cid: '', name: '' };

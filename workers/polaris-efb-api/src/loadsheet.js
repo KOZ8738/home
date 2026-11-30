@@ -12,13 +12,15 @@
    GSX Pro's count (Dec 2026): when GSX has finished boarding, the EFB sends the passengers it boarded (paxAct, with
    paxSrc "gsx") with the plan's figures. Those are the passengers on board, so they replace the plan's: no no-shows
    or cargo change are made up, and nobody is taken off to fit a limit (an underload below zero says which limit is
-   over). A count that comes after the final loadsheet went out sends it again as the next edition (lsRevision,
-   crew.js); the dispatch release is checked on these weights too (dispatch.js dispPlan). The EFB works the same
+   over). A count that comes after the final loadsheet went out sends it again as the next edition when the figures
+   differ from the last one sent (lsRevision, crew.js); the dispatch release is checked on these weights too (dispatch.js dispPlan). The EFB works the same
    figures out with the same rule, for its own pages. */
 
 import { aocMsg } from './aoctpl.js';
 
 const num = (v, lo, hi) => { const n = +v; return isFinite(n) && n >= lo && n <= hi ? Math.round(n) : null; };
+/* a field the EFB sends as null when the plan has none: missing, not 0 (num would make it 0) */
+const opt = (v, lo, hi) => (v == null || v === '' ? null : num(v, lo, hi));
 const str = (v, n) => String(v == null ? '' : v).replace(/[^\w\- ./]/g, '').trim().slice(0, n);
 
 /* what the EFB sends, checked: weights in the plan's units (kgs or lbs) */
@@ -28,7 +30,7 @@ export function cleanWeights(w) {
     units: w.units === 'lbs' ? 'lbs' : 'kgs',
     zfw: num(w.zfw, 1000, W), mzfw: num(w.mzfw, 1000, W), tow: num(w.tow, 1000, W), mtow: num(w.mtow, 1000, W), ldw: num(w.ldw, 1000, W), mlw: num(w.mlw, 1000, W), oew: num(w.oew, 500, W),
     pax: num(w.pax, 0, 1000), bags: num(w.bags, 0, 3000), paxWt: num(w.paxWt, 30, 400), bagWt: num(w.bagWt, 5, 200), cargo: num(w.cargo, 0, W), freight: num(w.freight, 0, W), payload: num(w.payload, 0, W),
-    block: num(w.block, 0, W), tof: num(w.tof, 0, W), trip: num(w.trip, 0, W), taxi: num(w.taxi, 0, 50_000), seats: num(w.seats, 0, 1000),
+    block: num(w.block, 0, W), tof: opt(w.tof, 0, W), trip: opt(w.trip, 0, W), taxi: num(w.taxi, 0, 50_000), seats: num(w.seats, 0, 1000),
     reg: str(w.reg, 10).toUpperCase(), type: str(w.type, 6).toUpperCase(), gen: str(w.gen, 24),
   };
   if (o.zfw == null || o.tow == null) return null;
@@ -100,14 +102,15 @@ export function loadsheetMsg(ci, w, now = Date.now(), T = null, ed = 1) {
 }
 
 /* the final loadsheet already sent (ci.lsSent) and GSX's count in since: the edition to send it again as (2, 3, ...),
-   else 0. Once for each count GSX gives (ci.lsPax: the counts sent), only when the figures differ from those sent
-   (ci.lsFig), at most LS_EDS editions, and not after the flight has gone: the caller checks it is not off blocks or
-   airborne where it can tell; here, not after STD + 1 h (without an STD, 75 minutes after the first went out) */
+   else 0. Only when the figures differ from the last edition sent (ci.lsFig): the same count posted again sends
+   nothing, but a count back to an earlier one (passengers offloaded after an overweight count) or a new plan with
+   the same count does, so the crew's latest edition is always what is on board. At most LS_EDS editions, and not
+   after the flight has gone: the caller checks it is not off blocks or airborne where it can tell; here, not after
+   STD + 1 h (without an STD, 75 minutes after the first went out) */
 export const LS_EDS = 5;
 export const lsFigOf = (F) => ({ pax: F.pax, zfw: F.zfw, tow: F.tow, law: F.law });
 export function lsRevision(ci, now = Date.now()) {
   const w = ci && ci.w; if (!w || w.paxAct == null || !ci.lsSent) return 0;
-  if ((Array.isArray(ci.lsPax) ? ci.lsPax : []).includes(w.paxAct)) return 0;
   const ed = ci.lsEd || 1; if (ed >= LS_EDS) return 0;
   if (now > (ci.std ? ci.std + 60 * 60_000 : ci.lsSent + 75 * 60_000)) return 0;
   const F = lsFigOf(finalFigures(ci, w)), S = ci.lsFig;

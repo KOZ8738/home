@@ -153,7 +153,7 @@ await test('the final loadsheet sent, then GSX\'s count: edition 2 once, with th
   await W.C.call({ op: 'ciOfp', u, bookingId: '901', w: cleanWeights(plain(A)) });
   NOW = (T0 - 15 * 60) * 1000; await W.run(u);
   assert.equal(ls(W).length, 1); assert.match(ls(W)[0].body, /EDNO 1\n/); assert.doesNotMatch(ls(W)[0].body, /GSX/);
-  let g = await W.get(u); assert.equal(g.lsEd, 1); assert.deepEqual(g.lsPax, []); assert.ok(g.lsFig && g.lsFig.zfw);
+  let g = await W.get(u); assert.equal(g.lsEd, 1); assert.ok(g.lsFig && g.lsFig.zfw);
   /* boarding done: the count comes in */
   NOW += 5 * 60_000;
   const r = await W.C.call({ op: 'ciOfp', u, bookingId: '901', w: cleanWeights(A) });
@@ -162,7 +162,7 @@ await test('the final loadsheet sent, then GSX\'s count: edition 2 once, with th
   assert.equal(ls(W).length, 2); const m = ls(W)[0];
   assert.equal(m.title, 'LOADSHEET FINAL'); assert.match(m.body, /^LOADSHEET FINAL 0550Z  EDNO 2\n/); assert.match(m.body, /PAX -8 \(GSX BOARDED\), ZFW -832 KG/); assert.match(m.body, /\nZFW +61,168 /);
   assert.equal(m.to.cs, 'PAW102');
-  g = await W.get(u); assert.equal(g.lsEd, 2); assert.deepEqual(g.lsPax, [172]); assert.equal(g.lsFig.zfw, 61168);
+  g = await W.get(u); assert.equal(g.lsEd, 2); assert.deepEqual(g.lsFig, { pax: 172, zfw: 61168, tow: 69168, law: 65168 });
   /* the same count again (the EFB posts again), and the job running twice: nothing more */
   const r2 = await W.C.call({ op: 'ciOfp', u, bookingId: '901', w: cleanWeights(A) }); assert.equal(r2.rev, undefined);
   await W.run(u); await W.run(u); assert.equal(ls(W).length, 2);
@@ -280,6 +280,64 @@ await test('not released yet, then GSX\'s count: checked on the final weights; o
   await W2.C.call({ op: 'checkin', u, booking });
   const z = await W2.C.call({ op: 'ciOfp', u, bookingId: '901', w: cleanWeights({ ...plain(A), mzfw: 61000 }), p: planA() });
   assert.equal(z.disp.res, 'ok', 'the check reads the plan summary\'s limits, not the weights\'s'); assert.equal(z.disp.key, planKey(planA()));
+});
+
+/* ---- review of 272fc3c ---- */
+await test('review 1: a count back to an earlier one (offloaded after an overweight count) or a new plan with the same count sends a new edition; the same count again does not; at most 5 editions', async () => {
+  NOW = (T0 - 20 * 60) * 1000;
+  const W = world(), u = 'PAW0301', post = (w) => W.C.call({ op: 'ciOfp', u, bookingId: '901', w: cleanWeights(w) });
+  await W.C.call({ op: 'checkin', u, booking }); await post(plain(A));
+  NOW = (T0 - 15 * 60) * 1000; await W.run(u);
+  const step = async (w, ed) => { NOW += 60_000; const r = await post(w); assert.equal(r.rev, ed, JSON.stringify([w.paxAct, w.zfw])); await W.run(u); assert.equal(ls(W).length, ed || ls(W).length); return ls(W)[0].body; };
+  assert.match(await step(A, 2), /EDNO 2\n[\s\S]*\nZFW +61,168 /);
+  assert.match(await step(C, 3), /EDNO 3\n[\s\S]*\nZFW +64,080 [\s\S]*UNDLD +-80/);
+  /* 28 passengers offloaded: GSX counts 172 again, the crew's latest edition must not still say 200 */
+  assert.match(await step(A, 4), /EDNO 4\n[\s\S]*\nZFW +61,168 [\s\S]*PAX -8 \(GSX BOARDED\)/);
+  await step(A, undefined); assert.equal(ls(W).length, 4, 'the same count again: nothing');
+  /* a new plan for the same booking (heavier), the same count: edition 5, the last there may be */
+  assert.match(await step({ ...A, gen: String(T0 - H), zfw: 62500, tow: 70500, ldw: 66500 }, 5), /EDNO 5\n[\s\S]*\nZFW +61,668 /);
+  await step({ ...A, gen: String(T0 - H), zfw: 62500, tow: 70500, ldw: 66500, paxAct: 170 }, undefined); assert.equal(ls(W).length, 5, 'at most 5 editions');
+});
+
+await test('review 2a: dispatch\'s final weights are the loadsheet\'s own (finalFigures), also when SimBrief\'s TOW is not ZFW + takeoff fuel, or there is no landing weight', () => {
+  const now = (T0 - H) * 1000, at = (T0 - 15 * 60) * 1000;
+  for (const o of [{}, { tow: 70003 }, { ldw: null }, { ldw: null, trip: null }, { tof: null }]) {
+    const w = cleanWeights({ ...A, ...o }), p = planA({ tow: w.tow, ldw: w.ldw }), c = { ...ci, w }, F = finalFigures(c, w), dp = dispPlan(c, p);
+    assert.equal(dp.zfw, F.zfw, JSON.stringify(o)); assert.equal(dp.tow, F.tow, JSON.stringify(o));
+    assert.equal(dp.ldw, w.trip == null && w.ldw == null ? null : F.law, JSON.stringify(o));
+    const m = loadsheetMsg(c, w, at).body; assert.ok(m.includes(F.tow.toLocaleString('en-US')), 'the loadsheet\'s TOW: ' + JSON.stringify(o));
+  }
+  /* SimBrief's TOW 3 kg over ZFW + takeoff fuel: both say 69,168 */
+  const w = cleanWeights({ ...A, tow: 70003 }), dp = dispPlan({ ...ci, w }, planA({ tow: 70003 })); assert.equal(dp.tow, 69168);
+  /* at a limit, the two agree: MTOW 69,168 is within, 69,167 over, for the loadsheet's underload and the check alike */
+  for (const [mtow, res, under] of [[69168, 'ok', 0], [69167, 'fail', -1]]) {
+    const w2 = cleanWeights({ ...A, tow: 70003, mtow }), c = { ...ci, w: w2 };
+    assert.equal(checkPlan(c, dispPlan(c, planA({ tow: 70003, mtow })), wxGood(), P, now).res, res); assert.equal(finalFigures(c, w2).under, under);
+  }
+});
+
+await test('review 2b: weights of another plan (an earlier one still on the check-in) are never applied to the plan posted', async () => {
+  const p = planA(), w = cleanWeights(A);
+  for (const o of [{ gen: T0 - H }, { zfw: 62500 }, { tow: 70500 }]) { const q = planA(o); assert.equal(dispPlan({ ...ci, w }, q), q, JSON.stringify(o)); assert.equal(dispKey({ ...ci, w }, q), planKey(q)); }
+  assert.notEqual(dispPlan({ ...ci, w }, p), p);
+  /* in the crew object: an overweight count for one plan, then a new plan posted without weights: checked on its own */
+  NOW = (T0 - H) * 1000; WX = wxGood();
+  const W = world(), u = 'PAW0302'; await W.env.STORE.put('disp:v1:policy', JSON.stringify(P)); await sub(W, u);
+  await W.C.call({ op: 'checkin', u, booking });
+  assert.equal((await W.C.call({ op: 'ciOfp', u, bookingId: '901', w: cleanWeights(C), p })).disp.res, 'fail');
+  const p2 = planA({ gen: T0 - H / 2, zfw: 62100, tow: 70100, ldw: 66100 });
+  const r = await W.C.call({ op: 'ciOfp', u, bookingId: '901', p: p2 });
+  assert.equal(r.disp.res, 'ok'); assert.equal(r.disp.key, planKey(p2)); assert.equal(r.disp.rel.no, 'PAW102/29NOV/R1');
+});
+
+await test('review 3: cleanWeights takes takeoff fuel and trip sent as null (no such figure in the plan) as missing, not 0', () => {
+  const w = cleanWeights({ ...plain(A), tof: null, trip: null });
+  assert.equal(w.tof, 8000, 'TOW - ZFW'); assert.equal(w.trip, null);
+  const F = finalFigures(ci, cleanWeights({ ...A, tof: null, trip: null })); assert.deepEqual([F.tow, F.trip, F.law], [69168, 4000, 65168]);
+  assert.equal(cleanWeights({ ...A, tof: '', trip: '' }).tof, 8000);
+  assert.equal(cleanWeights({ ...A, tof: 0, trip: 0 }).tof, 0, 'a 0 sent is 0');
+  /* paxWt as the EFB rounds it: 30..400, else the default */
+  assert.equal(cleanWeights({ ...A, paxWt: 84.4 }).paxWt, 84); assert.equal(cleanWeights({ ...A, paxWt: 29 }).paxWt, null); assert.equal(cleanWeights({ ...A, paxWt: null }).paxWt, null);
 });
 
 Date.now = realNow; globalThis.fetch = realFetch;

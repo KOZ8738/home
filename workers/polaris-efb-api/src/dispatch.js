@@ -121,16 +121,22 @@ export function planKey(p) {
   return (a >>> 0).toString(36) + '.' + (b >>> 0).toString(36);
 }
 /* GSX Pro's count (Dec 2026). The summary carries the plan's weights; once GSX has boarded the flight, the loadsheet's
-   weights (w.paxAct, loadsheet.js) are the ones that fly, so the check reads those: the ZFW, TOW and landing weight
-   move by what the boarded passengers weigh against the planned (finalFigures' dZfw; fuel does not change). The
-   check's key is the plan's with the count after it (planKey~gN): a new count is checked again, and the plan is
-   the same plan (baseKey), so a release it had stands when the weights still fit (crew.js dispatch). Without a count
-   both are exactly as before */
-const gsxOf = (ci, p) => { const w = ci && ci.w; return p && w && w.paxAct != null && w.pax != null && (w.units === 'lbs' ? 'lbs' : 'kgs') === p.units ? w : null; };
+   weights (w.paxAct, loadsheet.js) are the ones that fly, so the check reads those: ZFW, TOW and landing weight as
+   finalFigures works them out for the loadsheet (one rule, so the two never disagree at a limit), the limits the
+   plan's. Only weights of this very plan count (the same SimBrief generation, ZFW and TOW): the check-in may still
+   hold an earlier plan's when a new plan came without them. No landing weight when the weights have neither trip
+   fuel nor one (finalFigures would take the TOW). The check's key is the plan's with the count after it
+   (planKey~gN): a new count is checked again, and the plan is the same plan (baseKey), so a release it had stands
+   when the weights still fit (crew.js dispatch). Without a count both are exactly as before */
+const gsxOf = (ci, p) => {
+  const w = ci && ci.w;
+  if (!p || !w || w.paxAct == null || w.pax == null || (w.units === 'lbs' ? 'lbs' : 'kgs') !== p.units) return null;
+  return w.zfw === p.zfw && w.tow === p.tow && (p.gen == null || String(p.gen) === String(w.gen)) ? w : null;
+};
 export function dispPlan(ci, p) {
   const w = gsxOf(ci, p); if (!w) return p;
-  const dW = finalFigures(ci, w).dZfw, mv = (v) => (v == null ? v : v + dW);
-  return { ...p, zfw: mv(p.zfw), tow: mv(p.tow), ldw: mv(p.ldw), paxAct: w.paxAct };
+  const F = finalFigures(ci, w);
+  return { ...p, zfw: F.zfw, tow: F.tow, ldw: w.trip != null || w.ldw != null ? F.law : null, paxAct: w.paxAct };
 }
 export function dispKey(ci, p) { const w = gsxOf(ci, p); return planKey(p) + (w ? '~g' + w.paxAct : ''); }
 export const baseKey = (k) => String(k || '').split('~')[0];

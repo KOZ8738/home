@@ -140,7 +140,8 @@ for (const page of cfg.pages) {
 const urls = [];
 for (const page of cfg.pages) {
     if (page.noindex) continue;
-    urls.push(page.path);
+    // sitemapSelf: false = 只列 sitemap 裡的網址，不列頁面本身（例如 album.html 沒帶 ?s= 只會顯示「找不到這個系列」）
+    if (page.sitemapSelf !== false) urls.push(page.path);
     for (const extra of page.sitemap || []) urls.push(extra);
 }
 write('sitemap.xml',

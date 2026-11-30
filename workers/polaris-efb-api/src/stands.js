@@ -26,7 +26,7 @@ import { docEdit, docRead, hasLedger } from './ledger.js';
 
 class StandError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const PLAN = 'stands:v1:plan', LOG = 'stands:v1:log', LEAD_DEF = 30, GAP_MS = 45 * 60_000, OCC_M = 45, RULES_MAX = 20, STANDS_MAX = 300;
-const HR = 3600_000, GATE_MS = 12 * HR, SAME_MS = 2 * HR, BASE_TTL = 30 * 60_000, LOG_KEEP = 2 * 86400_000, LOG_MIN = 300, LOG_MAX = 2000;
+const HR = 3600_000, GATE_MS = 12 * HR, SAME_MS = 2 * HR, BASE_TTL = 30 * 60_000, MOVE_MS = 10 * 60_000, LOG_KEEP = 2 * 86400_000, LOG_MIN = 300, LOG_MAX = 2000;
 const jsonRes = (body, status) => new Response(JSON.stringify(body), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const line = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const z = (t) => { const d = new Date(t); return String(d.getUTCHours()).padStart(2, '0') + String(d.getUTCMinutes()).padStart(2, '0') + 'Z'; };
@@ -92,9 +92,17 @@ function planOf(v) {
    the check-in's booking: the same id), leg 'b<id>'. Without one on either side (a flight seen only on VATSIM, a gate
    staff gave by hand, a row from before legs) the times do: two legs into one airport under one callsign are hours
    apart (there and back at the least), while the same leg's estimate moves by minutes, so a row whose time is within
-   SAME_MS of the flight's is the same leg */
+   SAME_MS of the flight's is the same leg; but never one of another pilot (two pilots flying one flight number at
+   once: a row with no booking is not another pilot's booking). A pilot not known (VATSIM only) is no difference */
 const legOf = (bid) => (bid != null && bid !== '' ? 'b' + String(bid).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) : '');
-const sameLeg = (x, leg, t) => (x.leg && leg ? x.leg === leg : Math.abs((x.eta || x.t) - t) < SAME_MS);
+const samePilot = (a, b) => !a || !b || String(a).toUpperCase() === String(b).toUpperCase();
+const sameLeg = (x, leg, t, pilot) => (x.leg && leg ? x.leg === leg : samePilot(x.pilot, pilot) && Math.abs((x.eta || x.t) - t) < SAME_MS);
+/* the same flight, in the air since before row x was sent, however far its estimate has moved since (a long hold):
+   the OOOI watch (ooo.js, KV ooo:v1:live, read here only) keeps each flight from when first seen until it lands; a
+   record first seen by the time x went out (the watch runs just after this, in the same minute) and not landed yet
+   is the flight x was sent to. A finished one (tomb, pend) is not: a new record is a new leg */
+const OOO_LIVE = 'ooo:v1:live';
+const flying = (o, f, x) => { const r = o && o[f.cs + ':' + (f.dep || '') + ':' + f.arr]; return !!r && !r.tomb && !r.pend && r.on == null && r.first <= x.t + 5 * 60_000 && samePilot(x.pilot, f.pilot); };
 /* the key a leg holds its stand under in the ops ledger (and leaves out of its own pick): as before for a leg with no
    booking; with one, its own, so two bookings under one callsign at once (two pilots on one flight) never share it */
 const holdKey = (x) => x.k + (x.leg ? '#' + x.leg : '');
@@ -102,18 +110,19 @@ const holdKey = (x) => x.k + (x.leg ? '#' + x.leg : '');
    estimate, which the same leg's moving estimate always shares one of and two legs SAME_MS apart never do */
 const legKeys = (k, leg, eta) => (leg ? ['gate:' + k + '#' + leg] : [eta - HR / 2, eta + HR / 2].map((t) => 'gate:' + k + '#h' + Math.floor(t / HR)));
 /* the arrival gate AOC gave a flight: { stand, term } or null (the arrival report). r: its OOOI record (ooo.js), which
-   knows no booking: the gate of the row whose estimate is nearest the landing (within SAME_MS), of its own pilot when
-   both are known, so a second leg under the callsign gets its own gate and never the first one's */
+   knows no booking, but its pilot: a report that names one takes that pilot's gates, and a gate of no known pilot (a
+   VATSIM-only flight, staff's) only when that pilot has none; never another pilot's. Of those, sent by the time it
+   reached the gate and with an estimate (kept up to date while it flew) within SAME_MS of the landing, the last one
+   sent is this leg's: an earlier leg's went out before that leg landed, hours before this one took off, and a later
+   one's after this one is in. No booking is needed for that, so none is carried in the OOOI record */
 export async function arrivalGate(env, cs, arr, r, now = Date.now()) {
   const kv = env && env.STORE; if (!kv) return null;
-  const at = (r && (r.on || r.in)) || now, P = String((r && r.pilot) || '').toUpperCase();
-  let best = null;
-  for (const x of await readLog(kv)) {
-    if (x.kind === 'dep' || x.cs !== cs || x.arr !== arr || !x.stand || Math.abs(at - x.t) > GATE_MS) continue;
-    if (P && x.pilot && String(x.pilot).toUpperCase() !== P) continue;
-    const d = Math.abs((x.eta || x.t) - at); if (d < SAME_MS && (!best || d < best.d)) best = { d, x };
-  }
-  return best ? { stand: best.x.stand, term: best.x.term || '' } : null;
+  const at = (r && (r.on || r.in)) || now, until = ((r && r.in) || at) + 5 * 60_000, P = String((r && r.pilot) || '').toUpperCase();
+  const L = (await readLog(kv)).filter((x) => x.kind !== 'dep' && x.cs === cs && x.arr === arr && x.stand && x.t <= until && at - x.t < GATE_MS && Math.abs((x.eta || x.t) - at) < SAME_MS);
+  const own = P ? L.filter((x) => x.pilot && String(x.pilot).toUpperCase() === P) : L;
+  const pool = own.length || !P ? own : L.filter((x) => !x.pilot);
+  const x = pool.reduce((a, b) => (!a || b.t > a.t ? b : a), null);
+  return x ? { stand: x.stand, term: x.term || '' } : null;
 }
 /* the plan the cron and the jobs queue go by: the ledger's (planNow), so a switch turned off or a gate changed holds
    from the next minute on, not once KV's copy has caught up (90 s after the ledger's first use, longer while copies
@@ -211,13 +220,28 @@ export async function standWatch(env, deps) {
   const plan = deps.plan || (await readPlan(kv)); if (!plan.on) return { off: true };
   const live = await deps.live(), now = Date.now(), log = await readLog(kv), sent = [];
   const apts = {}; for (const [k, v] of Object.entries((live && live.apts) || {})) apts[k] = v;
+  let ooo, moved = false;   // the OOOI watch's flights, read once and only when needed; a row changed below
   for (const f of (live && live.flights) || []) {
     if (!f.cs || !f.arr || !/^[A-Z0-9]{3,4}$/.test(f.arr)) continue;
-    const ttg = minutesToGo(f, apts, now); if (ttg == null || ttg > plan.lead) continue;
+    const ttg = minutesToGo(f, apts, now); if (ttg == null) continue;
     const k = f.cs + ':' + f.arr, leg = legOf(f.bid), hk = holdKey({ k, leg }), eta = Math.round(now + Math.max(0, ttg) * 60_000);
-    /* once a leg (a diversion is a new arrival airport) */
+    /* once a leg (a diversion is a new arrival airport). While the leg is in the air its row follows it, so it stays
+       one leg however long it holds: the estimate moved on (when off by MOVE_MS), the booking and pilot taken in when
+       vAMSYS shows the flight only later. A row the times no longer match is still the leg's while the OOOI watch has
+       the flight in the air since before the row was sent */
     const mine = log.filter((x) => x.k === k && now - x.t < GATE_MS);
-    if (mine.some((x) => sameLeg(x, leg, eta))) continue;
+    let x = mine.find((y) => sameLeg(y, leg, eta, f.pilot));
+    if (!x && mine.some((y) => !(y.leg && leg))) {
+      if (ooo === undefined) ooo = await kv.get(OOO_LIVE, 'json').catch(() => null);
+      x = mine.find((y) => !(y.leg && leg) && flying(ooo, f, y));
+    }
+    if (x) {
+      if (leg && !x.leg) { x.leg = leg; moved = true; }
+      if (f.pilot && !x.pilot) { x.pilot = f.pilot; moved = true; }
+      if (Math.abs(eta - (x.eta || x.t)) >= MOVE_MS) { x.eta = eta; moved = true; }
+      continue;
+    }
+    if (ttg > plan.lead) continue;
     const ac = f.ac || f.acName || f.fpAc || '', fl = flightType(f.dep, f.arr), heavy = isHeavy(f);
     let p = await pickStand(plan, f.arr, ac, eta, log, deps, hk, fl, heavy);
     if (p.none === 'noplan' && plan.miss !== 'ground') continue;
@@ -233,7 +257,7 @@ export async function standWatch(env, deps) {
     const rec = { k, leg, t: now, cs: f.cs, dep: f.dep || '', arr: f.arr, ac, wide: heavy, fl, eta, stand: p.stand || '', term: p.term || '', by: 'AUTO', aoc: m.id, pilot: f.pilot || '', cid: f.cid ? String(f.cid) : '', name: f.name || '' };
     log.unshift(rec); sent.push(rec);
   }
-  if (sent.length) await writeLog(kv, log);
+  if (sent.length || moved) await writeLog(kv, log);
   return { sent };
 }
 /* the once-only marks of an arrival gate: the leg's own (legKeys), then gate:<cs>:<arr>, the one the code before legs
@@ -263,7 +287,7 @@ export async function departureGate(env, b, deps, now = Date.now()) {
   const cs = String(b.cs || '').replace(/\s+/g, '').toUpperCase(), dep = String(b.dep || '').toUpperCase(), arr = String(b.arr || '').toUpperCase();
   if (!/^[A-Z0-9]{2,10}$/.test(cs) || !okIcao(dep)) return null;
   const std = b.std && b.std > now - 3600_000 ? b.std : now + 3600_000, k = 'dep:' + cs + ':' + dep, leg = legOf(b.bid), hk = holdKey({ k, leg }), log = await readLog(kv);
-  if (log.some((x) => x.k === k && sameLeg(x, leg, std))) return { dup: true }; // once a departure
+  if (log.some((x) => x.k === k && sameLeg(x, leg, std, b.pilot))) return { dup: true }; // once a departure
   const ac = String(b.ac || '').toUpperCase(), fl = flightType(dep, arr), heavy = isHeavy({ ac });
   let p = await pickStand(plan, dep, ac, std, log, deps || {}, hk, fl, heavy);
   if (p.none === 'noplan') return { none: 'noplan' };

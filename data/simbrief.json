@@ -170,6 +170,25 @@
     -122.375417,
     "San Francisco Intl"
    ]
+  },
+  {
+   "gen": 1796037491,
+   "callsign": "OVO1341",
+   "from": "ZGHA",
+   "to": "ZBAA",
+   "type": "GLEX",
+   "reg": "B-60GH",
+   "out": 1796039700,
+   "fromPos": [
+    28.19,
+    113.218333,
+    "Huanghua"
+   ],
+   "toPos": [
+    40.073333,
+    116.598333,
+    "Capital"
+   ]
   }
  ]
 }

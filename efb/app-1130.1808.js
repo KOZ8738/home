@@ -214,7 +214,7 @@ function goPage(i){const pg=$("#pages");pg.scrollTo({left:i*pg.clientWidth,behav
 const V={};
 /* ===== Checklists, adapted from the Polaris A321 SOP (A320-family SOP, common to the A321) =====
    Normal checklist: challenge (PM reads) / response (PF answers after checking). Items marked co:1 are company (SOP) additions.
-   Responses can be functions that fill in values from this flight (OFP, METAR, Loadsheet, Performance). */
+   Responses can be functions that fill in values from this flight (OFP, METAR, the loadsheet and performance sums). */
 /* Which aircraft the checklists are for: manual choice, else live vAMSYS flight, else current vAMSYS booking, else the OFP. */
 const AC_NAMES={A319:"A319",A320:"A320",A321:"A321",A19N:"A319neo",A20N:"A320neo",A21N:"A321neo",A359:"A350-900",A35K:"A350-1000"};
 function acFam(code){code=String(code||"").toUpperCase().replace(/[^A-Z0-9]/g,"");if(/^A35|^A350/.test(code))return "A350";if(/^A3(19|20|21)|^A(19|20|21)N|^A32/.test(code))return "A320";return null}
@@ -1941,7 +1941,7 @@ function reToggle(on){if(on&&ofp._sample){toast("Load an OFP to edit its route")
 document.addEventListener("click",e=>{if(e.target.closest("#reBtn")){reToggle();return}const t=e.target.closest("[data-re]");if(!t)return;const a=t.dataset.re;
   if(a==="open"){if(cur!=="map"){location.hash="map";setTimeout(()=>reToggle(true),300)}else reToggle(true);return}
   if(a==="done"){reToggle(false);return}
-  if(a==="revert"){store.set("rte:"+O().id,null);store.set("rteproc:"+O().id,null);RE.rp=null;RE.cache=null;RE.cacheId=O().id;RE.sel=null;RE.dct=null;toast("Route reverted to the OFP");if(cur==="map"){reUi();drawMap()}else if(cur==="ofp"&&V.ofp)render();return}
+  if(a==="revert"){store.set("rte:"+O().id,null);store.set("rteproc:"+O().id,null);RE.rp=null;RE.cache=null;RE.cacheId=O().id;RE.sel=null;RE.dct=null;toast("Route reverted to the OFP");if(cur==="map"){reUi();drawMap()}return}
   if(a==="desel"){RE.sel=null;RE.awy=null}
   else if(a==="awy"&&RE.sel!=null){const q=rePts()[RE.sel];RE.awy=RE.awy&&RE.awy.i===RE.sel?null:{i:RE.sel,n:q.n,lat:q.lat,lon:q.lon};if(RE.awy)awyAt(q.lat,q.lon)}
   else if(a==="awyback"&&RE.awy){RE.awy.id=null}
@@ -2770,18 +2770,11 @@ const ring=(d,t)=>{const f=t?d/t:0,c=2*Math.PI*12;return `<svg class="ring${t&&d
 const ROSE_SVG='';
 const sampleNote=()=>ofp._sample?`<div class="notice"><b>No flight plan</b><span>Fetch your SimBrief OFP in Flight › Download to see it here.</span><a class="btn pri" href="#simbrief">Open Download</a></div>`:"";
 
-/* ===== Flight Plan ===== */
+/* ===== Flight Plan sections (Nov 2026: shown in Download; the Flight Plan view and its address #ofp go there) ===== */
 let ofpTab=store.get("ofpTab","sum");if(!["sum","fuel","route","navlog","oooi"].includes(ofpTab))ofpTab="sum";
 const OO=["OUT","OFF","ON","IN"],OOL={OUT:"Pushback",OFF:"Takeoff",ON:"Touchdown",IN:"On blocks"};
 function oooiSummary(o){const m=t=>{if(!t)return null;const[a,b]=t.split(":").map(Number);return a*60+b};const d=(a,b)=>{if(a==null||b==null)return null;let x=b-a;if(x<0)x+=1440;return x};
   const f=v=>v==null?"--:--":`${Math.floor(v/60)}:${pad(v%60)}`;return{blk:f(d(m(o.OUT),m(o.IN))),air:f(d(m(o.OFF),m(o.ON)))}}
-function ofpSide(){const x=O(),tm=ofp.times||{},o=store.get("oooi:"+x.id,{});const next=OO.find(k=>!o[k]);
-  const items=[["sum","doc","Overview",""],["fuel","fuel","Fuel & weights",fmt(N((ofp.fuel||{}).plan_ramp))],["route","route","Route",fmt(N(x.g.route_distance)||N(x.g.air_distance))+" NM"],["navlog","list","Nav log",x.fixes.length+" fixes"],["oooi","clock","Block times",next?"Next "+next:"Done"]];
-  return `<div class="ticket"><div class="th"><div><b>${esc(x.flight)}</b>${ofp._sample?"":ftTag(x.flight,S(x.o.icao_code),S(x.d.icao_code))}</div><span>${esc(S(x.ac.icaocode))} · ${esc(S(x.ac.reg))}</span></div>
-   <div class="tb"><div><b>${esc(S(x.o.icao_code))}</b><small>${utcHM(N(tm.sched_out))} · ${esc(S(x.o.plan_rwy)||"—")}</small></div>${plane}<div class="r"><b>${esc(S(x.d.icao_code))}</b><small>${utcHM(N(tm.sched_in))} · ${esc(S(x.d.plan_rwy)||"—")}</small></div></div>
-   <div class="tf"><div><span>ETE</span><b>${hhmm(N(tm.est_time_enroute))}</b></div><div><span>Altn</span><b>${esc(S(x.a.icao_code)||"—")}</b></div><div><span>Block</span><b>${fmt(N((ofp.fuel||{}).plan_ramp))}</b></div></div></div>
-   <div class="slabel">Plan</div><nav class="snav" aria-label="Flight plan sections">${items.map(i=>navBtn(`data-tab="${i[0]}"`,ofpTab===i[0],ico(i[1]),i[2],i[3])).join("")}</nav>
-   <div class="sfoot">${ofp._sample?"No plan · load yours in Flight › Download":"SimBrief OFP "+esc(x.id)}</div>`}
 function ofpSummary(){const x=O(),wt=ofp.weights||{},tm=ofp.times||{};const dist=N(x.g.route_distance)||N(x.g.air_distance);
   const st=(k,v)=>`<div><dt>${k}</dt><dd>${v}</dd></div>`;
   return `${sampleNote()}
@@ -2808,13 +2801,20 @@ function ofpFuel(){const x=O(),f=ofp.fuel||{},wt=ofp.weights||{},u=x.unit;
   const parts=[["Taxi",f.taxi,"#8E979C"],["Trip",f.enroute_burn,"#1A6772"],["Contingency",f.contingency,"#5AA3AD"],["Alternate "+S(x.a.icao_code),f.alternate_burn,"#A78970"],["Final reserve",f.reserve,"#0E3C43"],["Extra",f.extra,"#C9B39F"]].map(p=>[p[0],N(p[1])||0,p[2]]).filter(p=>p[1]>0);
   const tot=parts.reduce((a,p)=>a+p[1],0)||1;
   const fr=(k,v,cls)=>`<tr class="${cls||""}"><td class="t">${k}</td><td class="num">${fmt(N(v))}</td></tr>`;
-  const wb=(k,e,m)=>{e=N(e);m=N(m);if(e==null||m==null)return "";const mg=m-e;const c=mg<0?"var(--red)":mg<1000?"var(--amber)":"var(--brand)";const lo=m*0.55;const p=v=>Math.max(0,Math.min(100,(v-lo)/(m*1.04-lo)*100));
-    return `<div class="wbar"><span class="k">${k}</span><span class="wtrack"><i style="width:${p(e).toFixed(1)}%;background:${c}"></i><b style="left:${p(m).toFixed(1)}%"></b></span><span class="v">${fmt(e)}<small>${mg<0?"over by "+fmt(-mg):fmt(mg)+" margin"}</small></span></div>`};
+  /* once GSX has boarded the flight: the final weights (wtGsx), each with the plan's figure beside it */
+  const F=wtGsx();
+  const wb=(k,e,m,pl)=>{e=N(e);m=N(m);if(e==null||m==null)return "";const mg=m-e;const c=mg<0?"var(--red)":mg<1000?"var(--amber)":"var(--brand)";const lo=m*0.55;const p=v=>Math.max(0,Math.min(100,(v-lo)/(m*1.04-lo)*100));
+    return `<div class="wbar"><span class="k">${k}</span><span class="wtrack"><i style="width:${p(e).toFixed(1)}%;background:${c}"></i><b style="left:${p(m).toFixed(1)}%"></b></span><span class="v">${fmt(e)}<small>${N(pl)!=null?"plan "+fmt(N(pl))+" · ":""}${mg<0?"over by "+fmt(-mg):fmt(mg)+" margin"}</small></span></div>`};
   return `${sampleNote()}<section class="card">${cardH("Fuel plan","Block fuel "+fmt(N(f.plan_ramp))+" "+u)}<div class="card-b"><div class="fuelbar">${parts.map(p=>`<i style="width:${(p[1]/tot*100).toFixed(2)}%;background:${p[2]}" title="${esc(p[0])}"></i>`).join("")}</div>
     <div class="fuelkey">${parts.map(p=>`<span><i style="background:${p[2]}"></i>${esc(p[0])} <b class="mono">${fmt(p[1])}</b></span>`).join("")}</div></div>
    <div class="tblw"><table><tbody>${fr("Trip",f.enroute_burn)}${fr("Contingency",f.contingency)}${fr("Alternate "+esc(S(x.a.icao_code)),f.alternate_burn)}${fr("Final reserve",f.reserve)}${fr("Extra",f.extra)}${fr("Taxi",f.taxi)}${fr("Block fuel",f.plan_ramp,"tot")}${fr("Takeoff fuel",f.plan_takeoff)}${fr("Minimum takeoff fuel",f.min_takeoff)}${fr("Landing fuel",f.plan_landing)}</tbody></table></div></section>
-  <section class="card">${cardH("Weights · "+u,"Estimated against structural limits",'<span class="note">Line marks the limit</span>')}${wb("Zero fuel",wt.est_zfw,wt.max_zfw)}${wb("Takeoff",wt.est_tow,wt.max_tow)}${wb("Landing",wt.est_ldw,wt.max_ldw)}
-   <div class="card-f"><span>Payload ${fmt(N(wt.payload))} ${u} · ${fmt(N(wt.pax_count))} passengers</span></div></section>`}
+  ${F?`<section class="card">${cardH("Weights · "+u,"Final · "+esc(wtLbl(F)),'<span class="note">Line marks the limit</span>')}${wb("Zero fuel",F.zfw,wt.max_zfw,wt.est_zfw)}${wb("Takeoff",F.tow,wt.max_tow,wt.est_tow)}${wb("Landing",F.law,wt.max_ldw,wt.est_ldw)}
+   ${wtOver(F,u)}<div class="card-f"><span>${esc(wtLbl(F))} · ZFW ${F.dW>=0?"+":"−"}${fmt(Math.abs(F.dW))} ${u}${N(wt.payload)!=null?` · payload ${fmt(N(wt.payload)+F.dW)} ${u}`:""}</span></div></section>`
+  :`<section class="card">${cardH("Weights · "+u,"Estimated against structural limits",'<span class="note">Line marks the limit</span>')}${wb("Zero fuel",wt.est_zfw,wt.max_zfw)}${wb("Takeoff",wt.est_tow,wt.max_tow)}${wb("Landing",wt.est_ldw,wt.max_ldw)}
+   <div class="card-f"><span>Payload ${fmt(N(wt.payload))} ${u} · ${fmt(N(wt.pax_count))} passengers</span></div></section>`}`}
+/* the limits the final weights exceed (not trimmed to fit: the passengers GSX boarded are on board) */
+function wtOvers(F){const wt=ofp.weights||{};return [["MZFW",F.zfw,N(wt.max_zfw)],["MTOW",F.tow,N(wt.max_tow)],["MLW",F.law,N(wt.max_ldw)]].filter(r=>r[2]!=null&&r[1]>r[2]).map(r=>[r[0],r[1]-r[2]])}
+const wtOver=(F,u)=>{const o=wtOvers(F);return o.length?`<div class="card-f"><span class="c-red"><b>Over ${o.map(r=>r[0]+" by "+fmt(r[1])+" "+u).join(", ")}</b> with the ${F.pax} passengers GSX boarded: check the load.</span></div>`:""};
 function ofpRoute(){const x=O();const toks=S(x.g.route).split(/\s+/).filter(Boolean);
   const chips=`<span class="wp-ap">${esc(S(x.o.icao_code))}/${esc(S(x.o.plan_rwy))}</span>`+toks.map((t,i)=>{const pr=(i===0||i===toks.length-1)&&/^[A-Z]{2,5}\d[A-Z]{0,2}$/.test(t),aw=!pr&&i>0&&i<toks.length-1&&/^(DCT|[A-Z]{1,2}\d{1,4}[A-Z]?)$/.test(t);return `<span class="${pr?"wp-pr":aw?"aw":""}">${esc(t)}</span>`}).join("")+`<span class="wp-ap">${esc(S(x.d.icao_code))}/${esc(S(x.d.plan_rwy))}</span>`;
   return reNote()+`<section class="card">${cardH("ATC route",fmt(N(x.g.route_distance)||N(x.g.air_distance))+" NM",`<button class="btn sm" id="rtCopy">Copy</button>`)}<div class="card-b"><div class="waypts">${chips}</div></div>
@@ -2841,7 +2841,6 @@ function ofpTimes(){const x=O(),o=store.get("oooi:"+x.id,{}),s=oooiSummary(o);co
    ${next?`<div class="card-b"><button class="btn pri stamp" id="ooStamp">Stamp ${next} now <small>· ${OOL[next]}</small></button></div>`:""}
    <dl class="stats big"><div><dt>Block time</dt><dd>${s.blk}</dd></div><div><dt>Air time</dt><dd>${s.air}</dd></div></dl></section>
   ${next?`<p class="note">Tap Stamp at each event. To correct a time, type it as HHMM.</p>`:`<section class="card">${cardH("Save to logbook","Add this flight to your logbook")}<div class="card-b" style="display:grid;gap:14px"><div class="fields"><label class="f">Touchdown FPM<input type="number" id="ooFpm" placeholder="-140"></label><label class="f" style="grid-column:span 2">Remarks<input type="text" id="ooRmk" placeholder="ILS 16R, light rain"></label></div><div class="row"><button class="btn pri" id="ooSave">Save to logbook</button></div></div></section>`}`}
-V.ofp=()=>ofp._sample?`<div style="padding:24px 16px;max-width:760px;margin:0 auto">${sampleNote()}</div>`:split(ofpSide(),ofpTab==="navlog"?ofpNavlog():ofpTab==="oooi"?ofpTimes():ofpTab==="fuel"?ofpFuel():ofpTab==="route"?ofpRoute():ofpSummary(),"",tabbar([["sum","doc","Overview"],["fuel","fuel","Fuel"],["route","route","Route"],["navlog","list","Nav log"],["oooi","clock","Block"]].map(t=>[`data-tab="${t[0]}"`,ofpTab===t[0],ico(t[1]),t[2]])));
 
 /* ===== Weather ===== */
 let wxSel=store.get("wxSel","DEST");
@@ -3019,33 +3018,6 @@ function nnView(){if(nnIdx>=NN.length)nnIdx=0;const st=store.get("nn2:"+O().id,{
 V.checklist=()=>clMode==="nn"?nnView():clNormal();
 function filterNN(q){q=q.trim().toLowerCase();document.querySelectorAll(".nnlist [data-nn]").forEach(b=>{b.hidden=!!q&&!b.dataset.q.includes(q)});document.querySelectorAll(".nnlist .nn-cat").forEach(c=>{c.hidden=!!q})}
 
-/* ===== Calculators ===== */
-const stepper=(id,val,step,label)=>`<label class="f">${label}<div class="stepper"><button type="button" data-step="${id}:${-step}" aria-label="Decrease">−</button><input type="number" id="${id}" value="${val}"><button type="button" data-step="${id}:${step}" aria-label="Increase">+</button></div></label>`;
-let pfDs=store.get("pfDs",false)===true;
-V.descent=()=>`<div class="calc"><section class="card">${cardH("Inputs","Descent planning")}<div class="card-b" style="display:grid;gap:16px">
-   ${stepper("dsA",N(O().g.initial_altitude)||36000,1000,"Current altitude · FT")}${stepper("dsT",3000,500,"Target altitude · FT")}${stepper("dsG",450,10,"Ground speed · KT")}</div>
-   <div class="card-f">3:1 rule on a 3° path. Vertical speed ≈ ground speed × 5. Add about 10 NM to slow to 250 KT below FL100.</div></section>
-  <section class="card feat">${cardH("Result","Top of descent")}<div class="big3" id="dsOut"></div><div class="card-b" style="border-top:1px solid var(--line)" id="dsSvg"></div></section></div>`;
-const UC={kglb:["Weight","KG","LB",v=>v*2.20462],lbkg:["Weight","LB","KG",v=>v/2.20462],hpain:["Pressure","HPA","INHG",v=>v/33.8639],inhpa:["Pressure","INHG","HPA",v=>v*33.8639],cf:["Temperature","°C","°F",v=>v*9/5+32],fc:["Temperature","°F","°C",v=>(v-32)*5/9],mft:["Length","M","FT",v=>v*3.28084],ftm:["Length","FT","M",v=>v/3.28084],kgL:["Fuel","KG","L (0.8)",v=>v/0.8],Lkg:["Fuel","L (0.8)","KG",v=>v*0.8]};
-const UC_SWAP={kglb:"lbkg",lbkg:"kglb",hpain:"inhpa",inhpa:"hpain",cf:"fc",fc:"cf",mft:"ftm",ftm:"mft",kgL:"Lkg",Lkg:"kgL"};
-let ucMode=store.get("ucMode","kglb");if(!UC[ucMode])ucMode="kglb";
-V.convert=()=>{const u=UC[ucMode];const cats=[["kglb","Weight"],["hpain","Pressure"],["cf","Temperature"],["mft","Length"],["kgL","Fuel"]];
-  return `<section class="card">${cardH("Unit converter",esc(u[0]))}<div class="card-b" style="display:grid;gap:20px">
-   <div class="chips" role="group" aria-label="Category">${cats.map(c=>`<button data-uc="${c[0]}" aria-pressed="${UC[ucMode][0]===c[1]}">${c[1]}</button>`).join("")}</div>
-   <div class="conv"><div class="cside"><span>${esc(u[1])}</span><input type="number" id="ucV" value="${store.get("ucV",1000)}" aria-label="Value in ${esc(u[1])}"></div><button class="swap" data-ucswap="1" aria-label="Swap units"><svg viewBox="0 0 24 24"><path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/></svg></button><div class="cside"><span>${esc(u[2])}</span><output id="ucOut">—</output></div></div></div></section>
-  <section class="card">${cardH("Reference","Quick values")}<dl class="stats">${[["1 inHg","33.86 hPa"],["1013.25 hPa","29.92 inHg"],["1 kg","2.2046 lb"],["1 m","3.2808 ft"],["1 NM","1.852 km"],["Jet A-1","≈ 0.8 kg/L"]].map(r=>`<div><dt>${r[0]}</dt><dd>${r[1]}</dd></div>`).join("")}</dl></section>`};
-function calcTools(){
-  const v=id=>parseFloat(($("#"+id)||{}).value);const b3=(a)=>a.map(x=>`<div><span>${x[0]}</span><b class="${x[3]||""}">${x[1]}<small>${x[2]}</small></b></div>`).join("");
-  if($("#dsOut")){const A=v("dsA"),T=v("dsT"),G=v("dsG");const nm=Math.max(0,A-T)/1000*3;const vs=G*5;const min=G?nm/G*60:NaN;
-    $("#dsOut").innerHTML=b3([["Start descent",isFinite(nm)?nm.toFixed(0):"—","NM"],["Vertical speed",isFinite(vs)?"−"+fmt(vs):"—","FPM"],["Time",isFinite(min)?min.toFixed(0):"—","MIN"]]);
-    if(isFinite(nm)&&A>T){const W=560,H=200,L=20,R=20,top=30,bot=160;const X=d=>L+(1-d/Math.max(nm*1.25,1))*(W-L-R),Y=a=>bot-(a/Math.max(A,1))*(bot-top);
-      $("#dsSvg").innerHTML=`<svg class="dprof" viewBox="0 0 ${W} ${H}" role="img" aria-label="Descent profile"><rect class="dp-gnd" x="0" y="${bot}" width="${W}" height="${H-bot}"/>
-       <line class="dp-dash" x1="${L}" x2="${X(nm)}" y1="${Y(A)}" y2="${Y(A)}"/><path class="dp-path" d="M${L} ${Y(A)}H${X(nm)}L${X(0)} ${Y(T)}"/><circle cx="${X(nm)}" cy="${Y(A)}" r="6" fill="var(--bronze)"/><circle cx="${X(0)}" cy="${Y(T)}" r="5" fill="var(--brand)"/>
-       <text class="dp-sub" x="${X(nm)}" y="${Y(A)-14}" text-anchor="middle">TOP OF DESCENT</text><text class="dp-lab" x="${X(nm)}" y="${Y(A)+22}" text-anchor="middle">${nm.toFixed(0)} NM</text>
-       <text class="dp-lab" x="${L}" y="${Y(A)-8}">${A>=18000?"FL"+Math.round(A/100):fmt(A)}</text><text class="dp-lab" x="${X(0)-6}" y="${Math.min(Y(T)+17,H-8)}" text-anchor="end">${fmt(T)} FT</text><text class="dp-sub" x="${(X(nm)+X(0))/2+14}" y="${(Y(A)+Y(T))/2}" >3°</text></svg>`}
-    else $("#dsSvg").innerHTML=`<p class="note">Target altitude must be below the current altitude.</p>`}
-  if($("#ucOut")){const x=v("ucV"),r=UC[ucMode][3](x);$("#ucOut").textContent=isFinite(r)?(Math.abs(r)<100?r.toFixed(2):fmt(r)):"—";if(isFinite(x))store.set("ucV",x)}
-}
 
 /* ===== Logbook ===== */
 let pendingDel=null,pendingReset=null,lgTab=store.get("lgTab","");
@@ -4900,7 +4872,6 @@ function ucTables(){const t=UCT[ucT]||UCT.alt;
    <div class="chips" role="group" aria-label="Table">${Object.keys(UCT).map(k=>`<button data-uct="${k}" aria-pressed="${ucT===k}">${UCT[k].name}</button>`).join("")}</div>
    <div class="uct-w"><table class="uct-t"><thead><tr>${t.head.map(h=>`<th>${h}</th>`).join("")}</tr></thead><tbody>${t.rows().map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
    <p class="wi-note">${t.note}</p></div></section>`}
-{const _vc=V.convert;V.convert=()=>_vc()+ucTables()}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-uct]");if(!b)return;ucT=b.dataset.uct;store.set("ucT",ucT);render()});
 
 /* ===== Music (Polaris Sound) =====
@@ -5229,16 +5200,20 @@ function briefSummary(){const x=O(),g=x.g,p=ofp.params||{},tm=ofp.times||{},wt=o
   const bag=N(wt.bag_weight)||(N(wt.bag_count)&&N(wt.bag_weight_ea)?N(wt.bag_count)*N(wt.bag_weight_ea):0);
   const wind=S(g.avg_wind_dir)!==""?String(Math.round(N(g.avg_wind_dir))).padStart(3,"0")+" / "+Math.round(N(g.avg_wind_spd)):"—";
   const etops=S(g.is_etops);
-  return `<div class="bs-banners">${genS?`<div class="bs-ban info">${ICO_I}This briefing was generated on ${genS}.</div>`:""}${lim.length?`<div class="bs-ban warn">${ICO_I}Payload/cargo limited by ${lim.join(" and ")}</div>`:""}</div>
+  /* once GSX has boarded the flight, the load sheet shows the final weights (wtGsx) with the plan's beside them */
+  const F=wtGsx(),ov=F?wtOvers(F):[],fin=(k,v,pl,max)=>st(k,kg(v)+(N(pl)!=null?` <small>· plan ${fmt(N(pl))}</small>`:""),N(max)!=null&&v>N(max));
+  const ldRows=F?`${st("Enroute burn",kg(f.enroute_burn))}${st("Passengers",`${F.pax} <small>GSX boarded (plan ${fmt(F.planPax)})</small>`)}${st("Empty weight",kg(wt.oew))}${fin("Final ZFW",F.zfw,wt.est_zfw,wt.max_zfw)}${fin("Final TOW",F.tow,wt.est_tow,wt.max_tow)}${fin("Final LW",F.law,wt.est_ldw,wt.max_ldw)}
+    ${st("Block fuel",kg(f.plan_ramp))}${st("Baggage",bag?kg(bag):"—")}${st("Payload",N(wt.payload)!=null?kg(N(wt.payload)+F.dW):"—")}${st("Max ZFW",kg(wt.max_zfw))}${st("Max TOW",kg(wt.max_tow))}${st("Max LW",kg(wt.max_ldw))}`:"";
+  return `<div class="bs-banners">${genS?`<div class="bs-ban info">${ICO_I}This briefing was generated on ${genS}.</div>`:""}${lim.length?`<div class="bs-ban warn">${ICO_I}Payload/cargo limited by ${lim.join(" and ")}</div>`:""}${ov.length?`<div class="bs-ban warn">${ICO_I}Over ${ov.map(r=>r[0]+" by "+fmt(r[1])+" "+u).join(", ")} with the ${F.pax} passengers GSX boarded</div>`:""}</div>
   <section class="card">${cardH("Briefing","Flight info")}<dl class="stats">
     ${st("Flight number",esc(x.flight))}${st("Callsign",esc(S(atc.callsign)||x.flight))}${st("Departure",ap(x.o))}${st("Arrival",ap(x.d))}${st("Alternate",ap(x.a))}${st("Aircraft",esc(S(x.ac.name)||S(x.ac.icaocode)||"—"))}
     ${st("Departure date",bsDate(N(tm.sched_out)))}${st("Departure time",utcHM(N(tm.sched_out)))}${st("Arrival time",utcHM(N(tm.sched_in)))}${st("Air time",hhmm(N(tm.est_time_enroute)))}${st("Block time",hhmm(N(tm.sched_block)||N(tm.est_block)))}${st("Airframe",esc(S(x.ac.reg)||"—"))}</dl></section>
   <section class="card">${cardH("Briefing","Flight plan summary")}<dl class="stats">
     ${st("Initial altitude",N(g.initial_altitude)?fmt(N(g.initial_altitude))+" <small>ft</small>":"—")}${st("Cruise profile",esc(S(g.cruise_profile)||(S(g.costindex)?"CI "+S(g.costindex):"—")))}${st("Route distance",fmt(N(g.route_distance)||N(g.air_distance))+" <small>nm</small>")}${st("Average wind",wind)}${st("Wind component",bsSigned(g.avg_wind_comp,3))}${st("ISA deviation",bsSigned(g.avg_temp_dev))}
     ${st("Release number",esc(S(g.release)||"—"))}${st("AIRAC cycle",esc(S(p.airac)||"—"))}${st("OFP layout",esc(S(p.ofp_layout)||"—"))}${st("Units",x.unit)}${st("Navlog",x.fixes.length?"Yes":"No")}${st("ETOPS",/^(1|true|yes)$/i.test(etops)?"Yes":"No")}</dl></section>
-  <section class="card">${cardH("Briefing",`Load sheet <small class="bs-u">all weights in ${x.unit}</small>`)}<dl class="stats">
-    ${st("Enroute burn",kg(f.enroute_burn))}${st("Passengers",fmt(N(wt.pax_count)))}${st("Empty weight",kg(wt.oew))}${st("Estimated ZFW",kg(wt.est_zfw),lim.includes("MZFW"))}${st("Estimated TOW",kg(wt.est_tow),lim.includes("MTOW"))}${st("Estimated LW",kg(wt.est_ldw),lim.includes("MLW"))}
-    ${st("Block fuel",kg(f.plan_ramp))}${st("Baggage",bag?kg(bag):"—")}${st("Payload",kg(wt.payload))}${st("Max ZFW",kg(wt.max_zfw))}${st("Max TOW",kg(wt.max_tow))}${st("Max LW",kg(wt.max_ldw))}</dl></section>`}
+  <section class="card">${cardH("Briefing",`Load sheet <small class="bs-u">all weights in ${x.unit}${F?" · final · "+esc(wtLbl(F)):""}</small>`)}<dl class="stats">
+    ${F?ldRows:`${st("Enroute burn",kg(f.enroute_burn))}${st("Passengers",fmt(N(wt.pax_count)))}${st("Empty weight",kg(wt.oew))}${st("Estimated ZFW",kg(wt.est_zfw),lim.includes("MZFW"))}${st("Estimated TOW",kg(wt.est_tow),lim.includes("MTOW"))}${st("Estimated LW",kg(wt.est_ldw),lim.includes("MLW"))}
+    ${st("Block fuel",kg(f.plan_ramp))}${st("Baggage",bag?kg(bag):"—")}${st("Payload",kg(wt.payload))}${st("Max ZFW",kg(wt.max_zfw))}${st("Max TOW",kg(wt.max_tow))}${st("Max LW",kg(wt.max_ldw))}`}</dl></section>`}
 const ICO_I='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7.5v6M12 16.2v.3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>';
 {const _s=ofpSummary;ofpSummary=function(){const h=_s();if(ofp._sample)return h;
   /* the summary replaces the short stats card under the route */
@@ -6458,7 +6433,7 @@ html.x-in[data-xapp="mail"] body,html.x-in[data-xapp="mail"] body::before,html.x
    the first few kilobytes of the page are read, then the download is cancelled. Checked 20 s after start, every 10 min,
    and when the EFB comes back to the front. A newer build lights a badge on Settings and General; Update reloads it. */
 const UPD={build:null,at:0,busy:false,err:null,alerted:null};
-const UPD_LOG=[["Nov 30, 2026",["Notifications about your check-in, briefings and the dispatch release open Flight › Download, also when the EFB was closed.","Clock: alarms set on another device are merged with this one’s, and ring in the time zone they were set in."]],["Nov 28, 2026",["Dynamic Island: with Polaris Sound connected, the name, the UTC clock and Paused no longer run into each other on a phone; the island is a little wider for them."]],["Nov 27, 2026",["Ground › Simulator PC › Broadcast (OBS), for a flight that is streamed: with Polaris Navdata 1.7, OBS Studio on the simulator PC links to the Operations broadcast desk, where the director switches OBS’s scenes and sees what it shows. OBS’s password stays on that PC, and the desk can start or end the stream only if you allow it here.","Map: the Draw, Measure and other tool panels have a plain heading (it was spaced out like a banner and squeezed its hint), and on a phone the duty calculator’s EASA / FAA 117 switch and Weather’s Refresh are easier to tap."]],["Nov 26, 2026",["Home Screen: while arranging, drag the corner of a widget to make it small, medium or large, as on iOS. Every widget has all three sizes (the clock shows the UTC and local times from medium, the checklist more items). A long press on a widget no longer starts the system's own link drag, and a dragged widget makes room by where the widget itself is.","No more pop-up notes that only repeat a setting you just changed (Airplane Mode, push notifications, Hoppie ACARS, a small PFD on the Map, automatic block times, the cabin's chime, views and text size, the chart beside the Map, the checklist type, what a finger does on the Scratch Pad, stars, repeat, inverted bank or pitch). Notes that something failed or was not allowed stay.","Settings: on a phone the list no longer shows the last section you opened in blue, or the last row you tapped in grey.","Download: after the first tap on Clear plan, “Tap again to clear” shows in white on the red button (the words were red on red).","Charts: a chart no longer zooms out smaller than the window; Fit size is the smallest, zooming in is as before.","Map: on a phone the pinned charts strip lies on the tab bar, the full width, instead of floating above it (on an iPhone home-screen app too, where the strip and the map's buttons kept a 20 px gap).","Charts: when an airport has no charts, the note now names every State whose AIP the EFB reads, and Settings › About › Data sources lists all of their eAIPs.","Charts: AIP charts from the States' eAIPs hold up better when a site is slow or briefly down, and charts from a list opened before an amendment still open after it.","Map › ⋯ › Taxi route: type the taxi clearance (“A, B2, hold short 05L”) and the route is drawn on the airport layout, with the hold-short point and every runway crossing.","Logbook: Duty and rest, the maximum flight duty period and the rest after it under EASA ORO.FTL or FAA Part 117, with your flight time against the 28-day and yearly limits.","Logbook: Recency, your take-offs and landings in the last 90 days, at night and for each type, and when each lapses.","Map › Weather › Model weather: Convection, where thunderstorms can grow (GFS surface CAPE, less where capped by CIN)."]],["Nov 25, 2026",["Map › Profile › Wx: tap the profile for the weather at that point and altitude: wind and head- or tailwind, temperature and ISA deviation, turbulence, icing, cloud, the ground and any SIGMET.","Map › Profile: Wx lays the weather along the route over the profile: SIGMET areas from base to top, cloud, icing and turbulence (GFS model guidance), and the head- or tailwind at each level.","Calendar: VATSIM events show as one entry a day; it lists that day's events by time and region, and opens each to its airports.","Calendar: VATSIM Events, a calendar of VATSIM's own events beside Polaris's; an event's airports open on the Map.","Charts from AIP Malaysia, Sweden, Finland, the Netherlands and Denmark (with the Faroe Islands and Greenland), for signed-in pilots: every chart listed by the country's own eAIP, sorted into departures, arrivals, approaches and the rest."]],["Nov 24, 2026",["Offline pack (Flight plan › Briefing): save the EFB with this flight's charts, procedures, airport data, OFP and the map along the route, so it opens and works without internet.","Icing and Turbulence on the map (Weather › Model weather), at FL100 to FL390: icing from the temperature and cloud water, turbulence from the Ellrod index, both worked out from the GFS model as guidance.","Flight plan › Briefing has a Cruise level card: the levels around the plan's, each with its average wind, temperature and the cruise time and rough fuel compared with the plan, from the nav log's winds (or the GFS model), and the best one for the winds.","Share my flight (Map › ⋯): a link anyone can open to follow your flight on a map, with the route, the track so far, altitude and speed. It ends when you stop it or a few hours after landing.","Set departure, arrival or approach suggests the runway (from the ATIS, else the wind) and the procedure that joins your route, with a button to use it.","Draw on the map (Map › ⋯): lines, pins and text in five colours, kept with your account on all your devices.","On iPhone the strips above an app (the status bar and the row with the UTC clock) take the app’s own colour, and Operations follows the EFB’s day or night. Easier to tap: Weather’s Refresh, Convert’s units, links in text, and the days in a narrow Calendar month (a tap opens the day). Old links to Performance and Loadsheet now say where their numbers went. Music’s buttons stay grey until it has tracks.","Staff: once an administrator adds your pilot ID to you in Operations › Settings › People, Calendar shows your open tasks with a due time (a Staff tasks calendar), and Open in Operations takes you to the task.","Calendar on a wide phone: the search field has its own row again (it was squeezed beside Calendars).","Flight has its own Settings: More › Settings (and the gear in Download) opens the SimBrief account, the base map, the map layers and the ruler inside Flight, with the tab bar, instead of the EFB’s Settings app. All EFB settings is at the foot.","Swiping back from the left edge of an iPhone goes back one page inside an app, as in iOS: from a Settings section to the Settings list, in the App Store from an app’s page to the list it came from and from Partners or Apps to Today, from a mail to the mailbox, from a PIREP to the list, from a Scratch Pad page to the pages, from an ACARS message to the messages and from a chart to the list. From an app’s first page it still goes to the Home Screen.","Map: the VATSIM callsigns no longer flicker when zoomed in among busy traffic (a name keeps its place from one moment to the next), and they keep clear of the Polaris traffic names.","Map: Profile is in the tool column on the left, under Weather. The layers and weather panels are shorter: a line under a switch now only says what is happening (loading, a problem, a live count, or what to do first), and the rows no longer run into each other.","App Store: Polaris Navdata’s Download button works when the EFB opens straight on the App Store (it pointed nowhere and did nothing).","Simulator PC with FSUIPC’s WebSocket Server running but FSUIPC not connected to the simulator (MSFS 2024, say): the EFB now reads the simulator through Polaris Navdata instead of waiting for FSUIPC, so the Backup PFD, GSX and the block times work; FSUIPC still comes first once it reads the simulator.","Map and Backup PFD sounds can be turned off: Alert sounds, in Flight › Settings and Settings › Navigation (the banners still show)."]],["Nov 23, 2026",["Polaris Navdata 1.6. On your iPad, Set departure, Set arrival and the approaches now work for any airport: when the EFB server doesn’t have it yet, your simulator PC reads it from the simulator and sends it, usually within a minute (with Send to my devices on there, and the simulator running). Started with Windows, it no longer opens any window, not even for a moment; and a newer Polaris Navdata you open replaces an older one that is running. GSX’s values now come even when GSX starts after Polaris Navdata (MSFS), and X-Plane 12’s procedures read right at more airports (runways named by true heading, circling approaches, runways the data has no threshold for). Also fixed: your chart pen marks, and the procedures read on the simulator PC, now reach your other devices (the server had been refusing them).","Polaris Navdata 1.5 can send by itself: on your simulator PC, in Ground › Simulator PC, turn on Start Polaris Navdata with Windows and then Send to my devices without the EFB open here. Your iPad then has the Backup PFD, the landing rate, GSX, the block times and your flight’s SIDs, STARs and approaches with no browser open on the PC. It reads the simulator only for a plan you loaded in the last 24 hours (and stamps OUT only near its departure airport), or while a device watches the PFD. The PCs you paired are listed there, on any of your devices, each with Remove.","Polaris Navdata 1.4: choose how it runs on your simulator PC, in Ground › Simulator PC. Off (as before): the EFB starts it and it closes 10 minutes after the EFB. On, Start Polaris Navdata with Windows: it starts when you sign in to Windows, without a window, and keeps running in the background, ready for the EFB (about 0.01 W while it waits). It also looks for the simulator less often while none is running.","MSFS without FSUIPC: with Polaris Navdata 1.3 the Backup PFD, its landing rate, GSX Pro (Ground) and the block times come straight from MSFS 2020 or 2024, as they do from X-Plane 12. If you use FSUIPC, the EFB still reads it first. Polaris Navdata now runs only while the EFB does: open it once, and from then on the EFB on the simulator PC starts it when you tap in it (or with Start, in Ground, Download and Set departure); it closes by itself 10 minutes after the EFB, and reads the simulator only for what the EFB shows. On the iPad, the PFD says when the EFB on the simulator PC isn’t open.","App Store: Polaris Navdata, the program for your simulator PC, is now there to download (Today and Apps › For your simulator PC), always the newest build, with what it does for MSFS and X-Plane 12. When it is open on that PC, the App Store says whether it is up to date.","X-Plane 12: open Polaris Navdata 1.2 on the simulator PC and turn on This PC runs the simulator (Ground), and X-Plane 12.1.1 or later gives the EFB what MSFS does: the Backup PFD with the landing rate at touchdown (on your iPad too), the block times (OUT at the first movement, OFF and ON from X-Plane, IN once parked with the engines off) and, on the Map, the SIDs, STARs and approaches from X-Plane’s own navigation data (Navigraph’s in Custom Data first). Nothing to install in X-Plane, and no FSUIPC.","iPad home-screen app: the tab bar runs to the bottom of the screen. The strip iOS leaves below the page now takes the tab bar’s colour on every screen, the Map included (it was the map’s sea colour, or a grey band), and the EFB’s own home-indicator row under the bar is gone: iOS shows its own there, and the floating button still goes Home","Charts lined up by hand carry over to the next AIRAC cycle only while they are the same drawing: each alignment made by hand (yours, and those shared by Polaris pilots) keeps a print of the page it was made on, and when the cycle changes the new chart is compared with it. A chart that has been redrawn sets the old alignment aside (the EFB says so) and uses its automatic line-up if it has one; a chart that is only amended, or moved a little on the page, keeps the alignment, moved with it"]],["Nov 22, 2026",["Charts line themselves up with the runways too: an aerodrome or ground chart is matched to the runways it draws, whichever way it is turned (runway-up, magnetic north up), and goes on the Map marked “Lined up automatically with the runways” — the aerodrome charts of Hong Kong, Singapore, Heathrow, Gatwick, Oslo and Taoyuan, and most of Shanghai Pudong’s and Beijing’s ground charts. An approach chart also counts the runway it draws as one of its points, so more of them line up (most of Heathrow’s approaches, more of Bergen’s). Japan’s charts and charts that show only part of the airport are lined up by hand as before","Charts line themselves up: a chart that prints latitudes and longitudes along its frame, or enough named fixes and navaids, goes on the Map and shows your aircraft on it without Line up (marked “Lined up automatically”; you can still adjust it). That covers most of AIP ROC’s approach, departure and arrival charts, Hong Kong’s approach charts, Norway’s RNAV departures and arrivals and some UK arrivals. Charts marked NOT TO SCALE, and ones where nothing agrees, are lined up by hand as before","Charts: the official charts of Hong Kong (and Macau), Singapore, the United Kingdom and Norway, from each one’s eAIP, once signed in with vAMSYS: in Charts, the airport sheet, the pin bar and on the Map (Line up to place them), with the source and its effective date under the list","Map: a tap on a chart in the pin bar opens it in Charts (the map button beside it lays it on the Map when it is lined up)","Map: a chart that is not lined up is no longer laid on the Map at a guessed place: it opens in Charts instead","Map: with a chart laid on the Map, the map shows no names of its own under it (places, airports, airways, airspace) and its roads and lines are faded; your own aircraft no longer trails a VATSIM line; Airports: no grabber at the top of the side panel","Documents: the reader has Find (every match marked, ‹ › to step through them), Rotate, a Pen with colours, a highlighter and an eraser, and PDF ↗ to open the file itself","Charts: an FAA chart with a second sheet (CONT.1) shows both sheets together, side by side or one under the other","Documents, OFP and charts: zoom stops at the whole page one way and a close look the other; − and + and a pinch keep the same spot of the same page in view; a pinch on the OFP is smooth; the room around the page stays black in day and night colours","OFP: Find marks the word itself (the mark sat a few letters to the right)","Messages: every message is shown in the same typeface, whether dispatch wrote it or it was sent automatically","Flight: the left column is the same width in Download, Airports, Charts, Documents, Messages and Scratch Pad; the tab bar is a light grey by day; Download no longer shows a red 1 when no plan is loaded","Charts: the categories are named, ordered and coloured as in the airport sheet (STAR, APP, TAXI, SID, REF)","Documents: the OFP’s cover is its own first page, and every Polaris document shows its first page","Map: with a chart laid over in See-through, the Map’s red runway tags are hidden so the chart’s own runway numbers read clearly","Documents › OFP: Rotate turns the document a quarter at a time; every page sits in the middle of the window; the Text button is gone (the text view only comes up if the PDF can’t be loaded)","Map: a chart laid over the Map is always shown whole (Plan view is gone)","Operations messages: the pop-up shows the first two lines, with … when there is more; tap the text to read it all in Messages","Documents › OFP: the OFP is SimBrief’s own PDF, page for page as printed; − and +, a pinch or Ctrl + wheel zoom the whole page, and Find and the pens work on it (Text shows the plan as text)","Charts: an FAA chart printed on two sheets (a STAR’s “CONT.1”) shows once in the list and opens with both pages, in Charts, the full-screen viewer and on the Map","China charts: AIP China’s own charts (CAAC eAIP) for the Chinese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, as Japan’s and the ROC’s; the next AIRAC’s take over at 00:00 Beijing on its date","Charts: Rotate turns the chart a quarter at a time, and each chart remembers how it was turned","Map: the pinned charts sit in the middle of the bottom edge of the Map on an iPad, and slide over when a panel opens on the left","Fixed: going back to the Map while editing the route showed an empty bar beside the tools instead of the Edit route panel","Operations messages (the pink pop-up) fit the screen: smaller on an iPad, and a long line wraps instead of being cut off","Download: switching between Overview, Briefing, Fuel, Route and the rest no longer reloads the page; Route shows the departure and destination at the ends of the route again, airways in bronze and the SID and STAR in teal","Map › Radar: a timeline across the bottom of the Map, with two hours of frames to play, step through or drag along, the colour scale and the frame’s time","Scratch Pad looks like the rest of Flight: the same panels, title bar and teal selection","The staff app is now called Operations","Japan charts: AIP Japan’s own charts (JCAB) for Japanese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, with what the ROC’s have: this flight’s charts pinned, Chart buttons in Set departure, arrival and approach, Line up, Draw and Split. Charts with a later AIP date take over on that date","AIP airspace on the Map (Layers › AIP airspace) for China and Japan: restricted, danger and training areas, approach control areas, control zones and the ADIZ from their AIPs, in place of openAIP’s there, with the AIRAC in use under the layer","IFR High and IFR Low cover China and Japan for signed-in pilots: airways (RNAV ones dashed), fixes and navaids from the official AIP data","The airport sheet for Chinese airports adds runways with their declared distances, the ILS and frequencies from AIP China"]],["Nov 21, 2026",["Three-letter airport codes (HKG, NRT…) now work offline too, from the codes kept on this device; and a “Get …” card left on screen closes when you open another app.","FIR boundaries on the Map are now the official ICAO FIRs (Beijing, Shanghai, Guangzhou, Taipei…), labelled with their code and name, instead of VATSIM’s control sectors.","Faster Map: it opens with about half the work it took before and stays smoother while you pan and zoom (it redraws only what changed); the EFB itself starts quicker after the first launch, and airport diagrams are prepared ahead without downloading them.","ROC charts: all 19 airports in AIP ROC, from the CAA eAIP amendment in force (now AMDT 05/26), in the Charts app, the airport sheet, the pin bar and on the Map, with everything the US charts have: this flight’s charts pinned by themselves, Chart buttons in Set departure, arrival and approach, Line up on two fixes, your aircraft on the chart, the pen and Split. The next amendment is picked up on its effective date","Charts for your flight, after Navigraph and ForeFlight: the origin's taxi diagram and SID, the STAR, the approach and the destination's taxi diagram are pinned by themselves at the front of the pin bar, on the Map and in the chart viewer, and follow the plan as you change it. Tap the flight number for its settings","A route strip along the top of the Map: origin and runway, SID, route, STAR, approach with its minimums, destination. Tap a part to change it","Set departure, arrival and approach list what joins your route first; the airport sheet and the Charts app put this flight's charts first and mark them","Minimums with the approach, in Set approach and the Flight panel: the same value as the Backup PFD's, and written beside the final approach segment on the Map","Line up a chart on two fixes: in the chart viewer tap Line up, tap a fix you can read on the chart and pick its name, then a second one; or Two fixes from Adjust on the Map. It is shared with Polaris pilots, and any lined-up chart now shows your aircraft in the full-screen viewer too","Charts that follow the flight: the approach chart is offered on descent, and after landing the destination's taxi diagram comes up by itself","Draw on charts: Draw in the chart viewer (an Apple Pencil draws any time), with colours, a highlighter, an eraser and Undo. Your marks are kept on the EFB server for your other devices, and show on the Map wherever the chart is laid over it","Split: on an iPad held sideways the chart sits beside the Map","Set departure, Set arrival and Set approach in the Map, after the charts apps (approaches with their transitions and the missed approach): the procedures for your runway first, then the others, each with its transition and runway, its legs and limits, and Add to route; every one drawn on the map in its own colour with its name. They come from your own simulator through Polaris Navdata on the simulator PC, and reach your iPad through the EFB server","Backup PFD, checked on a whole flight: the track and the flight path marker no longer lean off by the magnetic variation, the pitch ladder stays clear of the HSI, a new target altitude clears the old alert, no ALT DEVIATION chime descending on the approach, the ground on synthetic vision reaches the bottom of the screen at the gate","Cabin, checked on a whole flight: right after touchdown it shows the arrival (not the departure runway), a long hold short of the runway stays taxiing, the descent holds through level-offs, the timeline gives the departure and arrival times, the globe is only turned off when the globe itself is slow, and the destination\u2019s name stays readable over the flat map"]],["Nov 20, 2026",["Backup PFD on the simulator PC: steady data from FSUIPC with the aircraft standing still (no more NO DATA at the gate), and it asks again by itself if data stops","Polaris Sound over Bluetooth (from the website), in the Dynamic Island: the Bluetooth button in Cabin pairs, then the island becomes the player for the Music app\u2019s tracks","Cabin, redrawn after airlines\u2019 own screens: the destination over the curve of the earth, the route on a globe with one card of numbers (compass, landing time, more under its handle), a quiet journey line along the bottom, a view switcher, stars; the control-tower view on the ground with VATSIM traffic, a welcome at boarding, the Polaris network turning on the globe, three text sizes","Cabin, redesigned after airlines\u2019 seatback maps: the earth from space (NASA Blue Marble, city lights at night), the journey timeline along the bottom, window and cockpit views, Now over, a world clock and the destination\u2019s time and weather; the views follow the flight","Backup PFD › synthetic vision: the ground ahead behind the attitude, from the terrain tiles (red at or above you, yellow within 1,000 ft below), a flight path marker, and runways with their numbers on the approach (PFD settings to turn it off)","Map › 3D: the ground in relief with the flight plan as a curtain up to its planned altitudes, your aircraft live from the simulator (Me: chase view), VATSIM traffic at altitude, and Preview to fly along the plan","Logbook › a PIREP › 3D: the flight over the ground in relief, as a curtain up to the altitude flown, with the aircraft on top; Follow becomes a chase view (⤢ for a larger map)","Flight Plan › Overview › VATSIM: what goes in the flight plan, File on VATSIM (myVATSIM’s form filled in from the plan) and copy buttons for the route and the ICAO flight plan","Flight Plan › Briefing: the whole route on one page: airport weather, SIGMETs along the route (and whether they touch the cruise level), winds and temperatures at cruise, important NOTAMs, the highest ground near the route, and fuel","Logbook › Statistics: the last 90 days and recency (3 landings), totals, hours per month, landing rates, and the aircraft, routes and airports you fly most","Checklists › Read aloud: the EFB reads each challenge and waits: tap Checked, or answer by voice (where the browser can listen)","Map: VATSIM traffic shows a trail of the last 5 minutes; with the simulator connected, a heavier aircraft close ahead on your track gives a wake turbulence caution (PFD settings to turn it off)","Map › layers › Terrain hazard: ground at or above your altitude in red, within 1,000 ft below in yellow (your aircraft’s altitude from the simulator, or one you set)","Map › Profile: the ground along your route against the plan’s altitudes, with your aircraft and where its vertical speed takes it; “Ahead” shows the next 80 NM","Terrain alerts: “Terrain ahead” and “Terrain, pull up” from the next minute of your flight path against the ground, on the Map and the Backup PFD (a backup to the aircraft’s own EGPWS; quiet near runways)","Map: with the simulator connected (Ground on the simulator PC), your aircraft moves on the Map, the airport diagrams and a chart laid over the Map 15 times a second, with a speed vector and, zoomed in, at its real size; ME follows it","Runway callouts on the Map and the Backup PFD: “Approaching runway 05L” before you enter or cross one, “On runway 05L, 9,000 feet remaining” when lined up, and “Approaching runway” on final; a runway closed by a NOTAM is said so","Nearest airports: NRST on the Map and the Backup PFD lists the nearest airports for your type with distance, bearing, time, longest runway and weather; Direct sets a diversion that the Map draws and the PFD steers to","NOTAMs: Flight Plan › NOTAMs shows the plan’s NOTAMs by airport and kind, important ones first (runway closed, ILS out of service), with their validity; closed runways are crossed out on the Map, and a NOTAM with a place can be shown on the Map","Logbook: play a flight back from its PIREP: the aircraft moves along the track with a cursor on the profile, the time, altitude, ground speed and distance, at 10× to 240×","Runway numbers on the airport diagrams are shown with two digits (05L)"]],["Nov 19, 2026",["Backup PFD: an HSI with your flight plan’s course and cross-track (next waypoint, distance, time, distance to destination), VATSIM traffic around you with relative altitude, wind with head and cross components and OAT","Backup PFD: V1, VR, V2 and VLS, VAPP from Performance on the speed tape, an overspeed band (VMO / MMO by type), a target altitude with 1,000 ft-to-go and deviation alerts, minimums (baro or radio) with spoken callouts","Backup PFD: night colours after sunset at the aircraft, a small PFD on the Map (PFD button), and the touchdown rate and G of each landing (also filled in when you save Block times to the logbook)","Backup PFD: a new app in the App Store shows a standby primary flight display live from the simulator (attitude with bank scale and slip, flight path marker, speed and altitude tapes, vertical speed, heading and track, baro and radio altitude) on your iPad, phone or the simulator PC, with the delay shown and a red cross when data stops","Ground: refuelling shows the fuel on board against the plan’s block fuel; boarding, deboarding and refuelling show the time left and when they’ll be done, with a warning when boarding will run past STD","Ground: a Turnaround timeline of when each GSX service was called, started and finished, against STD and OUT; it is kept with the flight and shows in the Logbook with the PIREP","Ground: cargo in kg (or lb) as well as per cent, and a note when the simulator PC has another flight plan loaded","Loadsheet: when GSX finishes boarding, the passengers it boarded go into the Loadsheet (with a Use GSX button if you changed them)","Ground on the Home Screen and in the Dynamic Island while GSX is at work: boarding count, fuel per cent and the time each will be done","Home Screen: apps from the App Store that had no place (Ground, Fenix EFB) now appear on it","Ground: a new app shows GSX Pro’s boarding, refuelling, catering, pushback, de-icing and deboarding live, on your iPad as well as on the simulator PC (with FSUIPC7 and its WebSocket Server), with a notification when boarding, refuelling, catering or deboarding is done","Block times: with Ground set up on the simulator PC, OUT, OFF, ON and IN are stamped for you (GSX pushback, takeoff, touchdown, GSX deboarding) and show on all your devices for the same flight plan"]],["Nov 18, 2026",["Calculator: Convert is now a calculator with conversion built in (weight, fuel by density, length, speed, vertical speed, pressure, temperature, volume), with history and the reference tables","Mail: the Crew Mobile welcome when you land in another country now arrives in Mail, and the Messages app is gone (earlier texts moved to Mail)","Map: zoomed in to an airport, VATSIM aircraft are drawn to their real size from the filed type","Map: much smoother pans and pinches, above all on the IFR and VFR charts: labels fade in and out instead of being placed again at every frame, FIR boundaries are drawn by the map engine, and the IFR, VFR, airport and model-weather layers load new areas once the map stops moving","Map: VATSIM traffic stays smooth zoomed out to the whole world","Admin: for Polaris staff, the staff admin (Mail, Live, Inbox, Pilots) is now an app in the App Store, with its own staff sign-in","Weather: your saved airports and units follow you to every device you sign in on","Notifications: once you check in, you get a notice when the weather at your destination or the plan’s alternate gets worse (IFR or LIFR, thunderstorms, freezing precipitation, heavy snow, hail, squalls) and when it is back to VFR or MVFR","Calendar: a Polaris Events calendar shows the airline’s group events from vAMSYS, with their routes, airports, aircraft and points","Fenix EFB: a new app in the App Store opens the Fenix A320’s EFB from your simulator PC","Map: a newly loaded flight plan’s airport diagrams are prepared straight away","The 海岸航空 theme and partner page have been taken out for now","Map: airport diagrams of Polaris’s network (now including CYYZ, VHHH, RJTT, RCTP, ZBAA, ZSPD, WSSS, EGLL, LSZH and ENGM), your flight plan and your saved Weather airports are prepared ahead, so they open without the long first wait","Weather: the Moon’s lit side reaches the terminator as it should (a gibbous Moon no longer looks like a half Moon), and it sits clear of the Map button","Fixed: cloud layer labels close together no longer overlap; they move along the line and sit on a dark backing","Weather: the Moon tile shows the whole Moon, larger, with its night side faintly lit by the Earth, as on the iPhone","Fixed: the weather widget’s sky no longer jumps about while the Home Screen is being edited","Map: VATSIM aircraft on the ground are shown in tan, as in ForeFlight; airborne traffic stays blue and Polaris flights amber","Weather: smoother 3D clouds, without the fine grain over a cloudy sky","Weather: changing airport cross-fades the sky: the old sky (its stars, Moon and clouds) fades out as the new one fades in, whether you swipe, tap a dot or pick from the list","Weather: turning to the next airport follows your finger, with the next page coming in beside it and the sky cross-fading; let go past a third, or flick, to turn","Weather: while you fly a Polaris flight, the list starts with the weather at the airport nearest your aircraft, with its distance, and follows you as you fly; add airports by name or city too (e.g. “Narita”, “Tokyo”), not only by code","Weather: the airport cards in the list show each airport’s moving sky; add any airport by its ICAO or IATA code from the field under the list; the “…” menu has Edit List (remove and reorder your airports), °C or °F, and Units for wind, pressure, visibility and cloud height (the Home Screen widget follows °C or °F)","Weather fixes: a swipe from the very edge of the screen turns to the next or previous airport instead of leaving for the Home Screen; the page gives a small bounce at the first and last airport; arrow keys switch airports on a keyboard; the map’s Weather button moves up clear of the radar bar; weather layers the map button turned on go back off when you leave the map","Weather on iPhone: swipe left or right to go to the next airport, drag the airport list down to close it, and a slimmer bottom bar","Weather: a map button opens the Map on the airport shown with radar, METARs and SIGMETs on, and a Weather button there leads back; on the iPhone the bottom bar has the map button, a dot for each airport and a list button for all airports","Home Screen: the weather widget shows the Weather app’s sky for its airport: colours that follow the conditions and the Sun (night, dawn, dusk, day), with twinkling stars, tonight’s Moon, the Sun’s glow, clouds as the METAR reports them, rain, snow, fog and lightning"]],["Nov 17, 2026",["Weather: the sky follows the Sun at the airport: night, dawn and dusk with a warm horizon, sunrise and sunset, golden hour and day; stars fade out at first light and clouds catch the colour of the low Sun","Weather: the clouds drawn follow the METAR (few, scattered, broken, overcast), so a partly cloudy night has clouds and a clear day has none; thin cloud near the Moon glows with its light","Weather: new Sun and Moon tiles: sunrise and sunset with the Sun’s path through the day, first and last light, and tonight’s Moon with its phase, illumination, moonrise, moonset and the next full moon","Weather: clearer words: “Mostly clear”, “Partly cloudy”, “Mostly cloudy”, “Overcast”, and “light rain showers” or “thunderstorm with rain”; the ceiling tile names the lowest layer and its height","Weather: the METAR card says when the report was made and how old it is, and a report older than 75 minutes is flagged at the top; today’s high and low take in the temperature now, with a dot for it on today’s bar","Weather: the METAR decoder reads reports that start with METAR or SPECI, shows the station, uses the runway you enter, and draws the sky of the decoded report","Fixed in Weather: calm wind no longer shows a 000° direction; flight category, runway and note text are easier to read on every sky; the hourly list’s Now matches the METAR","Weather: the Moon is NASA’s real lunar surface, in tonight’s phase and turned the way it stands in the sky at the airport shown; it sets below the horizon too","Weather: 3D sky on devices with WebGL: volumetric clouds lit by the Sun or Moon and drifting with the wind, rain and snow in depth, rolling fog, lightning inside the clouds; older devices keep the 2D sky","Weather: the sky moves now, as on iOS: stars and tonight’s Moon, the Sun, drifting clouds, rain that follows the METAR intensity and wind, lightning, snow and fog","Mail: writing to other pilots’ online flights has been removed; messages go to Polaris staff only, and older conversations between pilots can be read but not answered","Calendar: a new app with Day, Week, Month and Year views of your bookings, the flight plan and your own events, all in UTC","Messages: a welcome text from your crew phone plan when you land in another country","App Store: Today has featured stories, and a new Partners tab shows our partner airline and the services the EFB works with","Fixed: a load exactly at MTOW or MLW no longer shows as over the limit (Overload of 0 kg) in the Loadsheet and Performance","Flight: a chart laid over the map from Flight shows a Back to Flight button","Weather: with no flight loaded, the Polaris base shows its live METAR again, and retries soon when the weather service is slow","Weather in the iOS 18 style: a sky that follows the conditions, airports as sky cards, a large temperature, and tiles for wind with the runway rose, visibility, ceiling, pressure and more; the hourly table, 7-day list, cloud layers, METAR and TAF are all still there","Fixed: the METAR decoder’s result no longer disappears when a forecast finishes loading","Flight types: a coloured tag next to the flight number shows what kind of Polaris flight it is (international or domestic, flagship, training, delivery, extra callsign), with SFRA for Washington National; in the Roster, the calendar widget, Dispatch, Flight Plan and Flight","Charts: pick a category first (APT, SID, STAR, APP or REF), then the charts in it show as larger cards in the category’s colour; a search still looks through every category","Flight: a new app for the preflight, step by step: Import Plan, OFP, Loadsheet, Takeoff, Descent and Charts. A step bar under each app moves back and forth, the plan moves on to the OFP when it loads, and Flight picks up where you left off","App Store: new pilots start with Roster, Mail, Map, Flight, Dispatch and Clock and add the rest from the App Store; your apps follow you to every device. Apps you already use stay where they are","Dispatch: the paste or upload card now stays hidden until fetching from SimBrief fails, or you tap “Paste or upload a plan instead”"]],["Nov 16, 2026",["Map: SIGMET, AIRMET and CWA areas no longer slow the map down when many are active","Kneeboard: swipe a page left to delete it or right to star it; starred pages stay at the top","Fixed: the EFB server now accepts the EFB’s sends, so Kneeboard sync, Mail messages, push sign-up and alarms reach it","Kneeboard moves: the New Page sheet springs up (swipe it down to close), pages slide in and out, filled boxes light up, strokes fade when undone or erased, night paper fades in, and the holding picture turns to the new course","Kneeboard: lined and grid paper and forms for a clearance (CRAFT), ATIS, takeoff and landing, holding, fuel and position log and PIREP; type or write with the OFP pens, on day or night paper; forms fill from the flight plan, the ATIS and Performance; pages sync to all your devices and only you can read them","Display: the brightness slider now goes brighter to the right, like the iPad’s","iPhone: swiping back in a Settings section returns to the Settings list","Home Screen: drag widgets, and remove apps or widgets with the minus badge (bring them back in Settings › Home Screen)","The floating Home button slides out of the way of cards, buttons and text","Map: pinch-zoom holds the spot under your fingers still and no longer slides or jumps when the fingers lift","Two-finger ruler on the map: hold two fingers still to measure distance and magnetic course each way (nm or km in Settings › Map)","Clock in the iOS 18 style: pick your own world clocks (with a day and night map on iPad), Alarms that also arrive as push notifications, an analog stopwatch, timer recents and labels","Mail search keeps the keyboard up when new mail arrives","Holding a widget no longer opens the browser’s link menu","Arrange the Home Screen: touch and hold an app, then drag it, including into and out of the Dock","Passcode keys respond the moment you touch them, so fast typing no longer drops digits","Mail in the iOS 18 style: Search, blue unread dots, sender circles and a bottom toolbar","Do Not Disturb now also holds push notifications, by hand or while your flight is airborne; flight briefings still come through"]],["Nov 15, 2026",["Roster with check-in and flight briefings, push notifications, and the flown track in the Logbook","Mail: write to Polaris staff or to a Polaris flight that is online (up to 20 messages a day); messages between pilots are private","Sign in with vAMSYS, iPad-style lock screen, and Settings in the iOS 18 style","Polaris Mail: notices from Polaris staff, with alerts in the Dynamic Island","VATSIM traffic on the map","Airport diagram labels no longer cover taxiway letters","Settings redesigned, with software update, notifications, connection and VATSIM status"]],
+const UPD_LOG=[["Nov 30, 2026",["GSX: once boarding is complete, the passengers actually boarded set the final weights (Download › Fuel & weights, the Overview load sheet, the final loadsheet message, the V speeds and the Backup PFD bugs), with the plan’s figures beside them and any limit exceeded flagged.","Notifications about your check-in, briefings and the dispatch release open Flight › Download, also when the EFB was closed.","Clock: alarms set on another device are merged with this one’s, and ring in the time zone they were set in."]],["Nov 28, 2026",["Dynamic Island: with Polaris Sound connected, the name, the UTC clock and Paused no longer run into each other on a phone; the island is a little wider for them."]],["Nov 27, 2026",["Ground › Simulator PC › Broadcast (OBS), for a flight that is streamed: with Polaris Navdata 1.7, OBS Studio on the simulator PC links to the Operations broadcast desk, where the director switches OBS’s scenes and sees what it shows. OBS’s password stays on that PC, and the desk can start or end the stream only if you allow it here.","Map: the Draw, Measure and other tool panels have a plain heading (it was spaced out like a banner and squeezed its hint), and on a phone the duty calculator’s EASA / FAA 117 switch and Weather’s Refresh are easier to tap."]],["Nov 26, 2026",["Home Screen: while arranging, drag the corner of a widget to make it small, medium or large, as on iOS. Every widget has all three sizes (the clock shows the UTC and local times from medium, the checklist more items). A long press on a widget no longer starts the system's own link drag, and a dragged widget makes room by where the widget itself is.","No more pop-up notes that only repeat a setting you just changed (Airplane Mode, push notifications, Hoppie ACARS, a small PFD on the Map, automatic block times, the cabin's chime, views and text size, the chart beside the Map, the checklist type, what a finger does on the Scratch Pad, stars, repeat, inverted bank or pitch). Notes that something failed or was not allowed stay.","Settings: on a phone the list no longer shows the last section you opened in blue, or the last row you tapped in grey.","Download: after the first tap on Clear plan, “Tap again to clear” shows in white on the red button (the words were red on red).","Charts: a chart no longer zooms out smaller than the window; Fit size is the smallest, zooming in is as before.","Map: on a phone the pinned charts strip lies on the tab bar, the full width, instead of floating above it (on an iPhone home-screen app too, where the strip and the map's buttons kept a 20 px gap).","Charts: when an airport has no charts, the note now names every State whose AIP the EFB reads, and Settings › About › Data sources lists all of their eAIPs.","Charts: AIP charts from the States' eAIPs hold up better when a site is slow or briefly down, and charts from a list opened before an amendment still open after it.","Map › ⋯ › Taxi route: type the taxi clearance (“A, B2, hold short 05L”) and the route is drawn on the airport layout, with the hold-short point and every runway crossing.","Logbook: Duty and rest, the maximum flight duty period and the rest after it under EASA ORO.FTL or FAA Part 117, with your flight time against the 28-day and yearly limits.","Logbook: Recency, your take-offs and landings in the last 90 days, at night and for each type, and when each lapses.","Map › Weather › Model weather: Convection, where thunderstorms can grow (GFS surface CAPE, less where capped by CIN)."]],["Nov 25, 2026",["Map › Profile › Wx: tap the profile for the weather at that point and altitude: wind and head- or tailwind, temperature and ISA deviation, turbulence, icing, cloud, the ground and any SIGMET.","Map › Profile: Wx lays the weather along the route over the profile: SIGMET areas from base to top, cloud, icing and turbulence (GFS model guidance), and the head- or tailwind at each level.","Calendar: VATSIM events show as one entry a day; it lists that day's events by time and region, and opens each to its airports.","Calendar: VATSIM Events, a calendar of VATSIM's own events beside Polaris's; an event's airports open on the Map.","Charts from AIP Malaysia, Sweden, Finland, the Netherlands and Denmark (with the Faroe Islands and Greenland), for signed-in pilots: every chart listed by the country's own eAIP, sorted into departures, arrivals, approaches and the rest."]],["Nov 24, 2026",["Offline pack (Flight plan › Briefing): save the EFB with this flight's charts, procedures, airport data, OFP and the map along the route, so it opens and works without internet.","Icing and Turbulence on the map (Weather › Model weather), at FL100 to FL390: icing from the temperature and cloud water, turbulence from the Ellrod index, both worked out from the GFS model as guidance.","Flight plan › Briefing has a Cruise level card: the levels around the plan's, each with its average wind, temperature and the cruise time and rough fuel compared with the plan, from the nav log's winds (or the GFS model), and the best one for the winds.","Share my flight (Map › ⋯): a link anyone can open to follow your flight on a map, with the route, the track so far, altitude and speed. It ends when you stop it or a few hours after landing.","Set departure, arrival or approach suggests the runway (from the ATIS, else the wind) and the procedure that joins your route, with a button to use it.","Draw on the map (Map › ⋯): lines, pins and text in five colours, kept with your account on all your devices.","On iPhone the strips above an app (the status bar and the row with the UTC clock) take the app’s own colour, and Operations follows the EFB’s day or night. Easier to tap: Weather’s Refresh, Convert’s units, links in text, and the days in a narrow Calendar month (a tap opens the day). Old links to Performance and Loadsheet now say where their numbers went. Music’s buttons stay grey until it has tracks.","Staff: once an administrator adds your pilot ID to you in Operations › Settings › People, Calendar shows your open tasks with a due time (a Staff tasks calendar), and Open in Operations takes you to the task.","Calendar on a wide phone: the search field has its own row again (it was squeezed beside Calendars).","Flight has its own Settings: More › Settings (and the gear in Download) opens the SimBrief account, the base map, the map layers and the ruler inside Flight, with the tab bar, instead of the EFB’s Settings app. All EFB settings is at the foot.","Swiping back from the left edge of an iPhone goes back one page inside an app, as in iOS: from a Settings section to the Settings list, in the App Store from an app’s page to the list it came from and from Partners or Apps to Today, from a mail to the mailbox, from a PIREP to the list, from a Scratch Pad page to the pages, from an ACARS message to the messages and from a chart to the list. From an app’s first page it still goes to the Home Screen.","Map: the VATSIM callsigns no longer flicker when zoomed in among busy traffic (a name keeps its place from one moment to the next), and they keep clear of the Polaris traffic names.","Map: Profile is in the tool column on the left, under Weather. The layers and weather panels are shorter: a line under a switch now only says what is happening (loading, a problem, a live count, or what to do first), and the rows no longer run into each other.","App Store: Polaris Navdata’s Download button works when the EFB opens straight on the App Store (it pointed nowhere and did nothing).","Simulator PC with FSUIPC’s WebSocket Server running but FSUIPC not connected to the simulator (MSFS 2024, say): the EFB now reads the simulator through Polaris Navdata instead of waiting for FSUIPC, so the Backup PFD, GSX and the block times work; FSUIPC still comes first once it reads the simulator.","Map and Backup PFD sounds can be turned off: Alert sounds, in Flight › Settings and Settings › Navigation (the banners still show)."]],["Nov 23, 2026",["Polaris Navdata 1.6. On your iPad, Set departure, Set arrival and the approaches now work for any airport: when the EFB server doesn’t have it yet, your simulator PC reads it from the simulator and sends it, usually within a minute (with Send to my devices on there, and the simulator running). Started with Windows, it no longer opens any window, not even for a moment; and a newer Polaris Navdata you open replaces an older one that is running. GSX’s values now come even when GSX starts after Polaris Navdata (MSFS), and X-Plane 12’s procedures read right at more airports (runways named by true heading, circling approaches, runways the data has no threshold for). Also fixed: your chart pen marks, and the procedures read on the simulator PC, now reach your other devices (the server had been refusing them).","Polaris Navdata 1.5 can send by itself: on your simulator PC, in Ground › Simulator PC, turn on Start Polaris Navdata with Windows and then Send to my devices without the EFB open here. Your iPad then has the Backup PFD, the landing rate, GSX, the block times and your flight’s SIDs, STARs and approaches with no browser open on the PC. It reads the simulator only for a plan you loaded in the last 24 hours (and stamps OUT only near its departure airport), or while a device watches the PFD. The PCs you paired are listed there, on any of your devices, each with Remove.","Polaris Navdata 1.4: choose how it runs on your simulator PC, in Ground › Simulator PC. Off (as before): the EFB starts it and it closes 10 minutes after the EFB. On, Start Polaris Navdata with Windows: it starts when you sign in to Windows, without a window, and keeps running in the background, ready for the EFB (about 0.01 W while it waits). It also looks for the simulator less often while none is running.","MSFS without FSUIPC: with Polaris Navdata 1.3 the Backup PFD, its landing rate, GSX Pro (Ground) and the block times come straight from MSFS 2020 or 2024, as they do from X-Plane 12. If you use FSUIPC, the EFB still reads it first. Polaris Navdata now runs only while the EFB does: open it once, and from then on the EFB on the simulator PC starts it when you tap in it (or with Start, in Ground, Download and Set departure); it closes by itself 10 minutes after the EFB, and reads the simulator only for what the EFB shows. On the iPad, the PFD says when the EFB on the simulator PC isn’t open.","App Store: Polaris Navdata, the program for your simulator PC, is now there to download (Today and Apps › For your simulator PC), always the newest build, with what it does for MSFS and X-Plane 12. When it is open on that PC, the App Store says whether it is up to date.","X-Plane 12: open Polaris Navdata 1.2 on the simulator PC and turn on This PC runs the simulator (Ground), and X-Plane 12.1.1 or later gives the EFB what MSFS does: the Backup PFD with the landing rate at touchdown (on your iPad too), the block times (OUT at the first movement, OFF and ON from X-Plane, IN once parked with the engines off) and, on the Map, the SIDs, STARs and approaches from X-Plane’s own navigation data (Navigraph’s in Custom Data first). Nothing to install in X-Plane, and no FSUIPC.","iPad home-screen app: the tab bar runs to the bottom of the screen. The strip iOS leaves below the page now takes the tab bar’s colour on every screen, the Map included (it was the map’s sea colour, or a grey band), and the EFB’s own home-indicator row under the bar is gone: iOS shows its own there, and the floating button still goes Home","Charts lined up by hand carry over to the next AIRAC cycle only while they are the same drawing: each alignment made by hand (yours, and those shared by Polaris pilots) keeps a print of the page it was made on, and when the cycle changes the new chart is compared with it. A chart that has been redrawn sets the old alignment aside (the EFB says so) and uses its automatic line-up if it has one; a chart that is only amended, or moved a little on the page, keeps the alignment, moved with it"]],["Nov 22, 2026",["Charts line themselves up with the runways too: an aerodrome or ground chart is matched to the runways it draws, whichever way it is turned (runway-up, magnetic north up), and goes on the Map marked “Lined up automatically with the runways” — the aerodrome charts of Hong Kong, Singapore, Heathrow, Gatwick, Oslo and Taoyuan, and most of Shanghai Pudong’s and Beijing’s ground charts. An approach chart also counts the runway it draws as one of its points, so more of them line up (most of Heathrow’s approaches, more of Bergen’s). Japan’s charts and charts that show only part of the airport are lined up by hand as before","Charts line themselves up: a chart that prints latitudes and longitudes along its frame, or enough named fixes and navaids, goes on the Map and shows your aircraft on it without Line up (marked “Lined up automatically”; you can still adjust it). That covers most of AIP ROC’s approach, departure and arrival charts, Hong Kong’s approach charts, Norway’s RNAV departures and arrivals and some UK arrivals. Charts marked NOT TO SCALE, and ones where nothing agrees, are lined up by hand as before","Charts: the official charts of Hong Kong (and Macau), Singapore, the United Kingdom and Norway, from each one’s eAIP, once signed in with vAMSYS: in Charts, the airport sheet, the pin bar and on the Map (Line up to place them), with the source and its effective date under the list","Map: a tap on a chart in the pin bar opens it in Charts (the map button beside it lays it on the Map when it is lined up)","Map: a chart that is not lined up is no longer laid on the Map at a guessed place: it opens in Charts instead","Map: with a chart laid on the Map, the map shows no names of its own under it (places, airports, airways, airspace) and its roads and lines are faded; your own aircraft no longer trails a VATSIM line; Airports: no grabber at the top of the side panel","Documents: the reader has Find (every match marked, ‹ › to step through them), Rotate, a Pen with colours, a highlighter and an eraser, and PDF ↗ to open the file itself","Charts: an FAA chart with a second sheet (CONT.1) shows both sheets together, side by side or one under the other","Documents, OFP and charts: zoom stops at the whole page one way and a close look the other; − and + and a pinch keep the same spot of the same page in view; a pinch on the OFP is smooth; the room around the page stays black in day and night colours","OFP: Find marks the word itself (the mark sat a few letters to the right)","Messages: every message is shown in the same typeface, whether dispatch wrote it or it was sent automatically","Flight: the left column is the same width in Download, Airports, Charts, Documents, Messages and Scratch Pad; the tab bar is a light grey by day; Download no longer shows a red 1 when no plan is loaded","Charts: the categories are named, ordered and coloured as in the airport sheet (STAR, APP, TAXI, SID, REF)","Documents: the OFP’s cover is its own first page, and every Polaris document shows its first page","Map: with a chart laid over in See-through, the Map’s red runway tags are hidden so the chart’s own runway numbers read clearly","Documents › OFP: Rotate turns the document a quarter at a time; every page sits in the middle of the window; the Text button is gone (the text view only comes up if the PDF can’t be loaded)","Map: a chart laid over the Map is always shown whole (Plan view is gone)","Operations messages: the pop-up shows the first two lines, with … when there is more; tap the text to read it all in Messages","Documents › OFP: the OFP is SimBrief’s own PDF, page for page as printed; − and +, a pinch or Ctrl + wheel zoom the whole page, and Find and the pens work on it (Text shows the plan as text)","Charts: an FAA chart printed on two sheets (a STAR’s “CONT.1”) shows once in the list and opens with both pages, in Charts, the full-screen viewer and on the Map","China charts: AIP China’s own charts (CAAC eAIP) for the Chinese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, as Japan’s and the ROC’s; the next AIRAC’s take over at 00:00 Beijing on its date","Charts: Rotate turns the chart a quarter at a time, and each chart remembers how it was turned","Map: the pinned charts sit in the middle of the bottom edge of the Map on an iPad, and slide over when a panel opens on the left","Fixed: going back to the Map while editing the route showed an empty bar beside the tools instead of the Edit route panel","Operations messages (the pink pop-up) fit the screen: smaller on an iPad, and a long line wraps instead of being cut off","Download: switching between Overview, Briefing, Fuel, Route and the rest no longer reloads the page; Route shows the departure and destination at the ends of the route again, airways in bronze and the SID and STAR in teal","Map › Radar: a timeline across the bottom of the Map, with two hours of frames to play, step through or drag along, the colour scale and the frame’s time","Scratch Pad looks like the rest of Flight: the same panels, title bar and teal selection","The staff app is now called Operations","Japan charts: AIP Japan’s own charts (JCAB) for Japanese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, with what the ROC’s have: this flight’s charts pinned, Chart buttons in Set departure, arrival and approach, Line up, Draw and Split. Charts with a later AIP date take over on that date","AIP airspace on the Map (Layers › AIP airspace) for China and Japan: restricted, danger and training areas, approach control areas, control zones and the ADIZ from their AIPs, in place of openAIP’s there, with the AIRAC in use under the layer","IFR High and IFR Low cover China and Japan for signed-in pilots: airways (RNAV ones dashed), fixes and navaids from the official AIP data","The airport sheet for Chinese airports adds runways with their declared distances, the ILS and frequencies from AIP China"]],["Nov 21, 2026",["Three-letter airport codes (HKG, NRT…) now work offline too, from the codes kept on this device; and a “Get …” card left on screen closes when you open another app.","FIR boundaries on the Map are now the official ICAO FIRs (Beijing, Shanghai, Guangzhou, Taipei…), labelled with their code and name, instead of VATSIM’s control sectors.","Faster Map: it opens with about half the work it took before and stays smoother while you pan and zoom (it redraws only what changed); the EFB itself starts quicker after the first launch, and airport diagrams are prepared ahead without downloading them.","ROC charts: all 19 airports in AIP ROC, from the CAA eAIP amendment in force (now AMDT 05/26), in the Charts app, the airport sheet, the pin bar and on the Map, with everything the US charts have: this flight’s charts pinned by themselves, Chart buttons in Set departure, arrival and approach, Line up on two fixes, your aircraft on the chart, the pen and Split. The next amendment is picked up on its effective date","Charts for your flight, after Navigraph and ForeFlight: the origin's taxi diagram and SID, the STAR, the approach and the destination's taxi diagram are pinned by themselves at the front of the pin bar, on the Map and in the chart viewer, and follow the plan as you change it. Tap the flight number for its settings","A route strip along the top of the Map: origin and runway, SID, route, STAR, approach with its minimums, destination. Tap a part to change it","Set departure, arrival and approach list what joins your route first; the airport sheet and the Charts app put this flight's charts first and mark them","Minimums with the approach, in Set approach and the Flight panel: the same value as the Backup PFD's, and written beside the final approach segment on the Map","Line up a chart on two fixes: in the chart viewer tap Line up, tap a fix you can read on the chart and pick its name, then a second one; or Two fixes from Adjust on the Map. It is shared with Polaris pilots, and any lined-up chart now shows your aircraft in the full-screen viewer too","Charts that follow the flight: the approach chart is offered on descent, and after landing the destination's taxi diagram comes up by itself","Draw on charts: Draw in the chart viewer (an Apple Pencil draws any time), with colours, a highlighter, an eraser and Undo. Your marks are kept on the EFB server for your other devices, and show on the Map wherever the chart is laid over it","Split: on an iPad held sideways the chart sits beside the Map","Set departure, Set arrival and Set approach in the Map, after the charts apps (approaches with their transitions and the missed approach): the procedures for your runway first, then the others, each with its transition and runway, its legs and limits, and Add to route; every one drawn on the map in its own colour with its name. They come from your own simulator through Polaris Navdata on the simulator PC, and reach your iPad through the EFB server","Backup PFD, checked on a whole flight: the track and the flight path marker no longer lean off by the magnetic variation, the pitch ladder stays clear of the HSI, a new target altitude clears the old alert, no ALT DEVIATION chime descending on the approach, the ground on synthetic vision reaches the bottom of the screen at the gate","Cabin, checked on a whole flight: right after touchdown it shows the arrival (not the departure runway), a long hold short of the runway stays taxiing, the descent holds through level-offs, the timeline gives the departure and arrival times, the globe is only turned off when the globe itself is slow, and the destination\u2019s name stays readable over the flat map"]],["Nov 20, 2026",["Backup PFD on the simulator PC: steady data from FSUIPC with the aircraft standing still (no more NO DATA at the gate), and it asks again by itself if data stops","Polaris Sound over Bluetooth (from the website), in the Dynamic Island: the Bluetooth button in Cabin pairs, then the island becomes the player for the Music app\u2019s tracks","Cabin, redrawn after airlines\u2019 own screens: the destination over the curve of the earth, the route on a globe with one card of numbers (compass, landing time, more under its handle), a quiet journey line along the bottom, a view switcher, stars; the control-tower view on the ground with VATSIM traffic, a welcome at boarding, the Polaris network turning on the globe, three text sizes","Cabin, redesigned after airlines\u2019 seatback maps: the earth from space (NASA Blue Marble, city lights at night), the journey timeline along the bottom, window and cockpit views, Now over, a world clock and the destination\u2019s time and weather; the views follow the flight","Backup PFD › synthetic vision: the ground ahead behind the attitude, from the terrain tiles (red at or above you, yellow within 1,000 ft below), a flight path marker, and runways with their numbers on the approach (PFD settings to turn it off)","Map › 3D: the ground in relief with the flight plan as a curtain up to its planned altitudes, your aircraft live from the simulator (Me: chase view), VATSIM traffic at altitude, and Preview to fly along the plan","Logbook › a PIREP › 3D: the flight over the ground in relief, as a curtain up to the altitude flown, with the aircraft on top; Follow becomes a chase view (⤢ for a larger map)","Flight Plan › Overview › VATSIM: what goes in the flight plan, File on VATSIM (myVATSIM’s form filled in from the plan) and copy buttons for the route and the ICAO flight plan","Flight Plan › Briefing: the whole route on one page: airport weather, SIGMETs along the route (and whether they touch the cruise level), winds and temperatures at cruise, important NOTAMs, the highest ground near the route, and fuel","Logbook › Statistics: the last 90 days and recency (3 landings), totals, hours per month, landing rates, and the aircraft, routes and airports you fly most","Checklists › Read aloud: the EFB reads each challenge and waits: tap Checked, or answer by voice (where the browser can listen)","Map: VATSIM traffic shows a trail of the last 5 minutes; with the simulator connected, a heavier aircraft close ahead on your track gives a wake turbulence caution (PFD settings to turn it off)","Map › layers › Terrain hazard: ground at or above your altitude in red, within 1,000 ft below in yellow (your aircraft’s altitude from the simulator, or one you set)","Map › Profile: the ground along your route against the plan’s altitudes, with your aircraft and where its vertical speed takes it; “Ahead” shows the next 80 NM","Terrain alerts: “Terrain ahead” and “Terrain, pull up” from the next minute of your flight path against the ground, on the Map and the Backup PFD (a backup to the aircraft’s own EGPWS; quiet near runways)","Map: with the simulator connected (Ground on the simulator PC), your aircraft moves on the Map, the airport diagrams and a chart laid over the Map 15 times a second, with a speed vector and, zoomed in, at its real size; ME follows it","Runway callouts on the Map and the Backup PFD: “Approaching runway 05L” before you enter or cross one, “On runway 05L, 9,000 feet remaining” when lined up, and “Approaching runway” on final; a runway closed by a NOTAM is said so","Nearest airports: NRST on the Map and the Backup PFD lists the nearest airports for your type with distance, bearing, time, longest runway and weather; Direct sets a diversion that the Map draws and the PFD steers to","NOTAMs: Flight Plan › NOTAMs shows the plan’s NOTAMs by airport and kind, important ones first (runway closed, ILS out of service), with their validity; closed runways are crossed out on the Map, and a NOTAM with a place can be shown on the Map","Logbook: play a flight back from its PIREP: the aircraft moves along the track with a cursor on the profile, the time, altitude, ground speed and distance, at 10× to 240×","Runway numbers on the airport diagrams are shown with two digits (05L)"]],["Nov 19, 2026",["Backup PFD: an HSI with your flight plan’s course and cross-track (next waypoint, distance, time, distance to destination), VATSIM traffic around you with relative altitude, wind with head and cross components and OAT","Backup PFD: V1, VR, V2 and VLS, VAPP from Performance on the speed tape, an overspeed band (VMO / MMO by type), a target altitude with 1,000 ft-to-go and deviation alerts, minimums (baro or radio) with spoken callouts","Backup PFD: night colours after sunset at the aircraft, a small PFD on the Map (PFD button), and the touchdown rate and G of each landing (also filled in when you save Block times to the logbook)","Backup PFD: a new app in the App Store shows a standby primary flight display live from the simulator (attitude with bank scale and slip, flight path marker, speed and altitude tapes, vertical speed, heading and track, baro and radio altitude) on your iPad, phone or the simulator PC, with the delay shown and a red cross when data stops","Ground: refuelling shows the fuel on board against the plan’s block fuel; boarding, deboarding and refuelling show the time left and when they’ll be done, with a warning when boarding will run past STD","Ground: a Turnaround timeline of when each GSX service was called, started and finished, against STD and OUT; it is kept with the flight and shows in the Logbook with the PIREP","Ground: cargo in kg (or lb) as well as per cent, and a note when the simulator PC has another flight plan loaded","Loadsheet: when GSX finishes boarding, the passengers it boarded go into the Loadsheet (with a Use GSX button if you changed them)","Ground on the Home Screen and in the Dynamic Island while GSX is at work: boarding count, fuel per cent and the time each will be done","Home Screen: apps from the App Store that had no place (Ground, Fenix EFB) now appear on it","Ground: a new app shows GSX Pro’s boarding, refuelling, catering, pushback, de-icing and deboarding live, on your iPad as well as on the simulator PC (with FSUIPC7 and its WebSocket Server), with a notification when boarding, refuelling, catering or deboarding is done","Block times: with Ground set up on the simulator PC, OUT, OFF, ON and IN are stamped for you (GSX pushback, takeoff, touchdown, GSX deboarding) and show on all your devices for the same flight plan"]],["Nov 18, 2026",["Calculator: Convert is now a calculator with conversion built in (weight, fuel by density, length, speed, vertical speed, pressure, temperature, volume), with history and the reference tables","Mail: the Crew Mobile welcome when you land in another country now arrives in Mail, and the Messages app is gone (earlier texts moved to Mail)","Map: zoomed in to an airport, VATSIM aircraft are drawn to their real size from the filed type","Map: much smoother pans and pinches, above all on the IFR and VFR charts: labels fade in and out instead of being placed again at every frame, FIR boundaries are drawn by the map engine, and the IFR, VFR, airport and model-weather layers load new areas once the map stops moving","Map: VATSIM traffic stays smooth zoomed out to the whole world","Admin: for Polaris staff, the staff admin (Mail, Live, Inbox, Pilots) is now an app in the App Store, with its own staff sign-in","Weather: your saved airports and units follow you to every device you sign in on","Notifications: once you check in, you get a notice when the weather at your destination or the plan’s alternate gets worse (IFR or LIFR, thunderstorms, freezing precipitation, heavy snow, hail, squalls) and when it is back to VFR or MVFR","Calendar: a Polaris Events calendar shows the airline’s group events from vAMSYS, with their routes, airports, aircraft and points","Fenix EFB: a new app in the App Store opens the Fenix A320’s EFB from your simulator PC","Map: a newly loaded flight plan’s airport diagrams are prepared straight away","The 海岸航空 theme and partner page have been taken out for now","Map: airport diagrams of Polaris’s network (now including CYYZ, VHHH, RJTT, RCTP, ZBAA, ZSPD, WSSS, EGLL, LSZH and ENGM), your flight plan and your saved Weather airports are prepared ahead, so they open without the long first wait","Weather: the Moon’s lit side reaches the terminator as it should (a gibbous Moon no longer looks like a half Moon), and it sits clear of the Map button","Fixed: cloud layer labels close together no longer overlap; they move along the line and sit on a dark backing","Weather: the Moon tile shows the whole Moon, larger, with its night side faintly lit by the Earth, as on the iPhone","Fixed: the weather widget’s sky no longer jumps about while the Home Screen is being edited","Map: VATSIM aircraft on the ground are shown in tan, as in ForeFlight; airborne traffic stays blue and Polaris flights amber","Weather: smoother 3D clouds, without the fine grain over a cloudy sky","Weather: changing airport cross-fades the sky: the old sky (its stars, Moon and clouds) fades out as the new one fades in, whether you swipe, tap a dot or pick from the list","Weather: turning to the next airport follows your finger, with the next page coming in beside it and the sky cross-fading; let go past a third, or flick, to turn","Weather: while you fly a Polaris flight, the list starts with the weather at the airport nearest your aircraft, with its distance, and follows you as you fly; add airports by name or city too (e.g. “Narita”, “Tokyo”), not only by code","Weather: the airport cards in the list show each airport’s moving sky; add any airport by its ICAO or IATA code from the field under the list; the “…” menu has Edit List (remove and reorder your airports), °C or °F, and Units for wind, pressure, visibility and cloud height (the Home Screen widget follows °C or °F)","Weather fixes: a swipe from the very edge of the screen turns to the next or previous airport instead of leaving for the Home Screen; the page gives a small bounce at the first and last airport; arrow keys switch airports on a keyboard; the map’s Weather button moves up clear of the radar bar; weather layers the map button turned on go back off when you leave the map","Weather on iPhone: swipe left or right to go to the next airport, drag the airport list down to close it, and a slimmer bottom bar","Weather: a map button opens the Map on the airport shown with radar, METARs and SIGMETs on, and a Weather button there leads back; on the iPhone the bottom bar has the map button, a dot for each airport and a list button for all airports","Home Screen: the weather widget shows the Weather app’s sky for its airport: colours that follow the conditions and the Sun (night, dawn, dusk, day), with twinkling stars, tonight’s Moon, the Sun’s glow, clouds as the METAR reports them, rain, snow, fog and lightning"]],["Nov 17, 2026",["Weather: the sky follows the Sun at the airport: night, dawn and dusk with a warm horizon, sunrise and sunset, golden hour and day; stars fade out at first light and clouds catch the colour of the low Sun","Weather: the clouds drawn follow the METAR (few, scattered, broken, overcast), so a partly cloudy night has clouds and a clear day has none; thin cloud near the Moon glows with its light","Weather: new Sun and Moon tiles: sunrise and sunset with the Sun’s path through the day, first and last light, and tonight’s Moon with its phase, illumination, moonrise, moonset and the next full moon","Weather: clearer words: “Mostly clear”, “Partly cloudy”, “Mostly cloudy”, “Overcast”, and “light rain showers” or “thunderstorm with rain”; the ceiling tile names the lowest layer and its height","Weather: the METAR card says when the report was made and how old it is, and a report older than 75 minutes is flagged at the top; today’s high and low take in the temperature now, with a dot for it on today’s bar","Weather: the METAR decoder reads reports that start with METAR or SPECI, shows the station, uses the runway you enter, and draws the sky of the decoded report","Fixed in Weather: calm wind no longer shows a 000° direction; flight category, runway and note text are easier to read on every sky; the hourly list’s Now matches the METAR","Weather: the Moon is NASA’s real lunar surface, in tonight’s phase and turned the way it stands in the sky at the airport shown; it sets below the horizon too","Weather: 3D sky on devices with WebGL: volumetric clouds lit by the Sun or Moon and drifting with the wind, rain and snow in depth, rolling fog, lightning inside the clouds; older devices keep the 2D sky","Weather: the sky moves now, as on iOS: stars and tonight’s Moon, the Sun, drifting clouds, rain that follows the METAR intensity and wind, lightning, snow and fog","Mail: writing to other pilots’ online flights has been removed; messages go to Polaris staff only, and older conversations between pilots can be read but not answered","Calendar: a new app with Day, Week, Month and Year views of your bookings, the flight plan and your own events, all in UTC","Messages: a welcome text from your crew phone plan when you land in another country","App Store: Today has featured stories, and a new Partners tab shows our partner airline and the services the EFB works with","Fixed: a load exactly at MTOW or MLW no longer shows as over the limit (Overload of 0 kg) in the Loadsheet and Performance","Flight: a chart laid over the map from Flight shows a Back to Flight button","Weather: with no flight loaded, the Polaris base shows its live METAR again, and retries soon when the weather service is slow","Weather in the iOS 18 style: a sky that follows the conditions, airports as sky cards, a large temperature, and tiles for wind with the runway rose, visibility, ceiling, pressure and more; the hourly table, 7-day list, cloud layers, METAR and TAF are all still there","Fixed: the METAR decoder’s result no longer disappears when a forecast finishes loading","Flight types: a coloured tag next to the flight number shows what kind of Polaris flight it is (international or domestic, flagship, training, delivery, extra callsign), with SFRA for Washington National; in the Roster, the calendar widget, Dispatch, Flight Plan and Flight","Charts: pick a category first (APT, SID, STAR, APP or REF), then the charts in it show as larger cards in the category’s colour; a search still looks through every category","Flight: a new app for the preflight, step by step: Import Plan, OFP, Loadsheet, Takeoff, Descent and Charts. A step bar under each app moves back and forth, the plan moves on to the OFP when it loads, and Flight picks up where you left off","App Store: new pilots start with Roster, Mail, Map, Flight, Dispatch and Clock and add the rest from the App Store; your apps follow you to every device. Apps you already use stay where they are","Dispatch: the paste or upload card now stays hidden until fetching from SimBrief fails, or you tap “Paste or upload a plan instead”"]],["Nov 16, 2026",["Map: SIGMET, AIRMET and CWA areas no longer slow the map down when many are active","Kneeboard: swipe a page left to delete it or right to star it; starred pages stay at the top","Fixed: the EFB server now accepts the EFB’s sends, so Kneeboard sync, Mail messages, push sign-up and alarms reach it","Kneeboard moves: the New Page sheet springs up (swipe it down to close), pages slide in and out, filled boxes light up, strokes fade when undone or erased, night paper fades in, and the holding picture turns to the new course","Kneeboard: lined and grid paper and forms for a clearance (CRAFT), ATIS, takeoff and landing, holding, fuel and position log and PIREP; type or write with the OFP pens, on day or night paper; forms fill from the flight plan, the ATIS and Performance; pages sync to all your devices and only you can read them","Display: the brightness slider now goes brighter to the right, like the iPad’s","iPhone: swiping back in a Settings section returns to the Settings list","Home Screen: drag widgets, and remove apps or widgets with the minus badge (bring them back in Settings › Home Screen)","The floating Home button slides out of the way of cards, buttons and text","Map: pinch-zoom holds the spot under your fingers still and no longer slides or jumps when the fingers lift","Two-finger ruler on the map: hold two fingers still to measure distance and magnetic course each way (nm or km in Settings › Map)","Clock in the iOS 18 style: pick your own world clocks (with a day and night map on iPad), Alarms that also arrive as push notifications, an analog stopwatch, timer recents and labels","Mail search keeps the keyboard up when new mail arrives","Holding a widget no longer opens the browser’s link menu","Arrange the Home Screen: touch and hold an app, then drag it, including into and out of the Dock","Passcode keys respond the moment you touch them, so fast typing no longer drops digits","Mail in the iOS 18 style: Search, blue unread dots, sender circles and a bottom toolbar","Do Not Disturb now also holds push notifications, by hand or while your flight is airborne; flight briefings still come through"]],["Nov 15, 2026",["Roster with check-in and flight briefings, push notifications, and the flown track in the Logbook","Mail: write to Polaris staff or to a Polaris flight that is online (up to 20 messages a day); messages between pilots are private","Sign in with vAMSYS, iPad-style lock screen, and Settings in the iOS 18 style","Polaris Mail: notices from Polaris staff, with alerts in the Dynamic Island","VATSIM traffic on the map","Airport diagram labels no longer cover taxiway letters","Settings redesigned, with software update, notifications, connection and VATSIM status"]],
   ["Nov 14, 2026",["Map fixes: steadier selection, follow mode, international airport codes, automatic retries","海岸航空 theme"]]];
 const updNewer=(a,b)=>!!a&&!!b&&a!==b&&(a>b||(b.slice(0,2)==="12"&&a.slice(0,2)==="01"));
 async function updCheck(force){if(UPD.busy||!EFB_BUILD||!/^https?:/.test(location.protocol))return;if(!force&&Date.now()-UPD.at<600000)return;UPD.busy=true;if(cur==="prefs")render();
@@ -6561,7 +6536,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-nightlt]")
 
 /* --- Accessibility: larger text (zooms the reading apps only; the map, charts and the pen-on-OFP keep 1:1 so touch and
    drawing stay exact), bold text, more contrast, less motion */
-const A11Y_APPS=["ofp","wx","checklist","winter","convert","perf","load","logbook","simbrief","prefs","mail","_navlog","_oooi"];
+const A11Y_APPS=["wx","checklist","winter","convert","logbook","simbrief","prefs","mail","_navlog","_oooi"];
 function a11yApply(){const h=document.documentElement,ts=store.get("textSize","m");h.dataset.ts=ts;h.classList.toggle("a11y-bold",store.get("boldText",false)===true);
   h.classList.toggle("a11y-hc",store.get("hiContrast",false)===true);h.classList.toggle("a11y-rm",store.get("lessMotion",false)===true);
   screenEl.dataset.zoomok=A11Y_APPS.includes(cur)?"1":"0"}
@@ -6645,9 +6620,9 @@ html.a11y-rm *:not(.ck-h),html.a11y-rm *::before,html.a11y-rm *::after{animation
 .st-warn{background:color-mix(in srgb,#FF9F0A 14%,var(--panel))}
 </style>`);
 
-/* ===== Loadsheet, second edition: planned (OFP) against actual for every load, last-minute-change (LMC) limits, an
-   airline-style loadsheet document with edition numbers, a load-and-trim chart drawn like a real one (index scale with
-   slanted %MAC lines, separate ZFW and take-off limits), an aircraft-shaped seat map, and tank capacities with fuel SG. */
+/* ===== Loadsheet model, second edition: the loads the OFP planned, and a balance model with separate ZFW and take-off
+   limits. There is no Loadsheet app any more (Nov 2026); the model feeds the checklists, the Backup PFD, the Scratch Pad,
+   GSX's final weights and the check-in post. */
 
 /* airframe extras: overall length, wing / tailplane outline (x in metres from the nose: root LE, root TE, tip LE, tip
    chord), engine x, ZFW limits, index constants (reference at 25 % MAC), crew, LMC limit */
@@ -6677,7 +6652,6 @@ function ldLim(){const a=ACDB[acType()];if(!a||!a._b)return;const w=ofp.weights|
 /* type from the OFP: A35x -> A350-900; A319 / A320 (ceo and neo) -> A320; anything else -> A321neo */
 acType=function(){const c=S(O().ac.icaocode).toUpperCase();if(/^A35/.test(c))return"A359";if(/^A3(19|20)|^A(19|20)N/.test(c))return"A320";return"A21N"};
 AC=function(){ldX();return ACDB[acType()]};
-const ldCap=ac=>(ldX(),0)+ac.tanks.wing*2+ac.tanks.ctr;
 const ldTrip=()=>toKg(N((ofp.fuel||{}).enroute_burn)||0);
 function inEnvP(env,cg,w){const half=env.length/2,fwd=env.slice(0,half),aft=env.slice(half).reverse();
   const lim=(arr,w)=>{for(let i=0;i<arr.length-1;i++){const [c1,w1]=arr[i],[c2,w2]=arr[i+1];if(w>=Math.min(w1,w2)&&w<=Math.max(w1,w2))return c1+(c2-c1)*(w-w1)/((w2-w1)||1)}return null};
@@ -6698,153 +6672,14 @@ function ldPlanned(){ldX();const x=O(),ac=AC(),wt=ofp.weights||{};const pax=Math
   const nb=(v,m)=>Math.round(v)<=m,cl=(v,m)=>Math.min(v,m);L.zOk=inEnvP(ac.envZ,L.zcg,cl(L.zfw,ac.mzfw))&&nb(L.zfw,ac.mzfw);L.tOk=inEnvP(ac.env,L.tcg,cl(L.tow,ac.mtow))&&nb(L.tow,ac.mtow);L.lOk=inEnvP(ac.env,L.lcg,cl(L.lw,ac.mlw))&&nb(L.lw,ac.mlw);
   L.cgBad=(L.zfw<=ac.mzfw&&!inEnvP(ac.envZ,L.zcg,L.zfw))||(L.tow<=ac.mtow&&!inEnvP(ac.env,L.tcg,L.tow))||(L.lw<=ac.mlw&&!inEnvP(ac.env,L.lcg,L.lw));L.paxKg=L.pax*toKg(L.s.pw);L.dow=L.zfw-L.paxKg-L.cargo;return L}}
 
-/* what changed against a reference (the OFP, or the loadsheet last issued), and whether it is within LMC limits */
-function ldDiff(L,ref,refL){const ac=L.ac,s=L.s,lim=ac.lmc;const d={J:s.J-ref.J,Y:s.Y-ref.Y,pw:toKg(s.pw)-toKg(ref.pw),fwd:toKg(s.fwd||0)-toKg(ref.fwd||0),aft:toKg(s.aft||0)-toKg(ref.aft||0),bulk:toKg(s.bulk||0)-toKg(ref.bulk||0),fuel:toKg(s.fuel)-toKg(ref.fuel)};
-  d.zfw=L.zfw-refL.zfw;d.tow=L.tow-refL.tow;d.any=Object.keys(d).some(k=>Math.abs(d[k])>0.5);d.ok=Math.abs(d.zfw)<=lim&&Math.abs(d.tow)<=lim&&L.zOk&&L.tOk&&L.lOk&&L.under>=0;return d}
-const sgn=(v,unit)=>{const r=Math.round(fromKg(v));return(r>0?"+":r<0?"−":"±")+fmt(Math.abs(r))+(unit?" "+unit:"")};
-const sgnN=v=>(v>0?"+":v<0?"−":"±")+Math.abs(v);
-
-/* ---------- the loadsheet document ---------- */
-const LS_W=40,lsPad=(a,b,w=LS_W)=>{a=String(a);b=String(b);return a+" ".repeat(Math.max(1,w-a.length-b.length))+b};
-function lsText(L,iss,lmcRows){const x=O(),ac=L.ac,u=x.unit==="LB"?"LB":"KG",n=v=>fmt(Math.round(fromKg(v)));const t=new Date(iss.t),z=pad(t.getUTCHours())+pad(t.getUTCMinutes())+"Z";
-  const mon=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"][t.getUTCMonth()],s=L.s;
-  const lines=[lsPad("LOADSHEET FINAL "+z,"EDNO "+String(iss.ed).padStart(2,"0")),"",
-    lsPad(`${x.flight}/${pad(t.getUTCDate())}${mon}${String(t.getUTCFullYear()).slice(2)}`,`${S(x.o.icao_code)} ${S(x.d.icao_code)}`),
-    lsPad(`${ac.name.toUpperCase()} ${S(x.ac.reg)||"-"}`,`CREW ${ac.crew}`),lsPad("ALL WEIGHTS IN "+u,""),"",
-    lsPad("LOAD IN COMPARTMENTS",n(L.cargo)),`  FWD/${n(toKg(s.fwd||0))} AFT/${n(toKg(s.aft||0))} BULK/${n(toKg(s.bulk||0))}`,
-    lsPad("PASSENGER/CABIN BAG",n(L.paxKg)),`  ${s.J}/${s.Y}  TTL ${L.pax}  @${(+(+s.pw).toFixed(1))}`,
-    lsPad("TOTAL TRAFFIC LOAD",n(L.cargo+L.paxKg)),lsPad("DRY OPERATING WEIGHT",n(L.dow)),"",
-    lsPad("ZERO FUEL WEIGHT ACTUAL",n(L.zfw)),lsPad("  MAX "+n(ac.mzfw),L.limit==="Z"?"L":"",LS_W),
-    lsPad("TAKE OFF FUEL",n(L.tof)),"",lsPad("TAKE OFF WEIGHT ACTUAL",n(L.tow)),lsPad("  MAX "+n(ac.mtow),L.limit==="T"?"L":"",LS_W),
-    lsPad("TRIP FUEL",n(L.trip)),"",lsPad("LANDING WEIGHT ACTUAL",n(L.lw)),lsPad("  MAX "+n(ac.mlw),L.limit==="L"?"L":"",LS_W),"",
-    lsPad("UNDERLOAD BEFORE LMC",n(Math.max(0,L.under))),L.under<0?"  *** OVERLOAD "+n(-L.under)+" ***":"","",
-    "BALANCE AND SEATING CONDITIONS",lsPad("MACZFW "+L.zcg.toFixed(1),"MACTOW "+L.tcg.toFixed(1)),lsPad("MACLAW "+L.lcg.toFixed(1),"STAB TO "+thsTxt(L.tcg)),
-    lsPad("SEATING CONDITION","J"+s.J+" Y"+s.Y),""];
-  if(lmcRows&&lmcRows.length){lines.push("LMC","DEST  SPEC          CL/CPT  + -  WEIGHT");lmcRows.forEach(r=>lines.push(r));lines.push("");}
-  lines.push(lsPad("PREPARED BY",(vam.user||"POLARIS EFB").toUpperCase()),"SIMULATOR USE ONLY","END");
-  return lines.filter((l,i,a)=>!(l===""&&a[i-1]==="")).join("\n")}
-/* LMC lines for changes since the issued loadsheet, inside the limit */
-function lsLmc(L,d){const x=O(),dst=S(x.d.icao_code),n=v=>fmt(Math.abs(Math.round(fromKg(v))));const rows=[];const pk=toKg(L.s.pw);
-  const row=(spec,cl,v)=>rows.push(`${dst.padEnd(6)}${spec.padEnd(14)}${cl.padEnd(8)}${v>=0?"+":"-"}    ${n(v)}`);
-  if(d.J)row("PAX","J",d.J*pk);if(d.Y)row("PAX","Y",d.Y*pk);if(Math.abs(d.fwd)>.5)row("CARGO","FWD",d.fwd);if(Math.abs(d.aft)>.5)row("CARGO","AFT",d.aft);if(Math.abs(d.bulk)>.5)row("CARGO","BULK",d.bulk);if(Math.abs(d.fuel)>.5)row("FUEL","",d.fuel);
-  if(rows.length){rows.push(lsPad("LMC TOTAL "+(d.tow>=0?"+":"-"),n(d.tow)));rows.push(lsPad("MACZFW "+L.zcg.toFixed(1),"MACTOW "+L.tcg.toFixed(1)))}return rows}
-
+/* a loadsheet text in a sheet: the logbook's Loadsheet button (loadsheets issued in earlier builds) */
 function lsModal(text,title){let m=$("#lsModal");if(!m){m=document.createElement("div");m.id="lsModal";m.className="ls-modal";screenEl.appendChild(m)}
   m.innerHTML=`<div class="ls-sheet" role="dialog" aria-label="${esc(title)}"><div class="ls-mh"><b>${esc(title)}</b><span><button class="btn sm" data-lscopy>Copy</button><button class="btn sm" data-lsclose>Close</button></span></div><pre class="ls-pre">${esc(text)}</pre></div>`;m.hidden=false;m._text=text}
 document.addEventListener("click",e=>{const m=$("#lsModal");if(!m||m.hidden)return;if(e.target.closest("[data-lsclose]")||e.target===m){m.hidden=true;return}
   if(e.target.closest("[data-lscopy]")){(navigator.clipboard?navigator.clipboard.writeText(m._text):Promise.reject()).then(()=>toast("Loadsheet copied"),()=>toast("Copy isn’t allowed here; select the text instead"))}});
 
-/* ---------- load-and-trim chart: weight against index, with slanted %MAC lines ---------- */
-envSvg=function(L){ldX();const ac=L.ac,W=440,H=360,l=44,r=16,t=26,b=34;const ix=(c,w)=>w*(ac.mac*(c-25)/100)/ac.ixC+ac.ixK;
-  const ixs=ac.env.concat(ac.envZ).map(p=>ix(p[0],p[1])),i0=Math.floor((Math.min(...ixs)-14)/10)*10,i1=Math.ceil((Math.max(...ixs)+14)/10)*10;
-  const X=i=>l+(i-i0)/(i1-i0)*(W-l-r),Y=w=>t+(1-(w-ac.wmin)/(ac.wmax-ac.wmin))*(H-t-b),P=(c,w)=>X(ix(c,w)).toFixed(1)+","+Y(w).toFixed(1);
-  const step=(ac.wmax-ac.wmin)>100000?20000:5000,uw=O().unit==="LB"?"LB":"KG";let g="",top="";
-  for(let w=Math.ceil(ac.wmin/step)*step;w<=ac.wmax;w+=step)g+=`<line class="ev-h" x1="${l}" x2="${W-r}" y1="${Y(w)}" y2="${Y(w)}"/><text class="env-ax" x="${l-5}" y="${Y(w)+3.5}" text-anchor="end">${Math.round(fromKg(w)/1000)}</text>`;
-  for(let i=Math.ceil(i0/20)*20;i<=i1;i+=20)g+=`<text class="env-ax" x="${X(i)}" y="${H-b+14}" text-anchor="middle">${i}</text>`;
-  const pxPer=(X(ix(ac.cmin+1,ac.wmax))-X(ix(ac.cmin,ac.wmax))),every=pxPer>=17?1:pxPer>=9?2:5;
-  for(let c=Math.ceil(ac.cmin);c<=ac.cmax;c++){const maj=c%5===0;g+=`<line class="ev-mac${maj?" maj":""}" x1="${X(ix(c,ac.wmin))}" y1="${Y(ac.wmin)}" x2="${X(ix(c,ac.wmax))}" y2="${Y(ac.wmax)}"/>`;
-    const xt=X(ix(c,ac.wmax));if(c%every===0&&xt>=l+20&&xt<=W-r-4)top+=`<text class="ev-macl" x="${xt}" y="${t-6}" text-anchor="middle">${c}</text>`}
-  /* envelope edges are straight in CG–weight terms, so they are sampled onto the index scale */
-  const path=env=>{const pts=[];for(let k=0;k<env.length;k++){const a=env[k],z=env[(k+1)%env.length];for(let s=0;s<12;s++){const f=s/12;pts.push(P(a[0]+(z[0]-a[0])*f,a[1]+(z[1]-a[1])*f))}}return pts.join(" ")};
-  const labY=[];const lim=(w,lab)=>{let ty=Y(w)-4;if(labY.some(v=>Math.abs(v-ty)<11))ty=Y(w)+11;labY.push(ty);return `<line class="env-lim" x1="${l}" x2="${W-r}" y1="${Y(w)}" y2="${Y(w)}"/><text class="env-lab" x="${l+6}" y="${ty}">${lab} = ${fmt(Math.round(fromKg(w)))} ${uw}</text>`};
-  const mk=(c,w,lab,cls,ok,dy)=>{const x=X(ix(Math.max(ac.cmin,Math.min(ac.cmax,c)),Math.max(ac.wmin,Math.min(ac.wmax,w)))),y=Y(Math.max(ac.wmin,Math.min(ac.wmax,w)));
-    return `<g class="ev-pt ${cls}${ok?"":" bad"}"><circle cx="${x}" cy="${y}" r="7.5"/><path d="M${x-7.5} ${y}H${x+7.5}M${x} ${y-7.5}V${y+7.5}"/><text x="${x+11}" y="${y+(dy||4)}">${lab}</text></g>`};
-  const tag=(a,z,txt,off)=>{const x1=X(ix(a[0],a[1])),y1=Y(a[1]),x2=X(ix(z[0],z[1])),y2=Y(z[1]);const ang=Math.atan2(y2-y1,x2-x1)*180/Math.PI,mx=(x1+x2)/2+off,my=(y1+y2)/2;return `<text class="ev-tag" x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" transform="rotate(${ang.toFixed(1)} ${mx.toFixed(1)} ${my.toFixed(1)})">${txt}</text>`};
-  return `<svg class="env" viewBox="0 0 ${W} ${H}" role="img" aria-label="Load and trim chart"><defs><clipPath id="evClip"><rect x="${l}" y="${t}" width="${W-l-r}" height="${H-t-b}"/></clipPath></defs>
-   <rect class="ev-frame" x="${l}" y="${t}" width="${W-l-r}" height="${H-t-b}"/><g clip-path="url(#evClip)">${g.replace(/<text class="env-ax"[^>]*>[^<]*<\/text>/g,"")}
-   <polygon class="ev-to" points="${path(ac.env)}"/><polygon class="ev-zf" points="${path(ac.envZ)}"/>
-   ${lim(ac.mtow,"MTOW")}${lim(ac.mlw,"MLW")}${lim(ac.mzfw,"MZFW")}
-   ${tag(ac.env[0],ac.env[1],"TAKE-OFF LIMITS",-9)}${tag(ac.envZ[0],ac.envZ[1],"ZFW LIMITS",11)}
-   <text class="ev-op" x="${X(ix(28,ac.wmin+(ac.mzfw-ac.wmin)*.3))}" y="${Y(ac.wmin+(ac.mzfw-ac.wmin)*.3)}" text-anchor="middle">OPERATIONAL LIMITS</text>
-   <polyline class="env-path" points="${P(L.zcg,L.zfw)} ${P(L.lcg,L.lw)} ${P(L.tcg,L.tow)}"/>
-   ${mk(L.lcg,L.lw,"LW","lw",L.lOk)}${mk(L.zcg,L.zfw,"ZFW","zf",L.zOk,14)}${mk(L.tcg,L.tow,"TOW","to",L.tOk,-6)}</g>
-   ${(g.match(/<text class="env-ax"[^>]*>[^<]*<\/text>/g)||[]).join("")}
-   ${top}<text class="ev-macl" x="${l-4}" y="${t-6}" text-anchor="end">%MAC</text>
-   <text class="env-ax" x="${(l+W-r)/2}" y="${H-4}" text-anchor="middle">INDEX</text><text class="env-ax" x="11" y="${(t+H-b)/2}" transform="rotate(-90 11 ${(t+H-b)/2})" text-anchor="middle">WEIGHT  ${O().unit==="LB"?"1000 LB":"T"}</text></svg>`};
-
-/* ---------- seat map in the shape of the aircraft, seen from above ---------- */
-seatSvg=function(L){ldX();const ac=L.ac,big=ac===ACDB.A359,W=660,len=ac.len,sx=W/len,fh=big?118:92,wl=big?70:56,H=fh+wl*2+8,cy=H/2,top=cy-fh/2,bot=cy+fh/2;
-  const maxN=Math.max(...[ac.J,ac.Y].map(d=>d.ab.reduce((a,b)=>a+b,0)+d.ab.length-1)),sh=fh*0.86/(maxN+1.2);
-  const X=m=>(m*sx).toFixed(1),nose=ac.cabin[0]*0.72*sx,tailS=(ac.cabin[1]+1.2)*sx,end=W-2;
-  const [wr0,wr1,wt0,wtc]=ac.wing,[sr0,sr1,st0,stc]=ac.stab,[e0,e1]=ac.eng;
-  const wingP=(sgn,root0,root1,tip0,tipc,span)=>{const y0=sgn<0?top+2:bot-2,y1=y0+sgn*span;return `${X(root0)},${y0} ${X(tip0)},${y1} ${X(tip0+tipc)},${y1} ${X(root1)},${y0}`};
-  let s=`<g class="ac-wing"><polygon points="${wingP(-1,wr0,wr1,wt0,wtc,wl)}"/><polygon points="${wingP(1,wr0,wr1,wt0,wtc,wl)}"/>
-    <polygon points="${wingP(-1,sr0,sr1,st0,stc,wl*.48)}"/><polygon points="${wingP(1,sr0,sr1,st0,stc,wl*.48)}"/></g>
-    <g class="ac-eng"><rect x="${X(e0)}" y="${(top-wl*.42-7).toFixed(1)}" width="${((e1-e0)*sx).toFixed(1)}" height="14" rx="6"/><rect x="${X(e0)}" y="${(bot+wl*.42-7).toFixed(1)}" width="${((e1-e0)*sx).toFixed(1)}" height="14" rx="6"/></g>
-    <path class="fus" d="M${nose} ${top}H${tailS}C${tailS+(end-tailS)*.55} ${top} ${end-6} ${cy-fh*.16} ${end} ${cy-2}V${cy+2}C${end-6} ${cy+fh*.16} ${tailS+(end-tailS)*.55} ${bot} ${tailS} ${bot}H${nose}C${nose*0.32} ${bot} 2 ${cy+fh*0.2} 2 ${cy}C2 ${cy-fh*0.2} ${nose*0.32} ${top} ${nose} ${top}Z"/>
-    <path class="ckpt" d="M${(nose*0.42).toFixed(1)} ${cy-fh*0.22}L${(nose*0.78).toFixed(1)} ${cy-fh*0.3}V${cy+fh*0.3}L${(nose*0.42).toFixed(1)} ${cy+fh*0.22}"/>
-    <path class="ac-fin" d="M${X(sr0-1.2)} ${cy}H${X(len-.6)}"/>`;
-  L.seats.forEach((q,i)=>{const def=q.c==="J"?ac.J:ac.Y,tot=q.n+def.ab.length-1,slot=q.col+q.g,y=cy-(tot*sh)/2+slot*sh;const w=(q.c==="J"?ac.J.pitch:1)*((ac.cabin[1]-ac.cabin[0])/(ac.J.rows*ac.J.pitch+ac.Y.rows))*sx*0.72;
-    s+=`<rect class="seat ${q.c}${L.fill.has(i)?" on":""}" x="${(q.x*sx-w/2).toFixed(1)}" y="${(y+sh*0.08).toFixed(1)}" width="${w.toFixed(1)}" height="${(sh*0.84).toFixed(1)}" rx="1.5"/>`});
-  return `<svg class="seats acmap" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cabin seat map, ${L.pax} passengers boarded">${s}</svg>`};
-
-/* ---------- the Loadsheet app ---------- */
-function ldRef(s){/* reference for changes: the issued loadsheet if there is one, otherwise the OFP */return s.iss?{ref:s.iss.snap,lab:"EDNO "+String(s.iss.ed).padStart(2,"0"),issued:true}:{ref:ldPlanned(),lab:"OFP",issued:false}}
-function ldLmcHtml(L){const s=L.s,{ref,lab,issued}=ldRef(s),RL=ldCalc(ref),d=ldDiff(L,ref,RL),u=O().unit==="LB"?"lb":"kg",lim=fmt(Math.round(fromKg(L.ac.lmc)));
-  const parts=[Math.abs(d.zfw)>.5?"ZFW "+sgn(d.zfw,u):"",Math.abs(d.tow)>.5?"TOW "+sgn(d.tow,u):""].filter(Boolean).join(" · ");
-  if(!L.zOk||!L.tOk||!L.lOk||L.under<0)return `<div class="ld-lmc bad"><b>Outside limits</b><span>${L.under<0?"Overload of "+fmt(Math.round(fromKg(-L.under)))+" "+u+" ("+{Z:"zero fuel",T:"take-off",L:"landing"}[L.limit]+" weight limit). ":""}${L.cgBad?"A centre of gravity is outside its envelope. ":""}Change the load before issuing a loadsheet.</span></div>`;
-  if(!d.any)return `<div class="ld-lmc ok"><b>${issued?"Matches loadsheet "+lab:"As planned in the OFP"}</b><span>${issued?"No changes since it was issued.":"The loads are the ones SimBrief planned."}</span></div>`;
-  if(d.ok)return `<div class="ld-lmc ok"><b>${parts} against ${lab}</b><span>Within last-minute-change limits (±${lim} ${u}).${issued?" The changes go on the loadsheet as LMC.":" The OFP performance figures still hold."}</span></div>`;
-  return `<div class="ld-lmc warn"><b>${parts} against ${lab}</b><span>More than the last-minute-change limit (±${lim} ${u}). ${issued?"Issue a new loadsheet, and ":""}<a href="#perf">recalculate take-off performance</a>.</span></div>`}
-function ldDocHtml(L){const s=L.s;if(!s.iss)return `<p class="ld-dn">No loadsheet issued for this flight yet.</p><div class="row"><button class="btn pri" data-lsact="issue"${!L.zOk||!L.tOk||!L.lOk||L.under<0?" disabled":""}>Issue loadsheet</button></div>`;
-  const {ref}=ldRef(s),d=ldDiff(L,ref,ldCalc(ref)),t=new Date(s.iss.t),z=pad(t.getUTCHours())+pad(t.getUTCMinutes())+"Z";
-  const stale=d.any&&!d.ok,lmc=d.any&&d.ok;
-  return `<p class="ld-dn"><b>EDNO ${String(s.iss.ed).padStart(2,"0")}</b> · issued ${z}${lmc?" · with LMC":""}${stale?' · <span class="c-amber">out of date</span>':""}</p>
-   <div class="row"><button class="btn${stale?" pri":""}" data-lsact="issue"${!L.zOk||!L.tOk||!L.lOk||L.under<0?" disabled":""}>${stale?"Issue new loadsheet":"Reissue"}</button><button class="btn${stale?"":" pri"}" data-lsact="view">View</button><button class="btn" data-lsact="copy">Copy</button><button class="btn" data-lsact="log">Save to logbook</button></div>`}
-function ldCurText(L){const s=L.s;if(!s.iss)return "";const {ref}=ldRef(s),d=ldDiff(L,ref,ldCalc(ref));
-  /* within LMC: the issued figures stand and the changes are listed; beyond it the text is the issued edition as it was */
-  if(d.any&&d.ok)return lsText(ldCalc(ref),s.iss,lsLmc(L,d));return s.iss.text}
-const ldRow=(k,label,plan,act,diff,extra)=>`<div class="pa-r" data-k="${k}"><span class="pa-l">${label}</span><span class="pa-p">${plan}</span><span class="pa-a">${act}</span><span class="pa-d" id="ldd-${k}">${diff||""}</span>${extra||""}</div>`;
-function ldDiffChip(v,isN){if(Math.abs(v)<.5)return "";return `<i class="${v>0?"up":"dn"}">${isN?sgnN(Math.round(v)):sgn(v)}</i>`}
-/* the first Loadsheet view is set further down the page; this one stays in its place */
-const ldView2=()=>{const L=ldCalc(),x=O(),u=x.unit,ac=L.ac,s=L.s;const capJ=L.seats.filter(q=>q.c==="J").length,capY=L.seats.length-capJ;const pl=ldPlanned(),uu=u==="LB"?"lb":"kg";
-  const pd=k=>ldDiffChip(k==="pw"?toKg(s.pw)-toKg(pl.pw):k==="J"||k==="Y"?s[k]-pl[k]:toKg(s[k]||0)-toKg(pl[k]||0),k==="J"||k==="Y",uu);
-  const num=(k,v,max,stepv)=>`<input type="number" min="0"${max!=null?` max="${max}"`:""}${stepv?` step="${stepv}"`:""} data-ld="${k}" value="${v}" aria-label="${k}">`;
-  const cap=ldCap(ac),sg=+s.sg||ac.sg,fuelOver=toKg(s.fuel)>cap;
-  return `<section class="panel"><div class="ph"><span>Passengers · capacity ${L.seats.length} ${capJ?`(${capJ} J / ${capY} Y)`:"economy"}</span><span id="ldPax">${ldPaxTxt(L)}</span></div>
-    <div class="pb seatbox" id="ldSeats">${seatSvg(L)}</div>
-    <div class="pa"><div class="pa-r pa-h"><span></span><span>Planned</span><span>Actual</span><span></span></div>
-     ${capJ?ldRow("J","Business",fmt(pl.J),num("J",s.J,capJ),pd("J")):""}${ldRow("Y","Economy",fmt(pl.Y),num("Y",s.Y,capY),pd("Y"))}
-     ${ldRow("pw","Weight each "+uu,(+(+pl.pw).toFixed(1)),num("pw",+(+s.pw).toFixed(1),null,"0.1"),pd("pw"))}
-     <div class="pa-btns"><button class="btn sm" data-ldact="board">Board as planned</button><button class="btn sm" data-ldact="empty">Deboard</button></div></div></section>
-  <div class="pf-grid">
-   <section class="panel"><div class="ph"><span>Load and trim</span><span>${esc(ac.name)} · ${esc(S(x.ac.reg))}</span></div><div class="pb envbox" id="ldEnv">${envSvg(L)}</div>
-    <div class="cells" id="ldCells">${ldCells(L)}</div><div class="pb" id="ldLmc">${ldLmcHtml(L)}</div><div class="pb note">Figures update live. Simplified balance model for simulator use only.</div></section>
-   <div class="pf-r">
-    <section class="panel"><div class="ph"><span>Cargo · capacity ${fmt(Math.round(fromKg(ac.holds.reduce((a,h)=>a+h[2],0))))} ${uu}</span><span>${u}</span></div>
-     <div class="pa"><div class="pa-r pa-h pa-hold"><span></span><span>Planned</span><span>Loaded</span><span></span></div>
-     ${ac.holds.map((h,i)=>{const k=["fwd","aft","bulk"][i],v=toKg(s[k]||0);return ldRow(k,`${h[0]} <small>/ ${fmt(Math.round(fromKg(h[2])))}</small>`,fmt(pl[k]||0),num(k,s[k]||0),pd(k),`<span class="hbar pa-bar"><i style="width:${Math.min(100,v/h[2]*100).toFixed(1)}%" class="${v>h[2]?"over":""}"></i></span>`)}).join("")}</div></section>
-    <section class="panel"><div class="ph"><span>Fuel · usable ${fmt(Math.round(fromKg(cap)))} ${uu}</span><span>SG ${sg.toFixed(3)}</span></div>
-     <div class="pa"><div class="pa-r pa-h"><span></span><span>Planned</span><span>In tanks</span><span></span></div>
-      ${ldRow("fuel","Take-off fuel",fmt(pl.fuel),num("fuel",s.fuel),pd("fuel"))}
-      ${ldRow("sg","Specific gravity",ac.sg.toFixed(3),num("sg",sg.toFixed(3),null,"0.001"),"")}
-      <p class="pa-note" id="ldFuelNote">${ldFuelNote(L)}</p></div>
-     <div class="pb" id="ldFuel">${fuelSvg(L)}</div></section>
-    <section class="panel"><div class="ph"><span>Loadsheet</span><span>${esc(x.flight)}</span></div><div class="pb" id="ldDoc">${ldDocHtml(L)}</div></section>
-    <div class="row"><button class="btn" data-ldact="reset">Reset to OFP</button><a class="btn pri" href="#perf">Performance ▶</a></div>
-   </div></div>`};
-Object.defineProperty(V,"load",{get(){return ldView2},set(v){},configurable:true,enumerable:true});
-function ldFuelNote(L){const ac=L.ac,s=L.s,sg=+s.sg||ac.sg,kg=L.tof,cap=ldCap(ac);const lt=kg/sg;
-  return `${fmt(Math.round(lt))} L · ${fmt(Math.round(lt/3.78541))} US gal · ${Math.round(kg/cap*100)}% of usable${kg>cap?' · <span class="c-red">more than the tanks hold</span>':""}`}
-ldCells=function(L){const ac=L.ac;const c=(k,v,lim)=>cell(k,fmt(fromKg(v)),lim!=null&&Math.round(v)>lim?"c-red":"");const cg=(k,v,ok)=>cell(k,v.toFixed(1),ok?"c-green":"c-red");
-  return c("ZFW",L.zfw,ac.mzfw)+cg("MACZFW %",L.zcg,L.zOk)+c("TOW",L.tow,ac.mtow)+cg("MACTOW %",L.tcg,L.tOk)+c("LW",L.lw,ac.mlw)+cg("MACLAW %",L.lcg,L.lOk)+cell("THS",thsTxt(L.tcg))+cell("Payload",fmt(fromKg(L.cargo+L.paxKg)))+cell("Underload",L.under<0?"−"+fmt(fromKg(-L.under)):fmt(fromKg(L.under)),L.under<0?"c-red":"")+cell("Limited by",{Z:"MZFW",T:"MTOW",L:"MLW"}[L.limit])};
-ldPaxTxt=function(L){return `<b>${L.pax}</b> boarded · planned ${fmt(N((ofp.weights||{}).pax_count))}`};
-ldRefresh=function(){const L=ldCalc(),pl=ldPlanned(),s=L.s,uu=O().unit==="LB"?"lb":"kg";
-  const set=(id,h)=>{const e=$("#"+id);if(e)e.innerHTML=h};set("ldEnv",envSvg(L));set("ldCells",ldCells(L));set("ldSeats",seatSvg(L));set("ldFuel",fuelSvg(L));set("ldPax",ldPaxTxt(L));set("ldLmc",ldLmcHtml(L));set("ldDoc",ldDocHtml(L));set("ldFuelNote",ldFuelNote(L));
-  ["J","Y"].forEach(k=>set("ldd-"+k,ldDiffChip(s[k]-pl[k],true)));set("ldd-pw",ldDiffChip(toKg(s.pw)-toKg(pl.pw),false,uu));
-  ["fwd","aft","bulk","fuel"].forEach(k=>set("ldd-"+k,ldDiffChip(toKg(s[k]||0)-toKg(pl[k]||0),false,uu)));
-  document.querySelectorAll('.pa-r[data-k] .pa-bar i').forEach(b=>{const k=b.closest(".pa-r").dataset.k,i=["fwd","aft","bulk"].indexOf(k),c=L.ac.holds[i][2],v=toKg(s[k]||0);b.style.width=Math.min(100,v/c*100).toFixed(1)+"%";b.className=v>c?"over":""})};
-
-/* issue, view, copy, and keep the loadsheet with the logbook entry for this flight */
+/* a loadsheet kept for a flight (by an earlier build) stays with the logbook entry for that flight */
 function lsPendKey(f,d,a){return [f,d,a].map(v=>String(v||"").toUpperCase()).join("|")}
-document.addEventListener("click",e=>{const b=e.target.closest("[data-lsact]");if(!b||cur!=="load")return;const x=O(),key="ld:"+x.id,s=ldState(),a=b.dataset.lsact;
-  if(a==="issue"){const L=ldCalc();const iss={ed:(s.ed||0)+1,t:Date.now(),snap:{J:s.J,Y:s.Y,pw:s.pw,fwd:s.fwd||0,aft:s.aft||0,bulk:s.bulk||0,fuel:s.fuel}};iss.text=lsText(L,iss,[]);s.ed=iss.ed;s.iss=iss;store.set(key,s);render();lsModal(iss.text,"Loadsheet EDNO "+String(iss.ed).padStart(2,"0"));return}
-  const L=ldCalc(),txt=ldCurText(L);if(!txt)return;
-  if(a==="view")lsModal(txt,"Loadsheet EDNO "+String(s.iss.ed).padStart(2,"0"));
-  else if(a==="copy")(navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast("Loadsheet copied"),()=>{lsModal(txt,"Loadsheet");toast("Select the text to copy it")});
-  else if(a==="log"){const log=store.get("log",[]),f=x.flight,d=S(x.o.icao_code),r=S(x.d.icao_code);const e2=log.slice().reverse().find(q=>lsPendKey(q.flight,q.dep,q.arr)===lsPendKey(f,d,r));
-    if(e2){e2.ls=txt;store.set("log",log);toast("Loadsheet added to your logbook entry")}
-    else{const p=store.get("lsPend",{});p[lsPendKey(f,d,r)]={text:txt,t:Date.now()};Object.keys(p).forEach(k=>{if(Date.now()-p[k].t>4*86400000)delete p[k]});store.set("lsPend",p);toast("Kept: it joins the logbook entry when you log this flight")}}});
 /* a new logbook entry picks up a loadsheet kept for the same flight */
 {const _set=store.set.bind(store);store.set=function(k,v){if(k==="log"&&Array.isArray(v)){const p=store.get("lsPend",{});let used=false;
   v.forEach(q=>{if(q.ls)return;const kk=lsPendKey(q.flight,q.dep,q.arr);if(p[kk]){q.ls=p[kk].text;delete p[kk];used=true}});if(used)_set("lsPend",p)}return _set(k,v)}}
@@ -6854,60 +6689,25 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-lsact]");i
 document.addEventListener("click",e=>{const b=e.target.closest("[data-lsview]");if(!b)return;const q=store.get("log",[]).find(z=>String(z.id)===b.dataset.lsview);if(q&&q.ls)lsModal(q.ls,"Loadsheet · "+(q.flight||""))});
 
 document.head.insertAdjacentHTML("beforeend",`<style>
-.pa{padding:6px 16px 14px;display:flex;flex-direction:column}
-.pa-r{display:grid;grid-template-columns:minmax(70px,1.2fr) minmax(44px,.7fr) minmax(84px,150px) minmax(58px,auto);gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line);position:relative}
-.pa-r:last-of-type{border-bottom:0}
-.pa-h{font:500 10px var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--label);padding:4px 0 6px}
-.pa-l{font:500 13.5px var(--f-ui);color:var(--ink);min-width:0}.pa-l small{color:var(--label);font:500 11px var(--f-mono);white-space:nowrap}
-.pa-p{font:500 14px var(--f-mono);color:var(--label)}
-.pa-a input{width:100%;box-sizing:border-box;padding-left:8px;padding-right:4px;font-size:14px;-moz-appearance:textfield;appearance:textfield}.pa-a input::-webkit-inner-spin-button,.pa-a input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
-.pa-d{text-align:right;white-space:nowrap}.pa-d i{font:600 11.5px var(--f-mono);font-style:normal;padding:3px 7px;border-radius:999px;background:color-mix(in srgb,var(--cyan) 14%,transparent);color:var(--cyan)}
-.pa-d i.dn{background:color-mix(in srgb,var(--amber) 14%,transparent);color:var(--amber)}
-.pa-bar{position:absolute;left:0;right:0;bottom:-1px;height:3px!important;border:0!important;border-radius:0!important;background:transparent!important}
-.pa-btns{display:flex;gap:8px;justify-content:flex-end;padding-top:10px}
-.pa-note{margin:8px 0 0;color:var(--label);font:500 12px var(--f-mono)}
-.ld-lmc{display:flex;flex-direction:column;gap:3px;padding:10px 14px;border-radius:8px;border-left:3px solid var(--green);background:color-mix(in srgb,var(--green) 9%,transparent);font-size:13px}
-.ld-lmc b{font:600 13.5px var(--f-ui)}.ld-lmc span{color:var(--label)}.ld-lmc a{color:var(--accent)}
-.ld-lmc.warn{border-color:var(--amber);background:color-mix(in srgb,var(--amber) 11%,transparent)}.ld-lmc.warn b{color:var(--amber)}
-.ld-lmc.bad{border-color:var(--red);background:color-mix(in srgb,var(--red) 10%,transparent)}.ld-lmc.bad b{color:var(--red)}
-.ld-dn{margin:0 0 10px;color:var(--label);font-size:13px}.ld-dn b{color:var(--ink);font-family:var(--f-mono)}
-#ldDoc .row{flex-wrap:wrap}
-svg.env{max-height:400px}
-.ev-frame{fill:none;stroke:var(--ink);stroke-opacity:.55;stroke-width:1.2}
-.ev-h{stroke:var(--line);stroke-width:.6}
-.ev-mac{stroke:var(--ink);stroke-opacity:.16;stroke-width:.7}.ev-mac.maj{stroke-opacity:.34}
-.ev-macl{fill:var(--label);font:600 9.5px var(--f-mono)}
-.ev-to{fill:none;stroke:var(--ink);stroke-width:1.5;stroke-dasharray:6 4;stroke-opacity:.8}
-.ev-zf{fill:color-mix(in srgb,var(--green) 9%,transparent);stroke:var(--green);stroke-width:1.6}
-.ev-tag{fill:var(--label);font:600 8.5px var(--f-ui);letter-spacing:.12em}
-.ev-op{fill:var(--label);font:600 10px var(--f-ui);letter-spacing:.14em;opacity:.75}
-.ev-pt circle{stroke:#fff;stroke-width:1.4}.ev-pt path{stroke:#fff;stroke-width:1.4}.ev-pt text{font:700 10.5px var(--f-mono);fill:var(--ink)}
-.ev-pt.zf circle{fill:var(--cyan)}.ev-pt.to circle{fill:var(--amber)}.ev-pt.lw circle{fill:var(--green)}
-.ev-pt.bad circle{fill:var(--red)}
-svg.seats.acmap{max-height:210px}
-.ac-wing polygon{fill:color-mix(in srgb,var(--panel-2) 70%,var(--line));stroke:var(--label);stroke-width:1}
-.ac-eng rect{fill:var(--panel-2);stroke:var(--label);stroke-width:1}
-.ac-fin{stroke:var(--label);stroke-width:2.2;stroke-linecap:round}
+.pa-h{font:500 10px var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--label);padding:4px 0 6px}.pa-h span{white-space:nowrap}
 .ls-modal{position:absolute;inset:0;z-index:60;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:20px}
 .ls-modal[hidden]{display:none}
 .ls-sheet{width:min(520px,100%);max-height:90%;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.45)}
 .ls-mh{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)}.ls-mh span{display:flex;gap:8px}
 .ls-pre{margin:0;padding:18px 20px;overflow:auto;font:500 12.5px/1.5 var(--f-mono);color:var(--ink);background:color-mix(in srgb,var(--panel-2) 60%,var(--panel));white-space:pre;user-select:text;-webkit-user-select:text}
-.pf-r .pa-r{grid-template-columns:minmax(56px,1fr) minmax(52px,auto) minmax(84px,110px) minmax(44px,auto);gap:8px}.pa-h span{white-space:nowrap}.pf-r .pa-h{letter-spacing:.08em;font-size:9.5px}
-@container screen (max-width:640px){.pa-r,.pf-r .pa-r{grid-template-columns:minmax(0,1.2fr) minmax(40px,.7fr) minmax(74px,1fr) 56px;gap:6px}.ls-pre{font-size:11px;padding:14px}}
+@container screen (max-width:640px){.ls-pre{font-size:11px;padding:14px}}
 </style>`);
 
 /* ===== Home screen: the apps in the order a flight uses them =====
    Dock: Flight (plan, map, charts, documents) → Weather → Checklist (cockpit) → Logbook (after landing).
-   Home page: Mail (company notices at sign-on) → Loadsheet → Performance → Winter Ops, then the tools: Convert, Clock,
-   Music, Settings. A phone shows the dock's four; its second page carries the rest of the flight in the same order,
-   its third page the tools. */
-/* Nov 2026: no Performance or Loadsheet app (their sums stay for the checklists, the Backup PFD and the Kneeboard) */
+   Home page: Mail (company notices at sign-on) → Winter Ops, then the tools: Convert, Clock, Music, Settings. A phone
+   shows the dock's four; its second page carries the rest of the flight in the same order, its third page the tools. */
+/* Nov 2026: no Performance or Loadsheet app (their sums stay for the checklists, the Backup PFD and the Scratch Pad) */
 delete APPS.perf;delete APPS.load;
 {const set=(arr,ids)=>{arr.splice(0,arr.length,...ids.filter(id=>APPS[id]))};
   set(DOCK,["flight","wx","checklist","logbook"]);
-  set(PAGE1,["mail","load","perf","winter","convert","timer","music","prefs"]);
-  set(PAGE2,["mail","load","perf","winter"]);
+  set(PAGE1,["mail","winter","convert","timer","music","prefs"]);
+  set(PAGE2,["mail","winter"]);
   set(PAGE3,["convert","timer","music","prefs"])}
 
 /* Live Clock app icon (iOS-style): local time, sweeping second hand */
@@ -7342,18 +7142,12 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-push],[dat
   if(b.dataset.pushTest!=null){pmPost("/api/efb/push/test",{}).then(j=>toast(j.devices?"Test sent · arrives in a few seconds":"This device isn’t registered yet")).catch(er=>toast(er.message));return}
   const k=b.dataset.pushcatMail!=null?"mail":"brief",v=(b.dataset.pushcatMail||b.dataset.pushcatBrief)==="1",c=new Set(pushCats());v?c.add(k):c.delete(k);store.set("pushCats",[...c]);render();pushSync()});
 
-/* ===== Roster: vAMSYS bookings as duty days, check-in, and the checked-in flight's briefing =====
-   Bookings come from vAMSYS (the signed-in pilot's own, /api/efb/bookings). Legs less than 10 hours apart make one
-   duty: report 60 minutes before the first departure, duty ends 30 minutes after the last arrival.
+/* ===== Bookings and check-in (vAMSYS) =====
+   Bookings come from vAMSYS (the signed-in pilot's own, /api/efb/bookings); Calendar shows them, Download checks in.
    Checking in (from 12 hours before departure) tells the EFB server which flight this is: it sends the check-in and,
    45 minutes before departure and 40 minutes before arrival, the weather at that end as push notifications, and it
-   records the flight's track from the vAMSYS flight map for the logbook. In the EFB the checked-in flight gets a
-   briefing: timeline, SimBrief plan check, and METAR, TAF and ATIS at both ends. */
-const RS={list:null,at:0,err:null,loading:false,ci:store.get("checkin",null),sel:null,busy:"",wx:{},atis:{}};
-APPS.roster={name:"Roster",bg:"linear-gradient(165deg,#4F8FB0,#1F4E6B)",fg:"#fff",g:'<rect x="3.5" y="5" width="17" height="15.5" rx="2.6" fill="none" stroke="#fff" stroke-width="1.7"/><path d="M3.5 9.6h17M8 3.2v3.6M16 3.2v3.6" stroke="#fff" stroke-width="1.7" stroke-linecap="round" fill="none"/><path d="M7.5 13.4h4M7.5 16.6h7" stroke="#fff" stroke-width="1.7" stroke-linecap="round" fill="none"/><circle cx="17" cy="14.6" r="1.5" fill="#fff" stroke="none"/>'};
-{const put=(arr,before)=>{if(arr.includes("roster"))return;const i=arr.indexOf(before);arr.splice(i<0?0:i,0,"roster")};put(PAGE1,"mail");put(PAGE2,"mail")}
-{const _ac=appChrome;appChrome=function(id){const r=_ac.apply(this,arguments);if(id==="roster")screenEl.dataset.layout="split";return r}}
-queueMicrotask(()=>{EYEBROW.roster=()=>vam.user?"vAMSYS · "+vam.user:"vAMSYS bookings"});
+   records the flight's track from the vAMSYS flight map for the logbook. (Nov 2026: the Roster app is gone.) */
+const RS={list:null,at:0,err:null,loading:false,ci:store.get("checkin",null),busy:"",wx:{},atis:{}};
 const rsZ=t=>t?new Date(t).toISOString().slice(11,16).replace(":","")+"Z":"—";
 const rsDay=t=>t?new Date(t).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",timeZone:"UTC"}):"Unscheduled";
 const rsDur=ms=>{if(ms==null)return "—";const m=Math.round(ms/60e3);return Math.floor(m/60)+":"+String(m%60).padStart(2,"0")};
@@ -7381,17 +7175,7 @@ function rsCalHtml(){const w=rsCalFlight();if(!w)return "";const f=w.f,x=O(),fu=
     :`<div class="ev alt"><b>${ac}</b><span>${w.ci?(ofp._sample?"No SimBrief plan yet":"SimBrief plan doesn’t match"):"Check in from Download"}</span></div>`;
   return `<a class="w w-m w-cal" href="#calendar"><div class="cal-l"><span class="cal-d">${d.toLocaleDateString("en-US",{weekday:"long",timeZone:"UTC"}).toUpperCase()}</span><span class="cal-n">${d.getUTCDate()}</span><span class="cal-ex${w.ci?" ci":""}">${w.ci?"Checked in":"Booked"}</span><span class="cal-due" id="wDue">${esc(rsDue(w))}</span></div>
     <div class="cal-r"><div class="ev"><b>${esc(f.callsign||f.flight)} · ${esc(f.from)} → ${esc(f.to)}${ftTag(f.flight||f.callsign,f.from,f.to)}</b><span>STD ${rsZ(f.std)} · STA ${rsZ(f.sta)}${f.std&&f.sta?" · "+rsDur(f.sta-f.std):""}</span></div>${alt}</div></a>`}
-/* home screen: a badge while a booked flight is open for check-in */
-{const _b=badge;badge=function(id){if(id==="roster"){const ci=RS.ci,now=Date.now(),n=(RS.list||[]).filter(l=>{const std=rsT(l.departureTime);return std&&std>now&&now>=std-12*3600e3&&!(ci&&String(ci.bookingId)===String(l.id))}).length;
-  return n?`<span class="badge" aria-label="${n} flight${n>1?"s":""} open for check-in">${n}</span>`:""}return _b.apply(this,arguments)}}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)rsLoad()});
-function rsDuties(L){const legs=L.map(b=>({...b,std:rsT(b.departureTime),sta:rsT(b.arrivalTime)})).sort((a,b)=>(a.std||9e15)-(b.std||9e15)),out=[];
-  for(const l of legs){const d=out[out.length-1],p=d&&d.legs[d.legs.length-1],pe=p&&(p.sta||p.std);
-    if(d&&l.std&&pe&&l.std-pe<10*3600e3&&l.std>=pe)d.legs.push(l);else out.push({legs:[l]})}
-  for(const d of out){const f=d.legs[0],z=d.legs[d.legs.length-1];d.id=String(f.id);d.report=f.std?f.std-3600e3:null;d.end=z.sta?z.sta+1800e3:null;
-    d.block=d.legs.every(l=>l.std&&l.sta)?d.legs.reduce((s,l)=>s+(l.sta-l.std),0):null;d.duty=d.report&&d.end?d.end-d.report:null}
-  return out}
-const rsOpen=l=>!l.std||Date.now()>=l.std-12*3600e3;
 /* SimBrief: open a new plan already filled in from the booking */
 function rsSbUrl(b){const p=new URLSearchParams(),m=String(b.flight||b.callsign||"").toUpperCase().match(/^([A-Z]{2,3})\s*(\d{1,4}[A-Z]?)$/);
   if(m){p.set("airline",m[1]);p.set("fltnum",m[2])}p.set("orig",b.from||"");p.set("dest",b.to||"");if(b.type)p.set("type",b.type);if(b.registration)p.set("reg",b.registration);
@@ -7411,67 +7195,12 @@ function dlLoad(){if(!vam.url||DL.loading||Date.now()-DL.at<60000)return;DL.load
 /* stations of one airport: callsign prefix is the ICAO code, or (US, Pacific, Canada) the three letters after K/P/C */
 function dlAt(icao){icao=String(icao||"").toUpperCase();const pre=new Set([icao]);if(/^[KPC][A-Z0-9]{3}$/.test(icao))pre.add(icao.slice(1));
   return (DL.list||[]).filter(x=>pre.has(x.cs.split("_")[0])||x.code===icao)}
-function dlRow(x){return `<div class="dl-r"><div class="dl-k">${x.kind.map(k=>`<span class="pill ${k==="CPDLC"?"c-blue":"c-green"}">${k==="DCL"?"DCL / PDC":k}</span>`).join("")}</div>
-  <div class="dl-m"><b>${esc(x.cs)}</b>${x.f&&x.f!=="199.998"?`<span>${esc(x.f)}</span>`:""}${x.code?`<span class="dl-c">Logon <b>${esc(x.code)}</b></span>`:`<span class="dl-c">No logon code given</span>`}<p>${esc(x.text)}</p></div></div>`}
-function dlHtml(ci){dlLoad();if(!DL.list)return `<div class="card-b"><p class="note">${DL.err?esc(DL.err):"Looking for datalink stations on VATSIM…"}</p></div>`;
-  const dep=dlAt(ci.from),arr=dlAt(ci.to),seen=new Set([...dep,...arr].map(x=>x.cs));
-  const enr=DL.list.filter(x=>!seen.has(x.cs)&&x.kind.includes("CPDLC")&&/^(CTR|FSS)$/.test(x.fac));
-  const grp=(t,L,none)=>`<div class="dl-g"><div class="dl-gh">${t}</div>${L.length?L.map(dlRow).join(""):`<p class="note">${none}</p>`}</div>`;
-  return grp("Departure · "+esc(ci.from),dep,"No datalink offered at "+esc(ci.from)+" right now. Request your clearance by voice.")
-    +grp("Arrival · "+esc(ci.to),arr,"No datalink offered at "+esc(ci.to)+" right now.")
-    +grp("CPDLC centres online",enr,"No centre is offering CPDLC right now.")
-    +`<p class="note dl-n">From the controllers’ own information on VATSIM. Datalink on VATSIM runs through Hoppie’s ACARS network: use your aircraft’s datalink (or a Hoppie client) with your own Hoppie logon code.</p>`}
 const RS_CAT={VFR:"c-green",MVFR:"c-blue",IFR:"c-red",LIFR:"c-red"};
 function rsWxHtml(icao,label){const w=RS.wx[icao]||{},a=RS.atis[icao]||{};rsWx(icao);
   const atis=(a.vatsim||[]).map(x=>`<div class="rs-atis"><b>VATSIM ${esc(x.cs)}${x.code?" · "+esc(x.code):""}</b><span>${esc(x.f||"")}</span><p>${esc(x.text||"")}</p></div>`).join("")+(a.real||[]).slice(0,1).map(x=>`<div class="rs-atis"><b>Real-world ATIS${x.code?" · "+esc(x.code):""}</b><p>${esc(x.datis)}</p></div>`).join("");
   return `<div class="rs-wx"><div class="rs-wxh"><span class="eyebrow">${label}</span><b>${esc(icao)}</b>${w.metar&&w.metar.cat?`<span class="pill ${RS_CAT[w.metar.cat]||""}">${esc(w.metar.cat)}</span>`:""}</div>
     ${w.metar?`<p class="rs-raw">${esc(w.metar.raw)}</p>`:`<p class="note">${w.loading||!w.at?"Loading weather…":esc(w.err||"No current METAR.")}</p>`}
     ${w.taf&&w.taf.raw?`<details class="rs-taf"><summary>TAF</summary><p class="rs-raw">${esc(w.taf.raw)}</p></details>`:""}${atis}</div>`}
-function rsBriefHtml(ci){const now=Date.now(),x=O(),match=!ofp._sample&&S(x.o.icao_code)===ci.from&&S(x.d.icao_code)===ci.to,sb=String(store.get("sbUser","")).trim();
-  const j=(ci.jobs||[]),dep=j.find(z=>z.at&&ci.std&&Math.abs(z.at-(ci.std-45*60e3))<120e3),arr=j.find(z=>z.at&&ci.sta&&Math.abs(z.at-(ci.sta-40*60e3))<120e3);
-  const step=(t,label,sub,done)=>`<li class="${done?"done":t&&t<=now+60e3?"now":""}"><span></span><div><b>${label}</b><small>${t?rsZ(t):"—"}${sub?" · "+sub:""}</small></div></li>`;
-  const tl=[step(ci.at,"Checked in",ci.at?rsDay(ci.at):"",true),
-    step(ci.std?ci.std-45*60e3:0,"Departure briefing","weather at "+esc(ci.from)+(dep?" · push scheduled":""),ci.std&&now>=ci.std-45*60e3),
-    step(ci.std,"Off-block",esc(ci.from),ci.std&&now>=ci.std),
-    step(ci.sta?ci.sta-40*60e3:0,"Arrival briefing","weather at "+esc(ci.to)+(arr?" · push scheduled":""),ci.sta&&now>=ci.sta-40*60e3),
-    step(ci.sta,"On-block",esc(ci.to),ci.sta&&now>=ci.sta)].join("");
-  const sbCard=match?`<div class="notice ok"><b>SimBrief plan matches</b><span>${esc(x.flight)} ${esc(ci.from)}–${esc(ci.to)} is loaded in Flight Plan.</span></div>`
-    :`<div class="notice"><b>${ofp._sample?"No SimBrief plan loaded":"Your SimBrief plan is for "+esc(S(x.o.icao_code))+"–"+esc(S(x.d.icao_code))}</b><span>Plan ${esc(ci.from)}–${esc(ci.to)} in SimBrief, then fetch it here.</span></div>`;
-  const push=!(typeof pushOn==="function"&&pushOn())?`<p class="note">Turn on push notifications in Settings › Notifications to get these briefings while the EFB is closed.</p>`:"";
-  return `<section class="card feat">${cardH("Checked in","Briefing · "+esc(ci.callsign||ci.flight),`<button class="btn sm" data-rsco style="color:#fff;border-color:rgba(255,255,255,.4)">Cancel check-in</button>`)}
-     <ol class="rs-tl">${tl}</ol>${push}</section>
-   <section class="card">${cardH("Flight plan","SimBrief")}<div class="card-b" style="display:grid;gap:12px">${sbCard}
-     <div class="row">${sb?`<button class="btn${match?"":" pri"}" data-rssb>Fetch latest from SimBrief</button>`:`<button class="btn" type="button" data-sbset>Set up SimBrief</button>`}<a class="btn${match?"":" pri"}" href="${esc(rsSbUrl(ci))}" target="_blank" rel="noopener">Plan in SimBrief ↗</a>${match?`<a class="btn" href="#ofp">Open Flight Plan</a>`:""}</div></div></section>
-   ${typeof dispHtml==="function"?dispHtml(ci):""}
-   <section class="card">${cardH("Datalink","DCL / PDC and CPDLC on VATSIM")}${dlHtml(ci)}</section>
-   <section class="card">${cardH("Weather","Departure and arrival",`<a class="btn sm" href="#wx">Weather app</a>`)}<div class="rs-wx2">${rsWxHtml(ci.from,"Departure")}${rsWxHtml(ci.to,"Arrival")}</div></section>`}
-V.roster=()=>{rsLoad();const ci=RS.ci,L=RS.list||[],D=rsDuties(L),now=Date.now();
-  if(!authOn())return `<section class="hero">${ROSE_SVG}<span class="eyebrow">Roster</span><h2>Sign in to see <em>your roster</em></h2><p>Your bookings come from vAMSYS.</p></section>`;
-  const ciDuty=ci&&D.find(d=>d.legs.some(l=>String(l.id)===String(ci.bookingId)));
-  if(!RS.sel||!D.some(d=>d.id===RS.sel))RS.sel=ciDuty?ciDuty.id:((D.find(d=>(d.end||d.report||9e15)>now)||D[0]||{}).id||null);
-  const d=D.find(z=>z.id===RS.sel);
-  const legsN=L.length,next=D.find(z=>z.report&&z.report>now);
-  const side=sideHead("vAMSYS · "+esc(vam.user||""),"Roster",RS.loading&&!RS.list?"Loading…":legsN?legsN+" booking"+(legsN>1?"s":"")+(next?" · next report "+rsZ(next.report):""):"No bookings")
-    +(ci&&!ciDuty?`<nav class="snav">${navBtn('data-rssel="ci"',RS.sel==="ci",ico("clock"),"Checked in",`<span class="pill c-green">${esc(ci.callsign||ci.flight)}</span>`,esc(ci.from)+" → "+esc(ci.to))}</nav>`:"")
-    +`<nav class="snav">${D.map(z=>{const f=z.legs[0],isCi=ci&&z.legs.some(l=>String(l.id)===String(ci.bookingId));
-      return navBtn(`data-rssel="${esc(z.id)}"`,RS.sel===z.id,null,rsDay(z.report||f.std),isCi?`<span class="pill c-green">Checked in</span>`:z.report?"Report "+rsZ(z.report):"",esc(z.legs.map(l=>l.flight||l.callsign).join(" · "))+" · "+esc([f.from,...z.legs.map(l=>l.to)].join("–")))}).join("")}</nav>`
-    +`<div class="rs-sf"><button class="btn sm" data-rsref${RS.loading?" disabled":""}>Refresh</button><a class="btn sm" href="https://vamsys.io/" target="_blank" rel="noopener">Book in vAMSYS ↗</a></div>`;
-  let main="";
-  if(RS.sel==="ci"&&ci)main=rsBriefHtml(ci);
-  else if(!RS.list)main=`<section class="card"><div class="empty">${RS.err?esc(RS.err):"Loading your bookings…"}</div></section>`;
-  else if(!d)main=`<section class="hero">${ROSE_SVG}<span class="eyebrow">Roster</span><h2>No flights <em>booked</em></h2><p>Book a flight in vAMSYS and it shows up here as a duty day, with check-in and the briefing.</p><div class="row" style="margin-top:16px"><a class="btn pri" href="https://vamsys.io/" target="_blank" rel="noopener">Open vAMSYS ↗</a></div></section>`;
-  else{const f=d.legs[0],z=d.legs[d.legs.length-1];
-    main=`<section class="card feat">${cardH("Duty · "+rsDay(d.report||f.std),esc([f.from,...d.legs.map(l=>l.to)].join(" – ")),RS.err?'<span class="pill c-amber">Offline</span>':"")}
-      <dl class="stats big"><div><dt>Report</dt><dd>${rsZ(d.report)}</dd></div><div><dt>Off-block</dt><dd>${rsZ(f.std)}</dd></div><div><dt>On-block</dt><dd>${rsZ(z.sta)}</dd></div><div><dt>Duty ends</dt><dd>${rsZ(d.end)}</dd></div></dl>
-      <dl class="stats"><div><dt>Block</dt><dd>${rsDur(d.block)}</dd></div><div><dt>Duty</dt><dd>${rsDur(d.duty)}</dd></div><div><dt>Legs</dt><dd>${d.legs.length}</dd></div></dl></section>
-     <section class="card">${cardH("Legs","Your flights this duty")}${d.legs.map((l,i)=>{const isCi=ci&&String(ci.bookingId)===String(l.id),open=rsOpen(l),nx=d.legs[i+1];
-       const btn=isCi?`<span class="pill c-green">Checked in</span>`:open?`<button class="btn sm pri" data-rsci="${esc(String(l.id))}"${RS.busy?" disabled":""}>${RS.busy===String(l.id)?"Checking in…":"Check in"}</button>`:`<span class="note">Check-in ${rsZ(l.std-12*3600e3)}</span>`;
-       return `<div class="rs-leg"><div class="rs-lt"><b>${esc(l.flight||l.callsign)}</b><span>${esc(l.callsign&&l.callsign!==l.flight?l.callsign:"")}</span></div>
-         <div class="rs-lr"><div class="rs-ap"><b>${esc(l.from)}</b><small>${rsZ(l.std)}</small></div>${plane}<div class="rs-ap"><b>${esc(l.to)}</b><small>${rsZ(l.sta)}</small></div></div>
-         <div class="rs-lm">${ftTag(l.flight||l.callsign,l.from,l.to)}<small>${esc(l.type)} ${esc(l.registration)}${l.altitude?" · FL"+Math.round(l.altitude/100):""}${l.costIndex!=null?" · CI "+esc(String(l.costIndex)):""}${l.network?" · "+esc(String(l.network)):""}${l.std&&l.sta?" · block "+rsDur(l.sta-l.std):""}</small></div>
-         <div class="rs-lb">${btn}</div></div>${nx&&nx.std&&l.sta?`<div class="rs-turn">Turnaround ${rsDur(nx.std-l.sta)} at ${esc(l.to)}</div>`:""}`}).join("")}</section>
-     ${ci&&d.legs.some(l=>String(l.id)===String(ci.bookingId))?rsBriefHtml(ci):""}`}
-  return split(side,main)};
 async function rsCheckin(id){if(RS.busy)return;RS.busy=id;render();
   try{/* the plan's alternate goes along when the loaded plan is this flight, so the server can watch its weather too */
     const bk=(RS.list||[]).find(x=>String(x.id)===String(id)),px=O(),altn=bk&&!ofp._sample&&S(px.d.icao_code)===bk.to&&S(px.o.icao_code)===bk.from?S(px.a.icao_code):"";
@@ -7482,14 +7211,7 @@ async function rsCheckin(id){if(RS.busy)return;RS.busy=id;render();
     rsLoad(true)}
   catch(e){toast(/fetch|network/i.test(e.message)?"Can’t reach the EFB server":e.message)}
   finally{RS.busy="";render()}}
-document.addEventListener("click",e=>{const t=e.target.closest("[data-rssel],[data-rsci],[data-rsco],[data-rssb],[data-rsref]");if(!t||cur!=="roster")return;const d=t.dataset;
-  if(d.rssel){RS.sel=d.rssel;render();const v=$("#view .detail");if(v)v.scrollTop=0}
-  else if(d.rsci)rsCheckin(d.rsci);
-  else if(d.rsco!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ciAt=Date.now();RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}
-  else if(d.rssb!=null)sbFetchQuiet(true).then(()=>{if(cur==="roster")render()});
-  else if(d.rsref!=null){rsLoad(true);RS.wx={};DL.at=0;render()}});
 document.head.insertAdjacentHTML("beforeend",`<style>
-.rs-sf{display:flex;gap:8px;flex-wrap:wrap;padding:12px 16px}
 .rs-tl{list-style:none;margin:0;padding:16px 20px 10px;display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
 .rs-tl li{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;font-size:12px}
 .rs-tl li::before{content:"";position:absolute;top:6px;left:-50%;right:50%;height:2px;background:var(--line)}.rs-tl li:first-child::before{display:none}
@@ -7498,37 +7220,21 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .rs-tl b{display:block;font:600 12.5px var(--f-ui);color:var(--ink)}.rs-tl small{display:block;color:var(--label);font:500 11.5px var(--f-mono);margin-top:2px}
 .rs-tl+.note{padding:0 20px 14px;margin:0}
 .rs-ic{display:grid;place-items:center;width:24px;height:24px;border-radius:6px;flex:none}.isx-ic .rs-ic{width:44px;height:44px;border-radius:11px}.rs-ic svg{width:72%;height:72%}
-.rs-leg{display:grid;grid-template-columns:110px minmax(0,1fr) auto;grid-template-areas:"t r b" "t m b";gap:4px 16px;align-items:center;padding:14px 20px;border-top:1px solid var(--line)}
-.rs-lt{grid-area:t}.rs-lt b{display:block;font:600 16px var(--f-mono)}.rs-lt span{font:500 12px var(--f-mono);color:var(--label)}
-.rs-lr{grid-area:r;display:flex;align-items:center;gap:12px}.rs-lr svg{width:18px;height:18px;color:var(--label);flex:none}
-.rs-ap b{display:block;font:400 22px/1.1 var(--f-disp);color:var(--ink)}.rs-ap small{font:500 12px var(--f-mono);color:var(--label)}
-.rs-lm{grid-area:m;color:var(--label)}.rs-lb{grid-area:b}
-.rs-turn{padding:6px 20px 6px 146px;font-size:12px;color:var(--label);border-top:1px dashed var(--line)}
 .rs-wx2{display:grid;grid-template-columns:1fr 1fr;gap:0}.rs-wx{padding:14px 20px 18px;min-width:0}.rs-wx+.rs-wx{border-left:1px solid var(--line)}
 .rs-wxh{display:flex;align-items:baseline;gap:10px;margin-bottom:8px}.rs-wxh b{font:400 22px var(--f-disp)}
 .rs-wxh .c-blue{color:#3F7FA0!important}
-.dl-g{padding:12px 20px 4px;border-top:1px solid var(--line)}.dl-g:first-child{border-top:0}
-.dl-gh{font:600 11px var(--f-ui);letter-spacing:.12em;text-transform:uppercase;color:var(--label);margin-bottom:8px}
-.dl-r{display:grid;grid-template-columns:110px minmax(0,1fr);gap:12px;padding:8px 0 12px}.dl-k{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
-.dl-m b{font:600 14px var(--f-mono);color:var(--ink)}.dl-m span{margin-left:10px;font:500 12.5px var(--f-mono);color:var(--label)}.dl-m .dl-c b{color:var(--accent);font-size:14px}
-.dl-m p{margin:4px 0 0;font-size:12.5px;line-height:1.45;color:var(--label);word-break:break-word}
-.dl-g .note{margin:0 0 10px}.dl-n{padding:6px 20px 14px;margin:0;font-size:12px}
-.dl-k .c-blue{color:#3F7FA0!important}
 .cal-ex.ci{color:#2C7A4B;border-color:color-mix(in srgb,#2C7A4B 55%,transparent)}
 .rs-raw{font:500 13px/1.55 var(--f-mono);margin:0;word-break:break-word;color:var(--ink)}
 .rs-taf summary{cursor:pointer;color:var(--accent);font:600 12px var(--f-ui);letter-spacing:.08em;margin-top:10px}.rs-taf p{margin-top:6px}
 .rs-atis{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}.rs-atis b{font:600 12px var(--f-ui);color:var(--accent);margin-right:8px}.rs-atis span{font:500 12px var(--f-mono);color:var(--label)}.rs-atis p{margin:4px 0 0;font:500 12.5px/1.5 var(--f-mono);color:var(--ink)}
-.notice.ok{border-color:color-mix(in srgb,#2C7A4B 45%,var(--line));background:color-mix(in srgb,#2C7A4B 10%,transparent)}
-@container screen (max-width:760px){.dl-r{grid-template-columns:1fr;gap:6px}.dl-k{flex-direction:row}.rs-tl{grid-template-columns:1fr;justify-items:start}.rs-tl li{flex-direction:row;text-align:left}.rs-tl li::before{display:none}
-  .rs-leg{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t b" "r r" "m m"}.rs-turn{padding-left:20px}.rs-wx2{grid-template-columns:1fr}.rs-wx+.rs-wx{border-left:0;border-top:1px solid var(--line)}}
+@container screen (max-width:760px){.rs-tl{grid-template-columns:1fr;justify-items:start}.rs-tl li{flex-direction:row;text-align:left}.rs-tl li::before{display:none}
+  .rs-wx2{grid-template-columns:1fr}.rs-wx+.rs-wx{border-left:0;border-top:1px solid var(--line)}}
 </style>`);
 
-/* Nov 2026: no Roster app (check-in is in Download, datalink in Messages, bookings in Calendar) */
-delete APPS.roster;{const rm=a=>{const i=a.indexOf("roster");if(i>=0)a.splice(i,1)};rm(PAGE1);rm(PAGE2);rm(PAGE3);rm(DOCK)}
 /* ===== Logbook: one PIREP with its flown track and altitude profile =====
    Tap a vAMSYS PIREP in Logbook › vAMSYS PIREPs. The EFB server returns the PIREP and its track: vAMSYS position
-   reports, or, if vAMSYS has none, the track it recorded from the flight map while the flight was checked in on the
-   Roster. The track is drawn on the same vector map as the Map app (light or dark), with the take-off and landing
+   reports, or, if vAMSYS has none, the track it recorded from the flight map while the flight was checked in. The
+   track is drawn on the same vector map as the Map app (light or dark), with the take-off and landing
    ends; the profile shows altitude (and ground speed when known) over the distance flown. */
 const LT={sel:null,data:{},err:{},loading:{},map:null,mapFor:null};
 {const _v=vamLogHtml;vamLogHtml=function(){if(LT.sel&&vamOn())return ltHtml(LT.sel);
@@ -7631,21 +7337,6 @@ function aptLayerSvg(d,P,k,z,w,h,fits){const Q=q=>{let lo=q[0];while(lo-MAP.c.lo
     TXB.push([x-wd/2,y-9,x+wd/2,y+9]);lab+=`<g class="tx-tlab"><rect x="${(x-wd/2).toFixed(1)}" y="${(y-9).toFixed(1)}" width="${wd}" height="18" rx="2"/><text x="${x}" y="${y+4.5}" text-anchor="middle">${esc(t.ref)}</text></g>`});
   return{base:s,labels:lab}}
 
-V.timer=()=>{let body="";
-  if(clockTab==="world")body=`<h2 class="ck-title">World Clock</h2><div id="wcList">${worldRows()}</div>`;
-  else if(clockTab==="sw"){const run=!!tmr.start,ms=swMs();
-    body=`<span class="sw-dig" id="swDig">${swFmt(ms)}</span><div class="ck-btns"><button class="cbtn grey" id="swLap"${!run&&!ms?" disabled":""}>${run||!ms?"Lap":"Reset"}</button><button class="cbtn ${run?"red":"green"}" id="swStart">${run?"Stop":"Start"}</button></div><div class="laps">${lapsHtml()}</div>`}
-  else{const active=cd.end!=null||cd.remain!=null;
-    if(!active){const h=Math.floor(cd.dur/3600),m=Math.floor(cd.dur%3600/60),sc=cd.dur%60;
-      body=`<div class="cd-pick"><label><input type="number" id="cdH" min="0" max="23" value="${h}" aria-label="Hours">hr</label><label><input type="number" id="cdM" min="0" max="59" value="${m}" aria-label="Minutes">min</label><label><input type="number" id="cdS" min="0" max="59" value="${sc}" aria-label="Seconds">sec</label></div>
-      <div class="cd-pre">${[1,3,5,10,20,30].map(n=>`<button data-preset="${n*60}">${n} min</button>`).join("")}</div>
-      <div class="ck-btns"><button class="cbtn grey" disabled>Cancel</button><button class="cbtn green" id="cdStart">Start</button></div>`}
-    else{const t=cdLeft(),run=cd.end!=null,endAt=new Date(Date.now()+t*1000);
-      body=`<div class="cd-ring"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="45" fill="none" stroke="var(--ck-line)" stroke-width="3"/><circle id="cdArc" cx="50" cy="50" r="45" fill="none" stroke="var(--ck-orange)" stroke-width="3" stroke-linecap="round" stroke-dasharray="283" stroke-dashoffset="${283*(1-t/Math.max(1,cd.total||cd.dur))}"/></svg>
-       <div class="in"><span class="cd-dig" id="cdDig">${cdFmt(t)}</span><span class="cd-end">${run?"Ends at "+pad(endAt.getHours())+":"+pad(endAt.getMinutes()):"Paused"}</span></div></div>
-       <div class="ck-btns"><button class="cbtn grey" id="cdCancel">Cancel</button><button class="cbtn ${run?"orange":"green"}" id="cdPause">${run?"Pause":"Resume"}</button></div>`}}
-  const tabs=[["world","World Clock",'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/>'],["sw","Stopwatch",'<circle cx="12" cy="13.5" r="8"/><path d="M12 9.5v4M10 2.5h4"/>'],["cd","Timer",'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>']];
-  return `<div class="clk"><div class="ck-body">${body}</div><nav class="ck-tabs" aria-label="Clock sections">${tabs.map(t=>`<button data-ctab="${t[0]}" aria-pressed="${clockTab===t[0]}"><svg viewBox="0 0 24 24" aria-hidden="true">${t[2]}</svg>${t[1]}</button>`).join("")}</nav></div>`};
 /* ---------- Map ---------- */
 const ML=Object.assign({vatsim:true,oaip:true,apts:true,vec:true,tiles:false,fir:true,radar:true,sig:true,traffic:true,wx:true,apt:true},store.get("mapL",{}),{apt:true});
 const MAP={z:5,c:null,tileFail:false,sel:null,live:null,liveAt:0,liveErr:null,loading:false,follow:false};
@@ -7961,26 +7652,20 @@ document.addEventListener("visibilitychange",()=>{if(document.visibilityState===
 
 /* ---------- shell ---------- */
 let cur=null,openOrigin=null;
-const LAYOUT={ofpdoc:"full",ofp:"split",wx:"split",charts:"split",checklist:"split",logbook:"split",prefs:"split",map:"full",timer:"full"};
+const LAYOUT={ofpdoc:"full",wx:"split",charts:"split",checklist:"split",logbook:"split",prefs:"split",map:"full",timer:"full"};
 const EYEBROW={
- ofp:x=>`${x.flight} · ${S(x.o.icao_code)} → ${S(x.d.icao_code)}`,
  wx:x=>`${S(x.o.icao_code)} · ${S(x.d.icao_code)}${S(x.a.icao_code)?" · "+S(x.a.icao_code):""}`,
  charts:()=>"FAA terminal procedures",
  checklist:x=>{const t=clType();return `${t.name} · ${t.ref||x.flight}`},
- perf:x=>`${AC().name} · ${S(x.ac.reg)}`,
- load:x=>`${AC().name} · ${S(x.ac.reg)}`,
  map:x=>`${x.flight} · ${S(x.o.icao_code)} → ${S(x.d.icao_code)}`,
  timer:()=>"World clock · stopwatch · timer",
  logbook:()=>vamOn()?"vAMSYS · "+vam.user:"Pilot records",
  simbrief:()=>"SimBrief · vAMSYS",
- descent:()=>"Calculator",convert:()=>"Calculator",
+ convert:()=>"Calculator",
  prefs:()=>"Polaris EFB 2.0",
  music:()=>"Polaris Sound"};
 const TOOLS={
- checklist:()=>`<div class="seg" role="group" aria-label="Checklist type"><button data-clmode="normal" aria-pressed="${clMode==="normal"}">Normal</button><button data-clmode="nn" aria-pressed="${clMode==="nn"}">Non-normal</button></div>`,
- perf:()=>{const m=pfDs?"ds":pfState().mode;return `<div class="seg" role="group" aria-label="Performance"><button data-pfmode="to" aria-pressed="${m==="to"}">Takeoff</button><button data-pfmode="ld" aria-pressed="${m==="ld"}">Landing</button><button data-pfmode="ds" aria-pressed="${m==="ds"}">Descent</button></div>`},
- ofp:()=>ofp._sample?`<a class="btn sm hide-n" href="#simbrief">No plan · Load yours</a>`:(O().pdf?`<a class="btn sm hide-n" href="${esc(O().pdf)}" target="_blank" rel="noopener">OFP PDF ↗</a>`:""),
- load:()=>`<button class="btn sm" data-ldact="reset">Reset to OFP</button>`
+ checklist:()=>`<div class="seg" role="group" aria-label="Checklist type"><button data-clmode="normal" aria-pressed="${clMode==="normal"}">Normal</button><button data-clmode="nn" aria-pressed="${clMode==="nn"}">Non-normal</button></div>`
 };
 function appChrome(id){const fl=isFl(id),a=fl?APPS.flight:APPS[id];$("#appTitle").textContent=fl?FLV[id][0]:a.name;const ic=$("#navIc");ic.style.background=a.bg;ic.style.color=a.fg;ic.innerHTML=`<svg viewBox="0 0 24 24">${a.g}</svg>`;
   screenEl.dataset.app=id;screenEl.dataset.layout=LAYOUT[id]||"page";screenEl.classList.toggle("ft-on",fl);if(fl)store.set("ftLast",id)}
@@ -7992,7 +7677,7 @@ function tick(){const d=new Date();
   tickHome();cdCheck();if(cur==="timer")updateTimer();if(cur==="map")mapLoadAll()}
 function render(){
   renderHome();
-  if(cur){const sc=[...document.querySelectorAll("#view .side,#view .detail")].map(e=>e.scrollTop);$("#view").innerHTML=V[cur]();document.querySelectorAll("#view .side,#view .detail").forEach((e,i)=>{if(sc[i])e.scrollTop=sc[i]});if(["perf","convert"].includes(cur))calcTools();if(cur==="timer")updateTimer();
+  if(cur){const sc=[...document.querySelectorAll("#view .side,#view .detail")].map(e=>e.scrollTop);$("#view").innerHTML=V[cur]();document.querySelectorAll("#view .side,#view .detail").forEach((e,i)=>{if(sc[i])e.scrollTop=sc[i]});if(cur==="timer")updateTimer();
     if(cur==="map"){mapBind();requestAnimationFrame(()=>{drawMap();updMapNote();mapInfo()});mapLoadAll()}
     if(cur==="charts"&&CH.doc)requestAnimationFrame(chRender);}
   updBar();
@@ -8038,7 +7723,7 @@ $("#homeInd").addEventListener("click",goHome);
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&cur&&!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))goHome()});
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{applyTheme();render()});
 
-/* ===== Performance + Loadsheet (graphic pages, Fenix-style) ===== */
+/* ===== Performance + Loadsheet sums: aircraft data, runways, the balance and take-off / landing models (the apps are gone) ===== */
 const ACDB={
  A21N:{name:"A321neo",mtow:97000,mlw:79200,mzfw:75600,oew:50800,dowCg:27,mac:4.29,cabin:[6.2,38],
   J:{rows:5,ab:[2,2],pitch:1.55},Y:{rows:29,ab:[3,3]},holds:[["FWD",-7.4,5670],["AFT",6.3,7350],["BULK",9.6,1500]],
@@ -8101,59 +7786,7 @@ function ldCalc(){const x=O(),ac=AC(),s=ldState(),wt=ofp.weights||{};
   const tof=toKg(s.fuel),lf=toKg(N((ofp.fuel||{}).plan_landing)||Math.max(0,s.fuel-(N((ofp.fuel||{}).enroute_burn)||0)));
   const to=withFuel(tof),lw=withFuel(lf);
   return{ac,s,seats,fill,zfw,zcg,tow:to.w,tcg:to.cg,lw:lw.w,lcg:lw.cg,tof,cargo:toKg((s.fwd||0)+(s.aft||0)+(s.bulk||0)),pax:s.J+s.Y}}
-function inEnv(ac,cg,w){const e=ac.env;const half=e.length/2;const fwd=e.slice(0,half),aft=e.slice(half).reverse();
-  const lim=(arr,w)=>{for(let i=0;i<arr.length-1;i++){const [c1,w1]=arr[i],[c2,w2]=arr[i+1];if(w>=Math.min(w1,w2)&&w<=Math.max(w1,w2))return c1+(c2-c1)*(w-w1)/((w2-w1)||1)}return null};
-  const f=lim(fwd,w),a=lim(aft,w);return f!=null&&a!=null&&cg>=f&&cg<=a}
-function envSvg(L){const ac=L.ac,W=380,H=300,l=46,r=12,t=14,b=34;const X=c=>l+(c-ac.cmin)/(ac.cmax-ac.cmin)*(W-l-r),Y=w=>t+(1-(w-ac.wmin)/(ac.wmax-ac.wmin))*(H-t-b);
-  let g="";const step=(ac.wmax-ac.wmin)>100000?20000:10000;
-  for(let c=Math.ceil(ac.cmin/5)*5;c<=ac.cmax;c+=5)g+=`<line class="env-grid" x1="${X(c)}" x2="${X(c)}" y1="${t}" y2="${H-b}"/><text class="env-ax" x="${X(c)}" y="${H-b+14}" text-anchor="middle">${c}</text>`;
-  for(let w=Math.ceil(ac.wmin/step)*step;w<=ac.wmax;w+=step)g+=`<line class="env-grid" y1="${Y(w)}" y2="${Y(w)}" x1="${l}" x2="${W-r}"/><text class="env-ax" x="${l-5}" y="${Y(w)+3.5}" text-anchor="end">${Math.round(fromKg(w)/1000)}</text>`;
-  const poly=ac.env.map(p=>X(p[0])+","+Y(p[1])).join(" ");
-  const lim=(w,lab,cls)=>`<line class="env-lim ${cls}" x1="${l}" x2="${W-r}" y1="${Y(w)}" y2="${Y(w)}"/><text class="env-lab" x="${W-r-3}" y="${Y(w)-4}" text-anchor="end">${lab}</text>`;
-  const pt=(c,w,shape,lab,ok)=>{const px=X(Math.max(ac.cmin,Math.min(ac.cmax,c))),py=Y(Math.max(ac.wmin,Math.min(ac.wmax,w)));const cls="env-pt"+(ok?"":" bad");
-    const sh=shape==="o"?`<circle cx="${px}" cy="${py}" r="5.5"/>`:shape==="s"?`<rect x="${px-5}" y="${py-5}" width="10" height="10"/>`:`<path d="M${px} ${py-6.5}L${px+6} ${py+4.5}H${px-6}Z"/>`;
-    return `<g class="${cls}">${sh}<text x="${px+9}" y="${py+4}">${lab}</text></g>`};
-  const zOk=inEnv(ac,L.zcg,L.zfw)&&L.zfw<=ac.mzfw,tOk=inEnv(ac,L.tcg,L.tow)&&L.tow<=ac.mtow,lOk=inEnv(ac,L.lcg,L.lw)&&L.lw<=ac.mlw;
-  return `<svg class="env" viewBox="0 0 ${W} ${H}" role="img" aria-label="Centre of gravity envelope">${g}
-   <polygon class="env-poly" points="${poly}"/>${lim(ac.mtow,"MTOW","")}${lim(ac.mlw,"MLW","")}${lim(ac.mzfw,"MZFW","")}
-   <polyline class="env-path" points="${X(L.zcg)},${Y(L.zfw)} ${X(L.lcg)},${Y(L.lw)} ${X(L.tcg)},${Y(L.tow)}"/>
-   ${pt(L.zcg,L.zfw,"o","ZFW",zOk)}${pt(L.lcg,L.lw,"t","LW",lOk)}${pt(L.tcg,L.tow,"s","TOW",tOk)}
-   <text class="env-ax" x="${(l+W-r)/2}" y="${H-4}" text-anchor="middle">CG  %MAC</text><text class="env-ax" x="12" y="${(t+H-b)/2}" transform="rotate(-90 12 ${(t+H-b)/2})" text-anchor="middle">WEIGHT  ${O().unit==="LB"?"1000 LB":"T"}</text></svg>`}
-function seatSvg(L){const ac=L.ac,len=ac.cabin[1]+(ac===ACDB.A359?8:6.5),W=640,H=ac===ACDB.A359?150:120,sx=W/len,cy=H/2,maxN=Math.max(...[ac.J,ac.Y].map(d=>d.ab.reduce((a,b)=>a+b,0)+d.ab.length-1));
-  const fh=H*0.78,sh=fh/(maxN+1.2);const nose=ac.cabin[0]*sx*0.9;
-  let s=`<path class="fus" d="M${nose} ${cy-fh/2}H${W-46}Q${W-6} ${cy-fh/2+4} ${W-4} ${cy}Q${W-6} ${cy+fh/2-4} ${W-46} ${cy+fh/2}H${nose}C${nose*0.35} ${cy+fh/2} 2 ${cy+fh*0.18} 2 ${cy}C2 ${cy-fh*0.18} ${nose*0.35} ${cy-fh/2} ${nose} ${cy-fh/2}Z"/>`;
-  s+=`<path class="ckpt" d="M${nose*0.42} ${cy-fh*0.22}L${nose*0.75} ${cy-fh*0.3}V${cy+fh*0.3}L${nose*0.42} ${cy+fh*0.22}"/>`;
-  L.seats.forEach((q,i)=>{const def=q.c==="J"?ac.J:ac.Y;const tot=q.n+def.ab.length-1;const slot=q.col+q.g;const y=cy-(tot*sh)/2+slot*sh;const w=(q.c==="J"?ac.J.pitch:1)*((ac.cabin[1]-ac.cabin[0])/(ac.J.rows*ac.J.pitch+ac.Y.rows))*sx*0.72;
-    s+=`<rect class="seat ${q.c}${L.fill.has(i)?" on":""}" x="${(q.x*sx-w/2).toFixed(1)}" y="${(y+sh*0.08).toFixed(1)}" width="${w.toFixed(1)}" height="${(sh*0.84).toFixed(1)}" rx="1.5"/>`});
-  return `<svg class="seats" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cabin seat map, ${L.pax} passengers boarded">${s}</svg>`}
-function fuelSvg(L){const ac=L.ac,sp=fuelSplit(L.tof,ac);const fr=(v,c)=>Math.max(0,Math.min(1,v/c));
-  const tank=(id,pts,f,lab,v,x,y)=>`<defs><linearGradient id="${id}" x1="0" y1="1" x2="0" y2="0"><stop offset="${f}" class="fq-on"/><stop offset="${f}" class="fq-off"/></linearGradient></defs><polygon points="${pts}" fill="url(#${id})" class="tank"/><text class="tk-l" x="${x}" y="${y}" text-anchor="middle">${lab}</text><text class="tk-v" x="${x}" y="${y+15}" text-anchor="middle">${fmt(fromKg(v))}</text>`;
-  return `<svg class="fuel" viewBox="0 0 420 150" role="img" aria-label="Fuel tanks">
-   <rect class="fus2" x="188" y="10" width="44" height="130" rx="20"/>
-   ${tank("fqL","188,60 18,108 18,124 188,104",fr(sp.l,ac.tanks.wing),"LEFT",sp.l,110,92)}
-   ${tank("fqR","232,60 402,108 402,124 232,104",fr(sp.r,ac.tanks.wing),"RIGHT",sp.r,310,92)}
-   ${tank("fqC","190,62 230,62 230,102 190,102",fr(sp.c,ac.tanks.ctr),"CTR",sp.c,210,40)}</svg>`}
-V.load=()=>{const L=ldCalc(),x=O(),u=x.unit,ac=L.ac,s=L.s;const capJ=L.seats.filter(q=>q.c==="J").length,capY=L.seats.length-capJ;
-  return `<section class="panel"><div class="ph"><span>Cabin</span><span id="ldPax">${ldPaxTxt(L)}</span></div>
-    <div class="pb seatbox" id="ldSeats">${seatSvg(L)}</div>
-    <div class="pb cabrow"><label class="f"><span>Business <small>/ ${capJ}</small></span><input type="number" min="0" max="${capJ}" data-ld="J" value="${s.J}"></label><label class="f"><span>Economy <small>/ ${capY}</small></span><input type="number" min="0" max="${capY}" data-ld="Y" value="${s.Y}"></label><label class="f">Pax weight ${u}<input type="number" data-ld="pw" value="${s.pw}"></label>
-     <div class="row"><button class="btn" data-ldact="board">Board all</button><button class="btn" data-ldact="empty">Deboard</button></div></div></section>
-  <div class="pf-grid">
-   <section class="panel"><div class="ph"><span>Trim sheet</span><span>${esc(ac.name)} · ${esc(S(x.ac.reg))}</span></div><div class="pb envbox" id="ldEnv">${envSvg(L)}</div>
-    <div class="cells" id="ldCells">${ldCells(L)}</div><div class="pb note">Figures update live. Simplified balance model for simulator use only.</div></section>
-   <div class="pf-r">
-    <section class="panel"><div class="ph"><span>Cargo</span><span>${u}</span></div><div class="pb holds" id="ldHolds">${holdHtml(L)}</div></section>
-    <section class="panel"><div class="ph"><span>Fuel</span><span>${u}</span></div><div class="pb fields"><label class="f">Takeoff fuel<input type="number" data-ld="fuel" value="${s.fuel}"></label></div><div class="pb" id="ldFuel">${fuelSvg(L)}</div></section>
-    <div class="row"><button class="btn" data-ldact="reset">Reset to OFP</button><a class="btn pri" href="#perf">Performance ▶</a></div>
-   </div></div>`};
-function ldPaxTxt(L){return `<b>${L.pax}</b> boarded · planned ${fmt(N((ofp.weights||{}).pax_count))}`}
-function holdHtml(L){const ac=L.ac,s=L.s;return ac.holds.map((h,i)=>{const k=["fwd","aft","bulk"][i];const v=toKg(s[k]||0);const p=Math.min(100,v/h[2]*100);
-  return `<label class="hold"><span class="hk">${h[0]}</span><span class="hbar"><i style="width:${p.toFixed(1)}%" class="${v>h[2]?"over":""}"></i></span><input type="number" min="0" data-ld="${k}" value="${s[k]||0}"><span class="hc">/ ${fmt(fromKg(h[2]))}</span></label>`}).join("")}
-function ldCells(L){const ac=L.ac;const c=(k,v,lim)=>cell(k,fmt(fromKg(v)),lim!=null&&v>lim?"c-red":"");const cg=(k,v,w)=>cell(k,v.toFixed(1),inEnv(ac,v,w)?"c-green":"c-red");
-  return c("ZFW",L.zfw,ac.mzfw)+cg("ZFWCG %",L.zcg,L.zfw)+c("TOW",L.tow,ac.mtow)+cg("TOWCG %",L.tcg,L.tow)+c("LW",L.lw,ac.mlw)+cg("LWCG %",L.lcg,L.lw)+cell("THS",thsTxt(L.tcg))+cell("Payload",fmt(fromKg(L.cargo+L.pax*toKg(L.s.pw))))}
 function thsTxt(cg){const t=AC().ths;const v=t[0][1]+(t[1][1]-t[0][1])*(cg-t[0][0])/(t[1][0]-t[0][0]);const c=Math.max(-2.5,Math.min(3.5,v));return Math.abs(c)<0.05?"0.0":Math.abs(c).toFixed(1)+(c>=0?" UP":" DN")}
-function ldRefresh(){const L=ldCalc();$("#ldEnv").innerHTML=envSvg(L);$("#ldCells").innerHTML=ldCells(L);$("#ldSeats").innerHTML=seatSvg(L);$("#ldFuel").innerHTML=fuelSvg(L);
-  $("#ldPax").innerHTML=ldPaxTxt(L);document.querySelectorAll(".hold").forEach((h,i)=>{const k=["fwd","aft","bulk"][i],v=toKg(L.s[k]||0),c=L.ac.holds[i][2];const b=h.querySelector("i");b.style.width=Math.min(100,v/c*100).toFixed(1)+"%";b.className=v>c?"over":""})}
 
 /* ---------- Performance ---------- */
 /* A321 in-flight landing distance (no failure): a compact model fitted to Airbus in-flight landing data for
@@ -8183,7 +7816,9 @@ function pfCalc(){const s=pfState(),m=s.mode,st=s[m],ac=AC(),apt=pfApt(st.apt),i
   const r=rws[st.rwy]||{};const len=st.len||r.len||null;const hdg=r.hdg||rwyHdg(st.rwy)||0;
   const elev=N(apt.elevation)||0,pa=elev+(1013.25-(st.qnh||1013))*27,isa=15-1.98*pa/1000;
   const c=components(st.wd||0,st.ws||0,hdg);const hw=c.hw,xw=c.xw;
-  const L=ldCalc();const wKg=m==="to"?L.tow:L.lw;
+  /* the weights: the final loadsheet's once GSX has boarded the flight (wtGsx: the same figures as Download › Fuel &
+     weights and the server's loadsheet, not the balance model's own sum), else the balance model's as before */
+  const L=ldCalc(),F=wtGsx();const wKg=F?toKg(m==="to"?F.tow:F.law):m==="to"?L.tow:L.lw;
   const res={m,st,ac,icao,rws,len,hdg,elev,pa,isa,hw,xw,w:wKg,src:r.src||(st.len?"manual":null)};
   if(m==="ld"&&ac===ACDB.A21N){const vls=Math.round(ac.vref*Math.sqrt(wKg/ac.ldRef)*(st.flaps==="3"?1.04:1));
     /* APPR COR (FCTM/QRH method): highest of 5 kt with A/THR, 5 kt with ice accretion, 1/3 of the headwind; max 15 kt; at least 5 kt in crosswind above 20 kt */
@@ -8209,74 +7844,6 @@ function pfCalc(){const s=pfState(),m=s.mode,st=s[m],ac=AC(),apt=pfApt(st.apt),i
     res.toga=toga;res.flex=flex;res.todr=tdr;res.asdr=tdr*(st.cc<6?1.08:1.03);res.v1=v1;res.vr=vr;res.v2=v2;res.ths=thsTxt(L.tcg);
     res.ok=len==null?null:st.cc===1?"no":toga>len?"no":tdr>len*0.98?"marg":"ok";res.over=Math.round(res.w)>ac.mtow}
   return res}
-function rwySvg(R){const H=580,top=78,bot=500,x0=72,x1=148,len=R.len||Math.max(R.m==="ld"?R.f115:R.asdr,6000);
-  const far=Math.max(len,R.m==="ld"?R.f115:R.asdr)*1.04;const sc=(bot-top)/far;const Y=d=>bot-d*sc;const yEnd=Y(len);
-  let s=`<rect class="rw-over" x="${x0}" y="${top}" width="${x1-x0}" height="${Math.max(0,yEnd-top)}"/>`;
-  s+=`<rect class="rw" x="${x0}" y="${yEnd}" width="${x1-x0}" height="${bot-yEnd}"/>`;
-  for(let i=0;i<8;i++)s+=`<rect class="rw-key" x="${x0+6+i*8.6}" y="${bot-34}" width="5" height="28"/>`;
-  s+=`<text class="rw-id" x="${(x0+x1)/2}" y="${bot-44}" text-anchor="middle">${esc(R.st.rwy||"—")}</text>`;
-  for(let y=bot-70;y>yEnd+14;y-=36)s+=`<rect class="rw-cl" x="${(x0+x1)/2-1.5}" y="${y-18}" width="3" height="18"/>`;
-  const step=len>9000?2000:1000;for(let d=0;d<=far;d+=step){const y=Y(d);s+=`<line class="rw-tick" x1="${x0-12}" x2="${x0-4}" y1="${y}" y2="${y}"/><text class="rw-tk" x="${x0-15}" y="${y+3.5}" text-anchor="end">${d/1000}k</text>`}
-  const col=R.ok==="no"?"red":R.ok==="marg"?"amber":"green";
-  const labs=[];const mark=(d,lab,cls)=>{const y=Y(d);labs.push({y,lab,cls});return `<line class="rw-m ${cls||""}" x1="${x0-2}" x2="${x1+10}" y1="${y}" y2="${y}"/>`};
-  if(R.m==="ld"){s+=`<rect class="rw-bar air" x="${x0+10}" y="${Y(R.air)}" width="${x1-x0-20}" height="${bot-Y(R.air)}"/><rect class="rw-bar ${col}" x="${x0+10}" y="${Y(R.ldr)}" width="${x1-x0-20}" height="${Y(R.air)-Y(R.ldr)}"/>`;
-    s+=mark(R.ldr,"LDR",col)+mark(R.f115,"×1.15",col+" dash")+mark(R.air,"TDZ","")}
-  else{s+=`<rect class="rw-bar ${col}" x="${x0+10}" y="${Y(R.todr)}" width="${x1-x0-20}" height="${bot-Y(R.todr)}"/>`;
-    const vd=v=>R.todr*0.78*Math.pow(v/R.v2,2);s+=mark(vd(R.v1),"V1","cyan")+mark(vd(R.vr),"VR","cyan")+mark(R.todr,"35 FT",col)+mark(R.asdr,"ASDR",col+" dash")}
-  /* labels that land on the same spot are spread out */
-  labs.sort((a,b)=>a.y-b.y);for(let i=1;i<labs.length;i++)if(labs[i].y-labs[i-1].y<11)labs[i].y=labs[i-1].y+11;
-  s+=labs.map(l=>`<text class="rw-ml ${l.cls||""}" x="${x1+13}" y="${l.y+4}">${l.lab}</text>`).join("");
-  if(R.len)s+=`<line class="rw-end" x1="${x0}" x2="${x1}" y1="${yEnd}" y2="${yEnd}"/>`;
-
-  const wa=Math.atan2(-R.xw,-R.hw)*180/Math.PI;const sp=Math.hypot(R.hw,R.xw);
-  s+=`<g transform="translate(${x0-6},32)"><circle class="wnd-c" r="18"/>${sp>0?`<path class="wnd-a" transform="rotate(${wa})" d="M0 -14V11M-5 5L0 12 5 5"/>`:""}</g><text class="rw-ml" x="${x0+20}" y="29">${R.hw>=0?"HW":"TW"} ${Math.abs(R.hw)} KT</text><text class="rw-ml" x="${x0+20}" y="43">XW ${Math.abs(R.xw)} KT ${R.xw>0?"R":R.xw<0?"L":""}</text>`;
-  return `<svg class="rwy" viewBox="0 0 230 ${H-50}" role="img" aria-label="Runway distance diagram">${s}</svg>`}
-function pfOut(R){const u=v=>v==null||!isFinite(v)?"—":fmt(v);const cls=R.ok==="no"?"c-red":R.ok==="marg"?"c-amber":R.ok==="ok"?"c-green":"";
-  const msg=R.ok==null?"Enter the runway length to check the distances.":R.m==="ld"?(R.ok==="ok"?"Factored distance fits the runway.":R.ok==="marg"?"Fits unfactored only. Check conditions and consider another runway.":"Landing distance exceeds the runway."):(R.ok==="ok"?(R.flex!=null?"FLEX takeoff available.":"TOGA required."):R.ok==="marg"?"TOGA required — little margin.":R.st.cc===1?"No takeoff on POOR runway.":"Runway too short at this weight.");
-  const warn=(R.over?`<div class="pb c-red" style="font-weight:700">Weight above ${R.m==="ld"?"MLW":"MTOW"}</div>`:"")+(R.xwOver?`<div class="pb c-red" style="font-weight:700">Crosswind ${Math.abs(R.xw)} kt above the ${R.xwMax} kt limit for runway code ${R.st.cc}</div>`:"");
-  const dist=R.m==="ld"?`<div class="cells dist">${cell("LDA FT",u(R.len))}${cell("LDR FT",u(R.ldr),cls)}${cell("1.15 LDR FT",u(R.f115),cls)}</div><div class="cells">${cell("VLS",R.vls)}${cell("VAPP",R.vapp+(R.cor!=null?` <small>+${R.cor}</small>`:""),"c-cyan")}${cell("Margin FT",R.len?u(R.len-R.f115):"—",cls)}</div>`
-   :`<div class="cells dist">${cell("TORA FT",u(R.len))}${cell("TODR FT",u(R.todr),cls)}${cell("ASDR FT",u(R.asdr),cls)}</div><div class="cells spd">${cell("FLEX",R.flex!=null?R.flex+"°":"TOGA","c-cyan")}${cell("V1",R.v1,"c-cyan")}${cell("VR",R.vr,"c-cyan")}${cell("V2",R.v2,"c-cyan")}${cell("THS",R.ths)}${cell("CONF",esc(R.st.flaps))}</div>`;
-  return `${rwySvg(R)}${dist}${warn}<div class="pb note ${cls}">${msg}</div>`}
-const tog=(k,opts,v)=>`<div class="seg tg">${opts.map(o=>`<button data-pfset="${k}:${o}" aria-pressed="${String(v)===String(o)}">${o}</button>`).join("")}</div>`;
-V.perf=()=>{if(pfDs)return V.descent();const s=pfState(),m=s.mode,st=s[m],R=pfCalc(),x=O(),u=x.unit,ac=R.ac;if(vam.url&&R.icao)txLoad(R.icao);
-  const rk=Object.keys(R.rws);const apts=m==="to"?["DEP"]:["DEST","ALTN"].filter(k=>S(pfApt(k).icao_code));
-  const metar=wxFor(x).find(a=>a[1]===st.apt);
-  return `<div class="pf-grid"><div class="pf-l">
-   <section class="panel"><div class="ph"><span>Runway</span><span>${apts.length>1?`<span class="seg">${apts.map(k=>`<button data-pfset="apt:${k}" aria-pressed="${st.apt===k}">${k} ${esc(S(pfApt(k).icao_code))}</button>`).join("")}</span>`:`<b>${esc(R.icao)}</b>`}</span></div>
-    <div class="pb fields"><label class="f">Runway${rk.length?`<select data-pf="rwy">${(rk.includes(st.rwy)?rk:[st.rwy||""].concat(rk)).map(k=>`<option ${k===st.rwy?"selected":""}>${esc(k)}</option>`).join("")}</select>`:`<input type="text" data-pf="rwy" value="${esc(st.rwy||"")}">`}</label>
-     <label class="f">${m==="to"?"TORA":"LDA"} FT<input type="number" data-pf="len" placeholder="${R.rws[st.rwy]?fmt(R.rws[st.rwy].len):"enter"}" value="${st.len||""}"></label>
-     <div class="f"><span>Source</span><b class="srcv">${esc(R.src||"none")}${R.rws[st.rwy]?" · "+R.rws[st.rwy].hdg+"°":""}</b></div></div>
-    <div class="rcc">${RCC.map(([n,l])=>`<button class="cc${n}" data-pfset="cc:${n}" aria-pressed="${st.cc===n}"><b>${n}</b>${l}</button>`).join("")}</div></section>
-   <section class="panel"><div class="ph"><span>Weather</span>${metar&&S(metar[3])?`<button class="btn sm" data-pfact="metar">Apply METAR</button>`:""}</div>
-    ${metar&&S(metar[3])?`<div class="raw">${esc(metar[3])}</div>`:""}
-    <div class="pb fields"><label class="f">Wind °<input type="number" data-pf="wd" value="${st.wd}"></label><label class="f">Wind KT<input type="number" data-pf="ws" value="${st.ws}"></label>${m==="ld"?`<label class="f">Gust KT<input type="number" data-pf="gust" value="${st.gust||""}"></label>`:""}<label class="f">OAT °C<input type="number" data-pf="oat" value="${st.oat}"></label><label class="f">QNH hPa<input type="number" data-pf="qnh" value="${st.qnh}"></label>${m==="ld"?`<label class="f">Slope % down<input type="number" step="0.1" data-pf="slope" value="${st.slope||""}" placeholder="0"></label>`:""}</div></section>
-   <section class="panel"><div class="ph"><span>Aircraft config</span><span>${esc(ac.name)}</span></div>
-    <div class="cfg">
-     <div class="cf"><span>${m==="to"?"TOW":"LDW"} ${u}</span><b class="${R.over?"c-red":""}">${fmt(fromKg(R.w))}</b><a href="#load" class="sm">Loadsheet ▶</a></div>
-     <div class="cf"><span>Flaps</span>${tog("flaps",m==="to"?ac.flaps:ac.ldFlaps,st.flaps)}</div>
-     ${m==="ld"?`<div class="cf"><span>Autobrake</span>${tog("abk",["LOW","MED","MAX"],st.abk)}</div><div class="cf"><span>Reversers</span>${tog("rev",["ON","IDLE"],st.rev)}</div><div class="cf"><span>Autoland</span>${tog("al",["OFF","ON"],st.al)}</div>`
-      :`<div class="cf"><span>Packs</span>${tog("packs",["ON","OFF"],st.packs)}</div>`}
-     <div class="cf"><span>Anti-ice</span>${tog("ai",["OFF","ON"],st.ai)}</div></div></section>
-   <p class="note">${m==="ld"&&ac===ACDB.A21N?"In-flight landing distance from a model fitted to Airbus A321 data (A321ceo for now), without margins; the factored value adds 15 %. VAPP = VLS + APPR COR. Runway code from the RCAM, with its crosswind limit.":`Simplified ${esc(ac.name)} model for simulator use. It is not certified data and does not model obstacles or climb limits.`} For simulator use only.</p>
-  </div>
-  <div class="pf-r"><section class="panel rwyp"><div class="ph"><span>${m==="to"?"Takeoff":"Landing"} distance</span><b>${esc(R.icao)} ${esc(st.rwy||"")}</b></div><div id="pfOut">${pfOut(R)}</div></section></div></div>`};
-function pfRefresh(){const o=$("#pfOut");if(o)o.innerHTML=pfOut(pfCalc())}
-document.addEventListener("click",e=>{const t=e.target.closest("button");if(!t)return;
-  if(t.dataset.pfmode){const md=t.dataset.pfmode;pfDs=md==="ds";store.set("pfDs",pfDs);if(!pfDs){const s=pfState();s.mode=md;pfSave(s)}render();return}
-  if(t.dataset.pfset){const s=pfState(),st=s[s.mode];let [k,v]=t.dataset.pfset.split(":");if(k==="cc")v=+v;st[k]=v;
-    if(k==="apt"){const a=pfApt(v);st.rwy=S(a.plan_rwy);st.len=null;pfApply(st,v)}pfSave(s);render();return}
-  if(t.dataset.pfact==="metar"){const s=pfState(),st=s[s.mode];if(pfApply(st,st.apt)){pfSave(s);toast("METAR applied");render()}return}
-  if(t.dataset.ldact){const x=O(),key="ld:"+x.id;let s=ldState();const seats=seatLayout(AC());const capJ=seats.filter(q=>q.c==="J").length;
-    if(t.dataset.ldact==="reset"){store.set(key,null);render();toast("Reset to OFP");return}
-    if(t.dataset.ldact==="board"){const pax=Math.round(N((ofp.weights||{}).pax_count)||0);s.J=Math.min(capJ,Math.round(pax*capJ/seats.length));s.Y=Math.min(seats.length-capJ,pax-s.J)}
-    if(t.dataset.ldact==="empty"){s.J=0;s.Y=0}store.set(key,s);render();return}
-});
-document.addEventListener("input",e=>{const t=e.target;
-  if(t.dataset.pf&&t.tagName==="INPUT"){const s=pfState(),st=s[s.mode];const k=t.dataset.pf;if(k==="rwy"){st.rwy=t.value.trim().toUpperCase()}else{const v=parseFloat(t.value);st[k]=isFinite(v)?v:(k==="len"?null:0)}pfSave(s);pfRefresh();return}
-  if(t.dataset.ld){const x=O(),s=ldState(),k=t.dataset.ld;let v=Math.max(0,parseFloat(t.value)||0);const seats=seatLayout(AC()),capJ=seats.filter(q=>q.c==="J").length;
-    if(k==="J")v=Math.min(capJ,Math.round(v));if(k==="Y")v=Math.min(seats.length-capJ,Math.round(v));s[k]=v;store.set("ld:"+x.id,s);ldRefresh()}
-});
-document.addEventListener("change",e=>{const t=e.target;if(t.tagName==="SELECT"&&t.dataset.pf==="rwy"){const s=pfState();s[s.mode].rwy=t.value;s[s.mode].len=null;pfSave(s);render()}});
 
 document.addEventListener("click",async e=>{
   const t=e.target.closest("button");if(!t||t.id==="homeBtn"||t.id==="homeInd")return;const x=O();
@@ -8285,9 +7852,6 @@ document.addEventListener("click",async e=>{
   if(t.dataset.wxsel){wxSel=t.dataset.wxsel;store.set("wxSel",wxSel);render();return}
   if(t.dataset.lgtab){lgTab=t.dataset.lgtab;store.set("lgTab",lgTab);pendingDel=null;render();return}
   if(t.dataset.psec){psec=t.dataset.psec;store.set("psec",psec);pendingReset=null;render();return}
-  if(t.dataset.step){const [id,d]=t.dataset.step.split(":");const el=$("#"+id);if(el){el.value=(parseFloat(el.value)||0)+ +d;calcTools()}return}
-  if(t.dataset.uc){ucMode=t.dataset.uc;store.set("ucMode",ucMode);render();return}
-  if(t.dataset.ucswap){const out=$("#ucOut").textContent.replace(/,/g,"");ucMode=UC_SWAP[ucMode];store.set("ucMode",ucMode);if(isFinite(parseFloat(out)))store.set("ucV",+parseFloat(out).toFixed(2));render();return}
   if(t.id==="rtCopy"){try{await navigator.clipboard.writeText($("#rtStr").textContent);toast("Route copied")}catch(err){toast("The browser blocked copying")}return}
   if(t.dataset.themeSet){store.set("theme",t.dataset.themeSet);applyTheme();render();return}
   if(t.dataset.wake){setWake(t.dataset.wake==="1");return}
@@ -8366,7 +7930,6 @@ document.addEventListener("input",e=>{const t=e.target;
   if(t.id==="sbUser"&&$("#sbOpen"))$("#sbOpen").href=sbHref(t.value);
   if(t.id==="nnQ")filterNN(t.value);
   if(/^cd[HMS]$/.test(t.id)){const g=id=>Math.max(0,parseInt($("#"+id).value)||0);cd.dur=Math.min(86399,g("cdH")*3600+Math.min(59,g("cdM"))*60+Math.min(59,g("cdS")));store.set("cd",cd)}
-  if(["perf","convert"].includes(cur))calcTools();
 });
 document.addEventListener("change",e=>{if(e.target.dataset&&e.target.dataset.ot){const x=O(),key="oooi:"+x.id,o=store.get(key,{});const v=e.target.value.replace(/\D/g,"");
     if(!v)delete o[e.target.dataset.ot];else if(/^([01]\d|2[0-3])[0-5]\d$/.test(v))o[e.target.dataset.ot]=v.slice(0,2)+":"+v.slice(2);else toast("Use HHMM, e.g. 1342");store.set(key,o);render();return}
@@ -8577,8 +8140,7 @@ const EFB_BUILD=(document.querySelector('meta[name="efb-build"]')||{}).content||
 /* ===== Flight types =====
    Polaris flight numbers say what kind of flight it is (PAW1-8 international flagship, 11-98 international,
    101-198 domestic flagship, 301-398 training, 601-698 delivery (DF), 701-898 domestic, 901-998 extra callsign).
-   A tag with the type sits next to the flight number in the Roster, the calendar widget, Dispatch, Flight Plan and
-   Flight; a flight to or from Washington National (KDCA) also gets SFRA, the Special Flight Rules Area. */
+   A tag with the type sits next to the flight number in the calendar widget, Dispatch, Download and Flight; a flight to or from Washington National (KDCA) also gets SFRA, the Special Flight Rules Area. */
 const FT_LIST=[[1,8,"Intl Flagship","#A78970",1],[11,98,"International","#1A6772"],[101,198,"Domestic Flagship","#D9772E",1],[301,398,"Training","#C9533F"],
   [601,698,"Delivery","#B0679A",0,"DF"],[701,898,"Domestic","#D99A4E"],[901,998,"Extra Callsign","#3F8F98"]];
 const FT_SFRA=["KDCA"];
@@ -8598,7 +8160,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .ft svg,.route .mid .ft svg{width:10px;height:10px;max-width:none;flex:none}
 .ft .ft-k{font-style:normal;font-weight:700;padding-right:4px;margin-right:1px;border-right:1px solid currentColor}
 .ticket .th .fts{margin-left:0;margin-top:5px;display:flex}
-.rs-lm .fts{margin:0 8px 0 0}
 .hero .mid .fts{margin:6px 0 0}
 .ticket .th .ft:not(.flag){color:#fff;background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1px rgba(255,255,255,.4)}
 .w-cal .fts{margin-left:5px}.w-cal .ft{font-size:9px;padding:2px 5px}
@@ -8608,7 +8169,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
    Pages to write on during a flight: lined or grid paper, and forms for a clearance (CRAFT), ATIS, takeoff and
    landing data, a holding, a fuel and position log, and a PIREP. Type into the boxes and write over them with the same
    pens as the OFP (red, blue, green, black, highlighter, eraser), on day or night paper. Forms fill themselves from the
-   flight plan, the ATIS and Performance. Pages are grouped by flight.
+   flight plan, the ATIS and the performance sums. Pages are grouped by flight.
    Pages live on this device (IndexedDB) and, while signed in, on the EFB server too, so they follow the pilot to
    every device (Worker kb.js; only the pilot can read them). The newer copy of a page wins. */
 {const _ac=appChrome;appChrome=function(id){const r=_ac.apply(this,arguments);if(id==="kneeboard"){KB.fx="open";KB.sheet=false;KB.menu=false;screenEl.dataset.layout="full";setTimeout(()=>kbSync(),0)}return r}}
@@ -9219,7 +8780,7 @@ document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest
   goApp(id)});
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-ftgo],[data-fdoc],[data-ftset]");if(!t||!isFl(cur))return;const d=t.dataset;
   if(d.ftgo){goApp(d.ftgo);return}
-  if(d.fdoc){if(d.fdoc==="ofpdoc"){goApp("ofpdoc");return}ofpTab=d.fdoc;store.set("ofpTab",d.fdoc);goApp("ofp");return}
+  if(d.fdoc){goApp("ofpdoc");return}
   if(d.ftset!=null)goApp("flset")});
 
 /* A pilot's own Home Screen from before: Flight takes the Dock place of the first app it took in (Flight Plan, Map,
@@ -9238,16 +8799,11 @@ EYEBROW.docs=x=>ofp._sample?"No plan loaded":`${x.flight} · ${S(x.o.icao_code)}
 EYEBROW.messages=()=>"ACARS";EYEBROW.more=()=>"Polaris EFB";
 
 /* ---------- Documents: the flight's papers ---------- */
-const FD_I={ofpdoc:FT_I.docs,sum:'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 12.5h8M8 16h5"/>',brief:'<path d="M7.5 18.5h10a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6-1.3 3.9 3.9 0 0 0-.8 8.3z"/>',
-  fuel:'<path d="M5 20.5V5.5a1.5 1.5 0 0 1 1.5-1.5h6A1.5 1.5 0 0 1 14 5.5v15M3.5 20.5h12M14 9h2.2l2.3 2.3V17a1.5 1.5 0 0 0 3 0V8.5L18.5 5.5"/><path d="M7.5 7.5h4v4h-4z"/>',
-  route:'<circle cx="6" cy="17.5" r="2.2"/><circle cx="18" cy="6.5" r="2.2"/><path d="M8 16.5c4-1 2-6 6-8l2.2-1"/>',navlog:'<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 7.6 1.9-3.2 1.9 3.2zM3.5 13.6l1.9-3.2 1.9 3.2zM3.5 19.6l1.9-3.2 1.9 3.2z"/>',
-  oooi:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/>',notam:'<path d="M12 3.5 21 19.5H3z"/><path d="M12 9.5v4.5M12 16.8v.1"/>'};
-const FD=[["ofpdoc","OFP","The operational flight plan, page by page as SimBrief prints it, with the pens"],["sum","Overview","Route, fuel, weights and times at a glance"],["brief","Briefing","The whole route on one page, with the weather"],
-  ["fuel","Fuel","Planned fuel, burn and reserves"],["route","Route","The route string and the airways"],["navlog","Nav Log","Waypoint by waypoint"],["oooi","Block Times","Out, off, on and in (OOOI)"],["notam","NOTAMs","For the airports of the flight"]];
+const FD_I={ofpdoc:FT_I.docs};
+const FD=[["ofpdoc","OFP","The operational flight plan, page by page as SimBrief prints it, with the pens"]];
 const fdRow=(attr,ic,t,sub)=>`<button type="button" class="fd-row" ${attr}><span class="fd-ic"><svg viewBox="0 0 24 24" aria-hidden="true">${ic}</svg></span><span class="fd-t"><b>${t}</b><small>${sub}</small></span><svg class="fd-ch" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>`;
 /* ---------- Documents, laid out like ForeFlight's (Nov 2026) ----------
-   Left, where documents come from. This Flight: the papers of the SimBrief plan (OFP, Overview, Briefing, Fuel, Route,
-   Nav Log, Block Times, NOTAMs), always on the iPad. Polaris Airways: the company's drive, with the manuals, SOPs and
+   Left, where documents come from. This Flight: the SimBrief plan's OFP, always on the iPad. Polaris Airways: the company's drive, with the manuals, SOPs and
    notices that staff publish on the admin's Documents tab, in folders. Right, their covers in a grid (or a list), a
    search, and a green tick for what is on this device. A Polaris document comes down the first time it is opened (or
    with Download All) and is kept in the browser's Cache Storage, so it opens offline; when staff replace it, the newer
@@ -9258,7 +8814,7 @@ const fdRow=(attr,ic,t,sub)=>`<button type="button" class="fd-row" ${attr}><span
 const DOC={src:store.get("docSrc","polaris")==="flight"?"flight":"polaris",dir:"",view:store.get("docView","grid")==="list"?"list":"grid",q:"",edit:false,
   list:store.get("docList",null),at:0,loading:null,err:"",dl:new Map(),queue:[],pumping:false,cov:new Map(),covBusy:new Set(),covFail:new Map(),have:new Set(),mem:new Map(),
   seen:store.get("docSeen",null),visit:store.get("docVisit",0)||0,fx:"",persist:false,warned:false,menu:false,armAll:false};
-const DOC_CACHE="pefb-docs-v1",DOC_FL=["ofpdoc","sum","brief","fuel","route","navlog","oooi","notam"];
+const DOC_CACHE="pefb-docs-v1";
 const docList=()=>(DOC.list&&Array.isArray(DOC.list.docs))?DOC.list.docs:[];
 const docFind=id=>docList().find(d=>d.id===id)||null;
 const docKey=(id,v,ext)=>location.origin+"/__pefb-docs/"+encodeURIComponent(id)+"/"+v+"."+(ext||"pdf");
@@ -9379,8 +8935,7 @@ const DK_I={
   toc:'<path d="M4 6h16M8 10.5h12M8 15h12M4 19.5h16"/>',
   moon:'<path d="M19.5 14.6A7.6 7.6 0 0 1 9.4 4.5a7.6 7.6 0 1 0 10.1 10.1z"/>'};
 const dkSvg=(k,cls)=>`<svg${cls?` class="${cls}"`:""} viewBox="0 0 24 24" aria-hidden="true">${DK_I[k]}</svg>`;
-const DKF={ofpdoc:["Operational Flight Plan","OFP"],sum:["Flight Summary","Overview"],brief:["Route Briefing","Briefing"],fuel:["Fuel Plan","Fuel"],
-  route:["Route and Airways","Route"],navlog:["Navigation Log","Nav Log"],oooi:["Block Times","OOOI"],notam:["Notices to Airmen","NOTAMs"]};
+const DKF={ofpdoc:["Operational Flight Plan","OFP"]};
 const DK_MON=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
 /* a printed cover for each of the flight's papers */
 function dkPaper(k,x){const f=DKF[k]||["",k],t=N(ofp.times&&ofp.times.sched_out)||N(ofp.params&&ofp.params.time_generated),dt=t?new Date(t*1000):null,ac=S(x.ac.icaocode)||S(x.ac.name);
@@ -9440,7 +8995,7 @@ function dkHead(){const pol=DOC.src==="polaris",x=O(),q=DOC.q.trim(),L=dkScope()
     else st=`<button type="button" class="dk-sync" data-dk="dlall" title="Download ${need.length} (${docFmt(need.reduce((s,d)=>s+(+d.size||0),0))})" aria-label="Download ${need.length} document${need.length===1?"":"s"}">${dkSvg("cloud")}<b>${need.length}</b></button>`}
   return `<div class="dk-head"><div class="dk-hl">${back}</div><h2 class="dk-t">${esc(title)}</h2><div class="dk-hr">${st}</div></div>`}
 function dkFlight(){if(ofp._sample)return dkEmpty(dkSvg("binder"),"No flight plan loaded","Fetch your SimBrief plan in Download and its OFP appears here, page by page as SimBrief prints it.",`<button type="button" class="dk-btn" data-ftgo="simbrief">Go to Download</button>`);
-  const q=DOC.q.trim().toLowerCase(),x=O(),L=FD.filter(([k,t,dd])=>k==="ofpdoc"&&(!q||(t+" "+dd+" "+(DKF[k]||[""])[0]).toLowerCase().includes(q)));if(!L.length)return dkNone();
+  const q=DOC.q.trim().toLowerCase(),x=O(),L=FD.filter(([k,t,dd])=>(!q||(t+" "+dd+" "+(DKF[k]||[""])[0]).toLowerCase().includes(q)));if(!L.length)return dkNone();
   const ok=`<span class="dk-st ok" title="On this device">${dkSvg("check")}</span>`;
   return DOC.view==="list"?`<div class="dk-list">${L.map(([k,t,dd],i)=>`<button type="button" class="dk-li" data-fdoc="${k}" style="--i:${i}"><span class="dk-lc">${dkPaper(k,x)}</span><span class="dk-lt"><b>${esc(t)}</b><small>${esc(dd)}</small></span>${ok}</button>`).join("")}</div>`
     :`<div class="dk-grid">${L.map(([k,t],i)=>`<button type="button" class="dk-tile" data-fdoc="${k}" style="--i:${i}"><span class="dk-cv">${dkPaper(k,x)}${ok}</span><span class="dk-cap"><b>${esc(t)}</b><small>${esc(x.flight)} · ${esc(S(x.o.icao_code))} → ${esc(S(x.d.icao_code))}</small></span></button>`).join("")}</div>`}
@@ -11349,9 +10904,35 @@ function dispPlan(){const g=ofp.general||{},fu=ofp.fuel||{},wt=ofp.weights||{},t
     out:N(tm.sched_out),on:N(tm.est_on),ete:N(tm.est_time_enroute),txo:N(tm.taxi_out),contT:N(tm.contfuel_time),finT:N(tm.reserve_time),extraT:N(tm.extrafuel_time),
     zfw:N(wt.est_zfw),mzfw:N(wt.max_zfw),tow:N(wt.est_tow),mtow:N(wt.max_tow),ldw:N(wt.est_ldw),mlw:N(wt.max_ldw),
     alts,toAlt:t0&&typeof t0==="object"?S(t0.icao_code).toUpperCase():"",fl:N(g.initial_altitude),etopsOn:/^(1|true|yes)$/i.test(S(g.is_etops))}}
+/* the SimBrief plan's weights, as the check-in sends them (in the plan's units) */
+function wtPlan(){const wt=ofp.weights||{},fu=ofp.fuel||{},ac=ofp.aircraft||{},pa=ofp.params||{};
+  return {units:/^lb/i.test(S(pa.units))?"lbs":"kgs",zfw:N(wt.est_zfw),mzfw:N(wt.max_zfw),tow:N(wt.est_tow),mtow:N(wt.max_tow),ldw:N(wt.est_ldw),mlw:N(wt.max_ldw),oew:N(wt.oew),
+    pax:N(wt.pax_count_actual)!=null?N(wt.pax_count_actual):N(wt.pax_count),bags:N(wt.bag_count),paxWt:N(wt.pax_weight),payload:N(wt.payload),freight:N(wt.freight_added),cargo:N(wt.cargo),
+    block:N(fu.plan_ramp),tof:N(fu.plan_takeoff),trip:N(fu.enroute_burn)!=null?N(fu.enroute_burn):N(fu.est_burn),taxi:N(fu.taxi),seats:N(ac.max_passengers),reg:S(ac.reg),type:S(ac.icaocode)||S(ac.icao_code),
+    /* the plan's id: the dispatch summary's gen (dispPlan) as text, so the server can tell these weights are that plan's
+       (it applies a GSX count only then); the request id when the plan has no time */
+    gen:N(pa.time_generated)!=null?String(N(pa.time_generated)):S(pa.request_id)}}
+/* a figure as the server keeps it (loadsheet.js cleanWeights): whole, within its bounds, else none (null or "": none) */
+const wtNum=(v,lo,hi)=>{if(v==null||v==="")return null;const n=+v;return isFinite(n)&&n>=lo&&n<=hi?Math.round(n):null};
+/* the final weights with paxAct passengers on board instead of the plan's (the server's loadsheet.js finalFigures
+   does the same with the count the check-in sends): each passenger more or fewer weighs the plan's passenger weight
+   with bags (20 kg / 45 lb more when the plan's figure is without them); fuel, trip and cargo stay the plan's. Real
+   passengers are not taken off to fit a limit: one exceeded shows as a negative underload, and is flagged. The
+   plan's figures are first made what the server keeps of them (wtNum), so both get the same numbers. */
+function wtFin(w0,paxAct){const W=2e6,w={units:w0.units==="lbs"?"lbs":"kgs",zfw:wtNum(w0.zfw,1000,W),mzfw:wtNum(w0.mzfw,1000,W),tow:wtNum(w0.tow,1000,W),mtow:wtNum(w0.mtow,1000,W),
+    ldw:wtNum(w0.ldw,1000,W),mlw:wtNum(w0.mlw,1000,W),pax:wtNum(w0.pax,0,1000),paxWt:wtNum(w0.paxWt,30,400),tof:wtNum(w0.tof,0,W),trip:wtNum(w0.trip,0,W)};paxAct=wtNum(paxAct,0,1000);
+  if(paxAct==null||w.pax==null||w.zfw==null||w.tow==null)return null;
+  const lb=w.units==="lbs",pw=w.paxWt||(lb?220:100),perPax=pw>=(lb?200:90)?pw:pw+(lb?45:20),dPax=paxAct-w.pax,dW=Math.round(dPax*perPax);
+  const zfw=w.zfw+dW,tof=w.tof!=null?w.tof:w.tow-w.zfw,tow=zfw+tof,trip=w.trip!=null?w.trip:w.ldw!=null?w.tow-w.ldw:0,law=tow-trip;
+  const lim=[["ZFW",w.mzfw!=null?w.mzfw-zfw:Infinity],["TOW",w.mtow!=null?w.mtow-tow:Infinity],["LAW",w.mlw!=null?w.mlw-law:Infinity]].sort((a,b)=>a[1]-b[1])[0];
+  return {pax:paxAct,planPax:w.pax,perPax,dPax,dW,zfw,tof,tow,trip,law,under:isFinite(lim[1])?lim[1]:null,lim:isFinite(lim[1])?lim[0]:"",over:isFinite(lim[1])&&lim[1]<0}}
+/* the final weights of the plan loaded once GSX has finished boarding it, else null (the plan's figures stand) */
+function wtGsx(){try{return gxPlan()?wtFin(wtPlan(),gxPaxAct()):null}catch(e){return null}}
+/* where the passenger count of the final weights comes from */
+const wtLbl=F=>F?`PAX ${F.pax} · GSX boarded (plan ${F.planPax})`:"";
 /* the server's answer: the check (null while dispatch release is off), or why it could not be made (dispErr) */
-function dispGot(j){if(!j||!RS.ci)return;if(j.dispErr)DISP.err=j.dispErr;if(j.disp===undefined){if(j.dispErr&&(cur==="roster"||cur==="simbrief"))render();return}
-  RS.ci.disp=j.disp;store.set("checkin",RS.ci);if(cur==="roster"||cur==="simbrief")render()}
+function dispGot(j){if(!j||!RS.ci)return;if(j.dispErr)DISP.err=j.dispErr;if(j.disp===undefined){if(j.dispErr&&cur==="simbrief")render();return}
+  RS.ci.disp=j.disp;store.set("checkin",RS.ci);if(cur==="simbrief")render()}
 function ciOfpSync(force){try{
   const ci=RS.ci;if(!ci||!ci.bookingId||ofp._sample||typeof authOn!=="function"||!authOn()||!authSrv())return;
   /* by itself not later than an hour after STD once the plan has been checked; a flight late and never checked yet
@@ -11359,11 +10940,10 @@ function ciOfpSync(force){try{
      and the server checks a late one for when it can still leave */
   if(ci.std&&Date.now()>ci.std+3600e3&&force!=="re"&&ci.disp)return;
   const x=O();if(S(x.o.icao_code)!==ci.from||S(x.d.icao_code)!==ci.to)return;
-  const wt=ofp.weights||{},fu=ofp.fuel||{},ac=ofp.aircraft||{},pa=ofp.params||{};
-  const w={units:/^lb/i.test(S(pa.units))?"lbs":"kgs",zfw:N(wt.est_zfw),mzfw:N(wt.max_zfw),tow:N(wt.est_tow),mtow:N(wt.max_tow),ldw:N(wt.est_ldw),mlw:N(wt.max_ldw),oew:N(wt.oew),
-    pax:N(wt.pax_count_actual)!=null?N(wt.pax_count_actual):N(wt.pax_count),bags:N(wt.bag_count),paxWt:N(wt.pax_weight),payload:N(wt.payload),freight:N(wt.freight_added),cargo:N(wt.cargo),
-    block:N(fu.plan_ramp),tof:N(fu.plan_takeoff),trip:N(fu.est_burn),taxi:N(fu.taxi),seats:N(ac.max_passengers),reg:S(ac.reg),type:S(ac.icaocode)||S(ac.icao_code),gen:S(pa.time_generated)||S(pa.request_id)};
-  if(w.zfw==null||w.tow==null)return;
+  const w=wtPlan();if(w.zfw==null||w.tow==null)return;
+  /* the passengers GSX boarded for this plan: the server's final loadsheet starts from them (the rule of wtFin);
+     every other figure stays the plan's. Part of the key below, so a new count is sent again. */
+  const g=typeof gxPaxAct==="function"?gxPaxAct():null;if(g!=null){w.paxAct=g;w.paxSrc="gsx"}
   const p=dispPlan(),re=force==="re";
   /* sent again whenever anything the loadsheet or the dispatch check reads has changed */
   const key=ci.bookingId+"|"+JSON.stringify(w)+"|"+JSON.stringify(p);if(!force&&key===ciOfpSent)return;ciOfpSent=key;
@@ -11708,7 +11288,7 @@ window.addEventListener("resize",()=>{const i=$("#ftabs .ft-ind");if(i)i._x=0;ft
 /* sections and tabs inside an app: the content cross-fades after the render the tap causes */
 let vwSwap=0;
 document.addEventListener("click",e=>{if(motionOff()||!e.target.closest)return;
-  const t=e.target.closest("[data-tab],[data-lgtab],[data-psec],[data-clmode],[data-cl],[data-mailbox],[data-chapt],[data-kbopen],[data-ntapt],[data-pfmode]");
+  const t=e.target.closest("[data-tab],[data-lgtab],[data-psec],[data-clmode],[data-cl],[data-mailbox],[data-chapt],[data-kbopen],[data-ntapt]");
   if(t&&t.closest("#view"))vwSwap=Date.now()},true);
 {const _u=updBar;updBar=function(){const r=_u.apply(this,arguments);
   if(vwSwap&&Date.now()-vwSwap<400){vwSwap=0;const el=$("#view .detail>.dwrap")||$("#view .detail")||($("#view")&&$("#view").firstElementChild);
@@ -11972,7 +11552,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 </style>`);
 
 /* ===== App Store =====
-   A pilot signing in for the first time starts with Roster, Mail, Flight and Clock (plus App Store and Settings);
+   A pilot signing in for the first time starts with Calendar, Mail, Flight and Clock (plus App Store and Settings);
    the rest are added from the App Store. All the code is already in the EFB, so "Get" unlocks an app with a short
    download animation. The installed list follows the pilot to every device (Worker /api/efb/apps). A device that was
    already in use before the App Store keeps every app. Removing an app takes it off the Home Screen; its data stays. */
@@ -12843,10 +12423,10 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 
 /* ===== Calendar, as on iPadOS 18 =====
    Day, Week, Month and Year, all in UTC (Z) like the rest of the flight deck. What it shows comes from three
-   calendars that can be switched on and off: Roster (the pilot's vAMSYS bookings and the checked-in flight), Flight
-   Plan (the loaded SimBrief plan, unless the Roster already has that flight) and Personal (events the pilot adds with
-   +, kept on this device). Search finds events by name or airport. Tap an event for its details; a booking opens the
-   Roster, the plan opens Flight Plan. */
+   calendars that can be switched on and off: Bookings (the pilot's vAMSYS bookings and the checked-in flight), Flight
+   Plan (the loaded SimBrief plan, unless the bookings already have that flight) and Personal (events the pilot adds with
+   +, kept on this device). Search finds events by name or airport. Tap an event for its details; a booking opens its
+   check-in in Download, the plan opens Download. */
 {const d=new Date();APPS.calendar={name:"Calendar",bg:"#FFFFFF",fg:"#1C1C1E",g:`<text x="12" y="8.2" text-anchor="middle" font-size="4.6" font-weight="600" fill="#FF3B30" stroke="none" font-family="-apple-system,system-ui,sans-serif" letter-spacing=".2">${d.toLocaleDateString("en-US",{weekday:"short"}).toUpperCase()}</text><text x="12" y="20" text-anchor="middle" font-size="12.5" font-weight="300" fill="#1C1C1E" stroke="none" font-family="-apple-system,system-ui,sans-serif">${d.getDate()}</text>`}}
 {const put=(a,after)=>{if(!a||a.includes("calendar"))return;const i=a.indexOf(after);a.splice(i<0?a.length:i+1,0,"calendar")};
   put(PAGE1,"roster");put(PAGE2,"roster");if(typeof HL!=="undefined"){put(HL.def.pad.p1,"roster");put(HL.def.phone.p2,"roster")}}
@@ -13399,7 +12979,7 @@ function gxRaw(d){Object.assign(GX.raw,d);const r=GX.raw,v={};
 function gxQueue(urgent){if(typeof authOn!=="function"||!authOn())return;const P=GX.post;if(urgent)P.urgent=true;
   const gap=P.urgent?1000:4000,wait=Math.max(0,gap-(Date.now()-P.last));if(P.t&&!urgent)return;clearTimeout(P.t);
   P.t=setTimeout(()=>{P.t=0;P.urgent=false;P.last=Date.now();const x=gxPlan()?O():null;
-    pmPost("/api/efb/gsx",{v:GX.v||{},ac:GX.ac,fid:x?x.id:"",oo:x?store.get("oooi:"+x.id,{}):{},log:x?store.get("gsxLog:"+x.id,[]):[]}).catch(()=>{})},wait)}
+    pmPost("/api/efb/gsx",{v:gxPostV(),ac:GX.ac,fid:x?x.id:"",oo:x?store.get("oooi:"+x.id,{}):{},log:x?store.get("gsxLog:"+x.id,[]):[]}).catch(()=>{})},wait)}
 /* OOOI from the simulator itself (this PC only): OUT at the first movement, OFF and ON from the on-ground flag */
 function gxOooiSim(){const s=GX.sim,p=GX.psim;if(!s||!p||!gxAuto())return;
   if(p.gnd===1&&s.gnd===1&&s.kt>3&&!gxOo().ON)gxStamp("OUT","moving");
@@ -13419,11 +12999,15 @@ const GX_DONE={board:"Boarding complete",fuel:"Refuelling complete",cater:"Cater
 function gxApply(v,at,src){const p=GX.v,fresh=p&&GX.at&&at-GX.at<600000;GX.v=v;GX.at=at;GX.src=src;gxSample(v,at);
   /* (a service already called or at work when this PC starts reading counts from then; one already finished does not) */
   if(src==="pc"&&gxPlan())for(const [k] of GX_SVC){if(p?p[k]!==v[k]&&v[k]>=4&&v[k]<=6:v[k]===4||v[k]===5)gxLogAdd(O().id,{k,s:v[k],t:at});else if(p&&p[k]===5&&v[k]>=1&&v[k]<4)gxLogAdd(O().id,{k,s:6,t:at})}
-  if(fresh&&p.board!==6&&v.board===6&&gxMine())gxToLs(v.paxB||v.pax,false);
+  /* boarding finished: the count into the balance model, with a notice (instead of the plain "Boarding complete");
+     a count already final when this device starts reading goes in quietly */
+  gxBrdMark(v,src);
+  let lsN=false;const bn=gxPaxFor();if(bn!=null){if(fresh&&p.board!==6)lsN=gxToLs(bn,false);else gxToLs(bn,true)}
+  gxPaxChanged();
   gxLate(v);
   if(v&&(v.coua||v.board||v.fuel||v.dep))try{store.set("gsxSeen",true)}catch(e){}
   if(fresh){
-    for(const k in GX_DONE)if(p[k]!==6&&v[k]===6)gxNote({title:GX_DONE[k],sub:k==="board"&&v.paxB?v.paxB+" passengers on board · time for the final loadsheet":k==="deboard"&&v.paxD?v.paxD+" passengers off":"GSX",short:GX_DONE[k].split(" ")[0]+" done"});
+    for(const k in GX_DONE)if(p[k]!==6&&v[k]===6&&!(k==="board"&&lsN))gxNote({title:GX_DONE[k],sub:k==="board"&&v.paxB?v.paxB+" passengers on board · time for the final loadsheet":k==="deboard"&&v.paxD?v.paxD+" passengers off":"GSX",short:GX_DONE[k].split(" ")[0]+" done"});
     if(p.dep!==5&&v.dep===5)gxNote({title:"Pushback started",sub:"GSX",short:"Pushback"});
     if(src==="pc"){
       if(p.dep!==5&&v.dep===5)gxStamp("OUT","GSX pushback");
@@ -13467,7 +13051,7 @@ function gxLiveHtml(){const v=GX.v,age=gxAge(),live=gxLive();
   const eta=(k,on)=>{if(!on)return "";const e=gxEtaOf(k);return e?`<div class="gx-eta${GX.lateNow&&k==="board"?" late":""}">${GX.lateNow&&k==="board"?"Running late · ":""}≈ ${gxMin(e-Date.now())} left · done about <b>${gxHM(e)}</b>${k==="board"&&gxStd()?` · STD ${gxHM(gxStd())}`:""}</div>`:`<div class="gx-eta">Working out the time left…</div>`};
   const fobU=v.fob?gxFromKg(v.fob):0,fT=P.fuel,fF=fT?Math.min(1,fobU/fT):0;
   const tiles=[
-    tile("Boarding",v.board,`${big(v.paxB||0,paxT||"",paxT?"passengers":"passengers boarded")}${gxBar(bF)}${eta("board",v.board===5)}${cargo(v.cargoB,"Cargo")}${P.pax?`<div class="gx-note">Plan ${P.pax} pax${v.pax&&v.pax!==P.pax?` · <b class="gx-diff">GSX ${v.pax}</b>`:""}</div>`:""}${v.board===6&&APPS.load&&gxMine()?`<button class="gx-go" data-gxgo="load">Final loadsheet · ${v.paxB||v.pax} pax ›</button>`:""}`,"wide"),
+    tile("Boarding",v.board,`${big(v.paxB||0,paxT||"",paxT?"passengers":"passengers boarded")}${gxBar(bF)}${eta("board",v.board===5)}${cargo(v.cargoB,"Cargo")}${P.pax?`<div class="gx-note">Plan ${P.pax} pax${v.pax&&v.pax!==P.pax?` · <b class="gx-diff">GSX ${v.pax}</b>`:""}</div>`:""}`,"wide"),
     tile("Refuelling",v.fuel,`${v.fob?big(fmt(Math.round(fobU)),fT?fmt(Math.round(fT)):"",u+(fT?"":" on board")):""}${fT&&v.fob?gxBar(fF):""}${eta("fuel",v.fuel===5&&fT>0)}<div class="gx-sub"><span>${v.hose?"Fuel hose connected":"Hose not connected"}</span><span class="gx-led ${v.hose?"on":""}"></span></div>${fT?`<div class="gx-note">Plan block fuel ${fmt(Math.round(fT))} ${u}</div>`:""}`,"wide"),
     tile("Catering",v.cater,""),
     tile("Pushback",v.dep,v.dep===5?`<div class="gx-note">Pushing back</div>`:""),
@@ -13569,8 +13153,7 @@ document.addEventListener("submit",e=>{if(e.target.id!=="gxForm")return;e.preven
   GX.port=String(f.get("p")||"2048").replace(/\D/g,"")||"2048";const b=String(f.get("b")||"66C0").trim().replace(/^0x/i,"").toUpperCase();
   GX.base=/^[0-9A-F]{4}$/.test(b)?b:"66C0";store.set("gsxPort",GX.port);store.set("gsxBase",GX.base);
   if(GX.bridge){gxStop();GX.bridge=true;GX.raw={};gxConnect()}render();toast("Saved · port "+GX.port+" · from "+gxHex(gxBaseN()))});
-document.addEventListener("click",e=>{const t=e.target.closest("[data-gxcopy],[data-gxgo]");if(!t)return;
-  if(t.dataset.gxgo){location.hash=t.dataset.gxgo;return}
+document.addEventListener("click",e=>{const t=e.target.closest("[data-gxcopy]");if(!t)return;
   const s=gxIni();(navigator.clipboard?navigator.clipboard.writeText(s):Promise.reject()).then(()=>toast("Copied the FSUIPC7.ini lines")).catch(()=>{const r=document.createRange(),el=$("#gxIni");if(el){r.selectNodeContents(el);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}toast("Select and copy the lines")})});
 document.head.insertAdjacentHTML("beforeend",`<style>
 .gx{height:100%;overflow:auto;background:var(--bg);font-family:var(--f-os);-webkit-overflow-scrolling:touch}
@@ -13593,7 +13176,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .gx-sub{display:flex;align-items:center;gap:10px;font:400 13px var(--f-os);color:var(--label)}.gx-sub span:first-child{white-space:nowrap}
 .gx-led{width:9px;height:9px;border-radius:50%;background:rgba(127,127,127,.3)}.gx-led.on{background:#30D158}
 .gx-note{font:400 12.5px var(--f-os);color:var(--label)}.gx-diff{color:#E08600;font-weight:600}
-.gx-go{align-self:flex-start;border:0;background:#0A84FF;color:#fff;font:600 13.5px var(--f-os);padding:7px 12px;border-radius:10px;cursor:pointer}
 .gx-ch{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}.gx-ch b{font:700 17px var(--f-os);color:var(--ink)}
 .gx-sw{display:inline-flex;align-items:center;gap:9px;font:500 14px var(--f-os);color:var(--ink);cursor:pointer;user-select:none}.gx-sw input{position:absolute;opacity:0;pointer-events:none}
 .gx-sw span{width:44px;height:26px;border-radius:13px;background:rgba(127,127,127,.32);position:relative;transition:background .2s;flex:none}.gx-sw span::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .2s}
@@ -13614,17 +13196,34 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .gx-raw{width:100%;border-collapse:collapse;margin-top:8px;font:400 12.5px var(--f-mono);color:var(--ink)}.gx-raw td{padding:4px 6px;border-bottom:.5px solid var(--line)}.gx-raw td:first-child{color:var(--label);width:70px}.gx-raw td:last-child{text-align:right}
 </style>`);
 
-/* ---------- Loadsheet: the passengers GSX boarded ---------- */
-/* the count GSX finished boarding with, for this device's plan */
-const gxPaxFor=()=>{const v=GX.v;return v&&v.board===6&&gxMine()&&(v.paxB||v.pax)?(v.paxB||v.pax):null};
-/* puts n passengers in the Loadsheet, keeping the business / economy split it has */
-function gxToLs(n,quiet){if(!APPS.load)return false;if(!gxPlan()||!n)return false;let s;try{s=ldState()}catch(e){return false}const seats=seatLayout(AC()),capJ=seats.filter(q=>q.c==="J").length,cap=seats.length;
-  n=Math.min(cap,Math.round(n));const tot=(s.J||0)+(s.Y||0);if(tot===n)return false;
-  s.J=Math.min(capJ,Math.round(n*(tot?(s.J||0)/tot:capJ/cap)));s.Y=Math.min(cap-capJ,n-s.J);if(s.J+s.Y<n)s.J=Math.min(capJ,n-s.Y);store.set("ld:"+O().id,s);
-  if(cur==="load")render();if(!quiet)gxNote({title:"Loadsheet: "+n+" passengers",sub:"From GSX · planned "+fmt(Math.round(N((ofp.weights||{}).pax_count)||0)),short:n+" pax to loadsheet"});return true}
-{const _p=ldPaxTxt;ldPaxTxt=function(L){const h=_p.apply(this,arguments),g=gxPaxFor();if(g==null)return h;
-  return h+(g===L.pax?` · <span class="gx-lsok">GSX ${g} ✓</span>`:` · GSX <b>${g}</b> <button class="gx-lsb" data-gxld>Use GSX</button>`)}}
-document.addEventListener("click",e=>{if(!e.target.closest("[data-gxld]"))return;const g=gxPaxFor();if(g!=null&&gxToLs(g,true)){toast("Loadsheet: "+g+" passengers from GSX");if(typeof ldRefresh==="function"&&cur==="load")try{ldRefresh()}catch(er){}}});
+/* ---------- The final weights: the passengers GSX boarded ---------- */
+/* the count GSX finished boarding with, for this device's plan. GSX keeps "boarding complete" (6) with the last
+   flight's count until its next boarding, so a plan loaded on the simulator PC while it shows 6 does not take that
+   count: only a boarding the PC has seen in another state with this plan loaded counts (gxBrdMark, kept across a
+   reload). Another device takes only a state the PC (or Navdata) tagged with this very plan; the PC does not post a
+   stale 6 for its plan (gxPostV). */
+const gxBrdOk=()=>gxPlan()&&store.get("gsxBrd","")===O().id;
+function gxBrdMark(v,src){if(src==="pc"&&v&&v.board!==6&&gxPlan()&&store.get("gsxBrd","")!==O().id)store.set("gsxBrd",O().id)}
+const gxPaxFor=()=>{const v=GX.v;if(!v||v.board!==6||!gxPlan()||!(v.paxB||v.pax))return null;
+  if(GX.src==="pc"?!gxBrdOk():!GX.fid||GX.fid!==O().id)return null;return v.paxB||v.pax};
+/* what the PC posts: a "boarding complete" that is not this plan's goes out as boarding not done */
+const gxPostV=()=>{const v=GX.v||{};return v.board===6&&gxPlan()&&!gxBrdOk()?{...v,board:1,paxB:0}:v};
+/* the same as the check-in sends it (paxAct): a whole number, 0..1000 */
+const gxPaxAct=()=>{const g=gxPaxFor();return g==null?null:Math.max(0,Math.min(1000,Math.round(g)))};
+/* puts the n passengers GSX boarded in the balance model (the checklists' trim and CG), keeping the business /
+   economy split it has. The weights (Download › Fuel & weights, the performance sums) follow from the count by
+   themselves (wtGsx). Nov 30, 2026: also without the Loadsheet app, which is gone; its "Use GSX" button with it. */
+function gxToLs(n,quiet){if(!gxPlan()||!n)return false;let s;try{s=ldState()}catch(e){return false}const seats=seatLayout(AC()),capJ=seats.filter(q=>q.c==="J").length,cap=seats.length;
+  const m=Math.min(cap,Math.round(n)),tot=(s.J||0)+(s.Y||0);
+  if(tot!==m){s.J=Math.min(capJ,Math.round(m*(tot?(s.J||0)/tot:capJ/cap)));s.Y=Math.min(cap-capJ,m-s.J);if(s.J+s.Y<m)s.J=Math.min(capJ,m-s.Y);store.set("ld:"+O().id,s)}
+  if(!quiet){const F=wtGsx(),pl=F?F.planPax:Math.round(N((ofp.weights||{}).pax_count)||0);n=Math.round(n);
+    gxNote({title:`GSX: ${n} passengers boarded (plan ${fmt(pl)})`,sub:F?"weights updated":"GSX",short:n+" pax boarded"})}
+  return tot!==m||!quiet}
+/* a new count (or none any more), or the same count for another plan: the plan's weights go to the server again,
+   and what shows them (Download, the checklist's speeds and trim, the Backup PFD's bugs) is worked out again */
+function gxPaxChanged(){const g=gxPaxAct(),k=(gxPlan()?O().id:"")+"|"+(g==null?"":g);if(k===GX.lsPax)return;const first=GX.lsPax===undefined;GX.lsPax=k;
+  try{BP.pfC=null}catch(e){}if(first&&g==null)return;
+  setTimeout(()=>{try{ciOfpSync()}catch(e){}if(cur==="simbrief"||cur==="ofp"||cur==="checklist")try{render()}catch(e){}},0)}
 
 /* ---------- Home Screen widget and Dynamic Island, while GSX is at work ---------- */
 /* the services worth showing: at work first, then called, then finished in the last 20 minutes */
@@ -13657,7 +13256,7 @@ setInterval(()=>{if(!cur&&!document.hidden)gxWidgetPaint()},5000);
     b:()=>`<span class="gx-isl">${gxIco(15)}</span>`,
     x:()=>`<div class="isx-gx"><div class="isx-hd"><span class="gx-isl">${gxIco(18)}</span><b>Ground</b><small>${gxPlan()?esc(O().flight):"GSX"}</small>${gxStd()?`<span class="isx-tag">STD ${gxHM(gxStd())} · ${gxToGo(gxStd())}</span>`:""}</div>
       ${A.slice(0,3).map(b=>{const q=gxProg(b.k),t=b.s===5?gxEtaOf(b.k):null;return `<div class="isx-gxr"><span>${b.n}</span><span class="isx-tr">${q.f!=null?`<i style="width:${(q.f*100).toFixed(1)}%"></i>`:""}</span><b class="mono">${b.s===4?"called":t?"~"+gxHM(t):q.t||"…"}</b></div>`}).join("")}
-      <div class="isx-btns"><button class="isx-btn" data-isl-go="gsx">Open Ground</button>${GX.v&&GX.v.board===6&&APPS.load&&gxMine()?`<button class="isx-btn gr" data-isl-go="load">Loadsheet</button>`:""}</div></div>`}});
+      <div class="isx-btns"><button class="isx-btn" data-isl-go="gsx">Open Ground</button></div></div>`}});
 
 /* ---------- Logbook: the turnaround with its PIREP ---------- */
 {const _l=ltHtml;ltHtml=function(id){const h=_l.apply(this,arguments),j=LT.data[id],p=j&&j.pirep;if(!p)return h;
@@ -13681,7 +13280,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .gx-tl-m{position:absolute;top:-6px;bottom:-6px;width:0;border-left:1.5px dashed #FF453A;z-index:1}.gx-tl-m.oo{border-left-color:#0A84FF}.gx-tl-m span{display:none}
 .gx-tl-r:first-of-type .gx-tl-m span,.gx-tl-h+.gx-tl-r .gx-tl-m span{display:block;position:absolute;top:-12px;left:3px;font:600 9.5px var(--f-mono);color:#FF453A;white-space:nowrap}.gx-tl-m.oo span{color:#0A84FF!important}.gx-tl-m.r span{left:auto!important;right:3px}
 @container screen (max-width:560px){.gx-tl-r{grid-template-columns:104px minmax(0,1fr)}}
-.gx-lsok{color:#1FA347;font-weight:600}.gx-lsb{border:0;background:#0A84FF;color:#fff;font:600 12px var(--f-os);padding:3px 9px;border-radius:8px;cursor:pointer;margin-left:4px}
 .w.w-gsx{flex-direction:row;gap:12px;padding:12px 14px}
 .gw-l{display:flex;flex-direction:column;gap:2px;flex:0 0 32%;min-width:0}.gw-ic{width:34px;height:34px;border-radius:9px;background:${APPS.gsx.bg};color:${APPS.gsx.fg};display:grid;place-items:center;margin-bottom:4px}
 .gw-l b{font-size:15px}.gw-l small{font-size:12px;color:var(--wg-sub)}.gw-std{margin-top:auto;font:600 12px var(--f-mono);color:var(--wg-ink)}.gw-std em{font:400 11px var(--f-os);font-style:normal;color:var(--wg-sub)}
@@ -13706,7 +13304,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
      the frames to the EFB server's relay (one per pilot, wss://…/api/efb/pfd/ws) and the device takes them from there.
      Frames are drawn a little behind real time (about one frame) and blended, so 15 a second look smooth at 60.
    Everything comes from FSUIPC's standard offsets: no FSUIPC7.ini lines are needed. Nothing is stored on the server.
-   The V speeds come from Performance, the course from the loaded flight plan, the traffic from VATSIM. */
+   The V speeds come from the performance sums, the course from the loaded flight plan, the traffic from VATSIM. */
 /* the Backup PFD's colours, for its alerts in the Dynamic Island (the PFD is a view of Flight since Nov 2026) */
 const BP_BG="linear-gradient(180deg,#3B8FEA 0%,#2468C4 50%,#8A5427 50%,#5E3714 100%)";
 /* [name, offset, type, bytes] (FSUIPC standard offsets); trk (0x6040) is the GPS ground track, magnetic, in radians */
@@ -13831,7 +13429,7 @@ function bpState(now){const B=BP.buf;if(!B.length)return null;const hz=bpRate()|
 /* takeoff speeds on the ground and for 4 minutes after lift-off, landing speeds below 3,000 ft RA or descending under 12,000 ft */
 function bpPhase(f){if(!f)return"";if(f.g)return BP.landAt&&Date.now()-BP.landAt<1200000?"":"to";
   if(BP.liftAt&&Date.now()-BP.liftAt<240000&&f.vs>-300)return"to";if((f.ra>0&&f.ra<3000&&f.vs<300)||(f.alt<12000&&f.vs<-300))return"ld";return""}
-/* V1, VR, V2 and VLS, VAPP as Performance has them for this plan (worked out at most every 5 s) */
+/* V1, VR, V2 and VLS, VAPP as the performance sums have them for this plan (worked out at most every 5 s) */
 function bpPerf(){if(!bpPlan()||typeof pfCalc!=="function")return{};const id=O().id,now=Date.now();if(BP.pfC&&BP.pfC.id===id&&now-BP.pfC.at<5000)return BP.pfC;const r={id,at:now};
   const _ps=pfState;for(const m of ["to","ld"]){pfState=function(){return Object.assign(_ps.apply(this,arguments),{mode:m})};
     try{const R=pfCalc();if(m==="to")Object.assign(r,{v1:R.v1,vr:R.vr,v2:R.v2});else Object.assign(r,{vls:R.vls,vapp:R.vapp})}catch(e){}finally{pfState=_ps}}
@@ -14064,14 +13662,14 @@ function bpDiagHtml(){const f=BP.buf[BP.buf.length-1],r1=v=>v==null?"–":typeof
   if(xsOn())rows.push(["Polaris Navdata",XS.xp?"connected · "+XS.n+" readings":esc(xsWait())]);if(bpLocal()&&!xsOn()){const D=bpDg();rows.push(["FSUIPC link",`opened ${D.opens} · set up ${D.decl} · single asks ${D.asks}`],["FSUIPC answers",`${D.ans} readings · ${D.errs} refusals${D.rtt!=null?" · answer in "+D.rtt+" ms":""}`],["Last message",D.last?esc(D.last)+" · "+Math.round((performance.now()-D.lastAt)/100)/10+" s ago":"–"],["Last refusal",D.err?esc(D.err):"–"],["Reading",BP.once?"one answer per set-up (worked around)":"stream"],["EFB build",esc(typeof EFB_BUILD!=="undefined"?EFB_BUILD:"–")],["GSX link",esc(GX.st+(GX.wait?" · waiting":"")+(GX.err?" · "+GX.err:""))])}
   return `<table>${rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("")}${f?["p","b","h","k","ias","tas","gs","vs","alt","qnh","ra","ball","m","g","la","lo","oat","wd","wsp","gf"].map(k=>`<tr><td>${k}</td><td>${r1(f[k])}</td></tr>`).join(""):""}</table>
     ${bpLocal()&&!(xsOn()&&XS.sim==="xp")?`<div class="bpf-inv"><button data-bpinv="b">Invert bank</button><button data-bpinv="p">Invert pitch</button></div>`:""}`}
-/* the settings sheet: target altitude, minimums, V speeds (read from Performance), night, traffic, callouts, Map inset */
+/* the settings sheet: target altitude, minimums, V speeds (from the performance sums), night, traffic, callouts, Map inset */
 function bpSheetHtml(){const B=bpBug(),P=bpPerf(),S=BP.set,seg=(k,opts,v)=>`<div class="bpf-seg">${opts.map(o=>`<button data-bpset="${k}:${o[0]}" aria-pressed="${String(v)===String(o[0])}">${o[1]}</button>`).join("")}</div>`;
   const vs=bpPlan()?(P.v1||P.vls?`${P.v1?`V1 <b>${P.v1}</b> · VR <b>${P.vr}</b> · V2 <b>${P.v2}</b>`:""}${P.v1&&P.vls?"<br>":""}${P.vls?`VLS <b>${P.vls}</b> · VAPP <b>${P.vapp}</b>`:""}`:"Set up Takeoff and Landing in Performance"):"Load a flight plan first";
   return `<div class="bpf-sh-h"><b>PFD settings</b><button data-bpsheet aria-label="Close">Done</button></div>
     <label class="bpf-f"><span>Target altitude</span><input id="bpTgt" inputmode="text" placeholder="e.g. 12000 or FL350" value="${B.alt!=null?esc(bpFt(B.alt).replace(/,/g,"")):""}"${bpPlan()?"":" disabled"}></label>
     <label class="bpf-f"><span>Minimums (ft)</span><input id="bpMin" inputmode="numeric" placeholder="DA / MDA from the chart" value="${B.min!=null?B.min:""}"${bpPlan()?"":" disabled"}></label>
     ${seg("minT",[["baro","Baro (DA/MDA)"],["radio","Radio (DH)"]],B.minT)}
-    <div class="bpf-f"><span>V speeds · from the plan</span><p>${vs}</p>${bpPlan()&&APPS.perf?`<a href="#perf" class="bpf-a">Open Performance ›</a>`:""}</div>
+    <div class="bpf-f"><span>V speeds · from the plan</span><p>${vs}</p></div>
     <div class="bpf-f"><span>Night colours</span>${seg("night",[["auto","Auto"],["day","Day"],["night","Night"]],S.night)}</div>
     <div class="bpf-f"><span>Traffic (VATSIM)</span>${seg("tcas",[[0,"Off"],[5,"5 NM"],[10,"10 NM"],[20,"20 NM"]],S.tcas)}</div>
     <label class="bpf-sw"><input type="checkbox" data-bpsw="voice"${S.voice?" checked":""}><span></span>Spoken minimums callouts</label>
@@ -14112,8 +13710,6 @@ function bpInsetPlace(){if(cur!=="map")return;const w=$("#view .mapwrap");if(!w)
   let el=w.querySelector(".bpf-inset");if(BP.set.inset&&!el){w.insertAdjacentHTML("beforeend",`<div class="bpf-inset"><canvas id="bpCvI"></canvas><a class="bpf-io" href="#pfd" aria-label="Open Backup PFD">⤢</a><button class="bpf-ix" data-bpinsetx aria-label="Close the small PFD">×</button></div>`)}
   else if(!BP.set.inset&&el)el.remove()}
 {const _r=render;render=function(){const v=_r.apply(this,arguments);if(cur==="map"){bpInsetPlace();if(BP.set.inset){bpReadSync();bpSubSync();bpLoop()}}return v}}
-/* Flight Plan › Block times: the touchdown rate goes into the logbook entry */
-{const _r=render;render=function(){const v=_r.apply(this,arguments);if(cur==="ofp"&&bpPlan()){const i=$("#ooFpm"),L=store.get("bpLand:"+O().id,null);if(i&&!i.value&&L)i.value=Math.round(L.fpm)}return v}}
 document.head.insertAdjacentHTML("beforeend",`<style>
 .bpf{position:relative;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none}
 .bpf canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
@@ -14129,7 +13725,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .bpf-sh-h{display:flex;justify-content:space-between;align-items:center}.bpf-sh-h b{font-size:17px}.bpf-sh-h button{border:0;background:none;color:#0A84FF;font:600 15px var(--f-os);cursor:pointer}
 .bpf-f{display:flex;flex-direction:column;gap:5px}.bpf-f>span{font:600 11.5px var(--f-os);letter-spacing:.04em;text-transform:uppercase;color:#98989F}
 .bpf-f input{height:38px;border-radius:10px;border:1px solid #3A3A3C;background:#000;color:#fff;padding:0 10px;font:500 16px var(--f-mono)}
-.bpf-f p{margin:0;font:400 14px/1.5 var(--f-os);color:#E5E5EA}.bpf-f p b{font-family:var(--f-mono);color:#5AC8FA}.bpf-a{color:#0A84FF;font:600 13.5px var(--f-os);text-decoration:none}
+.bpf-f p{margin:0;font:400 14px/1.5 var(--f-os);color:#E5E5EA}.bpf-f p b{font-family:var(--f-mono);color:#5AC8FA}
 .bpf-seg{display:flex;background:#2C2C2E;border-radius:9px;padding:2px;gap:2px}.bpf-seg button{flex:1;border:0;background:none;color:#fff;font:600 12.5px var(--f-os);padding:7px 4px;border-radius:7px;cursor:pointer}.bpf-seg button[aria-pressed="true"]{background:#636366}
 .bpf-sw{display:flex;align-items:center;gap:10px;font:500 14px var(--f-os);cursor:pointer}.bpf-sw input{position:absolute;opacity:0;pointer-events:none}
 .bpf-sw span{width:44px;height:26px;border-radius:13px;background:#3A3A3C;position:relative;flex:none;transition:background .2s}.bpf-sw span::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .2s}
@@ -14415,14 +14011,8 @@ function ntPage(){const A=ntAll(),x=O(),apts=[...new Set(A.map(n=>n.icao))];
     <div class="nt-apts">${apts.map(ic=>{const n=A.filter(q=>q.icao===ic),imp=n.filter(q=>q.imp).length;return `<button data-ntapt="${esc(ic)}" aria-pressed="${ic===NT.sel}"><small>${role(ic)}</small><b>${esc(ic)}</b><span>${n.length}${imp?` · <i>${imp} important</i>`:""}</span></button>`}).join("")}</div>
     <div class="nt-f">${NT_K.filter(k=>cnt(k[0])||k[0]==="all").map(k=>`<button data-ntf="${k[0]}" aria-pressed="${NT.f===k[0]}">${k[1]} <small>${cnt(k[0])}</small></button>`).join("")}</div>
     <div class="nt-list">${ntCards(L)}</div></section>`}
-/* Flight Plan: a NOTAMs section */
+/* the NOTAMs section (Download) is kept across reloads */
 if(store.get("ofpTab","")==="notam")ofpTab="notam";
-{const _s=ofpSide;ofpSide=function(){const h=_s.apply(this,arguments);if(ofp._sample)return h;const A=ntAll(),imp=A.filter(n=>n.imp&&ntState(n)!=="ended").length;
-  const b=navBtn('data-tab="notam"',ofpTab==="notam",ico("alert"),"NOTAMs",A.length?A.length+(imp?" · "+imp+" important":""):"None");
-  return h.replace(/(<nav class="snav" aria-label="Flight plan sections">[\s\S]*?)(<\/nav>)/,(m,a,c)=>a+b+c)}}
-{const _v=V.ofp;V.ofp=function(){if(ofp._sample)return _v.apply(this,arguments);const T=[["sum","doc","Overview"],["fuel","fuel","Fuel"],["route","route","Route"],["navlog","list","Nav log"],["oooi","clock","Block"],["notam","alert","NOTAMs"]];
-  if(ofpTab!=="notam")return _v.apply(this,arguments).replace(/(<nav class="tabbar" aria-label="Sections">[\s\S]*?)(<\/nav>)/,(m,a,c)=>a+`<button data-tab="notam" aria-pressed="false">${ico("alert")}<span>NOTAMs</span></button>`+c);
-  return split(ofpSide(),ntPage(),"",tabbar(T.map(t=>[`data-tab="${t[0]}"`,ofpTab===t[0],ico(t[1]),t[2]])))}}
 /* Map › Flight panel: each airport's NOTAM count */
 {const _a=fpAirport;fpAirport=function(role,a){const h=_a.apply(this,arguments),ic=S(a&&a.icao_code);if(!ic)return h;const L=ntAll().filter(n=>n.icao===ic&&ntState(n)!=="ended");if(!L.length)return h;const imp=L.filter(n=>n.imp).length;
   return h+`<button class="fp-nt${imp?" imp":""}" data-ntgo="${esc(ic)}">${imp?"<i></i>":""}NOTAMs <b>${L.length}</b>${imp?` · ${imp} important`:""} ›</button>`}}
@@ -14966,7 +14556,7 @@ BP.onFrame.push(wkFrame);
 /* the Map's banner shows a wake caution too (after terrain) */
 {const _s=bpSheetHtml;bpSheetHtml=function(){return _s.apply(this,arguments).replace('<p class="bpf-note">',`<label class="bpf-sw"><input type="checkbox" data-bpsw="wake"${BP.set.wake!==false?" checked":""}><span></span>Wake turbulence cautions (VATSIM traffic)</label><p class="bpf-note">`)}}
 
-/* ===== Flight Plan › Briefing: the whole route on one page =====
+/* ===== Download › Briefing: the whole route on one page =====
    - Airports: origin, destination and alternate with flight category, METAR and TAF (from the plan);
    - En route: SIGMETs, AIRMETs and CWAs in force that the route passes through (the EFB server's list), with their
      levels and whether they touch the cruise level;
@@ -15017,12 +14607,6 @@ function brPage(){if(ofp._sample)return"";const x=O(),f=ofp.fuel||{},tm=ofp.time
     <section class="card">${cardH("Winds and temperatures","At cruise, from the nav log")}<div class="card-b">${wind}</div></section>
     <div class="br-two"><section class="card">${cardH("NOTAMs","Important")}<div class="card-b">${nt}</div></section><section class="card">${cardH("Terrain","Along the route")}<div class="card-b" id="brTer">${terr}</div></section></div>
     <section class="card">${cardH("Fuel","Plan · "+esc(u))}<dl class="stats">${fl("plan_ramp","Block")}${fl("enroute_burn","Trip")}${fl("alternate_burn","Alternate")}${fl("reserve","Reserve")}${fl("extra","Extra")}${fl("min_takeoff","Min T/O")}</dl></section>`}
-/* the tab, after Overview */
-{const _s=ofpSide;ofpSide=function(){const h=_s.apply(this,arguments);if(ofp._sample)return h;const b=navBtn('data-tab="brief"',ofpTab==="brief",ico("cloud"),"Briefing","Route");
-  return h.replace(/(<nav class="snav" aria-label="Flight plan sections">[\s\S]*?<\/button>)/,(m,a)=>a+b)}}
-{const _v=V.ofp;V.ofp=function(){if(ofp._sample)return _v.apply(this,arguments);if(ofpTab!=="brief")return _v.apply(this,arguments).replace(/(<nav class="tabbar" aria-label="Sections">[\s\S]*?<\/button>)/,(m,a)=>a+`<button data-tab="brief" aria-pressed="false">${ico("cloud")}<span>Brief</span></button>`);
-  const T=[["sum","doc","Overview"],["brief","cloud","Brief"],["fuel","fuel","Fuel"],["route","route","Route"],["navlog","list","Nav log"],["oooi","clock","Block"],["notam","alert","NOTAMs"]];
-  return split(ofpSide(),brPage(),"",tabbar(T.map(t=>[`data-tab="${t[0]}"`,ofpTab===t[0],ico(t[1]),t[2]])))}}
 /* repaint while the SIGMETs and the terrain come in */
 setInterval(()=>{if((cur!=="ofp"&&cur!=="simbrief")||ofpTab!=="brief"||document.hidden)return;const sg=$("#brSig"),te=$("#brTer");
   const k=[SIG.list?SIG.list.length:-1,SIG.err||"",SIG.at].join();if(sg&&k!==BR.k){BR.k=k;sg.innerHTML=brSigHtml(brSig())}

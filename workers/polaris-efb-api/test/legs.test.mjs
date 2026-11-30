@@ -223,12 +223,96 @@ await test('the arrival report: the pilot\'s own gate before one of no known pil
 });
 
 const OOO = 'ooo:v1:live';
-await test('control: a VATSIM-only flight whose estimate slides 3 hours at once, with nothing known of it in the air, is taken for a new leg', async () => {
-  const W = world();
+await test('a VATSIM-only flight whose estimate slides 2.5 hours at once is one leg until the callsign has landed there (OOOI live or log); then a new one', async () => {
+  const W = world(), t0 = NOW;
   await run(W, [flight('PAW24', '', { pilot: '' })]);
-  NOW += 3 * 3600_000;
-  await run(W, [flight('PAW24', '', { pilot: '' })], PLAN_E);
+  /* off the map for a while (its OOOI record gone) and back with a new departure airport: no landing noted, one leg */
+  NOW += 2.5 * 3600_000;
+  await run(W, [flight('PAW24', '', { pilot: '', dep: 'KOAK' })], PLAN_E);
+  assert.deepEqual(gates(W), ['PAW24 D1']);
+  assert.equal(W.kv.json(LOG)[0].eta, NOW + 20 * 60_000, 'its row follows it');
+  /* control: a landing in the OOOI log after the gate went out: the next sighting is a new leg */
+  W.kv.m.set('ooo:v1:log', JSON.stringify([{ cs: 'PAW24', dep: 'KSFO', arr: 'KLAX', pilot: '', on: t0 + 25 * 60_000, in: t0 + 30 * 60_000 }]));
+  NOW += 2.5 * 3600_000; await run(W, [flight('PAW24', '', { pilot: '' })], PLAN_E);
   assert.deepEqual(gates(W), ['PAW24 D1', 'PAW24 E1']);
+});
+await test('the landing that ends a leg: from the OOOI log or the watch list; and past 6 hours the times alone decide', async () => {
+  const W = world(), t0 = NOW;
+  await run(W, [flight('PAW27', '', { pilot: 'DAN' })]);
+  NOW += 3 * 3600_000;
+  /* another pilot's landing under the callsign: still DAN's leg */
+  W.kv.m.set('ooo:v1:log', JSON.stringify([{ cs: 'PAW27', arr: 'KLAX', pilot: 'EVE', on: t0 + 25 * 60_000 }]));
+  await run(W, [flight('PAW27', '', { pilot: 'DAN' })], PLAN_E);
+  assert.deepEqual(gates(W), ['PAW27 D1']);
+  /* DAN's own landing, still in the watch list (IN written, not yet moved to the log): a new leg */
+  W.kv.m.set('ooo:v1:live', JSON.stringify({ 'PAW27:KSFO:KLAX': { k: 'PAW27:KSFO:KLAX', cs: 'PAW27', arr: 'KLAX', pilot: 'dan', first: t0 - 3600_000, on: t0 + 24 * 60_000, pend: NOW } }));
+  NOW += 2.5 * 3600_000; await run(W, [flight('PAW27', '', { pilot: 'DAN' })], PLAN_E);
+  assert.deepEqual(gates(W), ['PAW27 D1', 'PAW27 E1']);
+  /* nothing noted at all, seven hours after the gate: a landing the watch missed; the times decide (a new leg) */
+  const W2 = world();
+  await run(W2, [flight('PAW28', '', { pilot: '' })]);
+  NOW += 7 * 3600_000;
+  await run(W2, [flight('PAW28', '', { pilot: '' })], PLAN_E);
+  assert.deepEqual(gates(W2), ['PAW28 D1', 'PAW28 E1']);
+});
+
+/* staff's Flight Watch "assign" (standsAdmin), as the admin page posts it */
+async function assign(W, b) {
+  const { standsAdmin } = await import('../src/stands.js');
+  const req = new Request('https://efb-api.example/admin/api/stands/assign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+  const r = await standsAdmin(req, new URL(req.url), '/admin/api/stands/assign', W.env, 'ops@example.test', { vatsim: async () => null, layout: async () => null }, null);
+  assert.equal(r.status, 200, await r.clone().text());
+}
+await test('one pilot ID everywhere: a gate staff gave jane.doe (kept as JANEDOE) is her leg for the cron and the check-in', async () => {
+  const W = world();
+  await assign(W, { kind: 'arr', cs: 'PAW29', dep: 'KSFO', arr: 'KLAX', stand: 'D6', eta: NOW + 20 * 60_000, pilot: 'jane.doe' });
+  assert.deepEqual([W.kv.json(LOG)[0].pilot, W.kv.json(LOG)[0].pid], ['JANEDOE', 'JANEDOE']);
+  await run(W, [flight('PAW29', '9290', { pilot: 'jane.doe' })]);
+  assert.equal(gates(W).length, 0, 'no second gate from the cron');
+  const row = W.kv.json(LOG)[0];
+  assert.deepEqual([row.leg, row.stand], ['b9290', 'D6'], 'her booking taken in');
+  /* a cron row keeps the source's spelling for the crew's messages and the ID beside it */
+  await run(W, [flight('PAW30', '9300', { pilot: 'Max.Muster' })]);
+  const r30 = W.kv.json(LOG).find((x) => x.cs === 'PAW30'); assert.deepEqual([r30.pilot, r30.pid], ['Max.Muster', 'MAXMUSTER']);
+  /* departures: staff's gate for jane.doe, then her check-in */
+  const std = NOW + 3600_000;
+  await assign(W, { kind: 'dep', cs: 'PAW31', dep: 'KSFO', arr: 'KLAX', stand: 'A4', eta: std, pilot: 'jane.doe' });
+  assert.deepEqual(await departureGate(W.env, { cs: 'PAW31', dep: 'KSFO', arr: 'KLAX', ac: 'A21N', std, bid: 9310, pilot: 'jane.doe' }, {}), { dup: true });
+  assert.deepEqual(await arrivalGate(W.env, 'PAW29', 'KLAX', { on: NOW + 20 * 60_000, pilot: 'Jane.Doe' }, NOW + 25 * 60_000), { stand: 'D6', term: '' });
+});
+
+await test('an arrival report naming no pilot takes only a gate of no known pilot, never a pilot\'s', async () => {
+  const W = world(), on = NOW + 30 * 60_000;
+  W.kv.m.set(LOG, JSON.stringify([
+    { k: 'PAW32:KLAX', leg: 'b1', t: NOW, cs: 'PAW32', arr: 'KLAX', eta: on + 5 * 60_000, stand: 'E2', term: 'T5', pilot: 'ALICE', pid: 'ALICE' },
+    { k: 'PAW32:KLAX', leg: '', t: NOW - 10 * 60_000, cs: 'PAW32', arr: 'KLAX', eta: on - 20 * 60_000, stand: 'D3', term: 'T4', pilot: '' },
+  ]));
+  assert.deepEqual(await arrivalGate(W.env, 'PAW32', 'KLAX', { on }, on + 5 * 60_000), { stand: 'D3', term: 'T4' });
+  W.kv.m.set(LOG, JSON.stringify([W.kv.json(LOG)[0]]));
+  assert.equal(await arrivalGate(W.env, 'PAW32', 'KLAX', { on }, on + 5 * 60_000), null, 'ALICE\'s gate is not told to a flight of no known pilot');
+});
+
+await test('the log written back is merged with a fresh read: a check-in and a staff change made during the run are kept; only this run\'s changes applied', async () => {
+  const W = world();
+  await run(W, [flight('PAW33', '9330')]);
+  /* during the next run, just after it read the log: a check-in writes a departure gate, staff move PAW33 to D5 */
+  const get0 = W.kv.get; let n = 0;
+  W.kv.get = async (k, t) => {
+    const v = await get0(k, t);
+    if (k === LOG && n++ === 0) {
+      const L = W.kv.json(LOG); L[0].stand = 'D5';
+      L.unshift({ k: 'dep:PAW34:KSFO', leg: 'b9340', kind: 'dep', t: NOW + 1, cs: 'PAW34', dep: 'KSFO', arr: 'KLAX', eta: NOW + 3600_000, stand: 'A1', pilot: 'PPAW34', pid: 'PPAW34' });
+      W.kv.m.set(LOG, JSON.stringify(L));
+    }
+    return v;
+  };
+  NOW += 30 * 60_000;   // PAW33 is holding: its estimate moves on 30 minutes, so the run writes the log
+  await run(W, [flight('PAW33', '9330')]);
+  W.kv.get = get0;
+  const L = W.kv.json(LOG), r33 = L.find((x) => x.cs === 'PAW33');
+  assert.ok(L.some((x) => x.k === 'dep:PAW34:KSFO'), 'the check-in\'s row is kept');
+  assert.deepEqual([r33.stand, r33.eta], ['D5', NOW + 20 * 60_000], 'staff\'s stand kept, the run\'s new estimate applied');
+  assert.deepEqual(await departureGate(W.env, { cs: 'PAW34', dep: 'KSFO', arr: 'KLAX', ac: 'A21N', std: NOW + 3600_000, bid: 9340, pilot: 'PPAW34' }, {}), { dup: true }, 'so the next check-in sends no second departure gate');
 });
 
 await test('the same flight still in the air (the OOOI watch has it since before the gate) is one leg however far its estimate slid; its row follows it', async () => {

@@ -93,16 +93,24 @@ function planOf(v) {
    staff gave by hand, a row from before legs) the times do: two legs into one airport under one callsign are hours
    apart (there and back at the least), while the same leg's estimate moves by minutes, so a row whose time is within
    SAME_MS of the flight's is the same leg; but never one of another pilot (two pilots flying one flight number at
-   once: a row with no booking is not another pilot's booking). A pilot not known (VATSIM only) is no difference */
+   once: a row with no booking is not another pilot's booking). A pilot not known (VATSIM only) is no difference.
+   Pilots are compared as pilot IDs (pilotId: what staff's Flight Watch and the crew addressing, crew.js crewTo,
+   write: capitals and digits, 12 at most), each row keeping its own as pid; the row's pilot stays as the source gave
+   it, for the crew's messages */
 const legOf = (bid) => (bid != null && bid !== '' ? 'b' + String(bid).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) : '');
-const samePilot = (a, b) => !a || !b || String(a).toUpperCase() === String(b).toUpperCase();
-const sameLeg = (x, leg, t, pilot) => (x.leg && leg ? x.leg === leg : samePilot(x.pilot, pilot) && Math.abs((x.eta || x.t) - t) < SAME_MS);
-/* the same flight, in the air since before row x was sent, however far its estimate has moved since (a long hold):
-   the OOOI watch (ooo.js, KV ooo:v1:live, read here only) keeps each flight from when first seen until it lands; a
-   record first seen by the time x went out (the watch runs just after this, in the same minute) and not landed yet
-   is the flight x was sent to. A finished one (tomb, pend) is not: a new record is a new leg */
-const OOO_LIVE = 'ooo:v1:live';
-const flying = (o, f, x) => { const r = o && o[f.cs + ':' + (f.dep || '') + ':' + f.arr]; return !!r && !r.tomb && !r.pend && r.on == null && r.first <= x.t + 5 * 60_000 && samePilot(x.pilot, f.pilot); };
+export const pilotId = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+const pidOf = (x) => (x && (x.pid || pilotId(x.pilot))) || '';
+const samePilot = (a, b) => { const A = pilotId(a), B = pilotId(b); return !A || !B || A === B; };
+const sameLeg = (x, leg, t, pilot) => (x.leg && leg ? x.leg === leg : samePilot(pidOf(x), pilot) && Math.abs((x.eta || x.t) - t) < SAME_MS);
+/* the same flight still, however far its estimate has moved since row x was sent (a long hold, a slow approach, a
+   flight first seen on VATSIM and later on vAMSYS): the callsign has not landed at the airport since x went out. The
+   OOOI watch (ooo.js; its KV ooo:v1:live and ooo:v1:log, read here only) notes every landing (ON, IN) whatever became
+   of the flight's record meanwhile (off the map for a while, a new departure airport); a landing of another pilot
+   does not count. Only for FLY_MS after the gate went out: no flight holds that long, and a landing the watch missed
+   (a pilot gone from the network on final) never takes the next leg's gate for good */
+const OOO_LIVE = 'ooo:v1:live', OOO_LOG = 'ooo:v1:log', FLY_MS = 6 * HR;
+const landedSince = (O, f, x) => O.some((r) => r && r.cs === f.cs && r.arr === f.arr && samePilot(r.pilot, f.pilot) && Math.max(+r.on || 0, +r.in || 0) > x.t);
+const stillFlying = (O, f, x, now) => now - x.t < FLY_MS && samePilot(pidOf(x), f.pilot) && !landedSince(O, f, x);
 /* the key a leg holds its stand under in the ops ledger (and leaves out of its own pick): as before for a leg with no
    booking; with one, its own, so two bookings under one callsign at once (two pilots on one flight) never share it */
 const holdKey = (x) => x.k + (x.leg ? '#' + x.leg : '');
@@ -111,16 +119,17 @@ const holdKey = (x) => x.k + (x.leg ? '#' + x.leg : '');
 const legKeys = (k, leg, eta) => (leg ? ['gate:' + k + '#' + leg] : [eta - HR / 2, eta + HR / 2].map((t) => 'gate:' + k + '#h' + Math.floor(t / HR)));
 /* the arrival gate AOC gave a flight: { stand, term } or null (the arrival report). r: its OOOI record (ooo.js), which
    knows no booking, but its pilot: a report that names one takes that pilot's gates, and a gate of no known pilot (a
-   VATSIM-only flight, staff's) only when that pilot has none; never another pilot's. Of those, sent by the time it
+   VATSIM-only flight, staff's) only when that pilot has none; never another pilot's. One that names none (a flight
+   seen on VATSIM only) takes only gates of no known pilot. Of those, sent by the time it
    reached the gate and with an estimate (kept up to date while it flew) within SAME_MS of the landing, the last one
    sent is this leg's: an earlier leg's went out before that leg landed, hours before this one took off, and a later
    one's after this one is in. No booking is needed for that, so none is carried in the OOOI record */
 export async function arrivalGate(env, cs, arr, r, now = Date.now()) {
   const kv = env && env.STORE; if (!kv) return null;
-  const at = (r && (r.on || r.in)) || now, until = ((r && r.in) || at) + 5 * 60_000, P = String((r && r.pilot) || '').toUpperCase();
+  const at = (r && (r.on || r.in)) || now, until = ((r && r.in) || at) + 5 * 60_000, P = pilotId(r && r.pilot);
   const L = (await readLog(kv)).filter((x) => x.kind !== 'dep' && x.cs === cs && x.arr === arr && x.stand && x.t <= until && at - x.t < GATE_MS && Math.abs((x.eta || x.t) - at) < SAME_MS);
-  const own = P ? L.filter((x) => x.pilot && String(x.pilot).toUpperCase() === P) : L;
-  const pool = own.length || !P ? own : L.filter((x) => !x.pilot);
+  const own = P ? L.filter((x) => pidOf(x) === P) : [];
+  const pool = own.length ? own : L.filter((x) => !pidOf(x));
   const x = pool.reduce((a, b) => (!a || b.t > a.t ? b : a), null);
   return x ? { stand: x.stand, term: x.term || '' } : null;
 }
@@ -136,6 +145,19 @@ const inWindow = (x, now) => now - x.t < GATE_MS || (x.eta || 0) > now - SAME_MS
 async function writeLog(kv, list) {
   const now = Date.now(), L = list.filter((x) => x.t > now - LOG_KEEP).sort((a, b) => b.t - a.t);
   await kv.put(LOG, JSON.stringify(L.filter((x, i) => i < LOG_MIN || inWindow(x, now)).slice(0, LOG_MAX)));
+}
+/* a row is its key and when it was sent (as Flight Watch's "change" finds it) */
+const rowId = (x) => x.k + '|' + x.t;
+/* the log written back without losing what another write put there meanwhile (a check-in, staff, another run while
+   this one sent its messages): KV is read again just before, and of the rows this run read (seen) and added (add),
+   only those the fresh read lacks are put in; a row in the fresh read stays as it is there, but for the fields this
+   run changed (ch: rowId -> those fields) */
+async function saveLog(kv, seen, add, ch) {
+  const all = new Map();
+  for (const x of [...seen, ...add]) all.set(rowId(x), x);
+  for (const x of await readLog(kv)) all.set(rowId(x), x);
+  if (ch) for (const [id, c] of ch) { const x = all.get(id); if (x) Object.assign(x, c); }
+  await writeLog(kv, [...all.values()]);
 }
 
 /* minutes until this flight lands, or null when it is not in the air */
@@ -220,25 +242,30 @@ export async function standWatch(env, deps) {
   const plan = deps.plan || (await readPlan(kv)); if (!plan.on) return { off: true };
   const live = await deps.live(), now = Date.now(), log = await readLog(kv), sent = [];
   const apts = {}; for (const [k, v] of Object.entries((live && live.apts) || {})) apts[k] = v;
-  let ooo, moved = false;   // the OOOI watch's flights, read once and only when needed; a row changed below
+  let ooo; const ch = new Map();   // the OOOI watch's flights and landings, read once and only when needed; rows changed below
   for (const f of (live && live.flights) || []) {
     if (!f.cs || !f.arr || !/^[A-Z0-9]{3,4}$/.test(f.arr)) continue;
     const ttg = minutesToGo(f, apts, now); if (ttg == null) continue;
     const k = f.cs + ':' + f.arr, leg = legOf(f.bid), hk = holdKey({ k, leg }), eta = Math.round(now + Math.max(0, ttg) * 60_000);
     /* once a leg (a diversion is a new arrival airport). While the leg is in the air its row follows it, so it stays
        one leg however long it holds: the estimate moved on (when off by MOVE_MS), the booking and pilot taken in when
-       vAMSYS shows the flight only later. A row the times no longer match is still the leg's while the OOOI watch has
-       the flight in the air since before the row was sent */
+       vAMSYS shows the flight only later. A row the times no longer match is still the leg's while the callsign has
+       not landed there since the row was sent (stillFlying) */
     const mine = log.filter((x) => x.k === k && now - x.t < GATE_MS);
     let x = mine.find((y) => sameLeg(y, leg, eta, f.pilot));
     if (!x && mine.some((y) => !(y.leg && leg))) {
-      if (ooo === undefined) ooo = await kv.get(OOO_LIVE, 'json').catch(() => null);
-      x = mine.find((y) => !(y.leg && leg) && flying(ooo, f, y));
+      if (ooo === undefined) {
+        const [a, b] = await Promise.all([kv.get(OOO_LIVE, 'json').catch(() => null), kv.get(OOO_LOG, 'json').catch(() => null)]);
+        ooo = [...(a && typeof a === 'object' ? Object.values(a) : []), ...(Array.isArray(b) ? b : [])];
+      }
+      x = mine.find((y) => !(y.leg && leg) && stillFlying(ooo, f, y, now));
     }
     if (x) {
-      if (leg && !x.leg) { x.leg = leg; moved = true; }
-      if (f.pilot && !x.pilot) { x.pilot = f.pilot; moved = true; }
-      if (Math.abs(eta - (x.eta || x.t)) >= MOVE_MS) { x.eta = eta; moved = true; }
+      const c = {};
+      if (leg && !x.leg) c.leg = leg;
+      if (f.pilot && !pidOf(x)) { c.pilot = f.pilot; c.pid = pilotId(f.pilot); }
+      if (Math.abs(eta - (x.eta || x.t)) >= MOVE_MS) c.eta = eta;
+      if (Object.keys(c).length) { Object.assign(x, c); ch.set(rowId(x), { ...(ch.get(rowId(x)) || {}), ...c }); }
       continue;
     }
     if (ttg > plan.lead) continue;
@@ -254,10 +281,10 @@ export async function standWatch(env, deps) {
     try { p = await holdStand(p, plan, f.arr, ac, eta, log, deps, hk, fl, heavy); m = await aocSend(env, { ...standMsg(await aocTpl(env), f, eta, p), to: crewOf(f), push: true, by: 'AUTO', auto: 'gate' }); }
     catch (e) { for (const g of keys) await deps.once.free(g); if (e && e.hold) { console.warn('[stands] no hold for', hk, e.message); continue; } throw e; }
     if (deps.once) await gateDone(deps.once, k, leg, eta);
-    const rec = { k, leg, t: now, cs: f.cs, dep: f.dep || '', arr: f.arr, ac, wide: heavy, fl, eta, stand: p.stand || '', term: p.term || '', by: 'AUTO', aoc: m.id, pilot: f.pilot || '', cid: f.cid ? String(f.cid) : '', name: f.name || '' };
+    const rec = { k, leg, t: now, cs: f.cs, dep: f.dep || '', arr: f.arr, ac, wide: heavy, fl, eta, stand: p.stand || '', term: p.term || '', by: 'AUTO', aoc: m.id, pilot: f.pilot || '', pid: pilotId(f.pilot), cid: f.cid ? String(f.cid) : '', name: f.name || '' };
     log.unshift(rec); sent.push(rec);
   }
-  if (sent.length || moved) await writeLog(kv, log);
+  if (sent.length || ch.size) await saveLog(kv, log, sent, ch);
   return { sent };
 }
 /* the once-only marks of an arrival gate: the leg's own (legKeys), then gate:<cs>:<arr>, the one the code before legs
@@ -294,8 +321,8 @@ export async function departureGate(env, b, deps, now = Date.now()) {
   p = await holdStand(p, plan, dep, ac, std, log, deps, hk, fl, heavy);
   const f = { cs, dep, arr, pilot: b.pilot || '', cid: b.cid ? String(b.cid) : '', name: b.name || '' };
   const m = await aocSend(env, { ...depMsg(await aocTpl(env), f, b.std || 0, p, ac), to: crewOf(f), push: true, by: 'AUTO', auto: 'dep' });
-  const rec = { k, leg, kind: 'dep', t: now, cs, dep, arr, ac, wide: heavy, fl, eta: std, stand: p.stand || '', term: p.term || '', by: 'AUTO', aoc: m.id, pilot: f.pilot, cid: f.cid, name: f.name };
-  log.unshift(rec); await writeLog(kv, log);
+  const rec = { k, leg, kind: 'dep', t: now, cs, dep, arr, ac, wide: heavy, fl, eta: std, stand: p.stand || '', term: p.term || '', by: 'AUTO', aoc: m.id, pilot: f.pilot, pid: pilotId(f.pilot), cid: f.cid, name: f.name };
+  await saveLog(kv, log, [rec]);
   return rec;
 }
 
@@ -405,10 +432,10 @@ export async function standsAdmin(req, url, path, env, who, deps, lim) {
       }
       if (!/^[A-Z0-9]{1,8}$/.test(stand)) throw new StandError(400, 'Write the gate');
       await holdForced(deps, icao, stand, eta, k);
-      const f = { cs, dep, arr, pilot: up(b.pilot, 12), cid: String(b.cid || '').replace(/\D/g, '').slice(0, 9), name: line(b.name, 60) };
+      const f = { cs, dep, arr, pilot: pilotId(b.pilot), cid: String(b.cid || '').replace(/\D/g, '').slice(0, 9), name: line(b.name, 60) };
       const T = await aocTpl(env), m = await aocSend(env, { ...(kind === 'dep' ? depMsg(T, f, eta, { stand, term }, ac) : standMsg(T, f, eta, { stand, term })), to: crewOf(f), push: true, by: who });
-      const rec = { k, leg: '', ...(kind === 'dep' ? { kind: 'dep' } : {}), t: now, cs, dep, arr, ac, wide: heavy, fl: flightType(dep, arr), eta, stand, term, by: who, aoc: m.id, pilot: f.pilot, cid: f.cid, name: f.name };
-      log.unshift(rec); await writeLog(kv, log);
+      const rec = { k, leg: '', ...(kind === 'dep' ? { kind: 'dep' } : {}), t: now, cs, dep, arr, ac, wide: heavy, fl: flightType(dep, arr), eta, stand, term, by: who, aoc: m.id, pilot: f.pilot, pid: f.pilot, cid: f.cid, name: f.name };
+      await saveLog(kv, log, [rec]);
       return jsonRes({ ok: true, rec });
     }
     /* staff move an assignment to another stand: the crew get a STAND CHANGE */
@@ -419,7 +446,7 @@ export async function standsAdmin(req, url, path, env, who, deps, lim) {
       await holdForced(deps, x.kind === 'dep' ? x.dep : x.arr, stand, x.eta || x.t, holdKey(x));
       const f = { cs: x.cs, dep: x.dep, arr: x.arr, pilot: x.pilot, cid: x.cid, name: x.name };
       const T = await aocTpl(env), m = await aocSend(env, { ...(x.kind === 'dep' ? depMsg(T, f, x.eta, { stand, term }, x.ac, true) : standMsg(T, f, x.eta, { stand, term }, true)), to: crewOf(f), push: true, by: who });
-      Object.assign(x, { stand, term, by: who, aoc: m.id, changed: Date.now() }); await writeLog(kv, log);
+      const c = { stand, term, by: who, aoc: m.id, changed: Date.now() }; Object.assign(x, c); await saveLog(kv, log, [], new Map([[rowId(x), c]]));
       return jsonRes({ ok: true, rec: x });
     }
     return jsonRes({ error: 'Not found' }, 404);

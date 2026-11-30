@@ -199,7 +199,8 @@ await test('an old EFB that stops listing an alarm a new EFB changed, then lists
 await test('each alarm keeps the zone its time was set in; the push rings at that zone\'s hh:mm', async () => {
   const c = mkCrew();
   let r = await sync(c, { alarms: [al('t1', '07:00', NOW, { tz: 'Asia/Tokyo', rep: [0, 1, 2, 3, 4, 5, 6] }), al('t2', '07:00', NOW, { tz: 'Not/AZone' })], dead: [], dev: 'dA', eph: [] });
-  assert.equal(byId(r, 't1').tz, 'Asia/Tokyo'); assert.equal(byId(r, 't2').tz, '', 'not a zone');
+  assert.equal(byId(r, 't1').tz, 'Asia/Tokyo'); assert.equal(byId(r, 't2').tz, 'UTC', 'not a zone: UTC, as its push');
+  assert.equal(c.one('SELECT at FROM jobs WHERE id = ?', 'alarm:' + U + ':t2').at, Date.UTC(2026, 10, 30, 7, 0));
   assert.equal(c.one('SELECT at FROM jobs WHERE id = ?', 'alarm:' + U + ':t1').at, Date.UTC(2026, 10, 30, 22, 0), '07:00 in Tokyo');
   r = await sync(c, { list: [{ id: 'o9', kind: 'alarm', at: NOW + 3600_000, hm: '07:00', label: '' }] });
   assert.equal(byId(r, 'o9').tz, '', 'an old EFB\'s one-off: zone not known');
@@ -265,6 +266,7 @@ function grab(start) {
     for (; k < SRC.length; k++) {
       const ch = SRC[k];
       if (q) { if (ch === '\\') k++; else if (ch === q) q = ''; continue; }
+      if (ch === '/' && SRC[k + 1] === '*') { k = SRC.indexOf('*/', k + 2) + 1; continue; }   // a comment: its apostrophes are not quotes
       if (ch === '"' || ch === "'" || ch === '`') q = ch; else if ('({['.includes(ch)) d++; else if (')}]'.includes(ch)) d--; else if (ch === '\n' && d === 0) break;
     }
     return SRC.slice(i, k);
@@ -274,21 +276,22 @@ function grab(start) {
   for (; k < SRC.length; k++) {
     const ch = SRC[k];
     if (q) { if (ch === '\\') k++; else if (ch === q) q = ''; continue; }
+    if (ch === '/' && SRC[k + 1] === '*') { k = SRC.indexOf('*/', k + 2) + 1; continue; }   // a comment: its apostrophes are not quotes
     if (ch === '"' || ch === "'" || ch === '`') q = ch;
     else if (ch === open) d++;
     else if (ch === close && --d === 0) break;
   }
   return SRC.slice(i, k + 1) + ';';
 }
-const PARTS = ['function tzP(', 'const AL_DEAD_MS=', 'const alGet=', 'const alDeadGet=', 'const alRk=', 'const alSame=', 'function alStamp(', 'const alSet=', 'function alSheetMerge(', 'function alMerge(', 'function alAdopt(',
-  'function alWall(', 'const alArm=', 'const alNextLocal=', 'const alOn=', 'const alUser=', 'const alDev=', 'const AL_OWNER0=', 'const alRedraw=', 'function alOwn(', 'let ckSyncT=0;', 'function ckSync(', 'let alPullAt=0', 'async function alPull(',
+const PARTS = ['function tzP(', 'const AL_DEAD_MS=', 'const alGet=', 'const alDeadGet=', 'const alRk=', 'const alAnch=', 'const alShowHm=', 'const alSame=', 'function alStamp(', 'const alSet=', 'function alSheetMerge(', 'function alMerge(', 'function alAdopt(',
+  'function alWall(', 'const alArm=', 'const alNextLocal=', 'const alOn=', 'const alUser=', 'const alDev=', 'const AL_OWNER0=', 'const alRedraw=', 'const alStop=', 'function alOwn(', 'let ckSyncT=0;', 'function ckSync(', 'let alPullAt=0', 'async function alPull(',
   'setInterval(()=>{if(document.hidden||CK.ring)return;const cm='];
 const CODE = PARTS.map(grab).join('\n');
 /* a device: its own storage, page state, zone and clock (skew: how far its clock runs ahead), its fetch going to the
-   route as the signed-in pilot. synU: the pilot who last synced a plan on it (before this build); local: what its
-   storage already holds */
+   route as the signed-in pilot (u). synU: the pilot who last synced a plan on it (before this build); local: what its
+   storage already holds (by default the sign-in of u, as when the page loads signed in) */
 function mkDevice(name, { tz = 'UTC', skew = 0, synU = '', local = {}, u = U } = {}) {
-  const mem = new Map(Object.entries({ synU, ...local }).map(([k, v]) => [k, JSON.stringify(v)])), dev = { name, timers: [], pending: [], rang: [], renders: 0, push: false };
+  const mem = new Map(Object.entries({ synU, auth: { u, t: 'tok' }, ...local }).map(([k, v]) => [k, JSON.stringify(v)])), dev = { name, timers: [], pending: [], rang: [], renders: 0, push: false };
   const sb = {
     __now: () => NOW + skew, console,
     store: { get: (k, d) => (mem.has(k) ? JSON.parse(mem.get(k)) : d), set: (k, v) => { mem.set(k, JSON.stringify(v)); } },
@@ -379,6 +382,8 @@ await test('the EFB: snoozes and the timer go up only while push is on; another 
 });
 
 const plain = (v) => JSON.parse(JSON.stringify(v));   // out of the page's realm, for deepEqual
+/* the object sends every push that is due (its alarm takes ten at a time) */
+const sendDue = async () => { for (let i = 0; i < 50 && server.one('SELECT COUNT(*) AS n FROM jobs WHERE at <= ?', NOW + 1000).n; i++) await server.alarm(); };
 const jobAt = (id) => (server.one('SELECT at FROM jobs WHERE id = ?', id) || {}).at;
 
 await test('the EFB: a device whose clock runs fast takes the server\'s time for its change, so the other device\'s later edit still wins there', async () => {
@@ -407,7 +412,7 @@ await test('the EFB: an alarm rings at its own zone\'s hh:mm on every device and
   assert.equal(A.get('j1').tz, 'Asia/Tokyo'); assert.equal(jobAt('alarm:' + T + ':j1'), Date.UTC(2026, 11, 2, 22, 0));
   NOW = Date.UTC(2026, 11, 3, 7, 0, 5); A.tick(); assert.equal(A.rang.length, 0, 'not at 07:00 here');
   NOW = Date.UTC(2026, 11, 3, 22, 0, 5); A.tick(); assert.equal(A.rang.at(-1).id, 'j1', 'at 07:00 in Tokyo');
-  await server.alarm();   // the object sends what is due (the pushes of these days)
+  await sendDue();   // the object sends what is due (the pushes of these days)
   assert.equal(jobAt('alarm:' + T + ':j1'), Date.UTC(2026, 11, 4, 22, 0));
   /* its time set here: now this device's zone */
   A.sb.CK.ring = null; L = A.api.alGet(); L[0].hm = '08:00'; A.api.alSet(L); await A.settle();
@@ -426,11 +431,30 @@ await test('the EFB: alarms from before this build go up only for the pilot they
   /* their pilot signs in on it again: back, and up as theirs */
   P.sb.AUTH.tok.u = 'PAW0031'; await P.api.alPull(true); await P.settle();
   assert.deepEqual(P.list(), ['p1']); assert.deepEqual(ids(await server.call({ op: 'alarmGet', u: 'PAW0031' })), ['p1']);
-  /* nobody known: set aside and offered on the screen, nothing sent; one made with this build before signing in goes with the pilot */
-  const Q = mkDevice('unknown', { u: 'PAW0033', local: { alarms: [pre('q1'), { ...pre('q2'), upd: NOW - MIN }] } });
+  /* no plan ever synced here (offline, say), but the page loaded with this pilot signed in: theirs, still ringing */
+  const M = mkDevice('one pilot', { u: 'PAW0034', local: { alarms: [pre('m1')] } });
+  await M.api.alPull(true); await M.settle();
+  assert.deepEqual(M.list(), ['m1']); assert.deepEqual(ids(await server.call({ op: 'alarmGet', u: 'PAW0034' })), ['m1']);
+  NOW = Date.UTC(2026, 11, 3, 6, 0, 4); M.tick(); assert.equal(M.rang.at(-1).id, 'm1', 'still rings');
+  /* no plan synced, the page loaded with PAW0037 signed in, PAW0038 signs in instead: PAW0037's, set aside */
+  const N = mkDevice('handed over', { u: 'PAW0038', local: { auth: { u: 'PAW0037', t: 'tok' }, alarms: [pre('n1')] } });
+  await N.api.alPull(true); await N.settle();
+  assert.deepEqual(N.list(), []); assert.equal(N.sb.store.get('alKeep').u, 'PAW0037'); assert.deepEqual(ids(await server.call({ op: 'alarmGet', u: 'PAW0038' })), []);
+  /* nobody known at all (no plan synced, nobody signed in when the page loaded): they stay and go up for the pilot who signs in */
+  NOW = Date.UTC(2026, 11, 2, 13, 0);
+  const Q = mkDevice('unknown', { u: 'PAW0033', local: { auth: null, alarms: [pre('q1'), { ...pre('q2'), upd: NOW - MIN }] } });
   await Q.api.alPull(true); await Q.settle();
-  assert.deepEqual(Q.list(), ['q2']); assert.equal(Q.sb.store.get('alKeep').u, '');
-  assert.deepEqual(ids(await server.call({ op: 'alarmGet', u: 'PAW0033' })), ['q2']);
+  assert.deepEqual(Q.list(), ['q1', 'q2']); assert.equal(Q.sb.store.get('alKeep', null), null);
+  assert.deepEqual(ids(await server.call({ op: 'alarmGet', u: 'PAW0033' })), ['q1', 'q2']);
+});
+
+await test('the EFB: on a device another pilot used, the first sign-in stops their snooze and countdown before anything is sent', async () => {
+  NOW = Date.UTC(2026, 11, 2, 13, 30);
+  const P = mkDevice('shared', { u: 'PAW0036', synU: 'PAW0035', local: { alarms: [{ id: 'x1', hm: '06:00', rep: [], label: '', snooze: true, on: true }], alSnooze: [{ id: 'x1', at: NOW + 5 * MIN, hm: '06:00', label: '' }] } });
+  P.push = true; P.sb.cd = { dur: 600, end: NOW + 8 * MIN, remain: null, label: '' };
+  await P.api.alPull(true); await P.settle();
+  assert.equal(P.sb.cd.end, null); assert.deepEqual(P.sb.store.get('alSnooze'), []);
+  assert.equal(server.rows("SELECT * FROM jobs WHERE u = 'PAW0036'").length, 0, 'nothing of PAW0035\'s rings for PAW0036');
 });
 
 await test('the EFB: another pilot signing in stops the countdown left running, and it is not sent as theirs', async () => {
@@ -455,6 +479,59 @@ await test('the EFB: saving the edit sheet keeps what the other device changed m
   /* saved: newer than the other device's change */
   D.sb.store.set('alarms', [kept]); const m = D.api.alSheetMerge(D.api.alGet()[0], o, { ...o, hm: '07:30' }); D.api.alSet([m]);
   assert.ok(D.get('s1').upd > kept.upd); assert.equal(D.get('s1').label, 'renamed there');
+});
+
+await test('a repeating alarm whose time changed while its push was due books its next day from the list as it is now', async () => {
+  NOW = Date.UTC(2026, 10, 30, 6, 0);
+  const c = mkCrew();
+  await sync(c, { alarms: [al('r1', '06:20', NOW, { rep: every }), al('r2', '06:20', NOW, { rep: every })], dead: [], dev: 'dA', eph: [] });
+  /* due at 06:20, the object's alarm not run yet: r1 moves to 09:45 on weekdays, r2 is switched off */
+  NOW = Date.UTC(2026, 10, 30, 6, 20, 30);
+  await sync(c, { alarms: [al('r1', '09:45', NOW, { rep: [1, 2, 3, 4, 5] }), al('r2', '06:20', NOW, { rep: every, on: false })], dead: [], dev: 'dB', eph: [] });
+  await c.alarm();
+  assert.equal(c.one('SELECT at FROM jobs WHERE id = ?', 'alarm:' + U + ':r1').at, Date.UTC(2026, 10, 30, 9, 45), 'the new time, today');
+  assert.equal(c.one('SELECT at FROM jobs WHERE id = ?', 'alarm:' + U + ':r2'), null, 'switched off: not booked again');
+  NOW = Date.UTC(2026, 10, 30, 6, 0);
+});
+
+await test('an old EFB\'s one-off takes the zone its repeating alarms name; with none it keeps only its instant', async () => {
+  const c = mkCrew(), at = Date.UTC(2026, 10, 30, 12, 0);
+  let r = await sync(c, { list: [{ id: 'w1', kind: 'alarm', hm: '21:00', tz: 'Asia/Tokyo', rep: [1], label: '' }, { id: 'o1', kind: 'alarm', at, hm: '21:00', label: '' }] });
+  assert.equal(byId(r, 'o1').tz, 'Asia/Tokyo');
+  const d = mkCrew();
+  r = await sync(d, { list: [{ id: 'o2', kind: 'alarm', at, hm: '21:00', label: '' }] });
+  assert.equal(byId(r, 'o2').tz, ''); assert.equal(byId(r, 'o2').at, at, 'its instant goes out with it');
+  assert.equal(d.one('SELECT at FROM jobs WHERE id = ?', 'alarm:' + U + ':o2').at, at);
+});
+
+await test('the EFB: a one-off with no zone rings at its instant on every device, as its push; switched on again later it rings at that time here', async () => {
+  NOW = Date.UTC(2026, 11, 4, 20, 0);
+  const W = 'PAW0061', at = Date.UTC(2026, 11, 5, 12, 0);
+  /* an old EFB in Tokyo sent it: 21:00 there, 12:00 UTC */
+  await server.call({ op: 'alarmSync', u: W, list: [{ id: 'o3', kind: 'alarm', at, hm: '21:00', label: 'old' }] });
+  const D = mkDevice('UTC iPad', { u: W });
+  await D.api.alPull(true); await D.settle();
+  assert.equal(D.get('o3').at, at); assert.equal(D.get('o3').tz, undefined);
+  NOW = Date.UTC(2026, 11, 4, 21, 0, 5); D.tick(); assert.equal(D.rang.length, 0, 'not at 21:00 here');
+  NOW = Date.UTC(2026, 11, 5, 12, 0, 5); D.tick(); assert.equal(D.rang.at(-1).id, 'o3'); assert.equal(D.rang.at(-1).hm, '12:00', 'shown in this device\'s time');
+  assert.equal(D.get('o3').on, false); D.sb.CK.ring = null; await sendDue(); await D.settle();
+  /* switched on again: tomorrow at 12:00 here, in this device's zone */
+  NOW += MIN; const L = D.api.alGet(); L[0].on = true; D.api.alSet(L);
+  assert.equal(D.get('o3').hm, '12:00'); assert.equal(D.get('o3').tz, 'UTC'); assert.equal(D.get('o3').at, undefined);
+  await D.settle(); assert.equal(jobAt('alarm:' + W + ':o3'), Date.UTC(2026, 11, 6, 12, 0));
+});
+
+await test('the EFB: a repeating alarm whose zone the server could not read rings at UTC\'s hh:mm on the device, as its push', async () => {
+  NOW = Date.UTC(2026, 11, 4, 1, 0);
+  const V = 'PAW0062';
+  await server.call({ op: 'alarmSync', u: V, alarms: [al('v1', '07:00', NOW, { rep: every, tz: 'Not/AZone' })], dead: [], dev: 'dQ', eph: [] });
+  const D = mkDevice('Tokyo phone', { u: V, tz: 'Asia/Tokyo' });
+  await D.api.alPull(true); await D.settle();
+  assert.equal(D.get('v1').tz, 'UTC'); assert.equal(jobAt('alarm:' + V + ':v1'), Date.UTC(2026, 11, 4, 7, 0));
+  NOW = Date.UTC(2026, 11, 4, 7, 0, 5); D.tick(); assert.equal(D.rang.at(-1).id, 'v1');
+  /* an answer naming no zone for a repeating alarm (this server always names one): read as UTC here too */
+  D.api.alAdopt({ alarms: [{ id: 'v9', hm: '08:00', rep: [1], label: '', on: true, snooze: true, upd: NOW }], dead: [] });
+  assert.equal(D.get('v9').tz, 'UTC');
 });
 
 Date.now = realNow;

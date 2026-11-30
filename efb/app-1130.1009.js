@@ -12323,12 +12323,18 @@ const AL_DEAD_MS=30*864e5;
 const alGet=()=>store.get("alarms",[]);
 const alDeadGet=()=>(store.get("alDead",[])||[]).filter(x=>x&&x.id&&Date.now()-x.del<AL_DEAD_MS);
 const alRk=r=>(r||[]).slice().sort().join(),alTzOf=a=>a.tz||LOCAL_TZ;
+/* a one-off whose zone nobody knows (an old EFB's, from the server): it rings at its instant (at) on every device, as the
+   push does, and shows that instant in this device's time */
+const alAnch=a=>!a.tz&&!(a.rep&&a.rep.length)&&+a.at>0;
+const alShowHm=a=>{if(!alAnch(a))return a.hm;const d=new Date(+a.at);return pad(d.getHours())+":"+pad(d.getMinutes())};
 const alSame=(a,b)=>a.hm===b.hm&&(a.label||"")===(b.label||"")&&!!a.on===!!b.on&&(a.snooze!==false)===(b.snooze!==false)&&alRk(a.rep)===alRk(b.rep)&&alTzOf(a)===alTzOf(b);
 /* a change made here: an alarm that is new or changed gets this moment as its time (and always a later one than it had,
    whatever another device's clock said); one whose time or days were set here is now in this device's zone; one that
    went leaves a tombstone. Returns the tombstones. */
 function alStamp(L,old,dead,now){const by=new Map(old.map(a=>[a.id,a])),keep=new Set(L.map(a=>a.id)),gone=new Map(dead.map(x=>[x.id,x.del]));
-  L.forEach(a=>{const o=by.get(a.id);if(!o||o.hm!==a.hm||alRk(o.rep)!==alRk(a.rep))a.tz=LOCAL_TZ;else if(o.tz&&!a.tz)a.tz=o.tz;
+  /* a one-off with no zone switched on again after its instant has passed rings next at the same time of day here */
+  L.forEach(a=>{const o=by.get(a.id),re=alAnch(a)&&a.on&&+a.at<=now;if(re&&o&&o.hm===a.hm)a.hm=alShowHm(a);
+    if(!o||o.hm!==a.hm||alRk(o.rep)!==alRk(a.rep)||re){a.tz=LOCAL_TZ;delete a.at}else if(o.tz&&!a.tz)a.tz=o.tz;
     if(!o||!alSame(a,o))a.upd=Math.max(now,((o&&o.upd)||0)+1,(gone.get(a.id)||0)+1);else if(o.upd&&!a.upd)a.upd=o.upd});
   return dead.filter(x=>!keep.has(x.id)).concat(old.filter(o=>!keep.has(o.id)).map(o=>({id:o.id,del:Math.max(now,(o.upd||0)+1)})))}
 const alSet=L=>{store.set("alDead",alStamp(L,alGet(),alDeadGet(),Date.now()));store.set("alarms",L);ckSyncSoon()};
@@ -12347,7 +12353,9 @@ function alMerge(A,B){const m=new Map(),take=(x,dead)=>{const t=(dead?x.del:x.up
    device sent is kept there no later than a minute ahead, so a device whose clock runs fast does not go on winning
    here. True when this device has something the server has not. */
 function alAdopt(j){if(!j||!Array.isArray(j.alarms))return false;
-  const srv={alarms:j.alarms.filter(x=>x&&x.id&&/^\d{2}:\d{2}$/.test(x.hm||"")).map(x=>({id:String(x.id),hm:x.hm,rep:Array.isArray(x.rep)?x.rep:[],label:x.label||"",snooze:x.snooze!==false,on:!!x.on,upd:+x.upd||0,...(x.tz?{tz:String(x.tz)}:{})})),
+  /* the zone as the server has it (a repeating alarm always has one); a one-off without one keeps its instant */
+  const srv={alarms:j.alarms.filter(x=>x&&x.id&&/^\d{2}:\d{2}$/.test(x.hm||"")).map(x=>{const rep=Array.isArray(x.rep)?x.rep:[];
+      return {id:String(x.id),hm:x.hm,rep,label:x.label||"",snooze:x.snooze!==false,on:!!x.on,upd:+x.upd||0,...(x.tz?{tz:String(x.tz)}:rep.length?{tz:"UTC"}:+x.at>0?{at:+x.at}:{})}}),
     dead:(Array.isArray(j.dead)?j.dead:[]).filter(x=>x&&x.id).map(x=>({id:String(x.id),del:+x.del||0}))};
   const L=alGet(),D=alDeadGet(),m=alMerge(srv,{alarms:L,dead:D}),by=new Map(L.map(a=>[a.id,a]));
   const sa=new Map(srv.alarms.map(a=>[a.id,a])),sd=new Map(srv.dead.map(x=>[x.id,x]));
@@ -12366,9 +12374,10 @@ function alRepText(r){r=(r||[]).slice().sort();if(!r.length)return"";if(r.length
 function alWall(tz,t){const n=new Date(t),p=tz&&tz!==LOCAL_TZ?tzP(tz,n):null;
   if(!p)return{hm:pad(n.getHours())+":"+pad(n.getMinutes()),wd:n.getDay(),key:n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes())};
   return{hm:pad(p.h)+":"+pad(p.m),wd:new Date(Date.UTC(p.y,p.mo-1,p.d)).getUTCDay(),key:tz+" "+p.y+"-"+(p.mo-1)+"-"+p.d+" "+pad(p.h)+":"+pad(p.m)}}
-const alArm=a=>{const w=alWall(alTzOf(a),Date.now());if(a.hm===w.hm)CK.fired[a.id]=w.key};
+const alArm=a=>{if(alAnch(a)){if(Math.floor(a.at/60000)===Math.floor(Date.now()/60000))CK.fired[a.id]="at:"+a.at;return}
+  const w=alWall(alTzOf(a),Date.now());if(a.hm===w.hm)CK.fired[a.id]=w.key};
 /* when the alarm next rings: hh:mm in its zone, on its days */
-const alNextLocal=a=>{const [h,m]=a.hm.split(":").map(Number),z=alTzOf(a),now=Date.now(),ok=t=>{const w=alWall(z,t);return w.hm===a.hm&&(!a.rep||!a.rep.length||a.rep.includes(w.wd))};
+const alNextLocal=a=>{if(alAnch(a))return +a.at>Date.now()?+a.at:null;const [h,m]=a.hm.split(":").map(Number),z=alTzOf(a),now=Date.now(),ok=t=>{const w=alWall(z,t);return w.hm===a.hm&&(!a.rep||!a.rep.length||a.rep.includes(w.wd))};
   if(z!==LOCAL_TZ&&tzP(z,new Date(now)))for(let k=0;k<=8;k++){const p=tzP(z,new Date(now+k*864e5)),base=Date.UTC(p.y,p.mo-1,p.d,h,m);let t=base;
     for(let i=0;i<2;i++){const v=tzP(z,new Date(t));t=base-(Date.UTC(v.y,v.mo-1,v.d,v.h,v.m)-Math.floor(t/60000)*60000)}
     if(t>now&&ok(t))return t}
@@ -12381,20 +12390,23 @@ const alOn=()=>typeof synOn==="function"&&synOn();
 const alUser=()=>(AUTH.tok&&AUTH.tok.u)||"";
 const alDev=()=>{let d=store.get("alDev","");if(!d){d="d"+Math.random().toString(36).slice(2,12);store.set("alDev",d)}return d};
 /* Whose are this device's alarms, snoozes and timer? alU: the pilot they were last synced for. Before this build there
-   was none: then the pilot who last synced a SimBrief plan here (synU, read before this visit's sync can change it)
-   stands in. They are never sent as another pilot's: when the pilot signing in is someone else, they leave the screen
-   (synced ones are kept on the server for their pilot; ones from before this build, which never reached it, are set
-   aside in alKeep, for their pilot, or offered to whoever signs in when nobody knows whose they are), and the timer is
-   stopped. Alarms made with this build before anyone signed in go with the pilot who does. Returns "mine" when this
-   device's own list is to go up first, "new" when another pilot's was put away. */
-const AL_OWNER0=store.get("synU","");
+   was none: then the pilot who last synced a SimBrief plan here (synU), or else the pilot signed in when this page
+   loaded, stands in (both read before this visit can change them). When that is the pilot signing in, or nobody is
+   known (a device nobody signed in on before is almost always one pilot's), they stay, ringing, and go up as theirs.
+   They are never sent as another pilot's: when the pilot signing in is someone else, they leave the screen (synced
+   ones are kept on the server for their pilot; ones from before this build, which never reached it, are set aside in
+   alKeep and come back when their pilot signs in here again), and the snoozes and the countdown stop before anything
+   is sent. Returns "mine" when this device's own list is to go up first, "new" when another pilot's was put away. */
+const AL_OWNER0=store.get("synU","")||((store.get("auth",null)||{}).u)||"";
 const alRedraw=()=>{CK.del=-1;if(typeof cur!=="undefined"&&cur==="timer"&&!CK.sheet)render()};
+const alStop=()=>{store.set("alSnooze",[]);if(cd.end!=null||cd.remain!=null){cd={dur:cd.dur,end:null,remain:null,label:""};store.set("cd",cd)}};
 function alOwn(u){const was=store.get("alU","");if(was===u)return"";
-  if(!was){store.set("alU",u);if(AL_OWNER0===u)return"mine";
-    const L=alGet(),old=L.filter(a=>!a.upd);if(old.length){store.set("alKeep",{u:AL_OWNER0,alarms:old});store.set("alarms",L.filter(a=>a.upd));alRedraw()}
+  if(!was){store.set("alU",u);if(!AL_OWNER0||AL_OWNER0===u)return"mine";
+    /* another pilot's device: theirs from before this build wait for them; what was made with this build (no one was
+       signed in) goes with this pilot */
+    const L=alGet(),old=L.filter(a=>!a.upd);if(old.length)store.set("alKeep",{u:AL_OWNER0,alarms:old});store.set("alarms",L.filter(a=>a.upd));alStop();CK.lastSync="";alRedraw();
     return L.length>old.length?"mine":"new"}
-  store.set("alarms",[]);store.set("alDead",[]);store.set("alSnooze",[]);store.set("alU",u);CK.lastSync="";
-  if(cd.end!=null||cd.remain!=null){cd={dur:cd.dur,end:null,remain:null,label:""};store.set("cd",cd)}
+  store.set("alarms",[]);store.set("alDead",[]);store.set("alU",u);CK.lastSync="";alStop();
   const K=store.get("alKeep",null);if(K&&K.u===u){store.set("alarms",K.alarms||[]);store.set("alKeep",null);alRedraw();return"mine"}
   alRedraw();return"new"}
 let ckSyncT=0;function ckSyncSoon(){clearTimeout(ckSyncT);ckSyncT=setTimeout(ckSync,700)}
@@ -12403,7 +12415,7 @@ function ckSync(){if(!alOn())return;const u=alUser();if(!u)return;alOwn(u);
     (store.get("alSnooze",[])||[]).forEach(s=>{if(s.at>Date.now())eph.push({id:"z"+s.id,kind:"alarm",at:s.at,hm:s.hm,label:(s.label?s.label+" · ":"")+"Snoozed"})});
     if(cd.end!=null)eph.push({id:"timer",kind:"timer",at:cd.end,label:cd.label||""})}
   /* an alarm's zone goes up as it is: only a time or days set here moves it to this device's zone (alStamp) */
-  const alarms=alGet().map(a=>({id:a.id,hm:a.hm,rep:a.rep||[],label:a.label||"",on:!!a.on,snooze:a.snooze!==false,upd:a.upd||0,tz:alTzOf(a),at:a.on&&!(a.rep&&a.rep.length)?alNextLocal(a)||0:0}));
+  const alarms=alGet().map(a=>({id:a.id,hm:a.hm,rep:a.rep||[],label:a.label||"",on:!!a.on,snooze:a.snooze!==false,upd:a.upd||0,tz:alAnch(a)?"":alTzOf(a),at:a.on&&!(a.rep&&a.rep.length)?alNextLocal(a)||0:0}));
   const body={v:2,dev:alDev(),alarms,dead:alDeadGet(),eph},k=u+" "+JSON.stringify(body);if(k===CK.lastSync)return;
   fetch(authSrv()+"/api/efb/crew/alarms",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(r=>r.ok?r.json():null)
     .then(j=>{if(!j||alUser()!==u||store.get("alU","")!==u)return;CK.lastSync=k;alAdopt(j)}).catch(()=>{})}
@@ -12433,8 +12445,9 @@ setInterval(()=>{if(document.hidden||CK.ring)return;const cm=Math.floor(Date.now
   let L=alGet(),ch=false,rang=false;CK.alMin=cm;
   /* each alarm's hh:mm is read in its own zone, so it rings here when it rings on the pilot's other devices */
   scan:for(let mm=from;mm<=cm;mm++){const W={},wall=z=>W[z]||(W[z]=alWall(z,mm*60000));
-    for(const a of L){if(!a.on)continue;const w=wall(alTzOf(a));if(a.hm!==w.hm||CK.fired[a.id]===w.key)continue;if(a.rep&&a.rep.length&&!a.rep.includes(w.wd))continue;
-      CK.fired[a.id]=w.key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:a.hm,label:a.label,snooze:a.snooze!==false});rang=true;CK.alMin=mm-1;break scan}}
+    for(const a of L){if(!a.on)continue;const w=alAnch(a)?{key:"at:"+a.at,hit:Math.floor(a.at/60000)===mm}:wall(alTzOf(a));
+      if(w.hit===false||(w.hit==null&&a.hm!==w.hm)||CK.fired[a.id]===w.key)continue;if(w.hit==null&&a.rep&&a.rep.length&&!a.rep.includes(w.wd))continue;
+      CK.fired[a.id]=w.key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:alShowHm(a),label:a.label,snooze:a.snooze!==false});rang=true;CK.alMin=mm-1;break scan}}
   if(ch){alSet(L);if(cur==="timer"&&clockTab==="alarm"&&!CK.sheet)render()}
   const Z=store.get("alSnooze",[])||[],due=Z.filter(s=>s.at<=Date.now());
   if(due.length&&!CK.ring&&!rang){store.set("alSnooze",Z.filter(s=>s!==due[0]));ckRing({id:due[0].id,kind:"alarm",hm:due[0].hm,label:due[0].label,snooze:true})}},1000);
@@ -12469,17 +12482,14 @@ function ckWorld(){const d=new Date(),list=wcAll(),mine=wcGet().length;
     ${mine?"":`<p class="ck-empty">No World Clocks</p>`}`}
 function ckAlarms(){const L=alGet(),Z=store.get("alSnooze",[])||[];
   const top=ckTop(CK.edit?ckGlass('data-ckdone',"Done"):(L.length?ckGlass('data-ckedit',"Edit"):"")+ckGlass('data-ckadd',"Add an alarm","plus"),"Alarms");
-  const rows=L.slice().sort((a,b)=>a.hm.localeCompare(b.hm)).map(a=>{const i=L.indexOf(a),z=Z.find(s=>s.id===a.id),
+  const rows=L.slice().sort((a,b)=>alShowHm(a).localeCompare(alShowHm(b))).map(a=>{const i=L.indexOf(a),z=Z.find(s=>s.id===a.id),
       sub=[a.label||"Alarm",alRepText(a.rep),alTzOf(a)!==LOCAL_TZ?alTzOf(a).split("/").pop().replace(/_/g," ")+" time":""].filter(Boolean).join(", ");
     return `<div class="al-r${a.on?"":" off"}${CK.del===i?" arm":""}">${CK.edit?`<button class="wc-min" data-almin="${i}" aria-label="Delete alarm ${a.hm}">${ckI("minus")}</button>`:""}
-      <button class="al-main" data-aledit="${i}"><span class="al-t">${a.hm}</span><span class="al-s">${esc(sub)}${z?` · Snoozed until ${pad(new Date(z.at).getHours())}:${pad(new Date(z.at).getMinutes())}`:""}</span></button>
+      <button class="al-main" data-aledit="${i}"><span class="al-t">${alShowHm(a)}</span><span class="al-s">${esc(sub)}${z?` · Snoozed until ${pad(new Date(z.at).getHours())}:${pad(new Date(z.at).getMinutes())}`:""}</span></button>
       ${CK.edit?`<button class="wc-del" data-aldel="${i}">Delete</button>`:`<button class="ck-sw" role="switch" aria-checked="${!!a.on}" aria-label="Alarm ${a.hm}" data-alon="${i}"><i></i></button>`}</div>`}).join("");
   const pushNote=typeof pushOn==="function"&&pushOn()?"Alarms ring here while the EFB is open, and arrive as notifications when it is closed.":"Alarms ring while the EFB is open. Turn on push notifications in Settings › Notifications to get them when it is closed too.";
   const syncNote=alOn()&&alUser()?" Your alarms are the same on every device you sign in on.":"";
-  /* alarms from before this build whose pilot nobody knows (alOwn): the signed-in pilot decides */
-  const K=alUser()?store.get("alKeep",null):null,kn=K&&K.u===""&&Array.isArray(K.alarms)?K.alarms.length:0;
-  const keep=kn?`<p class="ck-note">${kn===1?"An alarm":kn+" alarms"} made on this device before alarms were kept with your account ${kn===1?"isn’t":"aren’t"} in your list (${esc(K.alarms.map(a=>a.hm).join(", "))}). <button class="ck-lnk" data-alkeep="1">Add to my alarms</button> <button class="ck-lnk" data-alkeep="0">Remove</button></p>`:"";
-  return top+keep+(L.length?`<div class="al-list">${rows}</div>`:`<p class="ck-empty">No Alarms</p>`)+`<p class="ck-note">${pushNote}${syncNote}</p>`}
+  return top+(L.length?`<div class="al-list">${rows}</div>`:`<p class="ck-empty">No Alarms</p>`)+`<p class="ck-note">${pushNote}${syncNote}</p>`}
 function ckStopwatch(){const run=!!tmr.start,ms=swMs(),face=store.get("swFace","dig");
   return `<div class="sw-pages" id="swPages" data-face="${face}"><div class="sw-pg dig"><span class="sw-dig" id="swDig">${swFmt(ms)}</span></div>
     <div class="sw-pg ana"><svg class="sw-ana" viewBox="0 0 300 300" aria-hidden="true">${swDial()}<g id="swSub" transform="rotate(${(ms/60000%30)*12} 150 92)"><line x1="150" y1="92" x2="150" y2="62" class="hd"/></g>
@@ -12553,10 +12563,7 @@ document.addEventListener("click",e=>{if(cur!=="timer")return;const t=e.target.c
   if(ds.almin!=null){CK.del=CK.del===+ds.almin?-1:+ds.almin;render();return}
   if(ds.aldel!=null){const L=alGet();L.splice(+ds.aldel,1);alSet(L);CK.del=-1;if(!L.length)CK.edit=false;render();return}
   if(ds.alon!=null){ckAudio();const L=alGet(),a=L[+ds.alon];if(a){a.on=!a.on;alSet(L);if(a.on){alArm(a);const at=alNextLocal(a);if(at)toast("Alarm in "+ckIn(Math.round((at-Date.now())/60000)*60||60))}}render();return}
-  if(ds.aledit!=null){if(CK.edit)return;ckAudio();const a=alGet()[+ds.aledit];if(a){CK.sheet={k:"alarm",i:+ds.aledit,a:JSON.parse(JSON.stringify(a)),o:JSON.parse(JSON.stringify(a))};render()}return}
-  if(ds.alkeep!=null){const K=store.get("alKeep",null);store.set("alKeep",null);
-    if(ds.alkeep==="1"&&K&&Array.isArray(K.alarms)){const L=alGet(),have=new Set(L.map(a=>a.id));alSet(L.concat(K.alarms.filter(a=>a&&a.id&&!have.has(a.id)).map(a=>({...a,upd:0}))));toast("Added to your alarms")}
-    render();return}
+  if(ds.aledit!=null){if(CK.edit)return;ckAudio();const a=alGet()[+ds.aledit];if(a){CK.sheet={k:"alarm",i:+ds.aledit,a:{...JSON.parse(JSON.stringify(a)),hm:alShowHm(a)},o:JSON.parse(JSON.stringify(a))};render()}return}
   if(ds.alday!=null){const s=CK.sheet;if(!s)return;const r=new Set(s.a.rep||[]),k=+ds.alday;r.has(k)?r.delete(k):r.add(k);s.a.rep=[...r].sort();t.setAttribute("aria-pressed",r.has(k));return}
   if(ds.alsnz!=null){const s=CK.sheet;if(!s)return;s.a.snooze=s.a.snooze===false;t.setAttribute("aria-checked",s.a.snooze!==false);return}
   if(ds.alsave!=null){const s=CK.sheet;if(!s)return;const lab=$("#view [data-allabel]");s.a.label=lab?lab.value.trim():s.a.label;s.a.hm=pad(CK.wh.ah||0)+":"+pad(CK.wh.am||0);s.a.on=true;
@@ -12599,7 +12606,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .ck-gl:active{opacity:.6}
 .ck-h1{font:700 34px/1.15 var(--f-os);letter-spacing:.01em;margin:6px 0 10px;color:var(--ck-ink)}
 .ck-note{color:var(--ck-sub);font:400 13px/1.4 var(--f-os);margin:18px 0 0}
-.ck-lnk{background:none;border:0;padding:0;font:inherit;color:#FF9F0A;cursor:pointer}
 .ck-empty{color:var(--ck-sub);font:400 22px var(--f-os);text-align:center;margin:18vh 0 0}
 /* world clock list (iPhone, and every size while editing) */
 .wc-r{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:.5px solid var(--ck-line)}

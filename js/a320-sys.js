@@ -43,7 +43,8 @@
             }),
             sel: {
                 ir1: 'OFF', ir2: 'OFF', ir3: 'OFF', xbleed: 'AUTO', mode: 'NORM', m1: 'OFF', m2: 'OFF',
-                strobe: 'AUTO', beacon: 'OFF', wing: 'OFF', navlogo: 'OFF', rwyto: 'OFF', landl: 'OFF', landr: 'OFF', nose: 'OFF',
+                // 著陸燈平常收起（RETRACT）：OFF 是放出但不亮，E/WD 會顯示 LDG LT 備忘（DSC-33）
+                strobe: 'AUTO', beacon: 'OFF', wing: 'OFF', navlogo: 'OFF', rwyto: 'OFF', landl: 'RETR', landr: 'RETR', nose: 'OFF',
                 seat: 'OFF', nosmk: 'OFF', emer: 'ARM',
                 evacCapt: 'CAPT', door: 'NORM', audioIntRad: 'INT', ldgElev: 'AUTO', ovhd: 'OFF', iceInd: 'OFF', cabVs: 'UP', cargoFwd: 'MED', cargoAft: 'MED', tempC: 'MED', tempF: 'MED', tempA: 'MED', flow: 'NORM', cabMode: 'AUTO', wipC: 'OFF', wipF: 'OFF', dome: 'OFF', ann: 'BRT'
             },
@@ -161,6 +162,8 @@
     };
     sys.clearStartFault = (i) => { st.startFlt[i] = null; };
     sys.anyAC = () => st.buses.ac1 || st.buses.ac2;
+    // PTU 正在一邊替另一邊加壓（給 ECAM 的 HYD PTU 備忘）
+    sys.ptuRunning = () => !!st.ptuRun;
 
     // 地面電源車接著就一直可用；發動機發電機上線時自動優先供電，EXT PWR 不會自己斷開
     const extAvailNow = () => st.extAvail && onGround();
@@ -657,9 +660,14 @@
         let y = (e[1].n2 >= 50 && p.hydEng2 && !p.fire2 && !fY) || (p.hydYel && b.ac2 && !leakY) ? 3000 : 0;
         const bl = p.hydBlue && b.ac2 && (e[0].n2 >= 50 || e[1].n2 >= 50) ? 3000 : (st.rat && air && ias >= 100 ? 2600 : 0);
         // PTU 只傳遞液壓「動力」，兩個系統的油不相通：沒油的那一側它救不回來；空轉過熱後就失效（ptuOvht）
-        if (p.ptu && !st.flt.ptuOvht) {
-            if (g < 500 && y > 2000 && b.dcbat && !leakG) g = 2500;
-            else if (y < 500 && g > 2000 && b.dcbat && !leakY) y = 2500;
+        // 第一具發動機啟動時 PTU 被抑制（DSC-29-20 PTU pb-sw：地面、只有一個 ENG MASTER ON、停留煞車拉著），
+        // 第二具啟動時才會動一下（自動測試）
+        const oneMaster = (st.sel.m1 === 'ON') !== (st.sel.m2 === 'ON');
+        const ptuInhib = !air && oneMaster && !!(A.fcu && A.fcu.state && A.fcu.state.parkBrk);
+        st.ptuRun = false;
+        if (p.ptu && !st.flt.ptuOvht && !ptuInhib) {
+            if (g < 500 && y > 2000 && b.dcbat && !leakG) { g = 2500; st.ptuRun = true; }
+            else if (y < 500 && g > 2000 && b.dcbat && !leakY) { y = 2500; st.ptuRun = true; }
         }
         h.g = approach(h.g, g, 1500, dt);
         h.b = approach(h.b, bl, 1500, dt);

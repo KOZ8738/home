@@ -168,7 +168,9 @@
         const mct = Math.min(toga - 0.5, 86.5 + a * 0.16);
         const cl = Math.min(mct - 0.5, 82 + a * 0.21);
         const oat = isa(F.elev || 0).T - 273.15;   // 機場的外界溫度（這裡用標準大氣）
-        const flexOk = typeof F.flex === 'number' && F.flex > oat;
+        // 落地之後（FMS 的 DONE 階段）起飛資料作廢：地面推力限制回到 TOGA
+        const landed = (F.phase === 'ROLL' && !F.rto) || (F.phase === 'GND' && !!F.touchdownMsg);
+        const flexOk = typeof F.flex === 'number' && F.flex > oat && !landed;
         // FLEX：溫度比外界高才有效（DSC-70-30-40），每高 1 °C 約少 0.13% N1，最多少約 8%，不會低於 CL
         const flx = flexOk ? clamp(toga - (F.flex - oat) * 0.13, Math.max(cl, toga - 8), toga) : mct;
         // 慢車：地面 19.5%；空中隨高度升高，襟翼放下時是進場慢車（DSC-70-20）
@@ -939,7 +941,16 @@
     // ---------- 進場能力（CAT）與最低高度 ----------
     // 簡化規則：CAT 3 DUAL 要雙 AP、A/THR、雙發、三套液壓、兩台 ELAC 和 FAC、兩條 AC 匯流排；
     // CAT 3 SINGLE 要單 AP、A/THR、雙發、至少兩套液壓；只剩 AP 就是 CAT 2；沒有 AP 是 CAT 1。
+    // 離地 200 呎以下 CAT 3 SINGLE／DUAL 會記住，只要還有一具 AP 接著、在 LAND／FLARE／ROLL OUT 就一直顯示（DSC-22_30-70）
     function capability() {
+        const landMode = F.lat === 'LAND' || F.lat === 'ROLL OUT' || ['LAND', 'FLARE'].includes(F.vert);
+        if (F.capMem && apOn() && landMode) return F.capMem;
+        F.capMem = null;
+        const c = capNow();
+        if (/^CAT 3/.test(c) && F.phase === 'AIR' && agl() < 200 && landMode) F.capMem = c;
+        return c;
+    }
+    function capNow() {
         if (!(F.apprArm || LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert))) return '';
         if (rnav()) return 'RNAV';
         if (!F.locOK || !F.gsOK) return '';
@@ -1194,7 +1205,8 @@
         const opT = aeo ? Math.max(t[0], t[1]) : nRun === 1 ? t[run[0] ? 0 : 1] : 0;
         let range = false;
         if (aeo) range = (inA(t[0]) && inA(t[1])) || (inA(t[0]) && (near(t[1], 0) || mid(t[1]))) || (inA(t[1]) && (near(t[0], 0) || mid(t[0])));
-        else if (nRun === 1) range = opT > 0.6 && opT <= TLA.FLX + 0.6;
+        // 單發：FLEX 起飛中發動機失效時，推力桿還在 FLX/MCT 不會作動——要先收到 FLX/MCT 以下再推回來（DSC-22_30-50-30）
+        else if (nRun === 1) range = opT > 0.6 && opT <= TLA.FLX + 0.6 && !(F.flxMode && near(opT, TLA.FLX));
         const sp = speeds();
         if (air && dt > 0) alphaFloor(sp, nRun);
         F.athrActive = F.athr && nRun > 0 && (range || F.aFloor || F.togaLk);
@@ -1306,8 +1318,15 @@
         const run = A.sys.state.eng.filter((x) => x.s === 'run');
         const lowN1 = run.length === 2 ? run.every((x) => x.n1 < 75) : run.length === 1 ? run[0].n1 < 97 : true;
         const toPwr = F.tla.some((v) => v >= TLA.FLX - 0.6);
-        return lowN1 || (F.flapLever >= 1 && !toPwr);
+        // 'N1'＝推力低的條件、'FLAPS'＝襟翼條件（這時聲音只能用 EMER CANC 停），false＝沒有觸發
+        return lowN1 ? 'N1' : F.flapLever >= 1 && !toPwr ? 'FLAPS' : false;
     };
+    // 目前的慢車 N1（地面 19.5 %；空中隨高度、襟翼放下時是進場慢車），給 E/WD 的 IDLE 指示
+    fcu.idleN1 = () => n1Rating().idle;
+    // 推力桿位置對應的 N1（E/WD 的藍色圓圈）
+    fcu.tlaN1 = (i) => leverN1((F.tla || [0, 0])[i] || 0, n1Rating(), F.phase !== 'AIR');
+    // 目前的最大 N1（TOGA），E/WD 的琥珀色 N1 上限
+    fcu.n1Max = () => n1Rating().toga;
     /* /LEV */
 
     // ---------- 飛行模型 ----------

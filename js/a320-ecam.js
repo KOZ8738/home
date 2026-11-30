@@ -25,7 +25,7 @@
     let lastSd = '', lastEwd = '', lastList = '';
     // 給顯示用的小狀態：F.USED、AVAIL（沒有 ENG 的 sys.engAvail 時自己算）、CABIN READY、連續點火、APU／ENG 頁自動出現的計時
     const mem = { simT: 0, fused: [0, 0], runAt: [null, null], prevS: ['off', 'off'], signsAt: null, ignGnd: false, prevMode: 'NORM',
-        apuRunAt: null, modeNormAt: null, prevFlap: null, prevSlat: null, flapMoveAt: -99, cabAltPrev: null, cabVs: 0 };
+        apuRunAt: null, modeNormAt: null, prevFlap: null, prevSlat: null, flapMoveAt: -99, cabAltPrev: null, cabVs: 0, idleAt: null };
 
     const S = () => A.sys.state;
     const Fs = () => (A.fcu && A.fcu.state) || {};
@@ -70,6 +70,7 @@
     }
     // 推力桿位置對應的 N1（藍色圓圈）：LEV 的 tla[i]（度）；沒有就用 A/THR／起飛推力推算
     function tlaN1(i, lim) {
+        if (A.fcu && typeof A.fcu.tlaN1 === 'function') { const v = A.fcu.tlaN1(i); if (num(v)) return v; }
         const f = Fs();
         const tla = f.tla && num(f.tla[i]) ? f.tla[i] : null;
         const clb = MAX_N1 - 4 + 2 * clamp((f.alt || 0) / 35000, 0, 1), mct = lim.mode === 'FLX' ? lim.n1 : MAX_N1 - 2.5;
@@ -103,6 +104,15 @@
         return S().eng[i].s === 'start';
     }
     const availPulse = (i) => typeof A.sys.engAvailPulse === 'function' && !!A.sys.engAvailPulse(i);
+    // 目前的慢車 N1（LEV 的 A.fcu.idleN1：空中比地面高）；兩具都在慢車＝E/WD 的 IDLE
+    const idleN1 = () => (A.fcu && typeof A.fcu.idleN1 === 'function' ? A.fcu.idleN1() : IDLE_N1);
+    function engIdle() {
+        if (Fs().phase !== 'AIR') return false;
+        const lim = idleN1() + 1;
+        return S().eng.every((e) => e.s === 'run' && e.n1 < lim);
+    }
+    // 有發動機推力大於慢車（減速板伸出時 SPEED BRK 備忘變琥珀色＝應該收回）
+    const aboveIdle = () => S().eng.some((e) => e.s === 'run' && e.n1 > idleN1() + 3);
     // 襟翼／縫翼（LEV 的 flapLever、flapPos、slatPos）；位置可以是 0..1 或角度
     function flaps() {
         const f = Fs();
@@ -125,7 +135,7 @@
     function track() {
         const s = S(), f = Fs();
         const dt = s.t - mem.simT;
-        if (dt < 0 || s.t < 0.05) { mem.fused = [0, 0]; mem.runAt = [null, null]; mem.signsAt = null; mem.apuRunAt = null; mem.cabAltPrev = null; }
+        if (dt < 0 || s.t < 0.05) { mem.fused = [0, 0]; mem.runAt = [null, null]; mem.signsAt = null; mem.apuRunAt = null; mem.cabAltPrev = null; mem.idleAt = null; }
         else if (dt > 0 && dt < 5) {
             s.eng.forEach((e, i) => { mem.fused[i] += (e.ff / 3600) * dt; });
             const ca = A.sys.cabAlt();
@@ -159,7 +169,9 @@
         return `<path class="${cls}" d="M${f1(x0)} ${f1(y0)}A${r} ${r} 0 ${large} 1 ${f1(x1)} ${f1(y1)}"${w ? ` stroke-width="${w}"` : ''}/>`;
     }
     const tick = (cx, cy, r0, r1, deg, cls, w) => { const [a, b] = P(cx, cy, r0, deg), [c, d] = P(cx, cy, r1, deg); return `<line class="${cls}" x1="${f1(a)}" y1="${f1(b)}" x2="${f1(c)}" y2="${f1(d)}"${w ? ` stroke-width="${w}"` : ''}/>`; };
-    const T = (x, y, t, cls, anchor) => `<text x="${f1(x)}" y="${f1(y)}" class="${cls}"${anchor ? ` text-anchor="${anchor}"` : ''}>${t}</text>`;
+    const T = (x, y, t, cls, anchor, extra) => `<text x="${f1(x)}" y="${f1(y)}" class="${cls}"${anchor ? ` text-anchor="${anchor}"` : ''}${extra || ''}>${t}</text>`;
+    // 閃爍（ew-pulse）的相位跟著時間走：E/WD 每 0.1 秒重畫也不會讓動畫一直從頭開始（看起來就不會閃）
+    const pulseAt = () => ` style="animation-delay:-${((performance.now() / 1000) % 1).toFixed(1)}s"`;
 
     // N1：0–110 %，從左下（210°）順時針到右邊（0°）；紅線 104 %（DSC-70-90-40）
     const n1Deg = (v) => 210 - clamp(v, 0, 110) / 110 * 210;
@@ -176,7 +188,8 @@
         g += tick(cx, cy, r - 2, r + 6, n1Deg(lim.togaN1), 'ew-amb', 2.5);
         const colour = e.n1 > 104 ? 'r' : e.n1 > lim.togaN1 + 0.5 ? 'a' : 'g';
         // A/THR 接著：N1 指令和目前 N1 之間的綠色弧（transient N1）
-        if (f.athr && e.s === 'run') {
+        // 只有 A/THR 作動時才有（武裝時推力照推力桿，沒有 N1 指令；DSC-70-90-40 N1 COMMAND）
+        if ((typeof f.athrActive === 'boolean' ? f.athrActive : f.athr) && e.s === 'run') {
             const c = n1Cmd(i);
             if (Math.abs(c - e.n1) > 0.3) g += arc(cx, cy, r + 4, n1Deg(Math.min(c, e.n1)), n1Deg(Math.max(c, e.n1)), 'ew-trans', 2);
             g += tick(cx, cy, r + 1, r + 9, n1Deg(c), 'ew-cmd', 2.5);
@@ -186,8 +199,11 @@
         // 指針和數字
         g += tick(cx, cy, 6, r - 1, n1Deg(e.n1), 'ew-ndl ' + colour, 2.6);
         g += `<rect class="ew-box" x="${cx + 3}" y="${cy + 5}" width="42" height="17" rx="1.5"/>` + T(cx + 41, cy + 18.5, e.n1.toFixed(1), 'ew-dig ' + colour, 'end');
+        // REV：反推完全展開綠色、移動中（解鎖）琥珀色（LEV 的 fcu.state.rev[i]，DSC-70-90-40）
+        const rv = f.rev && num(f.rev[i]) ? f.rev[i] : 0;
+        if (rv > 0.05) g += `<rect class="ew-box" x="${cx - 13}" y="${cy - 17}" width="26" height="13" rx="1.5"/>` + T(cx, cy - 6.5, 'REV', 'ew-dig ' + (rv >= 0.95 ? 'g' : 'a'), 'middle', ' font-size="10"');
         // AVAIL：地面啟動成功後 10 秒；空中重新點火後閃 1 分鐘（ENG 的 sys.engAvailPulse）
-        if (engAvail(i)) g += `<g class="${availPulse(i) ? 'ew-pulse' : ''}"><rect class="ew-avb" x="${cx - 30}" y="${cy + 24}" width="34" height="13"/>` + T(cx - 13, cy + 34.5, 'AVAIL', 'ew-av', 'middle') + '</g>';
+        if (engAvail(i)) g += `<g class="${availPulse(i) ? 'ew-pulse' : ''}"${availPulse(i) ? pulseAt() : ''}><rect class="ew-avb" x="${cx - 30}" y="${cy + 24}" width="34" height="13"/>` + T(cx - 13, cy + 34.5, 'AVAIL', 'ew-av', 'middle') + '</g>';
         return g;
     }
     function egtGauge(i, cx, cy, hideAmber) {
@@ -205,8 +221,11 @@
     function engSvg() {
         const s = S(), f = Fs();
         const lim = thrLimit();
-        lim.togaN1 = A.fcu && typeof A.fcu.thrLimit === 'function' && lim.mode === 'TOGA' ? lim.n1 : MAX_N1;
-        const hideAmber = lim.mode === 'TOGA' || lim.mode === 'FLX';
+        // 琥珀色 N1 上限＝目前的 TOGA N1（LEV 的 A.fcu.n1Max，隨高度變）
+        lim.togaN1 = A.fcu && typeof A.fcu.n1Max === 'function' ? A.fcu.n1Max()
+            : A.fcu && typeof A.fcu.thrLimit === 'function' && lim.mode === 'TOGA' ? lim.n1 : MAX_N1;
+        // EGT 琥珀線不顯示：起飛／重飛模式、反推、A.FLOOR（DSC-70-90-40）
+        const hideAmber = lim.mode === 'TOGA' || lim.mode === 'FLX' || lim.mode === 'MREV' || !!f.aFloor;
         let g = '';
         const X = [66, 194], CX = 130;
         X.forEach((x, i) => { g += n1Gauge(i, x, 52, lim) + egtGauge(i, x, 124, hideAmber); });
@@ -222,8 +241,12 @@
         });
         g += T(CX, 155, 'N2', 'ew-lab', 'middle') + T(CX, 164, '%', 'ew-unit', 'middle');
         g += T(CX, 175, 'F.F', 'ew-lab', 'middle') + T(CX, 184, 'KG/H', 'ew-unit', 'middle');
-        // IDLE：空中兩具發動機都在慢車（綠色）
-        if (f.phase === 'AIR' && s.eng.every((e) => e.s === 'run' && e.n1 < IDLE_N1 + 1.5)) g += T(CX, 94, 'IDLE', 'ew-dig g', 'middle');
+        // IDLE：空中兩具發動機都在慢車（綠色，先閃 10 秒再常亮，DSC-70-90-40）；空中慢車隨高度和襟翼變（LEV 的 A.fcu.idleN1）
+        if (engIdle()) {
+            if (mem.idleAt === null) mem.idleAt = s.t;
+            const pl = s.t - mem.idleAt < 10;
+            g += T(CX, 94, 'IDLE', 'ew-dig g' + (pl ? ' ew-pulse' : ''), 'middle', pl ? pulseAt() : '');
+        } else mem.idleAt = null;
         // 推力限制模式和數值（右上），FLX 溫度藍色
         g += T(318, 22, lim.mode, 'ew-mode', 'middle') + T(372, 22, lim.n1.toFixed(1), 'ew-dig g', 'end') + T(386, 22, '%', 'ew-unit', 'end');
         if (lim.mode === 'FLX' && num(lim.flexT)) g += T(372, 40, `${lim.flexT > 0 ? '+' : ''}${Math.round(lim.flexT)}°C`, 'ew-flex', 'end');
@@ -302,7 +325,8 @@
         const agl = (f.alt || 0) - (f.elev || 0);
         const ldgShow = (ph === 6 && agl < 2000 && v.ldgArm) || ph === 7 || ph === 8;
         if (ldgShow) {
-            const f3 = field(['gpwsLdgFlap3', 'ldgFlap3']) === true;
+            // FLAPS 3：GPWS LDG FLAP 3 pb ON，或替代／直接法則（DSC-31-15）
+            const f3 = !!s.pb.gpwsLdg || (typeof A.sys.flightCtlOK === 'function' && !A.sys.flightCtlOK());
             return [
                 item('LDG', 'LDG GEAR', 'DN', gearDown(), 'LDG GEAR DN'),
                 item('', 'SIGNS', 'ON', signs, 'SIGNS ON'),
@@ -337,12 +361,14 @@
         const pk = parkBrk();
         if (pk === true && [1, 2, 9, 10].includes(ph)) right.push({ t: 'PARK BRK', c: 'g' });
         const sb = field(['spdBrk']);
-        if (air && num(sb) && sb > 0.05) right.push({ t: 'SPEED BRK', c: (f.thrust || 0) > 0.3 ? 'a' : 'g' });
+        if (air && num(sb) && sb > 0.05) right.push({ t: 'SPEED BRK', c: aboveIdle() ? 'a' : 'g' });
         // HYD PTU：PTU 在轉（一邊沒壓力、另一邊有）
         const pG = s.eng[0].n2 >= 50 && s.pb.hydEng1 && !s.pb.fire1 && !s.flt.hydG;
         const pY = (s.eng[1].n2 >= 50 && s.pb.hydEng2 && !s.pb.fire2 && !s.flt.hydY) || (s.pb.hydYel && s.buses.ac2);
         const leak = (k) => !!s.flt[k] && s.flt[k].kind !== 'pump';
-        if (s.pb.ptu && !s.flt.ptuOvht && s.buses.dcbat && ((!pG && pY && !leak('hydG')) || (!pY && pG && !leak('hydY')))) right.push({ t: 'HYD PTU', c: 'g' });
+        const ptu = typeof A.sys.ptuRunning === 'function' ? A.sys.ptuRunning()
+            : s.pb.ptu && !s.flt.ptuOvht && s.buses.dcbat && ((!pG && pY && !leak('hydG')) || (!pY && pG && !leak('hydY')));
+        if (ptu) right.push({ t: 'HYD PTU', c: 'g' });
         if (s.rat) right.push({ t: 'RAT OUT', c: ph === 1 || ph === 2 ? 'a' : 'g' });
         if (s.emerGen) right.push({ t: 'EMER GEN', c: 'g' });
         if (s.pb.ram) right.push({ t: 'RAM AIR ON', c: 'g' });
@@ -360,6 +386,7 @@
         const ab = autoBrk();
         if (ab && ab !== 'OFF') right.push({ t: `AUTO BRK ${ab}`, c: 'g' });
         if (s.pb.gpwsFlap === false) right.push({ t: 'GPWS FLAP MODE OFF', c: 'g' });
+        if (s.pb.gpwsLdg) right.push({ t: 'GPWS FLAP 3', c: 'g' });
         if (s.pb.gpwsTerr === false) right.push({ t: 'TERR OFF', c: (ph === 2 && !v.toNormal && !v.toMemo) || ph === 6 ? 'g' : 'a' });
         return { left, right };
     }
@@ -566,7 +593,9 @@
         const d = new Date();
         const utc = `${String(d.getUTCHours()).padStart(2, '0')} <i>H</i> ${String(d.getUTCMinutes()).padStart(2, '0')}`;
         const started = s.eng.some((e) => e.s === 'run' || e.s === 'start' || e.n2 > 1) || f.phase === 'AIR';
-        const gw = started ? `<b class="g">${Math.round((ZFW + s.fuel.L + s.fuel.C + s.fuel.R) / 100) * 100}</b> <i>KG</i>` : '<b class="b">-----</b> <i>KG</i>';
+        // 毛重：MCDU INIT B 的 ZFW（LEV 的 fcu.state.zfw，噸）＋油量；沒輸入時用 58.0 噸
+        const zfw = num(f.zfw) ? f.zfw * 1000 : ZFW;
+        const gw = started ? `<b class="g">${Math.round((zfw + s.fuel.L + s.fuel.C + s.fuel.R) / 100) * 100}</b> <i>KG</i>` : '<b class="b">-----</b> <i>KG</i>';
         return '<div class="sd-bot">' +
             `<div><span>TAT</span> <b class="g">${sg(tat)}</b> <i>°C</i><br><span>SAT</span> <b class="g">${sg(sat)}</b> <i>°C</i>${f.baroStd ? '<br><span>ISA</span> <b class="g">+0</b> <i>°C</i>' : ''}</div>` +
             `<div class="sd-utc"><span>UTC</span><br><b class="g">${utc}</b></div>` +

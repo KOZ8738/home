@@ -45,6 +45,14 @@
     fwcReset();
     fault.fwc = fwc;
     function cautEdge() { mw.caut = true; fwc.chime = true; fwc.cautOffAt = 0; }
+    // 每 5 秒重複的琥珀色警戒（AUTO FLT A/THR LIMITED、ENG THRUST LOCKED）：再響一次、MASTER CAUT 再亮、清掉的訊息再出現
+    const REPEAT = ['athrLim', 'thrLk'];
+    function repeatCaut(key) {
+        if (fwc.canc && fwc.canc[key]) return;
+        if (fwc.cleared) delete fwc.cleared[key];
+        fwc.repCaut = true;
+        cautEdge();
+    }
     // 按 FIRE 按鈕會停掉那個火警的鈴聲（火警燈要等火熄了才滅）
     const SILENCED_BY = { fire1: 'fire1', fire2: 'fire2', apuFire: 'fireapu' };
     const FL100 = 10100;   // 失壓：降到 FL100（含）以下
@@ -132,13 +140,25 @@
                     { t: `ENG MODE ........ IGN/START`, ok: st.sel.mode === 'IGN/START' || st.eng[n - 1].s === 'run' },
                     { t: `ENG MASTER ${n} ........ ON（重新啟動）`, ok: st.eng[n - 1].s === 'run' }
                 ];
-                const L = [
-                    { t: `THR LEVER ${n} ........ IDLE`, ok: true },
+                // PRO-ABN-ENG ENG 1(2) FAIL：空中 ENG MODE SEL IGN、推力桿 IDLE、30 秒沒有重新點火就 MASTER OFF；
+                // 這個故障是發動機損壞（不能再啟動）：FIRE P/B、AGENT 1。地面只有推力桿 IDLE、MASTER OFF
+                if (!inAir()) return [
+                    { t: `THR LEVER ${n} ........ IDLE`, ok: thrIdle(st, n) },
                     { t: `ENG MASTER ${n} ........ OFF`, ok: st.sel[mk] === 'OFF' }
                 ];
-                if (inAir()) L.push({ t: 'MAX ALT ........ FL 200（只剩單發）', ok: F().alt <= 20500 });
-                return L;
+                const f = st.fire[n];
+                const w = f.pushedAt === null ? 10 : 10 - (st.t - f.pushedAt);
+                return [
+                    { t: 'ENG MODE SEL ........ IGN', ok: st.sel.mode === 'IGN/START' },
+                    { t: `THR LEVER ${n} ........ IDLE`, ok: thrIdle(st, n) },
+                    { t: `ENG MASTER ${n} ........ OFF`, ok: st.sel[mk] === 'OFF' },
+                    { t: `ENG ${n} FIRE P/B ........ PUSH`, ok: !!st.pb['fire' + n] },
+                    { t: w > 0 ? `AGENT 1 AFTER ${Math.ceil(w)} S ........ DISCH` : 'AGENT 1 ........ DISCH', ok: !!st.pb[`ag${n}a`], wait: f.pushedAt === null ? 0 : w },
+                    { t: 'MAX ALT ........ FL 200（只剩單發）', ok: F().alt <= 20500 }
+                ];
             },
+            // FCOM：ENG FAIL 的條件是 MASTER ON、FIRE 按鈕沒按；關掉 MASTER 或按了 FIRE 按鈕之後換成 ENG n SHUT DOWN
+            hideAlert: (st, d) => !d.restartable && (st.sel[mk] === 'OFF' || !!st.pb['fire' + n]),
             lit: () => []
         });
     }
@@ -499,8 +519,11 @@
             return 6;
         }
         fph.liftT = null; fph.was6 = false; fph.ldgArm = false;
+        // 80 節以下中止起飛：回到 phase 2（不是落地後的 phase 9）
+        if (f.phase === 'ROLL' && f.rto && !fph.rto80) { if (f.ias >= 80) fph.rto80 = true; else { fph.landed = false; return run > 0 ? 2 : 1; } }
         if (f.phase === 'ROLL') { fph.landed = true; fph.offT = null; return f.ias >= 80 ? 8 : 9; }
-        if (toPower()) { fph.landed = false; return f.ias >= 80 ? 4 : 3; }
+        fph.rto80 = false;
+        if (toPower()) { fph.landed = false; if (f.ias >= 80) fph.rto80 = true; return f.ias >= 80 ? 4 : 3; }
         if (fph.landed) {
             if (run > 0 && fph.offT === null) return 9;
             if (run > 0) { fph.landed = false; return 2; }      // 關車後又啟動：新的一趟
@@ -544,7 +567,7 @@
         // 注入的故障
         for (const id in st.flt) {
             const d = st.flt[id], def = byId[id];
-            if (!def || d.hidden || def.noAlert) continue;
+            if (!def || d.hidden || def.noAlert || (def.hideAlert && def.hideAlert(st, d))) continue;
             const key = id === 'elecEmer' ? 'emer' : id === 'decomp' ? 'cab' : id;
             // 失壓程序做完：警告結束，只留下 STATUS 的限制
             if (d.done && def.status) { stsOnly.push({ sts: def.status(st, d) }); continue; }
@@ -624,6 +647,21 @@
                 });
             });
         }
+        // L/G GEAR NOT DOWN（PRO-ABN-LG）：條件由 LEV 的 A.fcu.gearNotDown() 判斷（'N1'＝推力低、'FLAPS'＝襟翼放下、不是起飛推力）；
+        // 襟翼條件觸發時聲音只能用 EMER CANC 停（按 MASTER WARN 停不了）。只有機組注意，沒有處置動作
+        const gnd = f && A.fcu && typeof A.fcu.gearNotDown === 'function' ? A.fcu.gearNotDown() : false;
+        // 起飛階段（flight phase 3–5）抑制：單發起飛收起落架時不會誤觸發（FCOM 的抑制表是圖，這裡照一般的 T.O INHIBIT）
+        if (gnd) add({ key: 'gearNotDn', lvl: 3, title: 'L/G GEAR NOT DOWN', page: 'WHEEL', inh: (p) => p >= 3 && p <= 5, noMwAck: gnd === 'FLAPS' });
+        if (f) {
+            // ENG THR LEVERS NOT SET（PRO-ABN-ENG）：地面推力桿在 FLX/MCT 但沒有 FLEX 溫度，3 秒後出現（LEV 的 thrLvrNotSet）
+            // 自動 TOGA 之後推力桿還是不在 TOGA：FADEC 的推力模式和推力桿位置仍然不符，警戒留著，推到 TOGA 才消失
+            if (f.thrLvrNotSet || (f.autoToga && (f.phase === 'GND' || f.phase === 'TO'))) add({ key: 'thrNotSet', title: 'ENG THR LEVERS NOT SET', page: 'ENG', inh: () => false, lines: [{ t: 'THR LEVERS ........ TOGA', ok: false }] });
+            // AUTO FLT A/THR LIMITED（PRO-ABN-AUTO_FLT、DSC-22_30-50-30）：A/THR 作動、推力桿在 CL（單發 MCT）以下；
+            // 每 5 秒重複（單響和 MASTER CAUT 由 LEV 的 lvrClb 事件觸發，見下面）
+            if (f.athrLimited && air) add({ key: 'athrLim', own: true, title: 'AUTO FLT A/THR LIMITED', inh: () => false, lines: [{ t: 'THR LEVERS ........ MOVE', ok: false }] });
+            // ENG THRUST LOCKED（PRO-ABN-ENG、DSC-22_30-50-40）：A/THR 非正常斷開後 5 秒內推力桿沒動，之後每 5 秒重複
+            if (f.thrLk && fwc.thrLkAt !== null && st.t - fwc.thrLkAt >= 5) add({ key: 'thrLk', own: true, title: 'ENG THRUST LOCKED', page: 'ENG', inh: () => false, lines: [{ t: 'THR LEVERS ........ MOVE', ok: false }] });
+        }
         const both = has('hydG') && has('hydY') && st.flt.hydG.kind !== 'pump' && st.flt.hydY.kind !== 'pump';
         if (both) add({ key: 'altn', title: 'F/CTL ALTN LAW', sub: ['(PROT LOST)'], page: 'F/CTL', sts: { proc: ['L/G ........ GRVTY EXTN'], info: ['ALTN LAW : PROT LOST'] } });
         // T.O CONFIG 警告（DSC-31-15 Configuration Warnings）：按 T.O CONFIG（停機剎車除外）或加起飛推力時觸發
@@ -642,7 +680,7 @@
         Object.assign(fwc, {
             list: [], stsOnly: [], act: {}, cleared: {}, canc: {}, secDone: {}, seq: 0, newAlert: false, restoring: false,
             stsShown: false, normalUntil: 0, stsNormalUntil: 0, rclPh: null, cfgLatch: {}, toMemo: false, toNormal: false,
-            ir12: false, prevFlap: null, bothRunT: null
+            ir12: false, prevFlap: null, bothRunT: null, thrLkAt: null, thrLkNext: null, repCaut: false
         });
         fphReset();
     }
@@ -687,6 +725,8 @@
         const cfg = cfgConds();
         for (const k in fwc.cfgLatch) if (!cfg[k]) delete fwc.cfgLatch[k];
         if (fwc.toNormal && (cfg.cfgFlaps || cfg.cfgSpdBrk)) fwc.toNormal = false;
+        // 推力鎖（THR LK）開始的時間：5 秒後 ENG THRUST LOCKED
+        if (f && f.thrLk) { if (fwc.thrLkAt === null) fwc.thrLkAt = st.t; } else fwc.thrLkAt = null;
 
         const c = collect(st);
         fwc.list = c.alerts; fwc.stsOnly = c.stsOnly;
@@ -700,11 +740,20 @@
             fwc.act[a.key] = { seq: ++fwc.seq };
             if (fwc.restoring || a.own) return;
             fwc.newAlert = true;   // 新的警告：SD 換到它的系統頁（手動選的頁被取代）
-            if (a.lvl === 3) { fwc.red[a.key] = { ack: false }; mw.warn = true; }
+            if (a.lvl === 3) { fwc.red[a.key] = { ack: false, noMwAck: !!a.noMwAck }; mw.warn = true; }
             else if (a.lvl === 2) cautEdge();
         });
         fwc.restoring = false;
         for (const k in fwc.act) if (!present[k]) { delete fwc.act[k]; delete fwc.cleared[k]; }
+        c.alerts.forEach((a) => { if (fwc.red[a.key]) fwc.red[a.key].noMwAck = !!a.noMwAck; });
+        // ENG THRUST LOCKED 每 5 秒重複（單響、MASTER CAUT、按 CLR 清掉的也重新顯示）
+        if (fwc.act.thrLk) { if (fwc.thrLkNext === null || st.t >= fwc.thrLkNext) { repeatCaut('thrLk'); fwc.thrLkNext = st.t + 5; } }
+        else fwc.thrLkNext = null;
+        // 重複的警戒（A/THR LIMITED、THRUST LOCKED）都結束了：MASTER CAUT 熄滅（還有別的琥珀色警戒就留著）
+        if (fwc.repCaut && !REPEAT.some((k) => fwc.act[k])) {
+            fwc.repCaut = false;
+            if (!fwc.athr && !shownAlerts().some((a) => a.lvl === 2 && !REPEAT.includes(a.key))) mw.caut = false;
+        }
         for (const k in fwc.red) if (!fwc.act[k]) delete fwc.red[k];
         const sec = []; activeAlerts().forEach((a) => a.sec.forEach((p) => sec.push(p)));
         for (const k in fwc.secDone) if (!sec.includes(k)) delete fwc.secDone[k];
@@ -947,7 +996,7 @@
     }
     fault.mwPush = () => {
         mw.warn = false;
-        for (const k in fwc.red) fwc.red[k].ack = true;
+        for (const k in fwc.red) if (!fwc.red[k].noMwAck) fwc.red[k].ack = true;
         apAck();
         fwc.cchordCont = false;   // 按 MASTER WARN 也會停掉連續的 C 和弦（高度偏離）
     };
@@ -1002,6 +1051,9 @@
         else if (det.type === 'takeoverPb') apAck();
         else if (det.type === 'athrOff') onAthrOff(det);
         else if (det.type === 'athrPb') athrAck();
+        // LVR CLB／LVR MCT 每 5 秒的提醒：推力桿在 CL（MCT）以下＝AUTO FLT A/THR LIMITED，單響和 MASTER CAUT 由 FWC 負責
+        // （preventDefault，LEV 就不自己響）；推力桿在 CL 以上只有 LEV 的單響
+        else if (det.type === 'lvrClb' && det.caut && S().buses.dcbat) { e.preventDefault(); repeatCaut('athrLim'); }
         else if (det.type === 'hundredAbove') sayLater('HUNDRED ABOVE', 2);
         else if (det.type === 'minimum' && !det.noDh) sayLater('MINIMUM', 2);   // NO DH（CAT 3 DUAL）沒有 MINIMUM，照報 ONE HUNDRED
     });
@@ -1018,8 +1070,9 @@
             if (fwc.athr && fwc.athr.kind === 'memo' && t - fwc.athr.t0 > 9000) athrAck();
         }
         if (fwc.cautOffAt && t >= fwc.cautOffAt) { fwc.cautOffAt = 0; mw.caut = false; }
-        // 警告都消失了：MASTER WARN 熄滅
+        // 警告都消失了：MASTER WARN 熄滅；琥珀色警戒的情況都結束了：MASTER CAUT 熄滅（DSC-31-30 ATTENTION GETTERS）
         if (mw.warn && !Object.keys(fwc.red).length && !fwc.ap) mw.warn = false;
+        if (mw.caut && !fwc.athr && !(f && f.lvrCaut) && !fwc.list.some((a) => a.lvl === 2 && fwc.act[a.key])) mw.caut = false;
 
         // 聲音（要有直流電）
         fwc.crcOn = Object.keys(fwc.red).some((k) => !fwc.red[k].ack && !(SILENCED_BY[k] && st.pb[SILENCED_BY[k]]));

@@ -164,7 +164,7 @@ await test('unpairing a Navdata key, or staff signing the pilot out: Polaris Cam
   try {
     const k = await navPair(env, 'PAW0006', 'Sim PC 6');
     assert.equal(await navUnpair(env, 'PAW0006', k.kid), true);
-    assert.deepEqual(calls.pop(), { id: 'id:pilot:PAW0006', u: 'https://cam/revoke', method: 'POST', body: { pilot: 'PAW0006', kid: k.kid } });
+    assert.deepEqual(calls.pop(), { id: 'id:pilot:PAW0006', u: 'https://cam/revoke-pub?pilot=PAW0006', method: 'POST', body: { pilot: 'PAW0006', kid: k.kid } });
     assert.equal(await navUnpair(env, 'PAW0006', k.kid), false); assert.equal(calls.length, 0, 'nothing removed: nothing told');
     fail = true;
     const k2 = await navPair(env, 'PAW0006', 'Sim PC 7');

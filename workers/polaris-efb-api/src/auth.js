@@ -143,14 +143,14 @@ export async function navUnpair(env, u, kid) {
    (CamRelay in cam.js; kid left out: every such socket of the pilot). Best effort: an error there never fails the
    unpairing or the sign-out (the ticket itself lasts 60 s; a socket already open is what this closes).
    (env.CAM directly, not through cam.js, which imports this file.)
-   TODO(cam revoke, reconcile with cam.js): the endpoint as agreed is POST https://cam/revoke { pilot, kid? } on
-   env.CAM.get(env.CAM.idFromName('pilot:' + PILOT)) (cam.js pilotStub); cam.js's /revoke there also takes
-   { emails, keep } (staff roles), so the body is told apart by pilot/kid. Check the path and body against cam.js. */
+   The call is cam.js's POST https://cam/revoke-pub?pilot=PILOT { pilot, kid? } on the pilot's channel
+   env.CAM.get(env.CAM.idFromName('pilot:' + PILOT)) (see cam.js camRevokePub; made here rather than imported, as cam.js
+   imports auth.js). Its own /revoke is the staff-roles one ({ emails, keep }). */
 async function camNavRevoke(env, pilot, kid) {
   try {
     const C = env && env.CAM; if (!C || typeof C.idFromName !== 'function' || typeof C.get !== 'function') return;
     const p = String(pilot == null ? '' : pilot).trim().toUpperCase(); if (!/^[A-Z0-9]{2,16}$/.test(p)) return;
-    await C.get(C.idFromName('pilot:' + p)).fetch('https://cam/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(kid ? { pilot: p, kid } : { pilot: p }) });
+    await C.get(C.idFromName('pilot:' + p)).fetch('https://cam/revoke-pub?pilot=' + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(kid ? { pilot: p, kid } : { pilot: p }) });
   } catch (e) { console.warn('[auth] Polaris Cam revoke', e && e.message); }
 }
 /** Which pilot's Navdata sent this request: { u, kid }, or null when its key is no good for good (not one, not

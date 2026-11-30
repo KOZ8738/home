@@ -3,7 +3,7 @@
    charts took effect (1_AIP(PDF)/<AIP date>/AD2_Separate/RJTT__20261126/RJTT__IAC (ILS Z RWY34L)_20260416.pdf). The
    portal needs a sign-in, so an admin drops that folder on /admin › Nav Data; the page sends each aerodrome folder that
    isn't here yet, file by file, then commits it. A folder dated later than today waits and takes over on its date
-   (00:00 UTC); the one in force before it stays until then. The PDFs are kept in R2 (CHARTS), only for signed-in pilots.
+   (00:00 UTC); the one in force before it stays until then, and the pilots get neither its list nor its PDFs before. The PDFs are kept in R2 (CHARTS), only for signed-in pilots.
 
    R2 (CHARTS): jp/<ICAO>/<yyyymmdd>/<i>.pdf
    KV (STORE):  jpch:v1:idx -> { at, apts: { RJTT: [{ eff: '20261126', n, size, at, by }] } }
@@ -20,6 +20,8 @@
    cnch:v1:, through /admin/api/navdata/cncharts…, with cycle=CNyyyymmdd and file=ZBAA/<chart number, as 3P-8>. */
 import { kvJson, plainObj, StoreError } from './kvread.js';
 
+/* how long the version before the one in force still opens, for a Charts list opened before the change (pdf) */
+const GRACE = 24 * 3600_000;
 const PDF_MAX = 60 * 1024 * 1024, FILES_MAX = 400, SWIM = 'https://top.swim.mlit.go.jp/swim/', EAIP = 'https://www.eaipchina.cn/';
 const jsonRes = (body, status, headers) => new Response(JSON.stringify(body), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers } });
 const effIso = (e) => e.slice(0, 4) + '-' + e.slice(4, 6) + '-' + e.slice(6, 8);
@@ -176,13 +178,35 @@ function mk(R) {
       next: next ? { eff: effIso(next.eff) } : null, pending,
       charts: L.files.map((f) => ({ code: f.code, group: f.group, name: f.name, pdf: icao + '/' + f.key, changed: f.chg ? true : f.d === act.eff })), notFound: false };
   }
-  /* one chart PDF: cycle=<CY>yyyymmdd&file=<ICAO>/<key> */
-  async function pdf(url, env, h, me) {
+  /* one chart PDF: cycle=<CY>yyyymmdd&file=<ICAO>/<key>. Only the version the Charts list shows now (pick's act: the
+     one in force, or the first to come while none is yet), so a version staff committed ahead stays unseen until its
+     date. opt.any (staff on /admin, behind Cloudflare Access): any version uploaded, to check one before it takes over */
+  async function pdf(url, env, h, me, opt = {}) {
     const cycle = url.searchParams.get('cycle') || '', file = url.searchParams.get('file') || '';
     const eff = cycle.slice(2), apt = file.slice(0, 4), key = file.slice(5);
     if (!new RegExp('^' + R.cy + '\\d{8}$').test(cycle) || !aptOk(apt) || file[4] !== '/' || !key || key.length > 240) return jsonRes({ error: 'Invalid chart' }, 400, h);
     if (!me) return jsonRes({ error: 'Sign in to see ' + R.label + ' charts' }, 401, h);
     if (!env.CHARTS) return jsonRes({ error: 'Chart storage is not connected' }, 503, h);
+    if (!(opt && opt.any)) {
+      /* the index as this isolate has it (a minute at most), and once more from KV when that says no: a list read in
+         another isolate may already show a version committed since. For GRACE after a version takes over, the one before
+         it too: a Charts list opened before then still names it (the EFB keeps a list it has), and its PDFs are still in
+         R2 until the next commit drops it */
+      const shown = async (fresh) => {
+        const now = Date.now(), vers = (await readIdx(env, fresh)).apts[apt] || [], v = pick(vers, now).act;
+        if (!v) return false;
+        if (v.eff === eff) return true;
+        if (now - effT(v.eff) >= GRACE) return false;
+        const prev = vers.filter((x) => effT(x.eff) < effT(v.eff)).sort((a, b) => effT(b.eff) - effT(a.eff))[0];
+        return !!prev && prev.eff === eff;
+      };
+      try {
+        if (!(await shown(false)) && !(await shown(true))) {
+          if (effOk(eff) && effT(eff) > Date.now()) return jsonRes({ error: 'That ' + R.label + ' chart is not in force yet' }, 403, h);
+          return jsonRes({ error: 'That chart is no longer in ' + R.label + ' here. Open the chart list again.' }, 404, h);
+        }
+      } catch (e) { return jsonRes({ error: e.message }, e.status || 503, h); }
+    }
     let L; try { L = await readList(env, apt, eff); } catch (e) { return jsonRes({ error: e.message }, e.status || 503, h); }
     const f = L && Array.isArray(L.files) && L.files.find((x) => x.key === key);
     if (!f) return jsonRes({ error: 'That chart is no longer in ' + R.label + ' here. Open the chart list again.' }, 404, h);

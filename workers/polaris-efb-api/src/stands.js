@@ -13,12 +13,14 @@
 
    KV (STORE):  stands:v1:plan -> { on, dep, ls, sig, inr, lead, miss: 'skip' | 'ground', apts: { ICAO: [{ stands, fl: 'all'|'dom'|'intl', ac: 'all'|'narrow'|'wide', term }] }, at, swAt, aptsAt, by }
                 (ac: 'narrow' is shown as Normal, 'wide' as Heavy; swAt and aptsAt: when the switches and the gates last
-                changed, at: when either did. A plan from before them reads at for both)
+                changed, at: when either did. A plan from before them reads at for both; changed through the ops
+                ledger, its "doc:plan" object, and copied here: see savePlan)
                 stands:v1:log  -> [{ k, t, cs, dep, arr, ac, wide, fl, eta, stand, term, by, aoc, pilot, cid, name }] (two days) */
 import { aocSend } from './aoc.js';
 import { aocTpl, aocMsg } from './aoctpl.js';
 import { PAW_APTS } from './live.js';
 import { kvJson, plainObj } from './kvread.js';
+import { docEdit, docRead, hasLedger } from './ledger.js';
 
 class StandError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const PLAN = 'stands:v1:plan', LOG = 'stands:v1:log', LEAD_DEF = 30, GAP_MS = 45 * 60_000, OCC_M = 45, RULES_MAX = 20, STANDS_MAX = 300;
@@ -74,8 +76,9 @@ const PLAN_DOWN = 'The gate plan is temporarily unavailable; please try again';
 const SW_KEYS = ['on', 'dep', 'ls', 'sig', 'inr', 'lead', 'miss'];
 const swOf = (o) => ({ on: !!o.on, dep: o.dep === true, ls: o.ls !== false, sig: o.sig !== false, inr: o.inr !== false, lead: o.lead || LEAD_DEF, miss: o.miss === 'ground' ? 'ground' : 'skip' });
 const tOf = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
-async function readPlan(kv) {
-  const v = await kvJson(kv, PLAN, { shape: 'object', msg: PLAN_DOWN, Err: StandError }), o = v || {};
+async function readPlan(kv) { return planOf(await kvJson(kv, PLAN, { shape: 'object', msg: PLAN_DOWN, Err: StandError })); }
+function planOf(v) {
+  const o = v || {};
   if (o.apts != null && !plainObj(o.apts)) { console.warn('[stands] the stored gate plan is not a plan'); throw new StandError(503, PLAN_DOWN); }
   const at = tOf(o.at, 0);
   return { ...swOf(o), apts: o.apts || {}, at, swAt: tOf(o.swAt, at), aptsAt: tOf(o.aptsAt, at), by: o.by || '' };
@@ -242,8 +245,12 @@ function cleanPlan(b) {
    base: the swAt (part 'sw'), aptsAt (part 'apts') or at (the whole plan) of the plan the page changed. When KV has
    moved on since (someone else saved that half), the save is refused, 409 { conflict: true, plan: the plan now },
    rather than lose their change; the other half moving on is no conflict. Without base, no check (older pages).
-   lim (from the admin's roles): the half this person's role may not change is kept as it is (403 for a part save of it). */
-async function savePlan(kv, b, who, lim) {
+   lim (from the admin's roles): the half this person's role may not change is kept as it is (403 for a part save of it).
+   The plan is changed through the ops ledger (ledger.js docEdit, Dec 2026): the base is checked against the plan as
+   the ledger has it and the save is committed only if nothing changed in between (else made again, and checked
+   again), so two saves of the same half at once are never both let through, and a part save (with base or without)
+   always keeps the other half as it is then. KV keeps the copy the cron reads. */
+async function savePlan(env, b, who, lim) {
   if (!plainObj(b)) throw new StandError(400, 'Bad body');
   const part = b.part == null || b.part === '' ? '' : String(b.part);
   if (part && part !== 'sw' && part !== 'apts') throw new StandError(400, 'part is sw or apts');
@@ -252,27 +259,35 @@ async function savePlan(kv, b, who, lim) {
   if (part === 'apts' && !plainObj(b.apts)) throw new StandError(400, 'Send the gates (apts)');
   const base = b.base == null || b.base === '' ? null : +b.base;
   if (base != null && !isFinite(base)) throw new StandError(400, 'Bad base');
-  const cur = await readPlan(kv), seen = part === 'sw' ? cur.swAt : part === 'apts' ? cur.aptsAt : cur.at;
-  if (base != null && base !== seen) {
-    const what = part === 'sw' ? 'the automatic messages' : part === 'apts' ? 'the gate plan' : 'the plan';
-    const error = cur.by && cur.by === who ? 'You changed ' + what + ' in another window meanwhile, so this change was not saved. The newer one is shown now: make this one again if it is still needed.'
-      : 'Someone else' + (cur.by ? ' (' + cur.by + ')' : '') + ' changed ' + what + ' while you had it open, so yours was not saved. Their change is shown now: make yours again if it is still needed.';
-    return jsonRes({ error, conflict: true, plan: cur }, 409);
-  }
-  /* a whole-plan save without gates keeps the gates (never an empty plan by omission) */
-  const chSw = part !== 'apts' && !(lim && lim.sw), chApts = part !== 'sw' && !(lim && lim.apts) && plainObj(b.apts);
-  const sent = part === 'sw' ? Object.fromEntries(SW_KEYS.filter((k) => b[k] !== undefined).map((k) => [k, b[k]])) : b;
-  const src = { ...swOf(cur), ...(chSw ? sent : {}), apts: chApts ? b.apts : cur.apts };
-  /* later than the plan it replaces, even within the same millisecond, so a base always tells two saves apart */
-  const now = Math.max(Date.now(), cur.at + 1, cur.swAt + 1, cur.aptsAt + 1);
-  const p = { ...cleanPlan(src), at: now, swAt: chSw ? now : cur.swAt, aptsAt: chApts ? now : cur.aptsAt, by: who };
-  await kv.put(PLAN, JSON.stringify(p));
-  return jsonRes({ ok: true, plan: p });
+  const r = await docEdit(env, 'plan', (v) => {
+    const cur = planOf(v[PLAN]), seen = part === 'sw' ? cur.swAt : part === 'apts' ? cur.aptsAt : cur.at;
+    if (base != null && base !== seen) {
+      const what = part === 'sw' ? 'the automatic messages' : part === 'apts' ? 'the gate plan' : 'the plan';
+      const error = cur.by && cur.by === who ? 'You changed ' + what + ' in another window meanwhile, so this change was not saved. The newer one is shown now: make this one again if it is still needed.'
+        : 'Someone else' + (cur.by ? ' (' + cur.by + ')' : '') + ' changed ' + what + ' while you had it open, so yours was not saved. Their change is shown now: make yours again if it is still needed.';
+      return { conflict: { error, conflict: true, plan: cur } };
+    }
+    /* a whole-plan save without gates keeps the gates (never an empty plan by omission) */
+    const chSw = part !== 'apts' && !(lim && lim.sw), chApts = part !== 'sw' && !(lim && lim.apts) && plainObj(b.apts);
+    const sent = part === 'sw' ? Object.fromEntries(SW_KEYS.filter((k) => b[k] !== undefined).map((k) => [k, b[k]])) : b;
+    const src = { ...swOf(cur), ...(chSw ? sent : {}), apts: chApts ? b.apts : cur.apts };
+    /* later than the plan it replaces, even within the same millisecond, so a base always tells two saves apart */
+    const now = Math.max(Date.now(), cur.at + 1, cur.swAt + 1, cur.aptsAt + 1);
+    const p = { ...cleanPlan(src), at: now, swAt: chSw ? now : cur.swAt, aptsAt: chApts ? now : cur.aptsAt, by: who };
+    return { p, put: { [PLAN]: p } };
+  }, { Err: StandError, msg: PLAN_DOWN });
+  return r.conflict ? jsonRes(r.conflict, 409) : jsonRes({ ok: true, plan: r.p });
+}
+/* the plan for the Gates and Automatic messages pages, as the ledger has it (their base must be the plan's own, or a
+   save after another's in another location is refused for no reason); KV when there is no ledger, or it does not answer */
+async function planNow(env) {
+  if (hasLedger(env)) { try { return planOf((await docRead(env, 'plan')).v[PLAN]); } catch (e) { if (e instanceof StandError) throw e; console.warn('[stands] plan from the ledger', e && e.message); } }
+  return readPlan(env.STORE);
 }
 export async function standsAdmin(req, url, path, env, who, deps, lim) {
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503);
   try {
-    if (req.method === 'GET' && path === '/admin/api/stands') return jsonRes({ plan: await readPlan(kv), log: await readLog(kv), apts: PAW_APTS, now: Date.now() });
+    if (req.method === 'GET' && path === '/admin/api/stands') return jsonRes({ plan: await planNow(env), log: await readLog(kv), apts: PAW_APTS, now: Date.now() });
     /* the Gates page's airport map: the stands with a pilot on VATSIM on them now */
     if (req.method === 'GET' && path === '/admin/api/stands/busy') {
       const I = String(url.searchParams.get('icao') || '').toUpperCase(); if (!okIcao(I)) throw new StandError(400, 'Pick an airport');
@@ -282,7 +297,7 @@ export async function standsAdmin(req, url, path, env, who, deps, lim) {
     /* same-origin only: the admin page posts as JSON, which a form on another site cannot send */
     if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new StandError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new StandError(400, 'Bad body'); }
-    if (path === '/admin/api/stands') return await savePlan(kv, b, who, lim);
+    if (path === '/admin/api/stands') return await savePlan(env, b, who, lim);
     /* which stand a flight would get now (nothing is sent) */
     if (path === '/admin/api/stands/try') {
       const I = String(b.icao || '').toUpperCase(); if (!okIcao(I)) throw new StandError(400, 'Pick an airport');

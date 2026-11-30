@@ -62,8 +62,10 @@ class_name = "CamRelay"
 
 # LEDGER the ops ledger (src/ledger.js), two objects of one class: "aoc", the AOC message index, changed in order from
 #        every isolate (the cron, the jobs queue, staff) and copied to KV for the readers; "stands", the stand each
-#        flight was given, per airport, so two runs a minute apart never give one stand to two arrivals. Nothing to set up: the deploy creates it
-#        (migration "ledger-v1" below).
+#        flight was given, per airport, so two runs a minute apart never give one stand to two arrivals; and one
+#        "doc:<name>" object each for the OOOI watch and log, the calendar, the admin roles, the AOC wording and the
+#        gate plan, changed in order and copied to KV (Dec 2026: same class, no new migration). Nothing to set up: the
+#        deploy creates it (migration "ledger-v1" below).
 [[durable_objects.bindings]]
 name = "LEDGER"
 class_name = "OpsLedger"

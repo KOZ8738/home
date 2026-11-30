@@ -27,6 +27,7 @@ import { oooAdmin } from './ooo.js';
 import { tasksAdmin } from './tasks.js';
 import { taskMailReady } from './taskmail.js';
 import { kvJson, plainObj, queue } from './kvread.js';
+import { docEdit, docRead, hasLedger } from './ledger.js';
 
 class MailError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const MAIL_MAX = 300, BODY_MAX = 20000, ATT_MAX = 5 * 1024 * 1024, ATT_COUNT = 5;
@@ -192,18 +193,29 @@ const ROLES_DOWN = 'Roles are temporarily unavailable; please try again';
 /* Fails closed. Only a key that is not there means roles are off (everyone signed in is an administrator); a KV error
    or a stored value that is not a roles record throws MailError 503, and is never kept in ROLES_MEM, so a storage
    hiccup can never make everyone an administrator, nor let a change write roles back from an empty read.
-   fresh: read KV itself, not the 10-second copy (before a change) */
-async function readRoles(kv, fresh = false) {
+   fresh: not the 10-second copy (a WebSocket opening, the roles page).
+   With the ops ledger (ledger.js, Dec 2026) the roles are kept and changed in its "doc:roles" object, and read from
+   there, so a change (a person removed, a role given fewer pages) holds in every isolate within the 10-second copy,
+   not once KV's copy has reached every location (a minute or more). A ledger that does not answer is read past, to
+   KV's copy (written after each change, so about a minute behind at most); a ledger answer that is not a roles
+   record, or KV failing as well, is 503 as above, never roles off. */
+async function readRoles(env, fresh = false) {
   if (!fresh && ROLES_MEM.v && Date.now() - ROLES_MEM.at < 10000) return ROLES_MEM.v;
-  const raw = await kvJson(kv, ROLES, { shape: 'object', msg: ROLES_DOWN, Err: MailError });
+  let raw;
+  if (hasLedger(env)) { try { raw = (await docRead(env, 'roles')).v[ROLES]; } catch (e) { console.warn('[roles] from the ledger:', e && e.message); } }
+  if (raw === undefined) raw = await kvJson(env && env.STORE, ROLES, { shape: 'object', msg: ROLES_DOWN, Err: MailError });
+  const v = rolesOf(raw); ROLES_MEM = { at: Date.now(), v }; return v;
+}
+/* the roles from what is kept: null (nothing kept) is roles off; anything but a roles record throws 503 */
+function rolesOf(raw) {
   let v;
   if (raw === null) v = { people: {}, roles: JSON.parse(JSON.stringify(DEFAULT_ROLES)) };
   else {
     /* every roles record written here has its people (an empty list while roles are off); without them it is not one */
-    if (!plainObj(raw.people) || (raw.roles != null && !plainObj(raw.roles))) { console.warn('[roles] the stored roles are not a roles record'); throw new MailError(503, ROLES_DOWN); }
+    if (!plainObj(raw) || !plainObj(raw.people) || (raw.roles != null && !plainObj(raw.roles))) { console.warn('[roles] the stored roles are not a roles record'); throw new MailError(503, ROLES_DOWN); }
     v = { ...raw, roles: raw.roles || JSON.parse(JSON.stringify(DEFAULT_ROLES)) };
   }
-  ROLES_MEM = { at: Date.now(), v }; return v;
+  return v;
 }
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const roleOf = (R, email) => { if (!Object.keys(R.people).length) return 'admin'; const p = own(R.people, email) ? R.people[email] : null; if (!p) return null; return p.role === 'admin' || own(R.roles, p.role) ? p.role : null; };
@@ -225,7 +237,7 @@ function permsOf(R, id) {
    roles are off (everyone signed in is an administrator), the ADMIN_EMAILS list, as no one else is known by name */
 export async function navRecipients(env) {
   const kv = env && env.STORE; if (!kv) return { list: [] };
-  const R = await readRoles(kv), people = Object.keys(R.people);
+  const R = await readRoles(env), people = Object.keys(R.people);
   if (!people.length) return { rolesOff: true, list: [...new Set(String((env && env.ADMIN_EMAILS) || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)))] };
   return { list: people.filter((e) => { const id = roleOf(R, e); return !!id && permsOf(R, id).can.includes('navdata'); }) };
 }
@@ -236,7 +248,7 @@ export async function navRecipients(env) {
    names: { role id: name } }, or null */
 export async function staffOfPilot(env, pilot) {
   const kv = env && env.STORE, P = String(pilot || '').toUpperCase(); if (!kv || !P) return null;
-  const R = await readRoles(kv);
+  const R = await readRoles(env);
   for (const [email, p] of Object.entries(R.people)) {
     if (!p || p.pilot !== P || !(p.role === 'admin' || own(R.roles, p.role))) continue;
     const names = { admin: 'Administrator', ...Object.fromEntries(Object.entries(R.roles).map(([id, r]) => [id, (r && r.name) || id])) };
@@ -247,7 +259,7 @@ export async function staffOfPilot(env, pilot) {
 /* the staff in each department (a role), and the departments' names, for the task emails (taskmail.js) */
 export async function taskStaff(env) {
   const kv = env && env.STORE; if (!kv) return { ppl: {}, names: {} };
-  const R = await readRoles(kv), ppl = {};
+  const R = await readRoles(env), ppl = {};
   for (const [e, p] of Object.entries(R.people)) if (p && (p.role === 'admin' || own(R.roles, p.role))) ppl[e] = p.role;
   return { ppl, names: { admin: 'Administrator', ...Object.fromEntries(Object.entries(R.roles).map(([id, r]) => [id, (r && r.name) || id])) } };
 }
@@ -318,25 +330,10 @@ async function markSeen(kv, who) {
   } catch (e) { /* only a convenience */ }
 }
 const lineR = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f<>]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
-async function rolesApi(req, kv, who, env) {
-  /* the roles as KV has them now, never the 10-second copy: a change is made to what is there, and a read that fails
-     (503) refuses the change rather than writing roles back from nothing */
-  const R = await readRoles(kv, true);
-  /* the request was let in by the roles as read a moment ago (mailAdmin); it must still be an administrator's */
+/* one change to the roles R (POST /admin/api/roles, body b) by who, an administrator under R: the new roles record, or
+   the error to answer (MailError) */
+function rolesChange(R, b, who) {
   if (roleOf(R, who) !== 'admin') throw new MailError(403, 'Only an administrator can see or change roles');
-  const seen = await readSeen(kv).catch(() => ({}));
-  const list = () => {
-    const n = {}; for (const p of Object.values(R.people)) n[p.role] = (n[p.role] || 0) + 1;
-    return { on: Object.keys(R.people).length > 0, me: who, mail: { ready: taskMailReady(env), from: String((env && env.MAIL_FROM) || '') },
-      people: Object.entries(R.people).filter(([, p]) => p.role === 'admin' || own(R.roles, p.role)).map(([email, p]) => ({ email, role: p.role, pilot: p.pilot || '', by: p.by || '', at: p.at || 0, seen: seen[email] || 0 }))
-        .sort((a, b) => (a.role === b.role ? a.email.localeCompare(b.email) : a.role === 'admin' ? -1 : b.role === 'admin' ? 1 : roleName(R, a.role).localeCompare(roleName(R, b.role)))),
-      roles: [{ id: 'admin', name: 'Administrator', builtin: true, ...permsOf(R, 'admin'), n: n.admin || 0 },
-        ...Object.entries(R.roles).map(([id, r]) => ({ id, name: r.name, builtin: false, ...permsOf(R, id), n: n[id] || 0, by: r.by || '', at: r.at || 0 })).sort((a, b) => a.name.localeCompare(b.name))] };
-  };
-  if (req.method === 'GET') return jsonRes(list());
-  if (req.method !== 'POST') throw new MailError(405, 'Method not allowed');
-  if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new MailError(415, 'Send JSON');
-  let b; try { b = await req.json(); } catch (e) { throw new MailError(400, 'Bad body'); }
   const now = Date.now(), P = { ...R.people }, RS = JSON.parse(JSON.stringify(R.roles));
   if (b.op === 'role') {
     /* a new role, or an existing one renamed or given other pages and permissions */
@@ -375,7 +372,32 @@ async function rolesApi(req, kv, who, env) {
     if (role) P[email] = { role, by: who, at: now, ...(pilot ? { pilot } : {}) }; else delete P[email];
     if (!Object.values(P).some((p) => p.role === 'admin')) throw new MailError(409, 'Keep at least one administrator');
   }
-  const v = { people: P, roles: RS, at: now, by: who }; await kv.put(ROLES, JSON.stringify(v)); ROLES_MEM = { at: Date.now(), v };
+  return { people: P, roles: RS, at: now, by: who };
+}
+async function rolesApi(req, kv, who, env) {
+  /* the roles as they are now (the ledger, else KV), never the 10-second copy; a read that fails is 503 */
+  let R = await readRoles(env, true);
+  /* the request was let in by the roles as read a moment ago (mailAdmin); it must still be an administrator's */
+  if (roleOf(R, who) !== 'admin') throw new MailError(403, 'Only an administrator can see or change roles');
+  const seen = await readSeen(kv).catch(() => ({}));
+  const list = () => {
+    const n = {}; for (const p of Object.values(R.people)) n[p.role] = (n[p.role] || 0) + 1;
+    return { on: Object.keys(R.people).length > 0, me: who, mail: { ready: taskMailReady(env), from: String((env && env.MAIL_FROM) || '') },
+      people: Object.entries(R.people).filter(([, p]) => p.role === 'admin' || own(R.roles, p.role)).map(([email, p]) => ({ email, role: p.role, pilot: p.pilot || '', by: p.by || '', at: p.at || 0, seen: seen[email] || 0 }))
+        .sort((a, b) => (a.role === b.role ? a.email.localeCompare(b.email) : a.role === 'admin' ? -1 : b.role === 'admin' ? 1 : roleName(R, a.role).localeCompare(roleName(R, b.role)))),
+      roles: [{ id: 'admin', name: 'Administrator', builtin: true, ...permsOf(R, 'admin'), n: n.admin || 0 },
+        ...Object.entries(R.roles).map(([id, r]) => ({ id, name: r.name, builtin: false, ...permsOf(R, id), n: n[id] || 0, by: r.by || '', at: r.at || 0 })).sort((a, b) => a.name.localeCompare(b.name))] };
+  };
+  if (req.method === 'GET') return jsonRes(list());
+  if (req.method !== 'POST') throw new MailError(405, 'Method not allowed');
+  if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new MailError(415, 'Send JSON');
+  let b; try { b = await req.json(); } catch (e) { throw new MailError(400, 'Bad body'); }
+  /* the change, made on the roles as they are kept (rolesChange): through the ops ledger (ledger.js docEdit, Dec 2026)
+     one after another from every isolate, and made again, checks and all, on the newer roles when another change beat
+     it there, so a role change or a removed person never comes back with a save made on what it read before. A read
+     that fails refuses the change (503): never made on nothing */
+  const out = await docEdit(env, 'roles', (d) => { const R = rolesOf(d[ROLES]), v = rolesChange(R, b, who); return { R, v, put: { [ROLES]: v } }; }, { Err: MailError, msg: ROLES_DOWN });
+  R = out.R; const { v } = out, P = v.people, RS = v.roles; ROLES_MEM = { at: Date.now(), v };
   /* whose access changed: their Broadcast and camera WebSockets close now (they connect again, as their role has it
      now), not when they next reload. A role given other pages or permissions: its people; a person given another role
      or none: them; roles turned on: everyone not listed. Best effort: the change is saved whatever happens here */
@@ -435,7 +457,7 @@ export async function mailAdmin(req, url, env, opts) {
     /* roles that cannot be read shut the admin (503), never open it: see readRoles */
     /* a WebSocket opening reads the roles as KV has them now: one closed by a change of role (revokeWs) comes back as
        the role is now, never as an isolate's 10-second copy had it */
-    try { RR = await readRoles(env.STORE, /\/ws$/.test(path)); }
+    try { RR = await readRoles(env, /\/ws$/.test(path)); }
     catch (e) {
       const msg = (e && e.status && e.message) || ROLES_DOWN, hd = { 'Cache-Control': 'no-store', 'Retry-After': '10' };
       if (path === '/admin') return new Response(denied('<div class="deny"><b>The admin is not available right now.</b> ' + msg.replace(/[<>&]/g, '') + '</div>'), { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': ADMIN_FRAME, ...hd } });
@@ -538,7 +560,7 @@ export async function mailAdmin(req, url, env, opts) {
   if (path === '/admin/api/navdata' || path.startsWith('/admin/api/navdata/')) return opts && opts.navdata ? opts.navdata(req, path, who) : jsonRes({ error: 'Not available' }, 503);
   const kv = env && env.STORE; if (!kv) return jsonRes({ error: 'Storage is not set up' }, 503);
   try {
-    if (path === '/admin/api/me') { await markSeen(kv, who); const R = await readRoles(kv), P = permsOf(R, role); return jsonRes({ email: who, role, roleName: roleName(R, role), roles: Object.keys(R.people).length > 0, pages: P.pages, can: P.can }); }
+    if (path === '/admin/api/me') { await markSeen(kv, who); const R = await readRoles(env), P = permsOf(R, role); return jsonRes({ email: who, role, roleName: roleName(R, role), roles: Object.keys(R.people).length > 0, pages: P.pages, can: P.can }); }
     if (path === '/admin/api/roles') return await rolesApi(req, kv, who, env);
     /* Settings page: From names and AOC templates (written only when staff press Save) */
     if (path === '/admin/api/settings' && req.method === 'GET') return jsonRes({ settings: await readSettings(kv) });

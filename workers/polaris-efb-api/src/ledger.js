@@ -1,4 +1,4 @@
-/* ---------- The ops ledger (Workers Paid, Nov 2026): one Durable Object class, two instances ----------
+/* ---------- The ops ledger (Workers Paid, Nov 2026): one Durable Object class, an instance per thing kept ----------
    Two things that many writers change at once, from any isolate and any location (the minute's cron, the jobs queue's
    consumer, staff on /admin), and that KV alone cannot keep straight: a KV read can be a minute behind another
    location's write, and two read-change-writes of one key meet in the middle. Here every change is made one after
@@ -15,17 +15,72 @@
        copy's read and its write can still be lost: a few minutes, once).
      - "stands": stand holds (stands.js): the stand each flight was given, per airport, with its time, so two runs that
        read different copies of the KV gate log never give two arrivals the same stand around the same time.
+     - "doc:<name>" (Dec 2026): one instance for each document that is read, changed and written back whole (DOCS
+       below): "ooo" the OOOI watch and log, "cal" the calendar, "roles" the admin's roles, "aoctpl" the wording of
+       the automatic AOC messages, "plan" the gate plan. A change is made on the document as this object has it, never
+       on a KV copy: docEdit reads it (docGet: { v, ver }), changes it and hands it back with the version it read
+       (docPut). One that another change beat to it is refused (stale), and docEdit makes it again on the newer
+       document, so every change is made on the last one and none is lost; a check made in the change (the gate
+       plan's base, "keep one administrator") is made again on the newer one too. The OOOI cron's change has a call
+       of its own (oooPut), never made twice (it sends arrival reports on the way): it keeps the delay reasons staff
+       gave meanwhile, and is refused only when another run of the cron wrote after it read. KV keeps a copy of each
+       part for its readers, written as the AOC list is (after the change, outside the serial section, tried again
+       from the alarm). The first use seeds the document from KV, and that read may be a minute old: nothing is
+       written to KV for SEED_WAIT, then KV is read again and what it gained or lost since the seed (what the seed
+       missed, or an isolate still on the old code wrote) is merged in item by item, a change made here winning.
    Storage (aoc): aoc -> [message], aocVer / aocKvVer (the list's version, and the one KV has), aocSeed (when seeded),
    aocDel -> { id: t } deleted while merging, aocFail -> { n, since, off } the KV copy's failed tries. Readers of the
    list (the EFB, ACCEPT, /admin) ask this object (aocList), not KV. Storage (stands): hold:<ICAO> -> [{ k, stand, eta, t }].
+   Storage (doc:<name>): doc (its name), p:<KV key> -> each part (null: not in KV), ver / full (its version, and the
+   last that wrote it over whole: oooPut's watch list, the seed's merge), keyVer / kvVer -> { KV key: ver } (when each part last
+   changed, and what KV has), seedAt, b:<KV key> the seed (until merged), fail (as aocFail).
    Without the binding (LEDGER) callers use KV, as before. */
-import { kvJson } from './kvread.js';
+import { kvJson, plainObj, queue } from './kvread.js';
 
 const GIVE_UP_MS = 3600_000;
 const AOC_KV = 'aoc:v1:index', HOLD_KEEP = 24 * 3600_000, SEED_WAIT = 90_000, SEED_MERGE = 30 * 60_000, RETRY_MS = [2_000, 10_000, 30_000, 120_000];
 class LedgerError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const J = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { 'Content-Type': 'application/json' } });
-const AOC_DOWN = 'AOC messages are temporarily unavailable; please try again';
+const AOC_DOWN = 'AOC messages are temporarily unavailable; please try again', DOC_DOWN = 'This is temporarily unavailable; please try again';
+
+/* the documents (doc:<name>): their KV keys, and how each part is split into items for the seed's merge: a list by its
+   items' id (kept in its order), an object by its keys (deep: those keys' own keys too, a person or a role each) */
+const OOO_LIVE = 'ooo:v1:live', OOO_LOG = 'ooo:v1:log';
+export const DOCS = {
+  ooo: { [OOO_LIVE]: {}, [OOO_LOG]: { id: (x) => x.k + '|' + x.first, sort: (a, b) => (b.done || 0) - (a.done || 0) } },
+  cal: { 'cal:v1:index': { id: (x) => x.id, sort: (a, b) => a.s - b.s }, 'cal:v1:vam': {} },
+  roles: { 'admin:v1:roles': { deep: ['people', 'roles'] } },
+  aoctpl: { 'aoc:v1:tpl': { deep: ['m'] } },
+  plan: { 'stands:v1:plan': {} },
+};
+const shapeOf = (sp) => (sp.id ? 'array' : 'object'), SEP = '\u0000';
+function items(sp, v) {
+  const M = new Map(); if (v == null) return M;
+  if (sp.id) { for (const x of v) if (x) M.set(String(sp.id(x)), x); return M; }
+  for (const [k, x] of Object.entries(v)) {
+    if (sp.deep && sp.deep.includes(k) && plainObj(x)) { M.set('d' + SEP + k, true); for (const [j, y] of Object.entries(x)) M.set('d' + SEP + k + SEP + j, y); }
+    else M.set('k' + SEP + k, x);
+  }
+  return M;
+}
+function build(sp, M) {
+  if (sp.id) return [...M.values()].sort(sp.sort);
+  const o = {};
+  for (const [id, x] of M) { const [t, k, j] = id.split(SEP); if (t === 'k') o[k] = x; else if (j === undefined) o[k] = o[k] || {}; else (o[k] = o[k] || {})[j] = x; }
+  return o;
+}
+/* the seed's merge, for one part: b the seed, o this object's, t KV's now. What KV gained, changed or lost since the
+   seed is taken, item by item, unless this object changed the same item: its change stands. -> { v, took } */
+export function merge3(sp, b, o, t) {
+  const S = (x) => JSON.stringify(x);
+  if (t == null) return b != null && S(o) === S(b) ? { v: null, took: true } : { v: o, took: false };   // the key gone from KV
+  const B = items(sp, b), O = items(sp, o), T = items(sp, t), R = new Map(O); let took = false;
+  for (const id of new Set([...B.keys(), ...T.keys()])) {
+    if (S(O.get(id)) !== S(B.get(id)) || S(T.get(id)) === S(B.get(id))) continue;
+    took = true; if (T.has(id)) R.set(id, T.get(id)); else R.delete(id);
+  }
+  return { v: took ? build(sp, R) : o, took };
+}
 
 export class OpsLedger {
   constructor(ctx, env) { this.ctx = ctx; this.env = env; this.tail = Promise.resolve(); this.kvTail = Promise.resolve(); }
@@ -41,12 +96,14 @@ export class OpsLedger {
         case 'aocList': return J({ list: await this.serial(() => this.aocList()) });
         case 'standHolds': return J(await this.serial(() => this.holds(a)));
         case 'standHold': return J(await this.serial(() => this.hold(a)));
+        case 'docGet': return J(await this.serial(() => this.docGet(a)));
+        case 'docPut': case 'oooPut': { const r = await this.serial(() => (a.op === 'docPut' ? this.docPut(a) : this.oooPut(a))); if (r.ok) await this.copyDoc(); return J(r); }
         default: return J({ error: 'Unknown call' }, 400);
       }
     } catch (e) { return J({ error: (e && e.message) || 'Error' }, (e && e.status) || 500); }
   }
-  /* a KV copy that failed, tried again */
-  async alarm() { await this.copy(); }
+  /* a KV copy that failed, tried again (a document's: also its seed's merge, once due) */
+  async alarm() { if (await this.ctx.storage.get('doc')) await this.copyDoc(); else await this.copy(); }
 
   /* ---- the AOC index ---- */
   async aocList() {
@@ -98,18 +155,19 @@ export class OpsLedger {
       if (((await st.get('aocKvVer')) || 0) < ver) await st.put('aocKvVer', ver);
       await this.copyOk();
       if (((await st.get('aocVer')) || 0) > ver) await st.setAlarm(Date.now() + 500);   // changed meanwhile: copy again
-    } catch (e) {
-      /* the tries are kept in storage (the object may sleep between them): 2 s, 10 s, 30 s, then every 2 minutes,
-         for an hour; then no more alarms (logged once), and the next change tries again */
-      const f = (await st.get('aocFail').catch(() => null)) || { n: 0, since: Date.now() };
-      f.n++;
-      if (Date.now() - f.since > GIVE_UP_MS) { if (!f.off) { f.off = 1; console.warn('[ledger] KV copy failing for an hour: left to the next change', e && e.message); } }
-      else console.warn('[ledger] KV copy', e && e.message);
-      await st.put('aocFail', f).catch(() => {});
-      if (!f.off) await st.setAlarm(Date.now() + RETRY_MS[Math.min(f.n - 1, RETRY_MS.length - 1)]).catch(() => {});
-    }
+    } catch (e) { await this.later('aocFail', e); }
   }
-  async copyOk() { if (await this.ctx.storage.get('aocFail')) await this.ctx.storage.delete('aocFail'); }
+  /* the tries are kept in storage (the object may sleep between them): 2 s, 10 s, 30 s, then every 2 minutes, for an
+     hour; then no more alarms (logged once), and the next change tries again */
+  async later(fk, e) {
+    const st = this.ctx.storage, f = (await st.get(fk).catch(() => null)) || { n: 0, since: Date.now() };
+    f.n++;
+    if (Date.now() - f.since > GIVE_UP_MS) { if (!f.off) { f.off = 1; console.warn('[ledger] KV copy failing for an hour: left to the next change', e && e.message); } }
+    else console.warn('[ledger] KV copy', e && e.message);
+    await st.put(fk, f).catch(() => {});
+    if (!f.off) await st.setAlarm(Date.now() + RETRY_MS[Math.min(f.n - 1, RETRY_MS.length - 1)]).catch(() => {});
+  }
+  async copyOk(fk = 'aocFail') { if (await this.ctx.storage.get(fk)) await this.ctx.storage.delete(fk); }
   /* KV's messages that this list lacks (not deleted here) are taken in */
   async mergeIn(kvL) {
     const L = await this.aocList(), have = new Set(L.map((m) => m.id)), del = (await this.ctx.storage.get('aocDel')) || {};
@@ -122,6 +180,100 @@ export class OpsLedger {
   async aocHas(a) {
     const L = await this.aocList();
     return { has: L.some((m) => m && m.by === 'AUTO' && m.auto === a.kind && m.t >= +a.since && m.to && m.to.cs === a.cs) };
+  }
+
+  /* ---- the documents (doc:<name>) ---- */
+  /* the document's parts as kept here, { KV key: value }; the first time, seeded from KV. A read that fails is an
+     error and nothing is kept: never an empty document written back over what KV has (kvread.js) */
+  async docLoad(name) {
+    const D = DOCS[name], st = this.ctx.storage, v = {}; if (!D) throw new LedgerError(400, 'No such document');
+    const have = await st.get('doc');
+    if (have && have !== name) throw new LedgerError(400, 'Not this document');
+    if (have) {
+      for (const k of Object.keys(D)) { const x = await st.get('p:' + k); if (x === undefined) throw new LedgerError(500, 'The ledger has lost a part of ' + name); v[k] = x; }
+      return v;
+    }
+    const put = { doc: name, seedAt: Date.now(), ver: 1, full: 1, keyVer: {}, kvVer: {} };
+    for (const [k, sp] of Object.entries(D)) { v[k] = await kvJson(this.env.STORE, k, { shape: shapeOf(sp), msg: DOC_DOWN, Err: LedgerError }); put['p:' + k] = v[k]; put['b:' + k] = v[k]; }
+    await this.ctx.storage.put(put);
+    /* the merge with KV as it is once its cache has run out (copyDoc), whatever call seeded it */
+    await st.setAlarm(Date.now() + SEED_WAIT);
+    return v;
+  }
+  /* { doc, parts? } -> { v: { KV key: value }, ver } */
+  async docGet(a) {
+    const v = await this.docLoad(a.doc), ks = Array.isArray(a.parts) ? a.parts.filter((k) => k in v) : Object.keys(v);
+    return { v: Object.fromEntries(ks.map((k) => [k, v[k]])), ver: await this.ctx.storage.get('ver') };
+  }
+  /* { doc, ver (as docGet gave it), v: { KV key: value } } -> { ok, ver } | { stale: true } (changed since ver) */
+  async docPut(a) {
+    const v = await this.docLoad(a.doc), D = DOCS[a.doc];
+    if (+a.ver !== (await this.ctx.storage.get('ver'))) return { stale: true };
+    const put = {};
+    for (const [k, x] of Object.entries(plainObj(a.v) ? a.v : {})) {
+      if (!D[k] || !(D[k].id ? Array.isArray(x) : plainObj(x))) throw new LedgerError(400, 'Not a part of ' + a.doc + ': ' + k);
+      put[k] = x;
+    }
+    return { ok: true, ver: await this.docCommit(v, put, false) };
+  }
+  /* the parts that changed are kept, under a new version (full: written over whole, which a cron run that read before
+     may not write over: oooPut); nothing changed, nothing is */
+  async docCommit(v, put, full) {
+    const st = this.ctx.storage, ver = (await st.get('ver')) || 0, kv = (await st.get('keyVer')) || {}, w = {};
+    for (const [k, x] of Object.entries(put)) if (JSON.stringify(x) !== JSON.stringify(v[k])) { w['p:' + k] = x; kv[k] = ver + 1; }
+    if (!Object.keys(w).length) return ver;
+    await st.put({ ...w, keyVer: kv, ver: ver + 1, ...(full ? { full: ver + 1 } : {}) });
+    return ver + 1;
+  }
+  /* the OOOI cron's minute (ooo.js): { base (the ver it read), live?: the watch list, add?: [flights finished], now,
+     keep, max }. Refused (stale) when another run of the cron wrote after base. A delay reason staff gave since
+     (docEdit, with reasonAt) is kept on the row it was given to, in the watch list or in the log */
+  async oooPut(a) {
+    const v = await this.docLoad('ooo');
+    if (((await this.ctx.storage.get('full')) || 0) > +a.base) return { stale: true };
+    const live = v[OOO_LIVE] || {}, log = v[OOO_LOG] || [], id = (r) => r.k + '|' + r.first, why = new Map();
+    for (const r of [...Object.values(live), ...log]) if (r && r.first && r.reasonAt && !(why.has(id(r)) && why.get(id(r)).reasonAt >= r.reasonAt)) why.set(id(r), r);
+    const keep = (r) => { const w = r && r.first && why.get(id(r)); if (w && w.reasonAt > (r.reasonAt || 0)) Object.assign(r, { reason: w.reason, reasonBy: w.reasonBy, reasonAt: w.reasonAt }); return r; };
+    const put = {};
+    if (Array.isArray(a.add) && a.add.length) {
+      const add = a.add.filter((r) => r && r.k).map(keep), ids = new Set(add.map(id)), now = +a.now || Date.now(), ms = +a.keep || 90 * 86400_000;
+      put[OOO_LOG] = [...add, ...log.filter((r) => r && !ids.has(id(r)))].filter((r) => now - (r.in || r.done) < ms).slice(0, Math.max(1, +a.max || 2000));
+    }
+    if (plainObj(a.live)) { for (const r of Object.values(a.live)) keep(r); put[OOO_LIVE] = a.live; }
+    return { ok: true, ver: await this.docCommit(v, put, !!put[OOO_LIVE]) };
+  }
+  /* each part that changed to KV, one copy after another, as copy() does for the AOC list. The first after the seed's
+     SEED_WAIT merges KV in first (docMerge); until then nothing is written to KV */
+  copyDoc() { const p = this.kvTail.then(() => this.copyDocNow()); this.kvTail = p.then(() => {}, () => {}); return p; }
+  async copyDocNow() {
+    const st = this.ctx.storage, D = DOCS[await st.get('doc')]; if (!D) return;
+    try {
+      const seed = (await st.get('seedAt')) || 0;
+      if (Date.now() - seed < SEED_WAIT) { await st.setAlarm(seed + SEED_WAIT); return; }
+      if ((await st.get('b:' + Object.keys(D)[0])) !== undefined) {
+        const t = {}; for (const [k, sp] of Object.entries(D)) t[k] = await kvJson(this.env.STORE, k, { shape: shapeOf(sp), msg: DOC_DOWN, Err: LedgerError });
+        await this.serial(() => this.docMerge(t));
+      }
+      const ver = await st.get('ver'), want = (await st.get('keyVer')) || {};
+      for (const k of Object.keys(D)) {
+        const has = (await st.get('kvVer')) || {}; if ((want[k] || 0) <= (has[k] || 0)) continue;
+        const x = await st.get('p:' + k);
+        if (x != null) await this.env.STORE.put(k, JSON.stringify(x));   // null: KV has none either (never "null" written)
+        const now = (await st.get('kvVer')) || {}; now[k] = Math.max(now[k] || 0, want[k]); await st.put('kvVer', now);
+      }
+      await this.copyOk('fail');
+      if (((await st.get('ver')) || 0) > ver) await st.setAlarm(Date.now() + 500);   // changed meanwhile: copy again
+    } catch (e) { await this.later('fail', e); }
+  }
+  /* t: KV's parts now, read once the seed's KV cache has run out (merge3); the seed is then let go */
+  async docMerge(t) {
+    const st = this.ctx.storage, name = await st.get('doc'), D = DOCS[name], v = await this.docLoad(name), put = {};
+    for (const [k, sp] of Object.entries(D)) {
+      const b = await st.get('b:' + k); if (b === undefined) return;   // merged already
+      const m = merge3(sp, b, v[k], t[k]); if (m.took) put[k] = m.v;
+    }
+    await this.docCommit(v, put, true);
+    for (const k of Object.keys(D)) await st.delete('b:' + k);
   }
 
   /* ---- stand holds ---- */
@@ -145,12 +297,45 @@ export class OpsLedger {
   }
 }
 
-/* ---- callers: the stand ops go to the "stands" instance, the rest to "aoc" ---- */
+/* ---- callers: a document's ops go to its own instance ("doc:" + its name), the stand ops to "stands", the rest to
+   "aoc" ---- */
 export const hasLedger = (env) => !!(env && env.LEDGER && typeof env.LEDGER.idFromName === 'function');
 export async function ledger(env, a) {
-  const name = /^stand/.test(String(a.op)) ? 'stands' : 'aoc';
+  if (a.doc && !DOCS[a.doc]) throw new LedgerError(400, 'No such document');
+  const name = a.doc ? 'doc:' + a.doc : /^stand/.test(String(a.op)) ? 'stands' : 'aoc';
   const r = await env.LEDGER.get(env.LEDGER.idFromName(name)).fetch('https://ledger/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new LedgerError(r.status, j.error || 'Not available right now');
   return j;
 }
+
+/* A change to a document (DOCS), one after another with every other change to it from any isolate. fn(v) gets its
+   parts { KV key: value, null while there is none } and returns { put: { KV key: new value }, ... } (no put: nothing
+   to change); what it returns is the answer. Through the ledger, fn is run again on the newer document when another
+   change beat it there, so it must only work out the change (send nothing, write nothing), and may throw (a 404, a
+   409) as the module does. Without the ledger: KV, read and written here, one change after another in this isolate.
+   A document that cannot be read or kept is o.Err (the module's error class) 503 o.msg, never a change made on an
+   empty one. */
+const LOCAL = new WeakMap();   // per KV binding (an isolate's): { doc: queue }
+export async function docEdit(env, doc, fn, o = {}) {
+  const Err = o.Err || LedgerError, msg = o.msg || DOC_DOWN, D = DOCS[doc];
+  if (!hasLedger(env)) {
+    let q = LOCAL.get(env.STORE); if (!q) LOCAL.set(env.STORE, (q = {}));
+    return (q[doc] = q[doc] || queue())(async () => {
+      const v = {}; for (const [k, sp] of Object.entries(D)) v[k] = await kvJson(env.STORE, k, { shape: shapeOf(sp), msg, Err });
+      const r = await fn(v);
+      for (const [k, x] of Object.entries((r && r.put) || {})) await env.STORE.put(k, JSON.stringify(x));
+      return r;
+    });
+  }
+  const call = async (a) => { try { return await ledger(env, a); } catch (e) { console.warn('[ledger ' + doc + ']', e && e.message); throw new Err(503, msg); } };
+  for (let i = 0; i < 8; i++) {
+    const { v, ver } = await call({ op: 'docGet', doc });
+    const r = await fn(v);
+    if (!r || !r.put) return r;
+    if ((await call({ op: 'docPut', doc, ver, v: r.put })).ok) return r;
+  }
+  console.warn('[ledger ' + doc + '] beaten eight times in a row'); throw new Err(503, msg);
+}
+/* a document as the ledger has it now: { v: { KV key: value }, ver } (throws when it does not answer) */
+export const docRead = (env, doc, parts) => ledger(env, { op: 'docGet', doc, ...(parts ? { parts } : {}) });

@@ -7,7 +7,13 @@
    (On-time tab) and can give a late flight its delay reason (the IATA delay code groups).
 
    KV (STORE):  ooo:v1:live -> { [cs:dep:arr]: { k, cs, pilot, cid, name, dep, arr, ac, src, first, out, off, on, in, std, sta, still, miss } }
-                ooo:v1:log  -> [the same, finished, with reason] (90 days, at most 2000) */
+                ooo:v1:log  -> [the same, finished, with reason (reasonBy, reasonAt)] (90 days, at most 2000)
+   Both are kept and changed in the ops ledger (ledger.js, its "doc:ooo" object, Dec 2026) and copied to KV for the
+   readers (/admin, the queued arrival report): the cron reads the watch list from there and hands back what it made of
+   it (oooPut), and a delay reason staff give goes in there too (docEdit), so neither writes the other's change back
+   as it was before, even for another flight. Without the ledger, KV as before. */
+import { docEdit, docRead, hasLedger, ledger } from './ledger.js';
+import { plainObj } from './kvread.js';
 const LIVE = 'ooo:v1:live', LOG = 'ooo:v1:log', KEEP_MS = 90 * 86400_000, GONE_MS = 10 * 60_000;
 /* arrival reports not handed over yet (deps.arrived said no, or failed): one KV key each, so runs that overlap never
    write over each other's, tried again every minute for an hour (and gone from KV after two):
@@ -60,7 +66,13 @@ export const late = (act, sched) => (act && sched ? Math.round((act - sched) / 6
    a flight missing from the picture gets miss = the first tick it was missing, and is gone ten minutes after that. */
 export async function oooWatch(env, live, deps, now = Date.now()) {
   const kv = env && env.STORE; if (!kv || !live) return { off: true };
-  const L = await readLive(kv), here = new Set(), src = live.sources || {}, arrived = []; let changed = false, ci = null;
+  /* with the ledger: the watch list as it has it, and its version (base), given back with what this run made of it; a
+     run that another run wrote after is refused there (stale), and this minute is left to the next */
+  const led = hasLedger(env); let L, base = 0;
+  if (led) { const j = await docRead(env, 'ooo', [LIVE]); L = plainObj(j.v[LIVE]) ? j.v[LIVE] : {}; base = j.ver; }
+  else L = await readLive(kv);
+  const put = async (a) => { const r = await ledger(env, { op: 'oooPut', doc: 'ooo', base, now, keep: KEEP_MS, max: 2000, ...a }); if (r.stale) console.warn('[ooo] another run wrote first: this minute is left to the next'); return !r.stale; };
+  const here = new Set(), src = live.sources || {}, arrived = []; let changed = false, ci = null;
   for (const f of live.flights || []) {
     if (!f.cs || !f.arr) continue;
     const k = f.cs + ':' + (f.dep || '') + ':' + f.arr; here.add(k);
@@ -109,7 +121,10 @@ export async function oooWatch(env, live, deps, now = Date.now()) {
     fin.push([k, gone]);
     changed = true;
   }
-  if (log.length) { const old = await readLog(kv); await kv.put(LOG, JSON.stringify([...log, ...old].filter((r) => now - (r.in || r.done) < KEEP_MS).slice(0, 2000))); }
+  if (log.length) {
+    if (led) { if (!(await put({ add: log }))) return { stale: true }; }
+    else { const old = await readLog(kv); await kv.put(LOG, JSON.stringify([...log, ...old].filter((r) => now - (r.in || r.done) < KEEP_MS).slice(0, 2000))); }
+  }
   /* the arrival report to each crew that reached the gate (inreport.js), after the times are kept, and before the
      flight is marked finished: one that cannot be handed over (deps.arrived false or failing) is kept in its INRQ key;
      if even that cannot be written, the flight stays in the watch list (pend) for the next minute. The INRQ keys of
@@ -134,7 +149,7 @@ export async function oooWatch(env, live, deps, now = Date.now()) {
     }
   }
   for (const [k, gone] of fin) { if (keep.has(k)) continue; if (gone) delete L[k]; else L[k] = { k, tomb: 1 }; }
-  if (changed) await kv.put(LIVE, JSON.stringify(L));
+  if (changed) { if (led) { if (!(await put({ live: L }))) return { stale: true }; } else await kv.put(LIVE, JSON.stringify(L)); }
   return { live: Object.keys(L).length, logged: log.length, reports };
 }
 
@@ -147,13 +162,19 @@ export async function oooAdmin(req, url, path, env, who) {
       if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
       let b; try { b = await req.json(); } catch (e) { return jsonRes({ error: 'Bad body' }, 400); }
       if (!DELAY_REASONS.some((x) => x[0] === b.reason)) return jsonRes({ error: 'Not a delay reason' }, 400);
-      const log = await readLog(kv), r = log.find((x) => x.k === b.k && x.first === +b.first);
-      if (r) { r.reason = b.reason; r.reasonBy = who; await kv.put(LOG, JSON.stringify(log)); return jsonRes({ ok: true }); }
-      /* a flight still in progress (Flight Watch): the reason goes with it into the log when it parks */
-      const L = await readLive(kv), x = L[b.k];
-      if (!x || x.tomb || x.first !== +b.first) return jsonRes({ error: 'That flight is no longer listed' }, 404);
-      x.reason = b.reason; x.reasonBy = who; await kv.put(LIVE, JSON.stringify(L));
-      return jsonRes({ ok: true, live: true });
+      /* one change after another with the cron's (docEdit); reasonAt tells the cron's write the reason is newer than
+         the row it read */
+      const why = { reason: b.reason, reasonBy: who, reasonAt: Date.now() };
+      const out = await docEdit(env, 'ooo', (v) => {
+        const log = v[LOG] || [], r = log.find((x) => x && x.k === b.k && x.first === +b.first);
+        if (r) { Object.assign(r, why); return { put: { [LOG]: log } }; }
+        /* a flight still in progress (Flight Watch): the reason goes with it into the log when it parks */
+        const L = v[LIVE] || {}, x = L[b.k];
+        if (!x || x.tomb || x.first !== +b.first) return { gone: true };
+        Object.assign(x, why); return { live: true, put: { [LIVE]: L } };
+      }, { msg: 'Flight times are temporarily unavailable; please try again' });
+      if (out.gone) return jsonRes({ error: 'That flight is no longer listed' }, 404);
+      return jsonRes(out.live ? { ok: true, live: true } : { ok: true });
     }
     return jsonRes({ error: 'Not found' }, 404);
   } catch (e) { return jsonRes({ error: e.message || 'Error' }, e.status || 500); }

@@ -77,6 +77,7 @@ export function liveFlights(d, va) {
       src: 'vAMSYS', vphase: f.phase || '', pilot: f.pilot || '', rank: f.pilotRank || '', reg: f.registration || '', acName: f.aircraftName || '', net: f.network || '',
       fpAc: useV ? v[10] || '' : '', wake: useV ? wakeOf(det) : '',
       departed: f.departedAt || '', eta: f.eta || '', std: f.std || '', sta: f.sta || '', remain: f.distanceRemaining ?? null, trail,
+      bid: f.bookingId != null ? String(f.bookingId) : '',   // the vAMSYS booking: tells a callsign's legs apart (stands.js)
     });
   }
   for (const r of (d && d.rows) || []) {

@@ -1205,7 +1205,7 @@ const aocOnce = (env) => (env.CREW ? {
   free: (k) => retry3(() => crewCall(env, { op: 'jobSet', k })).catch((e) => console.warn('[once] free (waits for the lease)', k, e && e.message)),
 } : null);
 /* the arrival report itself (inreport.js), sent now or by the queue's consumer (jobs.js) */
-const sendInr = (env, r) => inReport(env, r, { gate: (cs, arr) => arrivalGate(env, cs, arr) });
+const sendInr = (env, r) => inReport(env, r, { gate: (cs, arr, rec) => arrivalGate(env, cs, arr, rec) });
 /* what the queue's consumer uses (jobs.js); its once-only marks are kept in the crew object */
 const jobOnce = (env) => (env.CREW ? { claim: async (k) => (await crewCall(env, { op: 'jobClaim', k })).r, done: (k) => crewCall(env, { op: 'jobSet', k, done: true }), free: (k) => crewCall(env, { op: 'jobSet', k }) } : null);
 const jobDeps = (env) => ({ inr: { once: jobOnce(env), plan: () => autoPlan(env), record: (k, first) => oooRecord(env, k, first), sentBefore: (cs, since) => aocAutoSince(env, 'inr', cs, since), send: (r) => sendInr(env, r) } });
@@ -1958,7 +1958,7 @@ export default {
       const me = await sessionOf(req, env, req.method === 'POST');
       return crewPublic(req, new URL(req.url), env, h, me, { bookings: (u) => bookingsRoute(env, u),
         /* the departure gate, sent after the answer (see stands.js) */
-        checkedIn: (who, bk) => ctx.waitUntil(departureGate(env, { cs: bk.callsign || bk.flight, dep: bk.from, arr: bk.to, ac: bk.type, std: Date.parse(bk.departureTime || '') || 0, pilot: who.u, cid: who.c || '', name: who.n || '' }, standDeps(env, ctx)).catch((e) => console.warn('[depgate]', e && e.message))) });
+        checkedIn: (who, bk) => ctx.waitUntil(departureGate(env, { cs: bk.callsign || bk.flight, dep: bk.from, arr: bk.to, ac: bk.type, std: Date.parse(bk.departureTime || '') || 0, bid: bk.id, pilot: who.u, cid: who.c || '', name: who.n || '' }, standDeps(env, ctx)).catch((e) => console.warn('[depgate]', e && e.message))) });
     }
     /* a pilot confirms reading a Polaris document that asks for it (see docs.js) */
     if (/^\/api\/efb\/docs\/ack\/?$/.test(new URL(req.url).pathname) && req.method === 'POST') return await docAckPublic(req, env, h, await sessionOf(req, env, true));

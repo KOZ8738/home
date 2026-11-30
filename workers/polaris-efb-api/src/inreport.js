@@ -49,12 +49,12 @@ export async function latestMetar(icao) {
   } catch (e) { return ''; }
 }
 
-/* send one report. deps = { gate(cs, arr) -> { stand, term } | null, metar(icao) -> raw } */
+/* send one report. deps = { gate(cs, arr, r) -> { stand, term } | null (this leg's: stands.js arrivalGate), metar(icao) -> raw } */
 export async function inReport(env, r, deps) {
   if (!r || !r.cs || !r.arr || !r.on || !r.in) return null;
   const d = deps || {};
   const [g, metar, T] = await Promise.all([
-    d.gate ? Promise.resolve(d.gate(r.cs, r.arr)).catch(() => null) : null,
+    d.gate ? Promise.resolve(d.gate(r.cs, r.arr, r)).catch(() => null) : null,
     (d.metar || latestMetar)(r.arr).catch(() => ''),
     aocTpl(env).catch(() => null),
   ]);

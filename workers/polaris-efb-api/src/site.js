@@ -62,6 +62,7 @@ async function live(vget) {
       std: str(booking.departureTime) || str(booking.departure_time) || '', sta: str(booking.arrivalTime) || str(booking.arrival_time) || str(booking.estimated_arrival_time) || '',
       eta: str(progress.estimatedArrivalTime) || str(progress.eta),
       trail: downsample(trail, TRAIL_POINTS),
+      bookingId: num(f.bookingId) ?? num(booking.id),   // for this Worker (stands.js); left out of the website's answer
     }];
   });
   return { flights };
@@ -135,6 +136,8 @@ export function siteLive(deps) {
   return deps.cached('site:live', 15_000, () => deps.edgeCache('site/live/v1', 15, () => stamp(live(deps.vget))));
 }
 
+/* the website's answer, field for field as before: without the booking ids the Worker keeps for itself */
+const pubLive = (b) => ({ ...b, flights: arr(b && b.flights).map(({ bookingId, ...f }) => f) });
 /** deps: { vget(path, params), all(path), cached(key, ttlMs, fn), edgeCache(key, ttlSec, fn), configured } */
 export async function siteRoute(req, url, deps) {
   const h = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Accept', 'Content-Type': 'application/json; charset=utf-8' };
@@ -145,7 +148,7 @@ export async function siteRoute(req, url, deps) {
   if (!deps.configured) return send(503, { error: 'not-configured' });
   try {
     const body = route === 'live'
-      ? await siteLive(deps)
+      ? pubLive(await siteLive(deps))
       : await siteEvents(deps);
     return send(200, body, route === 'live' ? 10 : 120);
   } catch (e) {

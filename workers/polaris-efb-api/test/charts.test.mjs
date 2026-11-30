@@ -247,6 +247,23 @@ await test('eaip: a list missing at first and there a moment later: the PDF open
   assert.equal(pdfs(site).length, 2);
 });
 
+await test('eaip Denmark: its list is the one in force and its addresses name no edition, so the AIRAC before is R2 only, even the day of the change', async () => {
+  const site = mkSite(), env = eaEnv(), d = mkDeps(env), f = 'media/files/abc123/EK_AD_2_EKCH_ADC.pdf';
+  env.STORE.set('eadk:charts:v1:EKCH', { t: NOW, v: { airport: { icao: 'EKCH', name: 'Kastrup' }, charts: [chart(f)], notFound: false } });
+  NOW = Date.parse('2026-11-26T10:00:00Z');
+  /* the AIRAC in force: on the list, fetched from Naviair */
+  assert.equal((await eaChartPdf(U('cycle=DK20261126&file=' + encodeURIComponent(f)), env, {}, pilot, d)).status, 200);
+  assert.deepEqual(pdfs(site), ['https://aim.naviair.dk/' + f]);
+  /* the one before, hours after the change: the current list does not let it fetch (that would be the new file) */
+  const r = await eaChartPdf(U('cycle=DK20261029&file=' + encodeURIComponent(f)), env, {}, pilot, d);
+  assert.equal(r.status, 404); assert.match((await r.json()).error, /no longer in force/);
+  assert.equal(pdfs(site).length, 1); assert.deepEqual(env.CHARTS.puts, ['ea/DK20261126/' + f]);
+  /* what R2 kept of it still opens */
+  env.CHARTS.objs.set('ea/DK20261029/' + f, PDF);
+  assert.equal((await eaChartPdf(U('cycle=DK20261029&file=' + encodeURIComponent(f)), env, {}, pilot, d)).status, 200);
+  assert.equal(pdfs(site).length, 1);
+});
+
 /* the files changed parse */
 await test('syntax: jpcharts.js, eaip.js, index.js pass node --check', async () => {
   const { execFileSync } = await import('node:child_process'), { fileURLToPath } = await import('node:url');

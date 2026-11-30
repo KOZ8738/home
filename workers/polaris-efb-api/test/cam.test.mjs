@@ -1168,7 +1168,8 @@ await test('revoke: a storage read that fails in the alarm drops nothing: the jo
     /* the job cannot be read back after the fetches: left as it is (tried again), not dropped */
     S.list = list; S.get = async (k) => { if (k.startsWith('revq:')) throw new Error('storage down (test)'); return get(k); };
     NOW = S.alarm; assert.equal(await X.alarm(), 1);
-    assert.deepEqual(X.jobs(), before); assert.ok(S.alarm > 0);
+    assert.deepEqual(X.jobs(), before); assert.equal(S.alarm, NOW + 30_000, 'in 30 s, not a second on');
+    assert.ok(warned.some((w) => /could not be read back/.test(w)));
     S.get = get;
     for (let i = 0; i < 6 && X.jobs().length; i++) { NOW = Math.max(NOW, S.alarm); await X.alarm(); }
     assert.equal(X.jobs().length, 0); assert.equal(X.told.get('PAW0005'), 1);

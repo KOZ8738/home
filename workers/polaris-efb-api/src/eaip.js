@@ -859,10 +859,11 @@ export async function eaChartPdf(url, env, h, me, d) {
   if (!me) return res({ error: 'Sign in to see ' + EA[k].label + ' charts' }, 401);
   const key = 'ea/' + cycle + '/' + file, ok = (body) => new Response(body, { status: 200, headers: { ...h, 'Content-Type': 'application/pdf', 'Cache-Control': 'private, max-age=86400', Vary: 'Authorization' } });
   /* the edition the Charts list shows now (Denmark: the AIRAC in force; it lists only the charts in force), and the one
-     before it (Denmark: the AIRAC before) */
+     before it. Denmark has none to fetch from: its list (eadk:charts:v1:<ICAO>) is the one in force, rewritten every
+     12 h, and a file's address names no edition, so an AIRAC before is only what R2 kept of it */
   let cur = null, prev = null;
   try {
-    if (R.kind === 'dk') { cur = { eff: airacEff() }; prev = { eff: airacEff(Date.now() - 28 * 86400_000) }; }
+    if (R.kind === 'dk') cur = { eff: airacEff() };
     else { const e = await edition(k, d); cur = e.cur; prev = e.all.filter((x) => x.eff < cur.eff).pop() || null; }
   } catch (e) { return res({ error: e.message }, e.status || 502); }
   let ed = cur;

@@ -439,9 +439,11 @@ export class CamRelay {
       const { failed } = await this.revokeSend(due, j.emails, j.keep);
       done.push({ id, due, failed: new Set(failed) });
     }
+    let unread = false;
     for (const { id, due, failed } of done) {
       let f;
-      try { f = await S.get(id); } catch (e) { continue; }   /* tried again next run: closing twice does no harm */
+      /* left as it is and tried again in REV_RETRY, not a second on (closing twice does no harm) */
+      try { f = await S.get(id); } catch (e) { unread = true; continue; }
       if (!f || !f.left) continue;
       for (const p of due) {
         const s = f.left[p]; if (!s) continue;
@@ -452,6 +454,7 @@ export class CamRelay {
       if (Object.keys(f.left).length) await S.put(id, f); else await S.delete(id);
     }
     if (gave.length) console.warn('[cam] revoke: ' + gave.length + ' pilot channel(s) never answered after ' + (REV_WAIT.length + 1) + ' tries; their pages stay open until the sign-in runs out: ' + gave.join(', '));
+    if (unread) { console.warn('[cam] revoke: a waiting job could not be read back; trying again'); await S.setAlarm(now + REV_RETRY); return; }
     await this.revArm(now);
   }
   async fetch(req) {

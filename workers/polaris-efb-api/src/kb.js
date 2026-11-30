@@ -133,7 +133,7 @@ export async function kbPublic(req, url, env, h, me) {
     if (!env.KB) throw new KbError(503, 'Kneeboard sync is not set up on the server');
     if (req.method === 'GET') return res(await kb(env, me.u, { op: 'pull', since: url.searchParams.get('since') || 0 }));
     if (req.method !== 'POST') throw new KbError(405, 'Method not allowed');
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new KbError(415, 'Send JSON');
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new KbError(415, 'Send JSON');
     const len = Number(req.headers.get('Content-Length') || 0);
     if (len > 4_500_000) throw new KbError(413, 'Too much at once');
     let b; try { b = await req.json(); } catch (e) { throw new KbError(400, 'Bad body'); }
@@ -149,7 +149,7 @@ export async function appsPublic(req, env, h, me) {
     if (!env.KB) throw new KbError(503, 'Not set up on the server');
     if (req.method === 'GET') return res(await kb(env, me.u, { op: 'appsGet' }));
     if (req.method !== 'POST') throw new KbError(405, 'Method not allowed');
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new KbError(415, 'Send JSON');
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new KbError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new KbError(400, 'Bad body'); }
     return res(await kb(env, me.u, { op: 'appsSet', apps: b.apps, upd: b.upd }));
   } catch (e) { return res({ error: e.message || 'Error' }, e.status || 500); }
@@ -163,7 +163,7 @@ export async function wxPrefsPublic(req, env, h, me) {
     if (!env.KB) throw new KbError(503, 'Not set up on the server');
     if (req.method === 'GET') return res(await kb(env, me.u, { op: 'wxGet' }));
     if (req.method !== 'POST') throw new KbError(405, 'Method not allowed');
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) throw new KbError(415, 'Send JSON');
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) throw new KbError(415, 'Send JSON');
     let b; try { b = await req.json(); } catch (e) { throw new KbError(400, 'Bad body'); }
     return res(await kb(env, me.u, { op: 'wxSet', wx: b.wx, upd: b.upd }));
   } catch (e) { return res({ error: e.message || 'Error' }, e.status || 500); }

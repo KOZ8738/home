@@ -393,7 +393,7 @@ export async function dispatchAdmin(req, path, env, who) {
       return jsonRes({ policy: policyOf(raw), def: DEF_POLICY, fields: FIELDS, log: (Array.isArray(log) ? log : []).slice(0, LOG_OUT) });
     }
     if (req.method !== 'POST') return jsonRes({ error: 'Method not allowed' }, 405);
-    if (!/application\/json/.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
+    if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) return jsonRes({ error: 'Send JSON' }, 415);
     let b = {}; try { b = await req.json(); } catch (e) {}
     const ch = plainObj(b.policy) ? b.policy : {}, by = String(typeof who === 'string' ? who : (who && who.email) || '').slice(0, 120);
     /* the values sent, on the policy as kept now (docEdit): two staff changing two values at once both stand, and a

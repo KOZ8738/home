@@ -221,13 +221,13 @@ function acFam(code){code=String(code||"").toUpperCase().replace(/[^A-Z0-9]/g,""
 function acCode(raw){raw=String(raw||"").toUpperCase();const m=raw.match(/A35K|A359|A350-?1000|A350-?900|A350|A21N|A20N|A19N|A321-?NEO|A320-?NEO|A319-?NEO|A321|A320|A319|[A-Z]\d{2}[A-Z0-9]/);if(!m)return "";const k=m[0].replace(/-/g,"");return {A3501000:"A35K",A350900:"A359",A350:"A359",A321NEO:"A21N",A320NEO:"A20N",A319NEO:"A19N"}[k]||k}
 function clType(){const sel=store.get("clTypeSel","auto");let code="",src="OFP",ref="";
   try{const f=CLP.flight;if(f&&acCode(f.type)){code=acCode(f.type);src="vAMSYS live flight";ref=f.callsign||""}}catch(e){}
-  if(!code)try{const b=((vamState("bookings").data||{}).bookings||[])[0];if(b&&acCode(b.type)){code=acCode(b.type);src="vAMSYS booking";ref=b.flight||b.callsign||""}}catch(e){}
+  if(!code)try{const L=(vamState("bookings").data||{}).bookings||[],x=O(),b=ofp._sample?L[0]:L.filter(b=>String(b.from||"").toUpperCase()===S(x.o.icao_code)&&String(b.to||"").toUpperCase()===S(x.d.icao_code)).sort((a,b)=>(Date.parse(a.departureTime)||9e15)-(Date.parse(b.departureTime)||9e15))[0];if(b&&acCode(b.type)){code=acCode(b.type);src="vAMSYS booking";ref=b.flight||b.callsign||""}}catch(e){}
   if(!code){code=acCode(O().ac.icaocode)||acCode(O().ac.name);src="OFP";ref=O().flight}
   let fam=acFam(code);const known=!!fam;if(!fam)fam="A320";
   if(sel==="A320"||sel==="A350"){if(fam!==sel)code=sel==="A350"?"A359":"A21N";fam=sel;src="manual"}
   return{fam,code,known,src,ref,name:AC_NAMES[code]||code||"Unknown",neo:fam==="A350"||/N$/.test(code)}}
 const isNeo=()=>clType().neo;
-const clKey=()=>"cl2:"+O().id+":"+clType().fam;
+const clKey=()=>{const t=clType();return "cl2:"+O().id+":"+t.fam+(t.fam==="A320"&&t.neo?"n":"")};
 const clSafe=f=>{try{return f()}catch(e){return null}};
 const qnhOf=k=>clSafe(()=>{const a=wxFor(O()).find(a=>a[1]===k);const m=a&&decodeMetar(a[3]);if(!m||!m.alt)return null;return /^[KP]/.test(S(a[2].icao_code))?m.alt.inhg.toFixed(2):String(m.alt.hpa)});
 const pfTo=()=>clSafe(()=>{const s=pfState();const keep=s.mode;s.mode="to";const R=pfCalc();s.mode=keep;return R});
@@ -3205,7 +3205,7 @@ document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest
   if(cur!=="simbrief")return;
   if(d.dl3ci){rsCheckin(d.dl3ci);return}
   if(d.dl3msg!=null){if(typeof MSG!=="undefined"){MSG.dl=true;MSG.setup=false;MSG.sel="";MSG.det=true}goApp("messages");return}
-  if(d.dl3co!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}});
+  if(d.dl3co!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ciAt=Date.now();RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}});
 /* a phone: the sections as a row of buttons under the tabs */
 function dl3Chips(){return `<div class="dl3-chips" role="tablist" aria-label="Flight plan">${dl3Secs().map(([k,,t])=>`<button type="button" role="tab" data-dl3="plan" data-tab="${k}" aria-selected="${ofpTab===k}">${esc(t)}</button>`).join("")}</div>`}
 /* nothing loaded yet */
@@ -4801,7 +4801,7 @@ const HOT={
   rows:{"100/0":[[[75,135],[20,40],[110,135],[55,110],[25,55],[35,70],[15,30],[6,6],[8,65]],[[15,35],[20,35],[95,120],[45,95],[25,45],[25,60],[20,25],null,null],[[15,35],[15,30],[85,110],[45,85],[20,45],[25,60],[15,25],null,null],[[15,25],[1,6],[30,45],[9,30],[2,9],null,null,null,null],[[15,25],[0,2],[10,20],[3,10],[1,3],null,null,null,null],[[15,25],[0,1],[7,10],[2,7],[0,2],null,null,null,null]],
         "75/25":[[[85,160],[30,55],[125,145],[75,125],[40,75],[60,80],[30,50],[7,7],[9,80]],[[40,80],[25,50],[110,130],[65,110],[30,65],[20,65],[15,25],null,null],[[40,80],[20,45],[105,120],[55,105],[25,55],[20,65],[15,25],null,null]],
         "50/50":[[[30,55],[7,20],[60,70],[25,60],[10,25],[15,40],[9,20],null,null]]}}};
-function hotBand(t,oat){return t.bands.findIndex(b=>oat>=b[0])}
+function hotBand(t,oat){const i=t.bands.findIndex(b=>oat>=b[0]);return i<0?t.bands.length-1:i}
 function hotLook(){const t=HOT[WI.fl||"t1a"],oat=WI.oat,c=WI.cond||"sl";if(oat==null||!isFinite(oat))return{msg:"Enter the outside air temperature."};
   const bi=hotBand(t,oat),band=t.bands[bi];const conc=t.conc?(WI.conc||"100/0"):"";const rows=t.rows[conc]||[];
   if(c==="oth")return{none:true,band,why:"No holdover time guidelines exist for heavy snow, ice pellets, moderate or heavy freezing rain, small hail or hail."};
@@ -4820,9 +4820,11 @@ const wiHM=m=>Math.floor(m/60)+":"+String(m%60).padStart(2,"0");
 function hotFromMetar(raw){const r=" "+String(raw||"").split(/ RMK /)[0]+" ";
   if(/ (\+|)FZRA| PL| GR| GS|\+SN|\+SG/.test(r)&&!/ -FZRA/.test(r))return"oth";if(/ -FZRA/.test(r))return"lfzra";if(/FZDZ/.test(r))return"fzdz";
   if(/(SN|SG|PL)\S*RA|RA\S*SN/.test(r))return"smra";if(/ (-|)(SN|SG) /.test(r)&&/FZFG/.test(r))return"snfg";if(/ -SN| -SG/.test(r))return"sl";if(/ SN | SG /.test(r))return"sm";if(/FZFG|IC /.test(r))return"fzfg";return null}
-function wiPrefill(){const x=O();if(WI._for===x.id)return;WI._for=x.id;
-  const dep=wxFor(x).find(a=>a[1]==="DEP"),dst=wxFor(x).find(a=>a[1]==="DEST");
-  const md=dep&&decodeMetar(dep[3]);if(md&&md.temp!=null)WI.oat=md.temp;const sug=dep&&hotFromMetar(dep[3]);if(sug)WI.cond=sug;
+function wiPrefill(){const x=O(),W=wxFor(x),dep=W.find(a=>a[1]==="DEP"),dst=W.find(a=>a[1]==="DEST"),mr=dep?String(dep[3]||""):"";
+  if(WI._for===x.id){if(WI._mr===mr)return;WI._mr=mr;const md=dep&&decodeMetar(dep[3]),sug=dep&&hotFromMetar(dep[3]);
+    if(md&&md.temp!=null&&WI.oat===WI._ao)WI.oat=WI._ao=md.temp;if(sug&&WI.cond===WI._ac)WI.cond=WI._ac=sug;wiSave();return}
+  WI._for=x.id;WI._mr=mr;
+  const md=dep&&decodeMetar(dep[3]);if(md&&md.temp!=null)WI.oat=WI._ao=md.temp;const sug=dep&&hotFromMetar(dep[3]);if(sug)WI.cond=WI._ac=sug;
   const t=S(x.ac.icaocode);if(t&&!WI.fl)WI.fl=/^A35/.test(t)?"t1c":"t1a";
   const ma=dst&&decodeMetar(dst[3]);if(dst){WI.ad=S(dst[2].icao_code);const el=N(dst[2].elevation);if(el!=null)WI.elev=el;if(ma&&ma.temp!=null)WI.tad=ma.temp}wiSave()}
 function wiColdCalc(){const el=N(WI.elev),t=N(WI.tad);const ok=el!=null&&t!=null;let isa="Enter the aerodrome elevation and temperature.";if(ok){const dev=t-(15-1.98*el/1000);isa=`ISA ${dev>=0?"+":"−"}${Math.abs(dev).toFixed(0)} °C`+(t>0?" · no correction above 0 °C":"")}
@@ -4873,10 +4875,10 @@ setInterval(()=>{if(cur==="winter"&&wiTab==="hot"&&WI.hotStart)wiRefresh()},3000
 let ucT=store.get("ucT","alt");
 const ucR=(v,d)=>{const p=Math.pow(10,d||0);return(Math.round(v*p)/p).toLocaleString("en-US",{minimumFractionDigits:d||0,maximumFractionDigits:d||0})};
 const UCT={
- alt:{name:"Metric flight levels",head:["Metres","Feet","FL","Direction"],note:"Metric cruising levels (China and others), feet rounded to the nearest 100 ft. Eastbound: track 000°–179°; westbound: 180°–359°.",
+ alt:{name:"Metric flight levels",head:["Metres","Feet","FL","Direction"],note:"Metric cruising levels (China and others). Feet as published: the nearest 100 ft below 8,900 m, the RVSM levels FL291–FL491 from 8,900 m. Eastbound: track 000°–179°; westbound: 180°–359°.",
   rows:()=>{const m=[600,900,1200,1500,1800,2100,2400,2700,3000,3300,3600,3900,4200,4500,4800,5100,5400,5700,6000,6300,6600,6900,7200,7500,7800,8100,8400,8900,9200,9500,9800,10100,10400,10700,11000,11300,11600,11900,12200,12500,13100,13700,14300,14900];
    const east=new Set([900,1500,2100,2700,3300,3900,4500,5100,5700,6300,6900,7500,8100,8900,9500,10100,10700,11300,11900,12500,13700,14900]);
-   return m.map(v=>{const f=Math.round(v*3.28084/100)*100;return[ucR(v),ucR(f),"FL"+String(f/100).padStart(3,"0"),east.has(v)?"East":"West"]})}},
+   return m.map(v=>{const f=v>=8900?(291+(v-8900)/30)*100:Math.round(v*3.28084/100)*100;return[ucR(v),ucR(f),"FL"+String(f/100).padStart(3,"0"),east.has(v)?"East":"West"]})}},
  len:{name:"Length",head:["Metres","Feet","Metres","Feet"],note:"Runway and obstacle lengths. 1 m = 3.2808 ft.",
   rows:()=>[500,1000,1500,1800,2000,2200,2500,2800,3000,3200,3500,3800,4000,4500].map((v,i)=>{const f=[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,13000,15000][i];return[ucR(v),ucR(v*3.28084),ucR(f*.3048),ucR(f)]})},
  vis:{name:"Visibility · RVR",head:["Statute miles","Metres","RVR ft","RVR m"],note:"Visibility in statute miles and RVR in feet (US charts) against metres. 1 SM = 1,609 m; 1 ft = 0.3048 m.",
@@ -7355,10 +7357,10 @@ const rsZ=t=>t?new Date(t).toISOString().slice(11,16).replace(":","")+"Z":"—";
 const rsDay=t=>t?new Date(t).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",timeZone:"UTC"}):"Unscheduled";
 const rsDur=ms=>{if(ms==null)return "—";const m=Math.round(ms/60e3);return Math.floor(m/60)+":"+String(m%60).padStart(2,"0")};
 const rsT=v=>Date.parse(v||"")||0;
-function rsLoad(force){if(!vam.url||!authOn()||RS.loading)return;if(!force&&Date.now()-RS.at<60000)return;RS.loading=true;
+function rsLoad(force){if(!vam.url||!authOn()||RS.loading)return;if(!force&&Date.now()-RS.at<60000)return;RS.loading=true;const t0=Date.now();
   Promise.allSettled([vamGet("/api/efb/bookings",15000),vamGet("/api/efb/crew",15000)]).then(([b,c])=>{
     if(b.status==="fulfilled"){RS.list=(b.value&&b.value.bookings)||[];RS.err=null}else RS.err=b.reason&&b.reason.message||"Couldn’t load your bookings";
-    if(c.status==="fulfilled"){RS.ci=c.value&&c.value.checkin||null;store.set("checkin",RS.ci)}})
+    if(c.status==="fulfilled"&&!(RS.ciAt>=t0)){RS.ci=c.value&&c.value.checkin||null;store.set("checkin",RS.ci)}})
     .finally(()=>{RS.loading=false;RS.at=Date.now();if(cur==="simbrief")render();else renderHome()})}
 setTimeout(()=>rsLoad(true),2500);
 /* home screen calendar widget: the checked-in flight (until 2 h after its arrival), else, with no SimBrief plan
@@ -7471,7 +7473,7 @@ V.roster=()=>{rsLoad();const ci=RS.ci,L=RS.list||[],D=rsDuties(L),now=Date.now()
 async function rsCheckin(id){if(RS.busy)return;RS.busy=id;render();
   try{/* the plan's alternate goes along when the loaded plan is this flight, so the server can watch its weather too */
     const bk=(RS.list||[]).find(x=>String(x.id)===String(id)),px=O(),altn=bk&&!ofp._sample&&S(px.d.icao_code)===bk.to&&S(px.o.icao_code)===bk.from?S(px.a.icao_code):"";
-    const j=await pmPost("/api/efb/crew/checkin",{bookingId:id,altn});RS.ci=j.checkin;store.set("checkin",RS.ci);setTimeout(()=>ciOfpSync(true),400);
+    const j=await pmPost("/api/efb/crew/checkin",{bookingId:id,altn});RS.ciAt=Date.now();RS.ci=j.checkin;store.set("checkin",RS.ci);setTimeout(()=>ciOfpSync(true),400);
     const fl=RS.ci.callsign||RS.ci.flight;if(window.islAlert&&window.__islOn&&window.__islOn())islAlert({app:"Flight",short:"Checked in",icon:`<span class="rs-ic" style="background:${APPS.flight.bg}"><svg viewBox="0 0 24 24">${APPS.flight.g}</svg></span>`,title:"Checked in · "+fl,sub:RS.ci.from+" → "+RS.ci.to+(RS.ci.std?" · STD "+rsZ(RS.ci.std):""),ms:5000});else toast("Checked in · "+fl);
     /* the plan for this flight: fetch it if SimBrief has a newer one */
     const x=O();if(store.get("sbUser","")&&(ofp._sample||S(x.o.icao_code)!==RS.ci.from||S(x.d.icao_code)!==RS.ci.to))sbFetchQuiet(false);
@@ -7481,7 +7483,7 @@ async function rsCheckin(id){if(RS.busy)return;RS.busy=id;render();
 document.addEventListener("click",e=>{const t=e.target.closest("[data-rssel],[data-rsci],[data-rsco],[data-rssb],[data-rsref]");if(!t||cur!=="roster")return;const d=t.dataset;
   if(d.rssel){RS.sel=d.rssel;render();const v=$("#view .detail");if(v)v.scrollTop=0}
   else if(d.rsci)rsCheckin(d.rsci);
-  else if(d.rsco!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}
+  else if(d.rsco!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ciAt=Date.now();RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}
   else if(d.rssb!=null)sbFetchQuiet(true).then(()=>{if(cur==="roster")render()});
   else if(d.rsref!=null){rsLoad(true);RS.wx={};DL.at=0;render()}});
 document.head.insertAdjacentHTML("beforeend",`<style>
@@ -8636,7 +8638,7 @@ const kbId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 let kbDbP=null;
 function kbDb(){if(kbDbP)return kbDbP;kbDbP=new Promise(res=>{try{const r=indexedDB.open("pefb-kb",1);
   r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains("pages"))d.createObjectStore("pages",{keyPath:"id"});if(!d.objectStoreNames.contains("meta"))d.createObjectStore("meta")};
-  r.onsuccess=()=>res(r.result);r.onerror=()=>res(null);r.onblocked=()=>res(null)}catch(e){res(null)}});return kbDbP}
+  r.onsuccess=()=>res(r.result);r.onerror=()=>res(null);r.onblocked=()=>res(null)}catch(e){res(null)}});const p=kbDbP;p.then(d=>{if(!d&&kbDbP===p)kbDbP=null});return p}
 async function kbTx(st,mode,fn){const d=await kbDb();if(!d)return null;return new Promise(res=>{try{const t=d.transaction(st,mode),s=t.objectStore(st),r=fn(s);
   t.oncomplete=()=>res(r&&"result" in r?r.result:true);t.onerror=t.onabort=()=>res(null)}catch(e){res(null)}})}
 const kbIdbPut=p=>{const c={...p};delete c._t;return kbTx("pages","readwrite",s=>s.put(c))};
@@ -8786,7 +8788,7 @@ function kbFill(p,quiet,noWait){const say=m=>{if(!quiet)toast(m)};const x=O(),f=
       if(T){set("tthr",T.flex!=null?"FLEX "+T.flex+"°":"TOGA");set("v1",T.v1);set("vr",T.vr);set("v2",T.v2);set("ttow",T.w?fmt(T.w):"");set("tdist",T.todr?fmt(T.todr)+" / "+(T.len?fmt(T.len):"—"):"")}
       set("lrwy",ld.rwy);set("lfl",ld.flaps);set("lab",ld.abk);set("lqnh",ld.qnh);set("lwind",w(ld));
       if(L){set("vls",L.vls);set("vapp",L.vapp);set("ldr",L.ldr?fmt(L.ldr):"");set("lda",L.len?fmt(L.len):"");set("llw",L.w?fmt(L.w):"")}}catch(e){}}
-  else if(p.tpl==="pirep"){set("ua","UA");set("tm",kbNow());set("tp",S(x.ac.icaocode||x.ac.icao_code));const ia=N(x.g.initial_altitude);set("fl",ia?"FL"+Math.round(ia/100):"")}
+  else if(p.tpl==="pirep"){set("ua","UA");set("tm",kbNow());set("tp",S(x.ac.icaocode||x.ac.icao_code))}
   else if(p.tpl==="atis"){const ap=String(f.apt||"").trim().toUpperCase()||S(x.o.icao_code)||"";if(!ap){toast("Type the airport first");return false}set("apt",ap);
     const d=AT.data[ap];if(!d&&!noWait&&vam.url&&!AT.err[ap]){atLoad(ap);say("Loading the ATIS for "+ap+"…");
       clearTimeout(kbFill._t);kbFill._t=setTimeout(()=>{if(KB.sel===p.id&&kbFill(p,false,true)){kbTouch(p);if(cur==="kneeboard")render()}},2600);return false}
@@ -12311,24 +12313,124 @@ function ckMap(list,d){const W=1000,H=500,land=ckLand(),sun=ckSun(+d);
   return `<svg class="wm" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" role="img" aria-label="World map with day and night"><defs><filter id="wmBlur" x="-5%" y="-5%" width="110%" height="110%"><feGaussianBlur stdDeviation="7"/></filter><clipPath id="wmClip"><rect width="${W}" height="${H}"/></clipPath></defs>
     <rect class="wm-sea" width="${W}" height="${H}"/><path class="wm-land" d="${land}" clip-path="url(#wmClip)"/><path id="wmNight" class="wm-night" d="${ckNight(+d)}" filter="url(#wmBlur)"/>
     <circle class="wm-sun" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="7"/>${pins}</svg>`}
-/* ---------- alarms ---------- */
+/* ---------- alarms ----------
+   The list is the pilot's, the same on every device they sign in on: each alarm carries the time of its latest change
+   (upd) and a deleted one leaves a tombstone ({ id, del } in alDead, for a month), so the server merges two devices'
+   lists by id and the newer version of each alarm wins (alarmSync in crew.js). Snoozes and the timer stay this device's.
+   An alarm's hh:mm is in its own zone (tz): the zone of the device that last set its time, so every device and the push
+   ring it at the same moment; the list names the zone when it is not this device's. */
+const AL_DEAD_MS=30*864e5;
 const alGet=()=>store.get("alarms",[]);
-const alSet=L=>{store.set("alarms",L);ckSyncSoon()};
+const alDeadGet=()=>(store.get("alDead",[])||[]).filter(x=>x&&x.id&&Date.now()-x.del<AL_DEAD_MS);
+const alRk=r=>(r||[]).slice().sort().join(),alTzOf=a=>a.tz||LOCAL_TZ;
+/* a one-off whose zone nobody knows (an old EFB's, from the server): it rings at its instant (at) on every device, as the
+   push does, and shows that instant in this device's time */
+const alAnch=a=>!a.tz&&!(a.rep&&a.rep.length)&&+a.at>0;
+const alShowHm=a=>{if(!alAnch(a))return a.hm;const d=new Date(+a.at);return pad(d.getHours())+":"+pad(d.getMinutes())};
+const alSame=(a,b)=>a.hm===b.hm&&(a.label||"")===(b.label||"")&&!!a.on===!!b.on&&(a.snooze!==false)===(b.snooze!==false)&&alRk(a.rep)===alRk(b.rep)&&alTzOf(a)===alTzOf(b);
+/* a change made here: an alarm that is new or changed gets this moment as its time (and always a later one than it had,
+   whatever another device's clock said); one whose time or days were set here is now in this device's zone; one that
+   went leaves a tombstone. Returns the tombstones. */
+function alStamp(L,old,dead,now){const by=new Map(old.map(a=>[a.id,a])),keep=new Set(L.map(a=>a.id)),gone=new Map(dead.map(x=>[x.id,x.del]));
+  /* a one-off with no zone switched on again after its instant has passed rings next at the same time of day here */
+  L.forEach(a=>{const o=by.get(a.id),re=alAnch(a)&&a.on&&+a.at<=now;if(re&&o&&o.hm===a.hm)a.hm=alShowHm(a);
+    if(!o||o.hm!==a.hm||alRk(o.rep)!==alRk(a.rep)||re){a.tz=LOCAL_TZ;delete a.at}else if(o.tz&&!a.tz)a.tz=o.tz;
+    if(!o||!alSame(a,o))a.upd=Math.max(now,((o&&o.upd)||0)+1,(gone.get(a.id)||0)+1);else if(o.upd&&!a.upd)a.upd=o.upd});
+  return dead.filter(x=>!keep.has(x.id)).concat(old.filter(o=>!keep.has(o.id)).map(o=>({id:o.id,del:Math.max(now,(o.upd||0)+1)})))}
+const alSet=L=>{store.set("alDead",alStamp(L,alGet(),alDeadGet(),Date.now()));store.set("alarms",L);ckSyncSoon()};
+/* the edit sheet's alarm as saved (kept: the alarm as kept now, o: as the sheet opened with it, a: the sheet's). When the
+   alarm changed on another device while the sheet was open, what was not touched here keeps that change. */
+function alSheetMerge(kept,o,a){if(!kept||!o||(kept.upd||0)<=(o.upd||0))return a;const r={...kept,on:true};
+  if(a.hm!==o.hm)r.hm=a.hm;if((a.label||"")!==(o.label||""))r.label=a.label;if((a.snooze!==false)!==(o.snooze!==false))r.snooze=a.snooze;if(alRk(a.rep)!==alRk(o.rep))r.rep=a.rep;return r}
+/* two lists merged by id, as the server merges them: the newer version of each alarm wins (the first list's on a tie),
+   and a tombstone beats an alarm no newer than it */
+function alMerge(A,B){const m=new Map(),take=(x,dead)=>{const t=(dead?x.del:x.upd)||0,c=m.get(x.id);if(!c||t>c.t||(t===c.t&&dead&&!c.dead))m.set(x.id,{x,dead,t})};
+  [A,B].forEach(S=>{(S.alarms||[]).forEach(x=>{if(x&&x.id)take(x,false)});(S.dead||[]).forEach(x=>{if(x&&x.id)take(x,true)})});
+  const out={alarms:[],dead:[]};m.forEach(v=>(v.dead?out.dead:out.alarms).push(v.x));return out}
+/* the list from the server, merged again with this device's (which may have changed while it was on its way). An alarm
+   that came from another device rings here too; one made there during this very minute does not ring it here (as when
+   it is saved here). Where this device and the server hold the same alarm, the server's time is taken: the time a
+   device sent is kept there no later than a minute ahead, so a device whose clock runs fast does not go on winning
+   here. True when this device has something the server has not. */
+function alAdopt(j){if(!j||!Array.isArray(j.alarms))return false;
+  /* the zone as the server has it (a repeating alarm always has one); a one-off without one keeps its instant */
+  const srv={alarms:j.alarms.filter(x=>x&&x.id&&/^\d{2}:\d{2}$/.test(x.hm||"")).map(x=>{const rep=Array.isArray(x.rep)?x.rep:[];
+      return {id:String(x.id),hm:x.hm,rep,label:x.label||"",snooze:x.snooze!==false,on:!!x.on,upd:+x.upd||0,...(x.tz?{tz:String(x.tz)}:rep.length?{tz:"UTC"}:+x.at>0?{at:+x.at}:{})}}),
+    dead:(Array.isArray(j.dead)?j.dead:[]).filter(x=>x&&x.id).map(x=>({id:String(x.id),del:+x.del||0}))};
+  const L=alGet(),D=alDeadGet(),m=alMerge(srv,{alarms:L,dead:D}),by=new Map(L.map(a=>[a.id,a]));
+  const sa=new Map(srv.alarms.map(a=>[a.id,a])),sd=new Map(srv.dead.map(x=>[x.id,x]));
+  m.alarms=m.alarms.map(a=>{const s=sa.get(a.id);return s&&s!==a&&alSame(a,s)?{...a,upd:s.upd}:a});m.dead=m.dead.map(x=>sd.get(x.id)||x);
+  const canon=S=>S.alarms.map(a=>JSON.stringify([a.id,a.hm,(a.rep||[]).slice().sort(),a.label||"",!!a.on,a.snooze!==false,alTzOf(a),a.upd||0])).concat(S.dead.map(x=>JSON.stringify([x.id,x.del]))).sort().join("|");
+  m.dead=m.dead.filter(x=>Date.now()-x.del<AL_DEAD_MS);
+  if(canon(m)!==canon({alarms:L,dead:D})){const m0=Math.floor(Date.now()/60000)*60000;
+    m.alarms.forEach(a=>{const o=by.get(a.id);if(a.on&&(!o||!o.on||o.hm!==a.hm)&&(a.upd||0)>=m0)alArm(a)});
+    store.set("alarms",m.alarms);store.set("alDead",m.dead);CK.del=-1;if(typeof cur!=="undefined"&&cur==="timer"&&clockTab==="alarm"&&!CK.sheet)render()}
+  return canon(m)!==canon(srv)}
 const AL_D=["S","M","T","W","T","F","S"],AL_DN=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 function alRepText(r){r=(r||[]).slice().sort();if(!r.length)return"";if(r.length===7)return"every day";if(r.join()==="1,2,3,4,5")return"every weekday";if(r.join()==="0,6")return"every weekend";
   return "every "+r.map(i=>AL_DN[i].slice(0,3)).join(", ")}
 /* a minute that has already begun counts as passed (iOS): saving or switching on an alarm for this very minute rings next time */
-const ckNowKey=()=>{const n=new Date();return n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes())};
-const alArm=a=>{const n=new Date();if(a.hm===pad(n.getHours())+":"+pad(n.getMinutes()))CK.fired[a.id]=ckNowKey()};
-const alNextLocal=a=>{const [h,m]=a.hm.split(":").map(Number),n=new Date();for(let k=0;k<=7;k++){const t=new Date(n.getFullYear(),n.getMonth(),n.getDate()+k,h,m,0,0);if(t>n&&(!a.rep||!a.rep.length||a.rep.includes(t.getDay())))return +t}return null};
-/* the server rings the closed EFB: the whole list goes up whenever it changes */
+/* the wall clock of a zone at t: hh:mm, weekday (0 = Sunday) and a key for that minute (this device's zone: as before) */
+function alWall(tz,t){const n=new Date(t),p=tz&&tz!==LOCAL_TZ?tzP(tz,n):null;
+  if(!p)return{hm:pad(n.getHours())+":"+pad(n.getMinutes()),wd:n.getDay(),key:n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes())};
+  return{hm:pad(p.h)+":"+pad(p.m),wd:new Date(Date.UTC(p.y,p.mo-1,p.d)).getUTCDay(),key:tz+" "+p.y+"-"+(p.mo-1)+"-"+p.d+" "+pad(p.h)+":"+pad(p.m)}}
+const alArm=a=>{if(alAnch(a)){if(Math.floor(a.at/60000)===Math.floor(Date.now()/60000))CK.fired[a.id]="at:"+a.at;return}
+  const w=alWall(alTzOf(a),Date.now());if(a.hm===w.hm)CK.fired[a.id]=w.key};
+/* when the alarm next rings: hh:mm in its zone, on its days */
+const alNextLocal=a=>{if(alAnch(a))return +a.at>Date.now()?+a.at:null;const [h,m]=a.hm.split(":").map(Number),z=alTzOf(a),now=Date.now(),ok=t=>{const w=alWall(z,t);return w.hm===a.hm&&(!a.rep||!a.rep.length||a.rep.includes(w.wd))};
+  if(z!==LOCAL_TZ&&tzP(z,new Date(now)))for(let k=0;k<=8;k++){const p=tzP(z,new Date(now+k*864e5)),base=Date.UTC(p.y,p.mo-1,p.d,h,m);let t=base;
+    for(let i=0;i<2;i++){const v=tzP(z,new Date(t));t=base-(Date.UTC(v.y,v.mo-1,v.d,v.h,v.m)-Math.floor(t/60000)*60000)}
+    if(t>now&&ok(t))return t}
+  else{const n=new Date(now);for(let k=0;k<=7;k++){const t=new Date(n.getFullYear(),n.getMonth(),n.getDate()+k,h,m,0,0);if(+t>now&&ok(+t))return +t}}
+  return null};
+/* the server rings the closed EFB and keeps the list for the pilot's other devices: whenever something changes, the
+   whole list and its tombstones go up (and, while push is on, this device's snoozes and timer), and the merged list that
+   comes back is adopted */
+const alOn=()=>typeof synOn==="function"&&synOn();
+const alUser=()=>(AUTH.tok&&AUTH.tok.u)||"";
+const alDev=()=>{let d=store.get("alDev","");if(!d){d="d"+Math.random().toString(36).slice(2,12);store.set("alDev",d)}return d};
+/* Whose are this device's alarms, snoozes and timer? alU: the pilot they were last synced for. Before this build there
+   was none: then the pilot who last synced a SimBrief plan here (synU), or else the pilot signed in when this page
+   loaded, stands in (both read before this visit can change them). When that is the pilot signing in, or nobody is
+   known (a device nobody signed in on before is almost always one pilot's), they stay, ringing, and go up as theirs.
+   They are never sent as another pilot's: when the pilot signing in is someone else, they leave the screen (synced
+   ones are kept on the server for their pilot; ones from before this build, which never reached it, are set aside in
+   alKeep and come back when their pilot signs in here again), and the snoozes and the countdown stop before anything
+   is sent. Returns "mine" when this device's own list is to go up first, "new" when another pilot's was put away. */
+const AL_OWNER0=store.get("synU","")||((store.get("auth",null)||{}).u)||"";
+const alRedraw=()=>{CK.del=-1;if(typeof cur!=="undefined"&&cur==="timer"&&!CK.sheet)render()};
+const alStop=()=>{store.set("alSnooze",[]);if(cd.end!=null||cd.remain!=null){cd={dur:cd.dur,end:null,remain:null,label:""};store.set("cd",cd)}};
+function alOwn(u){const was=store.get("alU","");if(was===u)return"";
+  if(!was){store.set("alU",u);if(!AL_OWNER0||AL_OWNER0===u)return"mine";
+    /* another pilot's device: theirs from before this build wait for them; what was made with this build (no one was
+       signed in) goes with this pilot */
+    const L=alGet(),old=L.filter(a=>!a.upd);if(old.length)store.set("alKeep",{u:AL_OWNER0,alarms:old});store.set("alarms",L.filter(a=>a.upd));alStop();CK.lastSync="";alRedraw();
+    return L.length>old.length?"mine":"new"}
+  store.set("alarms",[]);store.set("alDead",[]);store.set("alU",u);CK.lastSync="";alStop();
+  const K=store.get("alKeep",null);if(K&&K.u===u){store.set("alarms",K.alarms||[]);store.set("alKeep",null);alRedraw();return"mine"}
+  alRedraw();return"new"}
 let ckSyncT=0;function ckSyncSoon(){clearTimeout(ckSyncT);ckSyncT=setTimeout(ckSync,700)}
-function ckSync(){if(typeof pushOn!=="function"||!pushOn()||typeof authOn!=="function"||!authOn()||!vam.url)return;
-  const list=[];alGet().filter(a=>a.on).forEach(a=>{if(a.rep&&a.rep.length)list.push({id:a.id,kind:"alarm",hm:a.hm,tz:LOCAL_TZ,rep:a.rep,label:a.label||""});else{const at=alNextLocal(a);if(at)list.push({id:a.id,kind:"alarm",at,hm:a.hm,label:a.label||""})}});
-  (store.get("alSnooze",[])||[]).forEach(s=>{if(s.at>Date.now())list.push({id:"z"+s.id,kind:"alarm",at:s.at,hm:s.hm,label:(s.label?s.label+" · ":"")+"Snoozed"})});
-  if(cd.end!=null)list.push({id:"timer",kind:"timer",at:cd.end,label:cd.label||""});
-  const k=JSON.stringify(list);if(k===CK.lastSync)return;
-  pmPost("/api/efb/crew/alarms",{list}).then(()=>{CK.lastSync=k}).catch(()=>{})}
+function ckSync(){if(!alOn())return;const u=alUser();if(!u)return;alOwn(u);
+  const eph=[];if(typeof pushOn==="function"&&pushOn()){
+    (store.get("alSnooze",[])||[]).forEach(s=>{if(s.at>Date.now())eph.push({id:"z"+s.id,kind:"alarm",at:s.at,hm:s.hm,label:(s.label?s.label+" · ":"")+"Snoozed"})});
+    if(cd.end!=null)eph.push({id:"timer",kind:"timer",at:cd.end,label:cd.label||""})}
+  /* an alarm's zone goes up as it is: only a time or days set here moves it to this device's zone (alStamp) */
+  const alarms=alGet().map(a=>({id:a.id,hm:a.hm,rep:a.rep||[],label:a.label||"",on:!!a.on,snooze:a.snooze!==false,upd:a.upd||0,tz:alAnch(a)?"":alTzOf(a),at:a.on&&!(a.rep&&a.rep.length)?alNextLocal(a)||0:0}));
+  const body={v:2,dev:alDev(),alarms,dead:alDeadGet(),eph},k=u+" "+JSON.stringify(body);if(k===CK.lastSync)return;
+  fetch(authSrv()+"/api/efb/crew/alarms",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(r=>r.ok?r.json():null)
+    .then(j=>{if(!j||alUser()!==u||store.get("alU","")!==u)return;CK.lastSync=k;alAdopt(j)}).catch(()=>{})}
+/* on load, when the EFB comes back to the front and when a page opens: the list as the pilot's other devices left it
+   (this device's own list from before this build goes up first, and is merged in) */
+let alPullAt=0,alPullBusy=false;
+async function alPull(force){if(alPullBusy||!alOn()||(!force&&Date.now()-alPullAt<20000))return;const u=alUser();if(!u)return;
+  if(alOwn(u)==="mine"){ckSync();return}
+  alPullBusy=true;alPullAt=Date.now();
+  try{const r=await fetch(authSrv()+"/api/efb/crew/alarms",{cache:"no-store"});if(!r.ok)return;const j=await r.json().catch(()=>null);if(!j||alUser()!==u||store.get("alU","")!==u)return;
+    if(alAdopt(j)||!CK.lastSync)ckSyncSoon()}catch(e){}finally{alPullBusy=false}}
+setTimeout(()=>alPull(true),3000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)alPull()});
+window.addEventListener("online",()=>alPull(true));
+window.addEventListener("hashchange",()=>alPull());
 /* ring: here while the EFB is open (the push may also show) */
 function ckAudio(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume&&actx.resume()}catch(e){}}
 function ckRing(r){if(CK.ring)return;CK.ring=r;let n=0;clearInterval(CK.ringT);beep();try{navigator.vibrate&&navigator.vibrate([400,200,400])}catch(e){}
@@ -12341,9 +12443,11 @@ function ckRingStop(missed){const r=CK.ring;clearInterval(CK.ringT);CK.ring=null
 setInterval(()=>{if(document.hidden||CK.ring)return;const cm=Math.floor(Date.now()/60000),from=CK.alMin==null?cm:Math.max(CK.alMin+1,cm-240);
   /* one alarm at a time: the minute that rang is where the next look starts, so a second alarm missed in the same sleep rings after it */
   let L=alGet(),ch=false,rang=false;CK.alMin=cm;
-  scan:for(let mm=from;mm<=cm;mm++){const n=new Date(mm*60000),key=n.getFullYear()+"-"+n.getMonth()+"-"+n.getDate()+" "+pad(n.getHours())+":"+pad(n.getMinutes()),hm=pad(n.getHours())+":"+pad(n.getMinutes());
-    for(const a of L){if(!a.on||a.hm!==hm||CK.fired[a.id]===key)continue;if(a.rep&&a.rep.length&&!a.rep.includes(n.getDay()))continue;
-      CK.fired[a.id]=key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:a.hm,label:a.label,snooze:a.snooze!==false});rang=true;CK.alMin=mm-1;break scan}}
+  /* each alarm's hh:mm is read in its own zone, so it rings here when it rings on the pilot's other devices */
+  scan:for(let mm=from;mm<=cm;mm++){const W={},wall=z=>W[z]||(W[z]=alWall(z,mm*60000));
+    for(const a of L){if(!a.on)continue;const w=alAnch(a)?{key:"at:"+a.at,hit:Math.floor(a.at/60000)===mm}:wall(alTzOf(a));
+      if(w.hit===false||(w.hit==null&&a.hm!==w.hm)||CK.fired[a.id]===w.key)continue;if(w.hit==null&&a.rep&&a.rep.length&&!a.rep.includes(w.wd))continue;
+      CK.fired[a.id]=w.key;if(!a.rep||!a.rep.length){a.on=false;ch=true}ckRing({id:a.id,kind:"alarm",hm:alShowHm(a),label:a.label,snooze:a.snooze!==false});rang=true;CK.alMin=mm-1;break scan}}
   if(ch){alSet(L);if(cur==="timer"&&clockTab==="alarm"&&!CK.sheet)render()}
   const Z=store.get("alSnooze",[])||[],due=Z.filter(s=>s.at<=Date.now());
   if(due.length&&!CK.ring&&!rang){store.set("alSnooze",Z.filter(s=>s!==due[0]));ckRing({id:due[0].id,kind:"alarm",hm:due[0].hm,label:due[0].label,snooze:true})}},1000);
@@ -12378,12 +12482,14 @@ function ckWorld(){const d=new Date(),list=wcAll(),mine=wcGet().length;
     ${mine?"":`<p class="ck-empty">No World Clocks</p>`}`}
 function ckAlarms(){const L=alGet(),Z=store.get("alSnooze",[])||[];
   const top=ckTop(CK.edit?ckGlass('data-ckdone',"Done"):(L.length?ckGlass('data-ckedit',"Edit"):"")+ckGlass('data-ckadd',"Add an alarm","plus"),"Alarms");
-  const rows=L.slice().sort((a,b)=>a.hm.localeCompare(b.hm)).map(a=>{const i=L.indexOf(a),sub=[a.label||"Alarm",alRepText(a.rep)].filter(Boolean).join(", "),z=Z.find(s=>s.id===a.id);
+  const rows=L.slice().sort((a,b)=>alShowHm(a).localeCompare(alShowHm(b))).map(a=>{const i=L.indexOf(a),z=Z.find(s=>s.id===a.id),
+      sub=[a.label||"Alarm",alRepText(a.rep),alTzOf(a)!==LOCAL_TZ?alTzOf(a).split("/").pop().replace(/_/g," ")+" time":""].filter(Boolean).join(", ");
     return `<div class="al-r${a.on?"":" off"}${CK.del===i?" arm":""}">${CK.edit?`<button class="wc-min" data-almin="${i}" aria-label="Delete alarm ${a.hm}">${ckI("minus")}</button>`:""}
-      <button class="al-main" data-aledit="${i}"><span class="al-t">${a.hm}</span><span class="al-s">${esc(sub)}${z?` · Snoozed until ${pad(new Date(z.at).getHours())}:${pad(new Date(z.at).getMinutes())}`:""}</span></button>
+      <button class="al-main" data-aledit="${i}"><span class="al-t">${alShowHm(a)}</span><span class="al-s">${esc(sub)}${z?` · Snoozed until ${pad(new Date(z.at).getHours())}:${pad(new Date(z.at).getMinutes())}`:""}</span></button>
       ${CK.edit?`<button class="wc-del" data-aldel="${i}">Delete</button>`:`<button class="ck-sw" role="switch" aria-checked="${!!a.on}" aria-label="Alarm ${a.hm}" data-alon="${i}"><i></i></button>`}</div>`}).join("");
   const pushNote=typeof pushOn==="function"&&pushOn()?"Alarms ring here while the EFB is open, and arrive as notifications when it is closed.":"Alarms ring while the EFB is open. Turn on push notifications in Settings › Notifications to get them when it is closed too.";
-  return top+(L.length?`<div class="al-list">${rows}</div>`:`<p class="ck-empty">No Alarms</p>`)+`<p class="ck-note">${pushNote}</p>`}
+  const syncNote=alOn()&&alUser()?" Your alarms are the same on every device you sign in on.":"";
+  return top+(L.length?`<div class="al-list">${rows}</div>`:`<p class="ck-empty">No Alarms</p>`)+`<p class="ck-note">${pushNote}${syncNote}</p>`}
 function ckStopwatch(){const run=!!tmr.start,ms=swMs(),face=store.get("swFace","dig");
   return `<div class="sw-pages" id="swPages" data-face="${face}"><div class="sw-pg dig"><span class="sw-dig" id="swDig">${swFmt(ms)}</span></div>
     <div class="sw-pg ana"><svg class="sw-ana" viewBox="0 0 300 300" aria-hidden="true">${swDial()}<g id="swSub" transform="rotate(${(ms/60000%30)*12} 150 92)"><line x1="150" y1="92" x2="150" y2="62" class="hd"/></g>
@@ -12457,12 +12563,13 @@ document.addEventListener("click",e=>{if(cur!=="timer")return;const t=e.target.c
   if(ds.almin!=null){CK.del=CK.del===+ds.almin?-1:+ds.almin;render();return}
   if(ds.aldel!=null){const L=alGet();L.splice(+ds.aldel,1);alSet(L);CK.del=-1;if(!L.length)CK.edit=false;render();return}
   if(ds.alon!=null){ckAudio();const L=alGet(),a=L[+ds.alon];if(a){a.on=!a.on;alSet(L);if(a.on){alArm(a);const at=alNextLocal(a);if(at)toast("Alarm in "+ckIn(Math.round((at-Date.now())/60000)*60||60))}}render();return}
-  if(ds.aledit!=null){if(CK.edit)return;ckAudio();const a=alGet()[+ds.aledit];if(a){CK.sheet={k:"alarm",i:+ds.aledit,a:JSON.parse(JSON.stringify(a))};render()}return}
+  if(ds.aledit!=null){if(CK.edit)return;ckAudio();const a=alGet()[+ds.aledit];if(a){CK.sheet={k:"alarm",i:+ds.aledit,a:{...JSON.parse(JSON.stringify(a)),hm:alShowHm(a)},o:JSON.parse(JSON.stringify(a))};render()}return}
   if(ds.alday!=null){const s=CK.sheet;if(!s)return;const r=new Set(s.a.rep||[]),k=+ds.alday;r.has(k)?r.delete(k):r.add(k);s.a.rep=[...r].sort();t.setAttribute("aria-pressed",r.has(k));return}
   if(ds.alsnz!=null){const s=CK.sheet;if(!s)return;s.a.snooze=s.a.snooze===false;t.setAttribute("aria-checked",s.a.snooze!==false);return}
-  if(ds.alsave!=null){const s=CK.sheet;if(!s)return;const lab=$("#view [data-allabel]");s.a.label=lab?lab.value.trim():s.a.label;s.a.hm=pad(CK.wh.ah||0)+":"+pad(CK.wh.am||0);s.a.on=true;alArm(s.a);
-    const L=alGet();if(s.i<0)L.push(s.a);else L[s.i]=s.a;alSet(L);CK.sheet=null;render();const at=alNextLocal(s.a);if(at)toast("Alarm in "+ckIn(Math.max(60,Math.round((at-Date.now())/60000)*60)));return}
-  if(ds.aldelete!=null){const s=CK.sheet;if(!s)return;const L=alGet();L.splice(s.i,1);alSet(L);CK.sheet=null;render();return}
+  if(ds.alsave!=null){const s=CK.sheet;if(!s)return;const lab=$("#view [data-allabel]");s.a.label=lab?lab.value.trim():s.a.label;s.a.hm=pad(CK.wh.ah||0)+":"+pad(CK.wh.am||0);s.a.on=true;
+    /* by id: the list may have changed under the sheet (another device's alarms merged in, or this one changed there) */
+    const L=alGet(),i=L.findIndex(x=>x.id===s.a.id),a=alSheetMerge(i>=0?L[i]:null,s.o,s.a);if(i<0)L.push(a);else L[i]=a;alSet(L);alArm(a);CK.sheet=null;render();const at=alNextLocal(a);if(at)toast("Alarm in "+ckIn(Math.max(60,Math.round((at-Date.now())/60000)*60)));return}
+  if(ds.aldelete!=null){const s=CK.sheet;if(!s)return;const L=alGet(),i=L.findIndex(x=>x.id===s.a.id);if(i>=0)L.splice(i,1);alSet(L);CK.sheet=null;render();return}
   if(ds.swface!=null){const p=$("#swPages");store.set("swFace",ds.swface);if(p){p.dataset.face=ds.swface;p.scrollTo({left:(ds.swface==="ana"?1:0)*p.clientWidth,behavior:"smooth"})}document.querySelectorAll("[data-swface]").forEach(b=>b.setAttribute("aria-pressed",b===t));return}
   const startCd=(dur,label)=>{ckAudio();if(!(dur>0)){toast("Set a time first");return}cd={dur,total:dur,end:Date.now()+dur*1000,remain:null,label:label||""};store.set("cd",cd);
     const R=(store.get("cdRecents",[])||[]).filter(r=>!(r.dur===dur&&(r.label||"")===(label||"")));R.unshift({dur,label:label||""});store.set("cdRecents",R.slice(0,6));ckSyncSoon();render()};
@@ -13448,7 +13555,7 @@ const gxPaxFor=()=>{const v=GX.v;return v&&v.board===6&&gxMine()&&(v.paxB||v.pax
 /* puts n passengers in the Loadsheet, keeping the business / economy split it has */
 function gxToLs(n,quiet){if(!APPS.load)return false;if(!gxPlan()||!n)return false;let s;try{s=ldState()}catch(e){return false}const seats=seatLayout(AC()),capJ=seats.filter(q=>q.c==="J").length,cap=seats.length;
   n=Math.min(cap,Math.round(n));const tot=(s.J||0)+(s.Y||0);if(tot===n)return false;
-  s.J=Math.min(capJ,Math.round(n*(tot?(s.J||0)/tot:capJ/cap)));s.Y=Math.min(cap-capJ,n-s.J);store.set("ld:"+O().id,s);
+  s.J=Math.min(capJ,Math.round(n*(tot?(s.J||0)/tot:capJ/cap)));s.Y=Math.min(cap-capJ,n-s.J);if(s.J+s.Y<n)s.J=Math.min(capJ,n-s.Y);store.set("ld:"+O().id,s);
   if(cur==="load")render();if(!quiet)gxNote({title:"Loadsheet: "+n+" passengers",sub:"From GSX · planned "+fmt(Math.round(N((ofp.weights||{}).pax_count)||0)),short:n+" pax to loadsheet"});return true}
 {const _p=ldPaxTxt;ldPaxTxt=function(L){const h=_p.apply(this,arguments),g=gxPaxFor();if(g==null)return h;
   return h+(g===L.pax?` · <span class="gx-lsok">GSX ${g} ✓</span>`:` · GSX <b>${g}</b> <button class="gx-lsb" data-gxld>Use GSX</button>`)}}
@@ -13658,7 +13765,7 @@ function bpState(now){const B=BP.buf;if(!B.length)return null;const hz=bpRate()|
 /* ---------- the flight: phase, V speeds, limits ---------- */
 /* takeoff speeds on the ground and for 4 minutes after lift-off, landing speeds below 3,000 ft RA or descending under 12,000 ft */
 function bpPhase(f){if(!f)return"";if(f.g)return BP.landAt&&Date.now()-BP.landAt<1200000?"":"to";
-  if(BP.liftAt&&Date.now()-BP.liftAt<240000&&f.vs>-300)return"to";if((f.ra>0&&f.ra<3000)||(f.alt<12000&&f.vs<-300))return"ld";return""}
+  if(BP.liftAt&&Date.now()-BP.liftAt<240000&&f.vs>-300)return"to";if((f.ra>0&&f.ra<3000&&f.vs<300)||(f.alt<12000&&f.vs<-300))return"ld";return""}
 /* V1, VR, V2 and VLS, VAPP as Performance has them for this plan (worked out at most every 5 s) */
 function bpPerf(){if(!bpPlan()||typeof pfCalc!=="function")return{};const id=O().id,now=Date.now();if(BP.pfC&&BP.pfC.id===id&&now-BP.pfC.at<5000)return BP.pfC;const r={id,at:now};
   const _ps=pfState;for(const m of ["to","ld"]){pfState=function(){return Object.assign(_ps.apply(this,arguments),{mode:m})};
@@ -14727,7 +14834,7 @@ function csTick(){const n=csNext();if(!n)return;const b=document.querySelector(`
 /* the microphone, between challenges */
 function csListen(){if(!csRecOK()||CS.listen)return;const R=window.SpeechRecognition||window.webkitSpeechRecognition;try{const r=new R();r.lang="en-US";r.continuous=false;r.interimResults=false;r.maxAlternatives=3;
   r.onresult=e=>{const t=[...e.results[0]].map(a=>a.transcript.toLowerCase()).join(" | ");CS.heard=t;csPaint();
-    if(/\b(stop|cancel)\b/.test(t)){csOff();return}if(/\b(repeat|say again|again)\b/.test(t)){csAsk();return}csTick()};
+    if(/\b(stop|cancel)\b/.test(t)){csOff();return}if(/\b(repeat|say again|again)\b/.test(t)){csAsk();return}if(/\b(no|not|don'?t|do not|negative|wait|stand ?by|hold on|unable)\b/.test(String(e.results[0][0].transcript||"").toLowerCase().replace(/\bno blue\b/g,"")))return;csTick()};
   r.onend=()=>{CS.listen=false;CS.rec=null;csPaint();/* nothing heard: listen again while it is still this challenge */setTimeout(()=>{if(CS.on&&CS.mode==="voice"&&!speechSynthesis.speaking&&csNext()&&csNext().k===CS.k)csListen()},300)};
   r.onerror=e=>{CS.listen=false;if(e.error==="not-allowed"||e.error==="service-not-allowed"){CS.mode="tap";store.set("csMode","tap");toast("Microphone not allowed · tap Checked instead")}};
   CS.rec=r;CS.listen=true;r.start();csPaint()}catch(e){CS.listen=false}}
@@ -14746,7 +14853,8 @@ document.addEventListener("click",e=>{const t=e.target.closest("[data-cs]");if(t
   /* an item ticked by hand while reading: carry on from the next one */
   if(CS.on&&e.isTrusted&&e.target.closest("[data-ck]"))setTimeout(()=>{if(CS.on&&csNext()&&csNext().k!==CS.k)csAsk()},450)});
 window.addEventListener("hashchange",()=>{if(CS.on&&location.hash!=="#checklist")csOff()});
-document.addEventListener("click",e=>{if(CS.on&&e.target.closest("[data-clidx],[data-clmode],#clNext"))csOff()},true);
+document.addEventListener("click",e=>{if(CS.on&&e.target.closest("[data-clidx],[data-cl],[data-clmode],#clNext"))csOff()},true);
+{const _p=clPush;clPush=function(i){const was=clIdx;const r=_p.apply(this,arguments);if(CS.on&&clIdx!==was)csOff();return r}}
 document.head.insertAdjacentHTML("beforeend",`<style>
 .cs-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 16px 16px;padding:10px;border-radius:14px;background:var(--bg);box-shadow:inset 0 0 0 .5px var(--line)}
 .cs-bar.on{background:rgba(10,132,255,.1);box-shadow:inset 0 0 0 1.5px var(--accent,#0A84FF);position:sticky;bottom:8px;z-index:2}
@@ -14834,7 +14942,7 @@ function brPage(){if(ofp._sample)return"";const x=O(),f=ofp.fuel||{},tm=ofp.time
   const sig=brSigHtml(sg);
   const mx=wi?Math.max(10,...wi.bars.map(b=>Math.abs(b.h||0))):1;
   const wind=!wi?`<p class="br-none">No winds in the nav log.</p>`:`<dl class="stats"><div><dt>Average</dt><dd class="${wi.avg!=null&&wi.avg<0?"c-red":"c-green"}">${wi.avg==null?"—":(wi.avg<0?"Head ":"Tail ")+Math.abs(Math.round(wi.avg))+" kt"}</dd></div><div><dt>Max crosswind</dt><dd>${Math.round(wi.xmax)} kt${wi.xmaxAt?` <small>${esc(wi.xmaxAt)}</small>`:""}</dd></div><div><dt>Coldest OAT</dt><dd>${wi.omin!=null?wi.omin+"°C":"—"}</dd></div><div><dt>ISA dev</dt><dd>${wi.isa>=0?"+":""}${Math.round(wi.isa)}°</dd></div></dl>
-    <div class="br-wb">${wi.bars.map(b=>`<div title="${esc(b.n)} · ${b.wd}°/${b.ws} kt"><span class="${b.h!=null&&b.h<0?"hd":"tl"}" style="height:${b.h==null?0:(Math.abs(b.h)/mx*100).toFixed(1)}%"></span></div>`).join("")}</div><p class="note">Bars: tailwind up (green), headwind down (red), along the cruise.</p>`;
+    <div class="br-wb">${wi.bars.map(b=>`<div title="${esc(b.n)} · ${b.wd}°/${b.ws} kt"><span class="${b.h!=null&&b.h<0?"hd":"tl"}" style="height:${b.h==null?0:(Math.abs(b.h)/mx*50).toFixed(1)}%"></span></div>`).join("")}</div><p class="note">Bars: tailwind up (green), headwind down (red), along the cruise.</p>`;
   const terr=brTerHtml(tr,x);
   const nt=nts.length?nts.map(n=>`<div class="br-nt"><b>${esc(n.icao)} ${esc(n.id)}</b> ${esc(String(n.text).split("\n")[0].slice(0,140))}</div>`).join("")+`<button class="btn sm" data-tab="notam">All NOTAMs ›</button>`:`<p class="br-ok">${typeof ntAll==="function"&&ntAll().length?"No important NOTAMs (runway or ILS) for these airports.":"No NOTAMs in this plan."}</p>`;
   const fl=(k,l)=>N(f[k])!=null?`<div><dt>${l}</dt><dd>${fmt(N(f[k]))}</dd></div>`:"";

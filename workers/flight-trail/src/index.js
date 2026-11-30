@@ -2,6 +2,9 @@
 //
 // 做兩件事：
 //   1. 排程（Cron，每分鐘一次）：去讀 VATSIM 即時資料，找到你的 CID 在線上就把位置記進 KV
+//      每個點各自一個 KV 鍵（寫了就不再改），不是每分鐘「讀出整條軌跡、加一點、寫回去」：
+//      KV 是最終一致的（讀到的可能是約 60 秒前、或別的機房的舊版本），讀改寫會把剛寫的點蓋掉，
+//      甚至誤判成新的一趟。現在排程只寫、不讀，哪一趟、哪些點都在 /trail 讀的時候從所有點算出來
 //   2. GET /trail：把目前這一趟飛行的軌跡以 JSON 回傳給網頁（只允許你的網站讀取）
 //   3. GET /live：只回傳你這位飛行員目前的即時資料（很小的 JSON），航班頁用它取代每位訪客各自去抓
 //      VATSIM 全球的完整資料。邊緣快取 5 秒；VATSIM 自己每 15 秒才更新一次，所以資料最多比 VATSIM 晚幾秒
@@ -14,15 +17,19 @@
 const FEED = 'https://data.vatsim.net/v3/vatsim-data.json';
 const SAME_FLIGHT_MS = 3 * 3600 * 1000;   // 中斷超過 3 小時就當成新的一趟
 const ENDED_AFTER_MS = 10 * 60 * 1000;    // 離線超過 10 分鐘標記為「已結束」
-const REFRESH_MS = 5 * 60 * 1000;         // 沒有新位置時，最多每 5 分鐘才寫一次（省 KV 寫入額度）
+const PARKED_EVERY_MIN = 5;               // 停著不動（地速很低）時每 5 分鐘才記一個點（省 KV 寫入額度）
+const PARKED_KT = 3;
 const MAX_POINTS = 6000;
-const KEY = 'current';
+const PREFIX = 't:';                      // 點的鍵：t:<呼號|起飛|目的地>:<時間毫秒，補滿 13 位>，值是空的，點放在 metadata
+// 點保留 36 小時就自動刪掉（KV 到期）：最長的航班加上 3 小時內重新連線都還在，鍵的數量也不會一直累積
+const POINT_TTL_S = 36 * 3600;
+const TRAIL_CACHE_S = 30;                 // /trail 的邊緣快取秒數（每分鐘才多一個點；網頁每 30 秒問一次）
 const LIVE_CACHE_S = 5;                   // /live 的邊緣快取秒數（網頁每 10 秒問一次；VATSIM 本身每 15 秒才更新一次，再快也不會有新資料）
 const UPSTREAM_CACHE_S = 5;               // 向 VATSIM 抓的完整資料，邊緣快取秒數
 
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(record(env));
+    ctx.waitUntil(record(env, event.scheduledTime));
   },
 
   async fetch(request, env, ctx) {
@@ -39,7 +46,7 @@ export default {
 
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/trail') {
-      // 邊緣快取 15 秒，避免很多人同時開頁面時狂讀 KV
+      // 邊緣快取，避免很多人同時開頁面時狂讀 KV
       const cacheKey = new Request(url.origin + '/trail');
       const cache = caches.default;
       let body;
@@ -47,12 +54,18 @@ export default {
       if (hit) {
         body = await hit.text();
       } else {
-        body = (await env.TRAIL.get(KEY)) || 'null';
+        try {
+          body = JSON.stringify(await readTrail(env, Date.now()));
+        } catch (err) {
+          return new Response(JSON.stringify({ error: 'kv' }), {
+            status: 502, headers: { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' },
+          });
+        }
         ctx.waitUntil(cache.put(cacheKey, new Response(body, {
-          headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=15' },
+          headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${TRAIL_CACHE_S}` },
         })));
       }
-      return new Response(body, { headers: { ...cors, 'content-type': 'application/json', 'cache-control': 'public, max-age=15' } });
+      return new Response(body, { headers: { ...cors, 'content-type': 'application/json', 'cache-control': `public, max-age=${TRAIL_CACHE_S}` } });
     }
     if (request.method === 'GET' && url.pathname === '/live') {
       // 同樣邊緣快取：不管多少人同時開著航班頁，同一個機房每 5 秒最多向 VATSIM 抓一次
@@ -120,47 +133,75 @@ export async function fetchLive(env) {
   };
 }
 
-export async function record(env) {
+// 排程：在線上就寫一個點，不讀任何東西（見檔案開頭的說明）
+export async function record(env, scheduledTime = Date.now()) {
   const cid = Number(env.VATSIM_CID);
   if (!cid) return;
   const res = await fetch(FEED, { headers: { 'User-Agent': 'flight-trail-worker' } });
   if (!res.ok) return;
   const feed = await res.json();
   const p = (feed.pilots || []).find((x) => x.cid === cid);
-  const now = Date.now();
+  if (!p) return;   // 不在線上：什麼都不用寫，「已結束」是讀的時候從最後一個點的時間判斷
 
-  let cur = null;
-  try { cur = JSON.parse(await env.TRAIL.get(KEY)); } catch (err) { cur = null; }
-
-  if (!p) {
-    // 不在線上：離線夠久就標記這趟已結束（之後同一趟重新連線會自動接回來）
-    if (cur && !cur.ended && now - cur.updated > ENDED_AFTER_MS) {
-      cur.ended = now;
-      await env.TRAIL.put(KEY, JSON.stringify(cur));
-    }
-    return;
-  }
+  // 停在地上時每 5 分鐘記一點就夠了（用排程的時間判斷，不用讀上一個點）
+  const minute = Math.floor(scheduledTime / 60000);
+  if (p.groundspeed < PARKED_KT && minute % PARKED_EVERY_MIN !== 0) return;
 
   const fp = p.flight_plan || {};
   const id = `${p.callsign}|${fp.departure || ''}|${fp.arrival || ''}`;
-  if (!cur || cur.id !== id || now - cur.updated > SAME_FLIGHT_MS) {
-    cur = {
-      id, callsign: p.callsign, dep: fp.departure || null, arr: fp.arrival || null,
-      aircraft: fp.aircraft_short || null, started: now, updated: now, pts: [],
-    };
-  }
-  const wasEnded = !!cur.ended;
-  delete cur.ended;
-
+  const now = Date.now();
   // 每個點：[緯度, 經度, 時間(秒), 高度(ft), 地速(kt)]
   const pt = [+p.latitude.toFixed(4), +p.longitude.toFixed(4), Math.round(now / 1000), Math.round(p.altitude), Math.round(p.groundspeed)];
-  const last = cur.pts[cur.pts.length - 1];
-  const moved = !last || Math.abs(last[0] - pt[0]) > 0.0005 || Math.abs(last[1] - pt[1]) > 0.0005;
-  if (moved) {
-    cur.pts.push(pt);
-    if (cur.pts.length > MAX_POINTS) cur.pts = cur.pts.filter((_, i) => i % 2 === 0 || i === cur.pts.length - 1);
+  // 鍵用排程的那一分鐘：同一分鐘的排程重跑也只會寫到同一個鍵，不會重複
+  const key = `${PREFIX}${id}:${String(minute * 60000).padStart(13, '0')}`;
+  await env.TRAIL.put(key, '', {
+    expirationTtl: POINT_TTL_S,
+    metadata: { pt, callsign: p.callsign, dep: fp.departure || null, arr: fp.arrival || null, aircraft: fp.aircraft_short || null },
+  });
+}
+
+// 把 KV 裡所有的點讀出來，算出最近的一趟飛行（格式和以前存在單一鍵裡的一樣）：
+//   最後一個點屬於哪個 呼號|起飛|目的地，就是那一趟；同一組裡中斷超過 3 小時，只取後面那一段；
+//   最後一個點超過 10 分鐘以前，就標記為已結束
+export async function readTrail(env, now) {
+  const all = [];
+  let cursor;
+  do {
+    const page = await env.TRAIL.list({ prefix: PREFIX, cursor });
+    for (const k of page.keys) {
+      const m = k.metadata;
+      const at = k.name.lastIndexOf(':');
+      if (!m || !Array.isArray(m.pt) || at <= PREFIX.length) continue;
+      all.push({ id: k.name.slice(PREFIX.length, at), t: Number(k.name.slice(at + 1)), m });
+    }
+    cursor = page.list_complete ? null : page.cursor;
+  } while (cursor);
+  return buildTrail(all, now);
+}
+
+// 純計算（測試用得到）：all 是 { id, t(毫秒), m: { pt, callsign, dep, arr, aircraft } }
+export function buildTrail(all, now) {
+  if (!all.length) return null;
+  all.sort((a, b) => a.t - b.t);
+  const lastId = all[all.length - 1].id;
+  let run = [];
+  for (const q of all) {
+    if (q.id !== lastId) continue;
+    if (run.length && q.t - run[run.length - 1].t > SAME_FLIGHT_MS) run = [];
+    run.push(q);
   }
-  if (!moved && !wasEnded && now - cur.updated < REFRESH_MS) return;   // 沒變動就不寫
-  cur.updated = now;
-  await env.TRAIL.put(KEY, JSON.stringify(cur));
+  const head = run[0].m, tail = run[run.length - 1];
+  let pts = [];
+  for (const q of run) {
+    const pt = q.m.pt, last = pts[pts.length - 1];
+    const moved = !last || Math.abs(last[0] - pt[0]) > 0.0005 || Math.abs(last[1] - pt[1]) > 0.0005;
+    if (moved) pts.push(pt);
+  }
+  while (pts.length > MAX_POINTS) pts = pts.filter((_, i) => i % 2 === 0 || i === pts.length - 1);
+  return {
+    id: lastId, callsign: tail.m.callsign, dep: head.dep ?? tail.m.dep, arr: head.arr ?? tail.m.arr,
+    aircraft: tail.m.aircraft, started: run[0].t, updated: tail.t,
+    ended: now - tail.t > ENDED_AFTER_MS ? tail.t + ENDED_AFTER_MS : null,
+    pts,
+  };
 }

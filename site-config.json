@@ -42,6 +42,7 @@
       "description": "koz8738 攝影集裡各個系列的照片。",
       "nav": "photos.html",
       "canonical": false,
+      "sitemapSelf": false,
       "sitemap": ["/album.html?s=realworld", "/album.html?s=sim", "/album.html?s=horizon"]
     },
     {

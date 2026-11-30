@@ -227,6 +227,10 @@
                 let t1 = 0, t2 = 0;
                 const stop = () => { clearTimeout(t1); clearInterval(t2); };
                 b.addEventListener('pointerdown', (e) => {
+                    // 只認主要的那根手指／滑鼠左鍵；先停掉上一輪，不然第二次按下會蓋掉計時器，
+                    // 前一個 setInterval 就再也停不掉，數值會一直轉下去
+                    if (!e.isPrimary || e.button !== 0) return;
+                    stop();
                     e.preventDefault();
                     fn();
                     t1 = setTimeout(() => { t2 = setInterval(fn, 90); }, 380);

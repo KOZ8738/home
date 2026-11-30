@@ -8,7 +8,7 @@
     "w": 412,
     "h": 280,
     "date": "2026-10-31T12:20:58",
-    "bytes": 34015
+    "bytes": 28244
    },
    {
     "src": "photos/sim/Screenshot 2026-10-17 112804.jpg",
@@ -16,7 +16,7 @@
     "w": 2552,
     "h": 1377,
     "date": "2026-10-17T11:28:04",
-    "bytes": 537633
+    "bytes": 531862
    },
    {
     "src": "photos/sim/Screenshot 2026-10-10 231924.jpg",
@@ -24,7 +24,7 @@
     "w": 2552,
     "h": 1104,
     "date": "2026-10-10T23:19:24",
-    "bytes": 684713
+    "bytes": 678942
    },
    {
     "src": "photos/sim/Screenshot 2026-10-03 181505.jpg",
@@ -32,7 +32,7 @@
     "w": 2491,
     "h": 1121,
     "date": "2026-10-03T18:15:05",
-    "bytes": 930897
+    "bytes": 925126
    },
    {
     "src": "photos/sim/Screenshot 2026-10-03 100408.jpg",
@@ -40,7 +40,7 @@
     "w": 2549,
     "h": 1372,
     "date": "2026-10-03T10:04:08",
-    "bytes": 447610
+    "bytes": 441839
    },
    {
     "src": "photos/sim/Screenshot 2026-09-27 102718.jpg",
@@ -48,7 +48,7 @@
     "w": 2552,
     "h": 1407,
     "date": "2026-09-27T10:27:18",
-    "bytes": 374896
+    "bytes": 369125
    },
    {
     "src": "photos/sim/Screenshot 2026-09-27 102434.jpg",
@@ -56,7 +56,7 @@
     "w": 2544,
     "h": 749,
     "date": "2026-09-27T10:24:34",
-    "bytes": 740791
+    "bytes": 735020
    },
    {
     "src": "photos/sim/Screenshot 2026-09-27 030311.jpg",
@@ -64,7 +64,7 @@
     "w": 2554,
     "h": 1412,
     "date": "2026-09-27T03:03:11",
-    "bytes": 662454
+    "bytes": 656683
    },
    {
     "src": "photos/sim/Screenshot 2026-09-20 174728.jpg",
@@ -72,7 +72,7 @@
     "w": 2523,
     "h": 1393,
     "date": "2026-09-20T17:47:28",
-    "bytes": 890417
+    "bytes": 884646
    },
    {
     "src": "photos/sim/Screenshot 2026-08-26 054008.jpg",
@@ -80,7 +80,7 @@
     "w": 990,
     "h": 1387,
     "date": "2026-08-26T05:40:08",
-    "bytes": 216189
+    "bytes": 210418
    },
    {
     "src": "photos/sim/Screenshot 2026-08-26 053656.jpg",
@@ -88,7 +88,7 @@
     "w": 2550,
     "h": 1391,
     "date": "2026-08-26T05:36:56",
-    "bytes": 662425
+    "bytes": 656654
    },
    {
     "src": "photos/sim/Screenshot 2026-08-24 063330.jpg",
@@ -96,7 +96,7 @@
     "w": 859,
     "h": 1371,
     "date": "2026-08-24T06:33:30",
-    "bytes": 181144
+    "bytes": 175373
    },
    {
     "src": "photos/sim/Microsoft Flight Simulator 2024 - 1.7.35.0 8_11_2026 6_33_29 AM.jpg",
@@ -104,7 +104,7 @@
     "w": 2560,
     "h": 1360,
     "date": "2026-08-11T06:33:29",
-    "bytes": 370623
+    "bytes": 364852
    }
   ],
   "horizon": [
@@ -114,7 +114,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-09-16T20:10:47",
-    "bytes": 539434
+    "bytes": 533663
    },
    {
     "src": "photos/horizon/Forza Horizon 6 8_17_2026 12_06_57 AM.jpg",
@@ -122,7 +122,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-08-17T00:06:57",
-    "bytes": 1213544
+    "bytes": 1207773
    },
    {
     "src": "photos/horizon/Forza Horizon 6 8_14_2026 8_44_28 PM.jpg",
@@ -130,7 +130,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-08-14T20:44:28",
-    "bytes": 787732
+    "bytes": 781961
    },
    {
     "src": "photos/horizon/Forza Horizon 6 8_6_2026 7_26_19 PM.jpg",
@@ -138,7 +138,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-08-06T19:26:19",
-    "bytes": 649138
+    "bytes": 643367
    },
    {
     "src": "photos/horizon/第五戰術女僕中隊 _ 千代の茶舍 - Discord 7_22_2026 11_11_36 PM.jpg",
@@ -146,7 +146,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-07-22T23:11:36",
-    "bytes": 486419
+    "bytes": 480648
    },
    {
     "src": "photos/horizon/Forza Horizon 6 6_29_2026 3_15_15 AM.jpg",
@@ -154,7 +154,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-06-29T03:15:15",
-    "bytes": 370602
+    "bytes": 364831
    },
    {
     "src": "photos/horizon/Forza Horizon 6 6_29_2026 3_14_53 AM.jpg",
@@ -162,7 +162,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-06-29T03:14:53",
-    "bytes": 236894
+    "bytes": 231123
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2026_5_2 下午 11_31_13.jpg",
@@ -170,7 +170,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-05-02T23:31:13",
-    "bytes": 1083720
+    "bytes": 1077949
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2026_5_2 下午 11_29_05.jpg",
@@ -178,7 +178,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-05-02T23:29:05",
-    "bytes": 1400858
+    "bytes": 1395087
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2_19_2026 8_51_39 PM.jpg",
@@ -186,7 +186,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-02-19T20:51:39",
-    "bytes": 612641
+    "bytes": 606870
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2_8_2026 10_02_21 PM.jpg",
@@ -194,7 +194,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-02-08T22:02:21",
-    "bytes": 706257
+    "bytes": 700486
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2_8_2026 4_34_24 AM.jpg",
@@ -202,7 +202,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-02-08T04:34:24",
-    "bytes": 280655
+    "bytes": 274884
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2_6_2026 6_27_50 AM.jpg",
@@ -210,7 +210,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-02-06T06:27:50",
-    "bytes": 450687
+    "bytes": 444916
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2_6_2026 6_20_58 AM.jpg",
@@ -218,7 +218,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2026-02-06T06:20:58",
-    "bytes": 315948
+    "bytes": 310177
    },
    {
     "src": "photos/horizon/Forza Horizon 5 12_27_2025 12_40_24 PM.jpg",
@@ -226,7 +226,7 @@
     "w": 2560,
     "h": 1095,
     "date": "2025-12-27T12:40:24",
-    "bytes": 427372
+    "bytes": 421601
    },
    {
     "src": "photos/horizon/Forza Horizon 5 10_11_2025 8_35_08 PM.jpg",
@@ -234,7 +234,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2025-10-11T20:35:08",
-    "bytes": 931357
+    "bytes": 925586
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2025_9_27 上午 04_15_59.jpg",
@@ -242,7 +242,7 @@
     "w": 2560,
     "h": 1440,
     "date": "2025-09-27T04:15:59",
-    "bytes": 648694
+    "bytes": 642923
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2025_7_1 上午 11_54_56.jpg",
@@ -250,7 +250,7 @@
     "w": 2560,
     "h": 1406,
     "date": "2025-07-01T11:54:56",
-    "bytes": 401515
+    "bytes": 395744
    },
    {
     "src": "photos/horizon/Forza Horizon 5 2025_7_1 上午 11_54_27.jpg",
@@ -258,7 +258,7 @@
     "w": 2560,
     "h": 1404,
     "date": "2025-07-01T11:54:27",
-    "bytes": 489218
+    "bytes": 483447
    }
   ]
  }

@@ -3,3 +3,5 @@
 .wrangler/
 # the VATSIM ATC index as workers/polaris-efb-api/scripts/atc-index.mjs writes it (it goes to KV, not to git)
 .atc-index/
+# sharp for scripts/build-photos.mjs (npm ci in scripts/)
+scripts/node_modules/

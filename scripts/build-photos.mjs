@@ -1,16 +1,22 @@
 // 掃描 photos/<系列>/ 資料夾，產生 data/photos.json（相簿頁用）
 // 有安裝 sharp 的話，另外做縮圖到 photos/thumbs/<系列>/（相簿格子載入快很多）
+// 原圖會直接放在網站上給人看大圖，所以每張原圖都會先清掉中繼資料（GPS、相機序號等，見 image-meta.mjs），
+// 不重新壓縮、畫質不變。清不乾淨的檔案不會列進相簿，而且這支程式最後會以錯誤結束。
+// 注意：照片一推上 GitHub 就已經公開了（GitHub Pages 和 git 歷史），Actions 是事後補救；
+// 手機拍的照片最好先在自己電腦跑一次這支程式（不用裝任何套件就能清），確定清乾淨了再 commit。
 // 用法：node scripts/build-photos.mjs
 import { readdir, readFile, writeFile, mkdir, stat, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { cleanImage } from './image-meta.mjs';
 
 const ROOT = process.cwd();
 const SERIES = ['realworld', 'sim', 'horizon'];
 const EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif']);
 const THUMB_W = 1000;
 const OUT = path.join(ROOT, 'data', 'photos.json');
+const CI = process.env.GITHUB_ACTIONS === 'true';
 
 let sharp = null;
 try { sharp = (await import('sharp')).default; } catch { /* 沒有 sharp：略過縮圖 */ }
@@ -160,6 +166,8 @@ try { prev = JSON.parse(await readFile(OUT, 'utf8')).series || {}; } catch { /* 
 const result = {};
 const keepThumbs = new Set();
 let madeThumbs = 0;
+let cleaned = 0;
+const rejected = [];
 
 for (const s of SERIES) {
     const dir = path.join(ROOT, 'photos', s);
@@ -171,8 +179,22 @@ for (const s of SERIES) {
     for (const file of files) {
         const ext = path.extname(file).toLowerCase();
         const src = toUrl(file);
-        const { size, mtimeMs } = await stat(file);
+        // 先讀尺寸和拍攝時間（清理前，EXIF 還在），再把原圖的中繼資料清掉
         const info = await readInfo(file, ext);
+        try {
+            const r = cleanImage(await readFile(file));
+            if (r.changed) {
+                await writeFile(file, r.buf);
+                cleaned++;
+            }
+        } catch (e) {
+            // 清不乾淨的檔案絕對不能上架：不列進相簿；在 GitHub Actions 裡直接從網站拿掉（git 歷史裡還找得回來），
+            // 在自己電腦上則保留檔案、只是不列進去，最後以錯誤結束
+            rejected.push(`${src}：${e.message}`);
+            if (CI) await rm(file);
+            continue;
+        }
+        const { size, mtimeMs } = await stat(file);
         const date = info.date || dateFromName(path.basename(file)) || fileTime(file, mtimeMs);
 
         let thumb = null;
@@ -228,3 +250,9 @@ if (!same) await writeFile(OUT, next);
 
 const counts = SERIES.map((s) => `${s} ${result[s].length}`).join('、');
 console.log(`photos: ${counts}${sharp ? `；新縮圖 ${madeThumbs}` : '；未安裝 sharp，略過縮圖'}${same ? '（無變動）' : ''}`);
+if (cleaned) console.log(`已清掉 ${cleaned} 張原圖的中繼資料（GPS、相機資訊等）`);
+if (rejected.length) {
+    console.error(`::error::${rejected.length} 張照片清不乾淨，沒有列進相簿${CI ? '，也已經從網站拿掉' : ''}：`);
+    rejected.forEach((r) => console.error('  ' + r));
+    process.exitCode = 1;
+}

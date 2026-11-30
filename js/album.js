@@ -19,6 +19,9 @@ const grid = document.getElementById('photoGrid');
 const stateBox = document.getElementById('albumState');
 let current = 0;
 
+// 相對路徑逐段編碼：encodeURI 不會編 # 和 ?，檔名裡有這些字元時圖片會讀不到
+const encPath = (p) => String(p).split('/').map(encodeURIComponent).join('/');
+
 // 空狀態與錯誤狀態共用的卡片
 function showState(iconClass, title, text) {
     const card = document.createElement('div');
@@ -72,7 +75,7 @@ function render() {
     series.photos.forEach((p, i) => {
         const a = document.createElement('a');
         a.className = 'photo-item is-loading';
-        a.href = encodeURI(p.src);
+        a.href = encPath(p.src);
         if (p.w && p.h) a.style.aspectRatio = p.w + ' / ' + p.h;
 
         const img = new Image();
@@ -85,7 +88,7 @@ function render() {
             // 縮圖不見時退回原圖，原圖也失敗才顯示錯誤
             if (p.thumb && img.dataset.fallback !== '1') {
                 img.dataset.fallback = '1';
-                img.src = encodeURI(p.src);
+                img.src = encPath(p.src);
                 return;
             }
             a.classList.remove('is-loading');
@@ -97,7 +100,7 @@ function render() {
             msg.textContent = '這張照片載入失敗。請確認檔名和資料夾路徑是否正確。';
             a.replaceChildren(msg);
         });
-        img.src = encodeURI(p.thumb || p.src);
+        img.src = encPath(p.thumb || p.src);
 
         a.appendChild(img);
         a.addEventListener('click', (e) => {
@@ -142,10 +145,10 @@ let lastFocus = null;
 function openLb(i) {
     const photos = series.photos;
     current = i;
-    lbImg.src = encodeURI(photos[i].src);
+    lbImg.src = encPath(photos[i].src);
     [i - 1, i + 1].forEach((j) => {
         const q = photos[(j + photos.length) % photos.length];
-        if (q) new Image().src = encodeURI(q.src);
+        if (q) new Image().src = encPath(q.src);
     });
     lbImg.alt = series.title + ' 第 ' + (i + 1) + ' 張';
     const single = photos.length < 2;

@@ -1,0 +1,8 @@
+{
+  "name": "koz8738-site-scripts",
+  "private": true,
+  "description": "build-photos.mjs 做縮圖用的 sharp（GitHub Actions 在這個資料夾跑 npm ci；版本鎖在 package-lock.json）",
+  "dependencies": {
+    "sharp": "0.35.6"
+  }
+}

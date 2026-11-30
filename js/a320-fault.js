@@ -122,9 +122,10 @@
             start: (st, d) => { d.tPtu = 0; },
             tick: (st, d) => {
                 const other = key === 'hydG' ? 'hydY' : 'hydG';
-                if (st.pb.ptu && !st.flt[other] && st.t - d.t0 > 25) {
+                // inject 成功才提示：發動機都停了時注入會失敗（回傳原因），這裡每個模擬步驟都會跑到，
+                // 先提示的話同一句會一秒跳出幾十次、把其他提示都蓋掉
+                if (st.pb.ptu && !st.flt[other] && st.t - d.t0 > 25 && !inject(other, 0, { quiet: true })) {
                     A.toast('PTU 把另一個系統的液壓油也抽乾了！');
-                    inject(other, 0, { quiet: true });
                 }
                 if (!st.pb.ptu && pumps.every((k) => !st.pb[k])) d.done = true;
                 return '';

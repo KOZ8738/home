@@ -1,5 +1,5 @@
-# 請把這個檔案移到 .github/workflows/build-photos.yml
-# 作用：photos/ 底下有新增或刪除照片時，自動重建 data/photos.json 和縮圖
+# 作用：photos/ 底下有新增或刪除照片時，自動清掉原圖的中繼資料（GPS、相機序號等），重建 data/photos.json 和縮圖
+# 清不乾淨的照片會從網站拿掉、這次執行標成失敗（GitHub 會寄信通知）；詳細說明見 scripts/build-photos.mjs 開頭
 name: Build photo index
 
 on:
@@ -9,30 +9,67 @@ on:
       - 'photos/realworld/**'
       - 'photos/sim/**'
       - 'photos/horizon/**'
+      - 'scripts/build-photos.mjs'
+      - 'scripts/image-meta.mjs'
+      - 'scripts/package.json'
+      - 'scripts/package-lock.json'
+      - '.github/workflows/build-photos.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+# 同一時間只跑一個；連續推好幾次照片時，後面那次排隊等前面跑完（不取消，免得漏掉清理）
+concurrency:
+  group: build-photos
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0   # 要讀 git 歷史才知道每張照片是哪天加入的
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
-      - name: Install sharp
-        run: npm install --no-save sharp
-      - name: Build index and thumbnails
+      - name: Install sharp (version pinned in scripts/package-lock.json)
+        working-directory: scripts
+        run: npm ci --no-audit --no-fund
+      - name: Strip metadata, build index and thumbnails
         run: node scripts/build-photos.mjs
       - name: Commit changes
+        # 上一步因為有照片清不乾淨而失敗時也要提交：那些照片已經從工作目錄刪掉，要推上去才會從網站拿掉
+        if: success() || failure()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A data photos
-          git diff --cached --quiet || git commit -m "Update photo index"
-          git pull --rebase origin main
-          git push
+          if git diff --cached --quiet; then
+            echo "沒有變動"
+            exit 0
+          fi
+          git commit -m "Update photo index"
+
+          # update-flights 每小時也會推到 main。接不上就放掉這次的結果，
+          # 從最新版本重新跑一次、重新提交，最多試 3 次，不會留下衝突。
+          for attempt in 1 2 3; do
+            if git pull --rebase origin main && git push; then
+              exit 0
+            fi
+            echo "同步失敗，從最新版本重做（第 ${attempt} 次）"
+            git rebase --abort 2>/dev/null || true
+            git fetch origin main
+            git reset --hard origin/main
+            node scripts/build-photos.mjs || true   # 清不乾淨的照片在上一步已經讓這次執行失敗了
+            git add -A data photos
+            if git diff --cached --quiet; then
+              echo "沒有變動"
+              exit 0
+            fi
+            git commit -m "Update photo index"
+          done
+          echo "連續 3 次都推不上去"
+          exit 1

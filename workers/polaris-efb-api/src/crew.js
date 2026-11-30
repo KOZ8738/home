@@ -22,9 +22,9 @@
 import { aocSend } from './aoc.js';
 /* the push services of Chrome / Edge / Samsung (FCM), Firefox, Safari and Windows */
 const PUSH_HOSTS = /(^|\.)(fcm\.googleapis\.com|android\.googleapis\.com|push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com)$/;
-import { loadsheetMsg, cleanWeights } from './loadsheet.js';
+import { loadsheetMsg, cleanWeights, lsRevision, lsFigOf } from './loadsheet.js';
 import { aocTpl } from './aoctpl.js';
-import { readPolicy, checkPlan, fetchTafs, planKey, releaseNo, releaseMsg, logCheck, cleanPlan } from './dispatch.js';
+import { readPolicy, checkPlan, fetchTafs, releaseNo, releaseMsg, logCheck, cleanPlan, dispPlan, dispKey, baseKey, weightItems, WEIGHT_KEYS } from './dispatch.js';
 
 const DAY = 86_400_000, MIN = 60_000;
 /* Flight Watch's tracks (ltrk): a gap longer than this starts a new track; points kept per track; points sent out */
@@ -400,19 +400,27 @@ export class Crew {
      its summary for the dispatch release (dispatch.js), checked now; a.recheck checks the same plan again. A check that
      could not be made (the policy in the ops ledger not answering) releases nothing: dispErr says so. Run in the
      pilot's queue (dispQ) whole, the plan stored there too: no new plan lands while a check or the captain's
-     acceptance of the one before is waiting */
+     acceptance of the one before is waiting.
+     GSX Pro's count (w.paxAct, loadsheet.js) after the final loadsheet went out sends it again as the next edition
+     (lsAgain, half a minute later, so a few posts in a row send one). It stays with the same weights when another
+     of the pilot's devices, without GSX, sends them without it: GSX counted the passengers on board, that device did
+     not count them again */
   async ciOfp(a) {
     const u = String(a.u || ''); if (!u) throw new CrewError(400, 'No pilot');
     if (!a.w && !a.p) throw new CrewError(400, 'The plan has no weights');
     const row = this.one('SELECT bid, data FROM ci WHERE u = ?', u);
     if (!row || String(row.bid) !== String(a.bookingId || '')) throw new CrewError(409, 'Check in to this flight first');
     const d = JSON.parse(row.data), now = Date.now();
-    if (a.w) { d.w = a.w; d.wAt = now; }
+    if (a.w) {
+      const o = d.w;
+      if (a.w.paxAct == null && o && o.paxAct != null && ['units', 'gen', 'pax', 'zfw', 'tow'].every((k) => o[k] === a.w[k])) { a.w.paxAct = o.paxAct; if (o.paxSrc) a.w.paxSrc = o.paxSrc; }
+      d.w = a.w; d.wAt = now;
+    }
     if (a.p) d.p = a.p;
     this.sql.exec('UPDATE ci SET data = ? WHERE u = ?', JSON.stringify(d), u);
     let r;
     if (!d.w) r = { ok: true };
-    else if (d.lsSent) r = { ok: true, sent: d.lsSent };
+    else if (d.lsSent) { r = { ok: true, sent: d.lsSent }; const ed = lsRevision(d, now); if (ed) { this.job('ls:' + u, now + 30_000, 'ls', u, { bid: d.bookingId }); r.rev = ed; } }
     else if (d.std && now > d.std + 60 * MIN) r = { ok: true, late: true };
     else { const at = Math.max(now + MIN, d.std ? d.std - 15 * MIN : now + 15 * MIN); this.job('ls:' + u, at, 'ls', u, { bid: d.bookingId }); r = { ok: true, at }; }
     try { r.disp = await this.dispatch(u, String(d.bookingId), !!a.recheck); }
@@ -431,44 +439,64 @@ export class Crew {
   /* the dispatch release (dispatch.js): the plan checked against the policy; released (an AOC to the crew) when it
      meets it, or when the captain has accepted what it does not (dispCapt). Kept with the check-in as d.disp
      { key, at, res, items, etd, eta, rel: { no, at } | null, capt: { reason, at, keys } | null, n }. The policy is
-     read from the ops ledger (readPolicy): one that cannot be read throws, and nothing is released */
+     read from the ops ledger (readPolicy): one that cannot be read throws, and nothing is released.
+     With GSX's count the plan is checked on the final weights (dispatch.js dispPlan) and its key has the count in it
+     (dispKey): the same plan with a new count is checked again, and is still the same plan (baseKey) for the release
+     it had (dispWeights) */
   async dispatch(u, bid, force) {
     const P = await readPolicy(this.env); if (!P.on) return null;
     let row = this.one('SELECT bid, data FROM ci WHERE u = ?', u); if (!row || String(row.bid) !== bid) return null;
     let d = JSON.parse(row.data); const p = d.p; if (!p) return null;
-    const key = planKey(p), now = Date.now();
+    const key = dispKey(d, p), now = Date.now();
     /* the same plan: a release stands until the pilot asks for a new check (an EFB opened again, even in flight, must
        not take it away); one not given yet is checked again after 10 minutes (the weather may have improved) */
     if (!force && d.disp && d.disp.key === key && (d.disp.rel || now - d.disp.at < 10 * MIN)) return d.disp;
+    if (!force && d.disp && d.disp.rel && baseKey(d.disp.key) === baseKey(key)) return this.dispWeights(u, bid, d, key);
     const wx = await fetchTafs([d.from, d.to, ...(p.alts || []), p.toAlt].filter(Boolean));
     /* the policy and the check-in read again: both may have changed while the weather was asked for (staff turned it
        off or raised a minimum) */
     const P2 = await readPolicy(this.env); if (!P2.on) return null;
     row = this.one('SELECT bid, data FROM ci WHERE u = ?', u); if (!row || String(row.bid) !== bid) return null;
-    d = JSON.parse(row.data); if (!d.p || planKey(d.p) !== key) return d.disp || null;
-    const chk = checkPlan(d, d.p, wx, P2, Date.now());
-    const prev = d.disp && d.disp.key === key ? d.disp : null, soft = chk.items.filter((x) => x.sev === 'soft').map((x) => x.k);
+    d = JSON.parse(row.data); if (!d.p || dispKey(d, d.p) !== key) return d.disp || null;
+    const chk = checkPlan(d, dispPlan(d, d.p), wx, P2, Date.now());
+    const prev = d.disp && baseKey(d.disp.key) === baseKey(key) ? d.disp : null, soft = chk.items.filter((x) => x.sev === 'soft').map((x) => x.k);
     /* the captain's word stands for this plan while nothing new is found */
     const capt = prev && prev.capt && chk.res === 'hold' && soft.every((k) => prev.capt.keys.includes(k)) ? prev.capt : null;
     const disp = { key, at: Date.now(), res: capt ? 'capt' : chk.res, items: chk.items, etd: chk.etd, eta: chk.eta, rel: null, capt, n: (d.disp && d.disp.n) || 0 };
     const ok = disp.res === 'ok' || disp.res === 'remarks' || disp.res === 'capt';
     if (ok && prev && prev.rel) disp.rel = prev.rel;
     else if (ok) await this.dispRelease(u, d, disp);
-    else if (!prev || prev.res !== disp.res || prev.rel) {
-      const first = chk.items.find((x) => x.sev === 'hard') || chk.items.find((x) => x.sev === 'soft');
-      this.enqueue({ u }, 'brief', { title: (prev && prev.rel ? 'Dispatch release withdrawn · ' : 'Not released · ') + (d.callsign || d.flight || ''), body: (first ? first.t + '. ' : '') + (disp.res === 'hold' ? 'Plan again, or accept it as captain in the EFB.' : 'Plan again in SimBrief.'), url: '#simbrief', tag: 'disp-' + bid });
-    }
+    else if (!prev || prev.res !== disp.res || prev.rel) this.dispTell(u, bid, d, disp, prev);
     /* the check-in as it is now (the release waited for the AOC ledger), with this check */
     row = this.one('SELECT bid, data FROM ci WHERE u = ?', u); if (!row || String(row.bid) !== bid) return disp;
     d = JSON.parse(row.data); this.dispKeep(u, d, disp);
     if (!prev || prev.res !== disp.res || (disp.rel && !prev.rel)) await logCheck(this.env, { u, bid, key, cs: d.callsign || d.flight || '', from: d.from || '', to: d.to || '', res: disp.res, rel: disp.rel ? disp.rel.no : '', items: chk.items });
     return disp;
   }
+  /* not released, or a release withdrawn: a push to the pilot with the first thing found */
+  dispTell(u, bid, d, disp, prev) {
+    const first = disp.items.find((x) => x.sev === 'hard') || disp.items.find((x) => x.sev === 'soft');
+    const gsx = first && WEIGHT_KEYS.includes(first.k) && d.w && d.w.paxAct != null;
+    this.enqueue({ u }, 'brief', { title: (prev && prev.rel ? 'Dispatch release withdrawn · ' : 'Not released · ') + (d.callsign || d.flight || ''), body: (first ? first.t + '. ' : '') + (disp.res === 'hold' ? 'Plan again, or accept it as captain in the EFB.' : gsx ? 'Offload to within the limit, or plan again in SimBrief.' : 'Plan again in SimBrief.'), url: '#simbrief', tag: 'disp-' + bid });
+  }
+  /* a new GSX count for a plan already released (the same plan, d.disp.rel): only its weights are checked again, on
+     the final weights. The rest of the release stands as it does for the same plan (the weather is not read again:
+     a count is not the pilot asking for a new check, and Check again still checks everything). Within the limits the
+     release is kept, with no new number; over one it is withdrawn, as a plan over a limit would be. Nothing waits
+     between reading the check-in (d, read just now) and keeping this on it */
+  async dispWeights(u, bid, d, key) {
+    const prev = d.disp, wi = weightItems(dispPlan(d, d.p)), items = [...wi, ...prev.items.filter((x) => !WEIGHT_KEYS.includes(x.k))];
+    if (!wi.length) { const disp = { ...prev, key, at: Date.now(), items }; this.dispKeep(u, d, disp); return disp; }
+    const disp = { ...prev, key, at: Date.now(), res: 'fail', items, rel: null, capt: null };
+    this.dispTell(u, bid, d, disp, prev); this.dispKeep(u, d, disp);
+    await logCheck(this.env, { u, bid, key, cs: d.callsign || d.flight || '', from: d.from || '', to: d.to || '', res: disp.res, rel: '', items });
+    return disp;
+  }
   /* a check kept on the check-in d (as read just now): only on the plan it was made for; the release numbers given are
      counted on the check-in itself (relN), so a check not kept never gives its number out again */
   dispKeep(u, d, disp) {
     if (disp.rel) d.relN = Math.max(d.relN || 0, disp.n || 0);
-    if (d.p && planKey(d.p) === disp.key) d.disp = disp;
+    if (d.p && dispKey(d, d.p) === disp.key) d.disp = disp;
     this.sql.exec('UPDATE ci SET data = ? WHERE u = ?', JSON.stringify(d), u);
   }
   /* a release number, and the release to the crew as an AOC message (by callsign, as the loadsheet is) */
@@ -489,7 +517,7 @@ export class Crew {
     if (reason.length < 4) throw new CrewError(400, 'Write why the flight can go as planned');
     const cur = () => { const row = this.one('SELECT bid, data FROM ci WHERE u = ?', u); if (!row || String(row.bid) !== bid) throw new CrewError(409, 'Check in to this flight first'); return JSON.parse(row.data); };
     let d = cur(); const disp0 = d.disp;
-    if (!disp0 || !d.p || disp0.key !== planKey(d.p)) throw new CrewError(409, 'The plan has not been checked yet');
+    if (!disp0 || !d.p || disp0.key !== dispKey(d, d.p)) throw new CrewError(409, 'The plan has not been checked yet');
     if (disp0.rel) return { ok: true, disp: disp0 };
     if (disp0.res === 'fail') throw new CrewError(409, 'The plan cannot be released as it is: plan again');
     if (disp0.res !== 'hold') throw new CrewError(409, 'Nothing to accept');
@@ -499,9 +527,9 @@ export class Crew {
     const wx = await fetchTafs([d.from, d.to, ...(d.p.alts || []), d.p.toAlt].filter(Boolean));
     const P2 = await readPolicy(this.env); if (!P2.on) throw new CrewError(409, 'Dispatch release is off: nothing to accept');
     /* from here to the release nothing waits: the check is made on the check-in and the policy as they are now */
-    d = cur(); if (!d.p || planKey(d.p) !== key) throw new CrewError(409, 'A new plan came in: it is being checked, look at it again');
+    d = cur(); if (!d.p || dispKey(d, d.p) !== key) throw new CrewError(409, 'A new plan came in: it is being checked, look at it again');
     if (d.disp && d.disp.rel) return { ok: true, disp: d.disp };
-    const chk = checkPlan(d, d.p, wx, P2, Date.now()), soft = chk.items.filter((x) => x.sev === 'soft').map((x) => x.k);
+    const chk = checkPlan(d, dispPlan(d, d.p), wx, P2, Date.now()), soft = chk.items.filter((x) => x.sev === 'soft').map((x) => x.k);
     if (chk.res === 'fail') throw new CrewError(409, 'The plan cannot be released as it is now (' + (chk.items.find((x) => x.sev === 'hard') || {}).t + '): plan again');
     if (sorted(soft) !== saw) throw new CrewError(409, 'The check has changed since you saw it: press Check again and look at it before you accept');
     const disp = { key, at: Date.now(), res: 'capt', items: chk.items, etd: chk.etd, eta: chk.eta, rel: null, capt: { reason, at: Date.now(), keys: soft }, n: (d.disp && d.disp.n) || disp0.n || 0 };
@@ -647,16 +675,48 @@ export class Crew {
     } else if (j.kind === 'ls') {
       /* the final loadsheet, as an AOC message to the crew (staff can turn it off on /admin) */
       const row = this.one('SELECT bid, data FROM ci WHERE u = ?', j.u); if (!row || String(row.bid) !== String(d.bid)) return;
-      const ci = JSON.parse(row.data); if (!ci.w || ci.lsSent) return;
+      const ci = JSON.parse(row.data); if (!ci.w) return;
+      if (ci.lsSent) { await this.lsAgain(j.u, String(d.bid)); return; }
       const plan = await this.env.STORE.get('stands:v1:plan', 'json').catch(() => null); if (plan && plan.ls === false) return;
-      const { title, body } = loadsheetMsg(ci, ci.w, Date.now(), await aocTpl(this.env).catch(() => null)), cs = String(ci.callsign || ci.flight || '').replace(/\s+/g, '').toUpperCase();
+      const { title, body, figures } = loadsheetMsg(ci, ci.w, Date.now(), await aocTpl(this.env).catch(() => null)), cs = String(ci.callsign || ci.flight || '').replace(/\s+/g, '').toUpperCase();
       const to = /^[A-Z0-9]{2,10}$/.test(cs) ? { crew: 1, cs, m: [{ pilot: j.u, cid: '', name: '' }] } : { pilot: j.u, cid: '', name: '' };
       await aocSend(this.env, { title, body, to, push: true, by: 'AUTO', auto: 'ls' }, (t, c, p) => this.enqueue(t, c, p));
       /* marked on the check-in as it is now, not on the copy read before the waits: a release or a newer plan stored
-         meanwhile (dispatch) stays */
+         meanwhile (dispatch) stays. With what was sent: its edition, figures and GSX count (lsRevision) */
       const now = this.one('SELECT bid, data FROM ci WHERE u = ?', j.u);
-      if (now && String(now.bid) === String(d.bid)) { const f = JSON.parse(now.data); f.lsSent = Date.now(); this.sql.exec('UPDATE ci SET data = ? WHERE u = ?', JSON.stringify(f), j.u); }
+      if (now && String(now.bid) === String(d.bid)) {
+        const f = JSON.parse(now.data); Object.assign(f, { lsSent: Date.now(), lsEd: 1, lsFig: lsFigOf(figures), lsPax: ci.w.paxAct != null ? [ci.w.paxAct] : [] });
+        this.sql.exec('UPDATE ci SET data = ? WHERE u = ?', JSON.stringify(f), j.u);
+      }
     }
+  }
+  /* the final loadsheet again, as its next edition, with GSX's count (lsRevision says when). Not once the flight has
+     gone: off blocks by GSX (offBlocks), or airborne by the vAMSYS flight map or VATSIM (flying). The count is marked
+     on the check-in before the message goes (nothing waits between that read and the write), so it is sent once
+     however many runs or posts come; one that then cannot be sent is not tried again */
+  async lsAgain(u, bid) {
+    const read = () => { const r = this.one('SELECT bid, data, at FROM ci WHERE u = ?', u); return r && String(r.bid) === bid ? { ci: JSON.parse(r.data), at: r.at } : null; };
+    let r = read(); if (!r || !lsRevision(r.ci, Date.now()) || this.offBlocks(u, r.at)) return;
+    const plan = await this.env.STORE.get('stands:v1:plan', 'json').catch(() => null); if (plan && plan.ls === false) return;
+    const s = this.one("SELECT cid FROM subs WHERE u = ? AND cid != '' LIMIT 1", u);
+    if (await this.flying(u, s ? s.cid : '').catch(() => false)) return;
+    const T = await aocTpl(this.env).catch(() => null);
+    r = read(); if (!r || this.offBlocks(u, r.at)) return;
+    const ci = r.ci, ed = lsRevision(ci, Date.now()); if (!ed) return;
+    const { title, body, figures } = loadsheetMsg(ci, ci.w, Date.now(), T, ed);
+    Object.assign(ci, { lsEd: ed, lsFig: lsFigOf(figures), lsPax: [...(Array.isArray(ci.lsPax) ? ci.lsPax : []), ci.w.paxAct], lsRev: Date.now() });
+    this.sql.exec('UPDATE ci SET data = ? WHERE u = ?', JSON.stringify(ci), u);
+    const cs = String(ci.callsign || ci.flight || '').replace(/\s+/g, '').toUpperCase();
+    const to = /^[A-Z0-9]{2,10}$/.test(cs) ? { crew: 1, cs, m: [{ pilot: u, cid: '', name: '' }] } : { pilot: u, cid: '', name: '' };
+    await aocSend(this.env, { title, body, to, push: true, by: 'AUTO', auto: 'ls' }, (t, c, p) => this.enqueue(t, c, p));
+  }
+  /* off blocks, as GSX Pro has seen it since the check-in (since: its time; gsxSet keeps what the simulator PC sends):
+     pushback started, or the OUT or OFF time stamped */
+  offBlocks(u, since) {
+    const row = this.one('SELECT v FROM kv WHERE k = ?', 'gsx:' + u), g = row ? JSON.parse(row.v) : null;
+    if (!g || !(g.at >= since)) return false;
+    if ((Array.isArray(g.log) ? g.log : []).some((e) => e && e.k === 'dep' && e.s >= 5 && e.t >= since)) return true;
+    return !!(g.oo && (g.oo.OUT || g.oo.OFF));
   }
   /* The alarms of one pilot, the same on every device. Each alarm is kept with the time of its latest change (t); a
      delete is kept as a tombstone (dead = 1) for AL_DEAD_MS, so a device that has not heard of it cannot bring the

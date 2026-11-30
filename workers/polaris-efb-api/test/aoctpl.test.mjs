@@ -130,6 +130,7 @@ const EXPECTED = [
   'inr/ONTIME empty', 'inr/STA empty',   // onTime is '' exactly when STA is (inreport.js)
   'ls/LAW empty', 'ls/TIF empty', 'ls/TOF empty', 'ls/TOW empty', 'ls/ZFW empty', 'ls/TIME empty', 'ls/UNITS empty',   // always figured (finalFigures, cleanWeights)
   'ls/LIMIT empty',        // LIMIT is set exactly when UNDLD is
+  'ls/EDNO empty', 'ls/EDNO long',   // the edition (Dec 2026): always set, 1 as the old default had it written, 2 and on for one sent again (loadsheet.js)
   'ls/TYPE empty', 'rel/TYPE empty',   // no type: "N785PL  STD 0945Z" where the old had "N785PL    STD 0945Z"
   'rel/BLOCK empty',       // no block fuel: not released (dispatch.js 'block' is a hard limit)
   'rel/TRIP empty',        // a plan with no trip fuel: the old "TRIP" with no figure; now the line is left out

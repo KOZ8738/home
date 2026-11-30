@@ -31,7 +31,22 @@
      either way             "ping" -> "pong" (answered without waking the object)
    Polaris Cam is closed with 4000 when another Polaris Cam takes over its channel; 4001 when its ticket is missing,
    wrong or old (it asks Polaris Navdata for a new one and connects again); 4004 when its link is not, or no longer,
-   the channel's link (a new link on a pilot's channel stops only the PCs that came with a link, not Navdata's).
+   the channel's link (a new link on a pilot's channel stops only the PCs that came with a link, not Navdata's), and
+   4004 (CAM_UNPAIRED) when the Polaris Navdata that signed it in was unpaired or the pilot signed out (/revoke-pub,
+   below: Polaris Cam then waits until Navdata is paired again, as for a link that stopped).
+   What one Polaris Cam may cost the relay (Dec 2026): its hellos are taken at most once a second (one sooner waits,
+   and only the latest of those is taken, when the second is up; one that says nothing new changes nothing); a
+   pilot's channel tells the 'cam' object at most once every 10 s, and only something new (a page opening the channel
+   may put the list right sooner, at most once every 10 s with nothing new); and each camera's pictures go through a
+   bucket (H.264 45 a second, 60 at once; JPEG 10 a second, 20 at once: Polaris Cam sends at most 30 and 5, and up to
+   a second's queue at once after the network stalled). Pictures past it are dropped without a word (counted, and
+   logged at most once a minute and as Polaris Cam goes); past a dropped H.264 frame every frame until the next key
+   frame goes too (so no page gets a broken GOP), and Polaris Cam is asked for one.
+     POST https://cam/revoke-pub?pilot=ID { pilot, kid? }   (internal: camRevokePub, for auth.js / nav.js) on a pilot's
+          channel: closes (4004, CAM_UNPAIRED) its Polaris Cams signed in with a Navdata ticket of that pairing (kid),
+          or of any pairing when kid is left out (signed out); a socket whose ticket carried no kid is closed either
+          way. Tickets made before then are refused for 2 minutes after (a ticket is good for 60 s). PCs that came
+          with the channel's own link are left alone (a new link stops those). -> { ok: true, closed }
    Binary messages are a picture, the same from Polaris Cam to here as from here to the admin: a 16-byte header,
    little-endian, then the picture:
      0 'P' (0x50) · 1 version 1 · 2 camera 0..3 · 3 codec (1 JPEG, 2 H.264 Annex-B) · 4 flags (bit 0: key frame;
@@ -41,7 +56,9 @@
      18 bytes to 1 MiB in all.
    Kept in storage: cfg { token, by, at } (each channel its own link); on 'cam' also online { ID: { v, mode, cams, at,
    seen } } (at most 200, written only as a PC connects, says hello or goes), watched and revq (below). Kept with
-   Polaris Cam's socket (so it lasts while the object is away from memory): { at, pub, pilot, auth }. Not kept: the pictures. In memory only, so a
+   Polaris Cam's socket (so it lasts while the object is away from memory): { at, pub, pilot, auth, kid } (kid: the
+   Navdata pairing whose ticket signed it in, '' when the ticket said none or it came with a link); on a pilot's
+   channel also unpaired { '*' | kid: at } (/revoke-pub, 2 minutes). Not kept: the pictures. In memory only, so a
    page opened midway shows something at once: a JPEG camera's latest picture; an H.264 camera's frames since its latest
    key frame (the GOP: at most 75 frames and 768 KB a camera; past that it stops keeping them until the next key frame,
    and a page opening then asks Polaris Cam for one). Dropped when Polaris Cam leaves or comes back, and a camera's when
@@ -57,7 +74,21 @@ const CAMS = 4, HDR = 16, MIN_LEN = HDR + 2, MIN_H264 = HDR + 5, MAX_LEN = 10485
 const LAG_JPEG = 8, LAG_H264 = 45, RESUME_H264 = 15, GOP_FRAMES = 75, GOP_BYTES = 768 * 1024, KEY_MS = 1000;
 export const CAM_GONE = 'This Polaris Cam link is no longer in use';
 export const CAM_TICKET = 'Polaris Cam ticket expired or invalid';
+export const CAM_UNPAIRED = 'Polaris Navdata on this PC was unpaired or signed out';
 const ONLINE_MAX = 200;
+/* what one Polaris Cam may cost (see above): hellos a second apart, presence 10 s apart, each camera's pictures
+   [a second, at once] by codec (1 JPEG, 2 H.264), drops logged a minute apart, tickets refused 2 minutes after /revoke-pub */
+const HELLO_MS = 1000, PRES_MS = 10_000, RATE = { 1: [10, 20], 2: [45, 60] }, DROP_LOG_MS = 60_000, UNPAIRED_MS = 120_000, TICKET_MS = 60_000;
+const kidOk = (k) => (typeof k === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(k) ? k : '');
+/* what a Navdata ticket (auth.js navWsTicket, 'wn.<body>.<sig>') says besides its pilot: its pairing (kid, when the
+   ticket carries one) and when it was made (exp - 60 s). Read only after navWsTicketUser has checked its signature */
+export function ticketClaims(t) {
+  try {
+    const p = String(t || '').split('.'); if (p.length !== 3) return { kid: '', iat: 0 };
+    const o = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(p[1].replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((p[1].length + 3) % 4)), (c) => c.charCodeAt(0))));
+    return { kid: kidOk(o && o.kid), iat: o && +o.exp > 0 ? +o.exp - TICKET_MS : 0 };
+  } catch (e) { return { kid: '', iat: 0 }; }
+}
 /* on 'cam' also: the pilots' channels staff watched lately (watched { ID: at }, 200 at most, a week), whether a Polaris
    Cam is on there or not, so a role taken away closes those pages too (/revoke); written at most once an hour a channel */
 const WATCH_MS = 7 * 86400_000, WATCH_EVERY = 3600_000;
@@ -87,6 +118,14 @@ const wsExpired = (a, now = Date.now()) => !!(a && +a.exp > 0 && now > +a.exp * 
 export async function camRevoke(env, emails, keep) {
   if (!env || !env.CAM) return null;
   const r = await stub(env).fetch('https://cam/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emails: emails || [], keep: keep || null }) });
+  return r.json().catch(() => null);
+}
+/* close the Polaris Cams on this pilot's channel that Polaris Navdata signed in: of the pairing kid (unpaired on the
+   EFB), or of all of them when kid is left out (the pilot signed out). For auth.js / nav.js; -> { ok, closed } or null */
+export async function camRevokePub(env, pilot, kid) {
+  const p = normPilot(pilot); if (!env || !env.CAM || !p) return null;
+  const k = kidOk(kid == null ? '' : String(kid));
+  const r = await pilotStub(env, p).fetch('https://cam/revoke-pub?pilot=' + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(k ? { pilot: p, kid: k } : { pilot: p }) });
   return r.json().catch(() => null);
 }
 /* a WebSocket answered and closed at once, the code saying why (to Polaris Cam) */
@@ -174,9 +213,12 @@ export async function camPublic(req, url, env) {
   if (/^\/live\/cam\/pilot\/ws\/?$/.test(path)) {
     if (!upgrade(req)) return new Response('WebSocket only', { status: 426 });
     if (!env.CAM) return new Response('Not set up on the server', { status: 503 });
-    let u = ''; try { u = normPilot(await navWsTicketUser(env, url.searchParams.get('ticket') || '')); } catch (e) { u = ''; }
+    const t = url.searchParams.get('ticket') || '';
+    let u = ''; try { u = normPilot(await navWsTicketUser(env, t)); } catch (e) { u = ''; }
     if (!u) return refuse(4001, CAM_TICKET);
-    return pilotStub(env, u).fetch(new Request('https://cam/pub?auth=ticket&pilot=' + u, req));
+    /* its pairing and when it was made, so /revoke-pub can find it (the signature was checked just now) */
+    const c = ticketClaims(t);
+    return pilotStub(env, u).fetch(new Request('https://cam/pub?auth=ticket&pilot=' + u + (c.kid ? '&kid=' + c.kid : '') + '&iat=' + c.iat, req));
   }
   /* a pilot's channel, with its own link (made in Flight Watch) */
   let m = path.match(/^\/live\/cam\/p\/([^/]{1,40})\/([^/]{1,200})\/ws\/?$/);
@@ -207,6 +249,10 @@ export class CamRelay {
     this.gop = new Array(CAMS).fill(null);   /* each H.264 camera's frames since its key frame { frames: [fr], bytes, cut } */
     this.keyAt = new Array(CAMS).fill(0);    /* when Polaris Cam was last asked for a key frame of each camera */
     this.flow = new Map();                   /* each page: per camera { ring (sent, not acked), acked, sent, pausedAt, needKey, codec } */
+    this.hel = new Map();                    /* each Polaris Cam socket: { at (its last hello taken), pend (one waiting), timer } */
+    this.pres = { at: 0, key: '', timer: 0 }; /* the last presence told the 'cam' object: when, what; one waiting */
+    this.bucket = this.buckets();            /* each camera's pictures: { tok, at, codec, skip (to the next H.264 key frame) } */
+    this.drops = { n: 0, logged: 0, at: 0 }; /* pictures dropped over the rate, since Polaris Cam connected */
     /* the keep-alive, answered without waking the relay */
     try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')); } catch (e) { /* not on this runtime */ }
   }
@@ -240,14 +286,28 @@ export class CamRelay {
     for (const w of [ws, ...L]) { const a = this.att(w), p = a && normPilot(a.pilot); if (p) { this.pilot = p; return p; } }
     return '';
   }
+  /* a timer (the object stays in memory while one waits); unref'd where that exists, so a test run is not held up */
+  later(fn, ms) { const t = setTimeout(fn, Math.max(0, ms)); try { if (t && typeof t.unref === 'function') t.unref(); } catch (e) { /* a number */ } return t || 1; }
+  cancel(t) { try { clearTimeout(t); } catch (e) { /* gone */ } }
   /* a pilot's channel tells Broadcast's own object (the list of who is online) that its Polaris Cam is on or gone:
-     as it connects, says hello or goes, and when a page finds the list wrong. Best effort: never in the way */
-  presence(on, ws) {
+     as it connects, says hello or goes (fix false), and when a page finds the list wrong (fix true). At most once
+     every PRES_MS, and only something new: something new sooner waits for the rest of the PRES_MS (the state as it is
+     then is sent); fix sends the same again once PRES_MS is up (the 'cam' object writes only what is new). Best
+     effort: never in the way */
+  presence(on, ws, fix = false) {
     const p = this.pilotOf(ws), C = this.env && this.env.CAM;
     if (!p || !C || typeof C.idFromName !== 'function' || typeof C.get !== 'function') return null;
     let body = { pilot: p, on: false, pub: null };
     if (on) { const P = this.pubOut(); body = { pilot: p, on: true, pub: { v: P.v, mode: P.mode, cams: P.cams, at: P.at } }; }
     if (this.watchers()) body.watch = 1;   /* staff are watching this channel (for /revoke) */
+    const G = this.pres, key = JSON.stringify(body), now = Date.now(), soon = now - G.at < PRES_MS;
+    if (key === G.key && (!fix || soon)) return null;
+    if (key !== G.key && soon && !fix) {
+      if (!G.timer) G.timer = this.later(() => { G.timer = 0; this.presence(!!this.pubSock(), null); }, PRES_MS - (now - G.at));
+      return null;
+    }
+    if (G.timer) { this.cancel(G.timer); G.timer = 0; }
+    G.at = now; G.key = key;
     let pr = null;
     try {
       pr = Promise.resolve(C.get(C.idFromName('cam')).fetch('https://cam/presence', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).catch(() => null);
@@ -365,9 +425,68 @@ export class CamRelay {
     if (k) return k.on !== false && (k.codec || P.mode) === 'h264';
     return !!this.gop[c] || (!!P && !L.length && P.mode === 'h264');
   }
-  clearPictures() { this.last = new Array(CAMS).fill(null); this.gop = new Array(CAMS).fill(null); this.keyAt = new Array(CAMS).fill(0); this.flow.clear(); }
+  clearPictures() { this.last = new Array(CAMS).fill(null); this.gop = new Array(CAMS).fill(null); this.keyAt = new Array(CAMS).fill(0); this.flow.clear(); this.dropLog(true); this.bucket = this.buckets(); }
+  buckets() { return Array.from({ length: CAMS }, () => ({ tok: 0, at: 0, codec: 0, skip: false })); }
+  /* may this picture go on? Each camera's bucket, by its codec (RATE). A camera that changes codec keeps what it had
+     (at most the new codec's burst), so changing codec is no way round it. Past an H.264 frame dropped, nothing but
+     a key frame (asked for) is taken, so the GOP kept and every page's stay whole */
+  admit(fr, now) {
+    const b = this.bucket[fr.cam], burst = RATE[fr.codec][1];
+    if (!b.codec) { b.codec = fr.codec; b.tok = burst; b.at = now; }
+    b.tok = Math.min(RATE[b.codec][1], b.tok + Math.max(0, now - b.at) * RATE[b.codec][0] / 1000); b.at = now;
+    if (b.codec !== fr.codec) { b.codec = fr.codec; b.tok = Math.min(b.tok, burst); b.skip = false; }
+    if (fr.codec === 2 && b.skip && !fr.key) { this.dropped(now); this.requestKey(fr.cam, now); return false; }
+    if (b.tok < 1) {
+      this.dropped(now);
+      if (fr.codec === 2) { b.skip = true; this.requestKey(fr.cam, now); }
+      return false;
+    }
+    b.tok -= 1; b.skip = false;
+    return true;
+  }
+  dropped(now) { this.drops.n++; if (now - this.drops.at >= DROP_LOG_MS) this.dropLog(false, now); }
+  /* the drops not logged yet: at most once a DROP_LOG_MS while it goes on, and all of them as Polaris Cam goes */
+  dropLog(all, now = Date.now()) {
+    const D = this.drops, n = D.n - D.logged;
+    if (n > 0) console.warn('[cam] ' + (this.pilot || 'cam') + ': ' + n + ' picture(s) over the rate dropped' + (all ? ' (' + D.n + ' while connected)' : ''));
+    if (all) this.drops = { n: 0, logged: 0, at: 0 }; else { D.logged = D.n; D.at = now; }
+  }
+  /* a hello from Polaris Cam: taken at once when its last was HELLO_MS ago or more, else the latest one waits for the
+     rest of the second (only the latest: those before it are of no use) */
+  hello(ws, j, now = Date.now()) {
+    let s = this.hel.get(ws); if (!s) { s = { at: 0, pend: null, timer: 0 }; this.hel.set(ws, s); }
+    s.pend = j;
+    const wait = HELLO_MS - (now - s.at);
+    if (wait <= 0) { if (s.timer) { this.cancel(s.timer); s.timer = 0; } this.helloTake(ws, s, now); return; }
+    if (!s.timer) s.timer = this.later(() => { s.timer = 0; if (s.pend) this.helloTake(ws, s, Date.now()); }, wait);
+  }
+  helloTake(ws, s, now) {
+    const j = s.pend; s.pend = null; s.at = now;
+    if (!j || !this.socks('pub').includes(ws)) return;   /* gone, or another took over */
+    const a = this.att(ws) || {}, was = this.pubOut(), h = helloIn(j);
+    /* nothing new: nothing kept, nobody told */
+    if (was.on && JSON.stringify([was.v, was.mode, was.cams]) === JSON.stringify([h.v, h.mode, h.cams])) return;
+    this.pub = { ...h, at: +was.at || +a.at || Date.now() };
+    /* a camera whose codec changed: what was kept of it is of no use now */
+    for (const k of h.cams) { if (k.codec === 'h264') this.last[k.i] = null; else this.gop[k.i] = null; }
+    const pilot = this.pilotOf(ws);
+    try { ws.serializeAttachment({ at: this.pub.at, pub: this.pub, pilot, auth: a.auth === 'ticket' ? 'ticket' : 'token', kid: kidOk(a.kid) }); } catch (e) { /* kept in memory only */ }
+    this.to(this.viewers(), { t: 'pub', pub: this.pubOut(), watchers: this.watchers() });
+    if (pilot) this.presence(true, ws);
+  }
+  /* on a pilot's channel: a ticket made before /revoke-pub closed its pairing (or all of them), within UNPAIRED_MS */
+  async unpairedTicket(kid, iat) {
+    let o = null; try { o = await this.ctx.storage.get('unpaired'); } catch (e) { o = null; }
+    if (!o || typeof o !== 'object') return false;
+    /* a ticket that names no pairing counts as any pairing's */
+    const now = Date.now(), live = (k) => (+o[k] > now - UNPAIRED_MS ? +o[k] : 0);
+    const t = Math.max(live('*'), ...(kid ? [live(kid)] : Object.keys(o).map(live)));
+    return t > 0 && !(iat > t);
+  }
+  /* a Polaris Cam socket that went: its waiting hello with it */
+  forget(ws) { const s = this.hel.get(ws); if (s && s.timer) this.cancel(s.timer); this.hel.delete(ws); }
   dropPub(ws) {
-    if (this.pubSock(ws)) return;                    /* another Polaris Cam took over: still here */
+    if (this.pubSock(ws)) return;                   /* another Polaris Cam took over: still here */
     if (!this.pub && !this.last.some(Boolean) && !this.gop.some(Boolean) && this.offAt) return;
     this.pub = null; this.offAt = Date.now(); this.clearPictures();
     this.to(this.viewers(), { t: 'pub', pub: this.pubOut(ws), watchers: this.watchers() });
@@ -484,8 +603,27 @@ export class CamRelay {
     }
     if (p === '/state') {
       const r = json(this.state(url.searchParams.get('role') === 'dir' ? 'dir' : 'view'));
-      if (this.pilot) this.presence(!!this.pubSock());   /* the list put right, if it was wrong */
+      if (this.pilot) this.presence(!!this.pubSock(), null, true);   /* the list put right, if it was wrong */
       return r;
+    }
+    /* a pilot's channel: its Polaris Cams signed in by that Navdata pairing (or by any, without kid) are closed, and
+       tickets made before now are refused for UNPAIRED_MS (see the top) */
+    if (p === '/revoke-pub' && req.method === 'POST') {
+      if (!this.pilot) return json({ error: 'Not found' }, 404);
+      const b = await req.json().catch(() => null), u = normPilot(b && b.pilot);
+      if (!u || u !== this.pilot) return json({ error: 'Bad body' }, 400);
+      const kid = b.kid == null || b.kid === '' ? '' : kidOk(String(b.kid));
+      if (b.kid != null && b.kid !== '' && !kid) return json({ error: 'Bad kid' }, 400);
+      const now = Date.now();
+      let o = null; try { o = await this.ctx.storage.get('unpaired'); } catch (e) { o = null; }
+      const keep = {};
+      if (o && typeof o === 'object') for (const [k, t] of Object.entries(o)) if ((k === '*' || kidOk(k) === k) && +t > now - UNPAIRED_MS) keep[k] = +t;
+      keep[kid || '*'] = now;
+      await this.ctx.storage.put('unpaired', Object.fromEntries(Object.entries(keep).sort((x, y) => y[1] - x[1]).slice(0, 20)));
+      const hit = this.socks('pub').filter((w) => { const a = this.att(w) || {}; return a.auth === 'ticket' && (!kid || !kidOk(a.kid) || a.kid === kid); });
+      for (const w of hit) { try { w.close(4004, CAM_UNPAIRED); } catch (e) { /* gone */ } this.forget(w); }
+      if (hit.length) this.dropPub(hit[0]);
+      return json({ ok: true, closed: hit.length });
     }
     if (p === '/token' && req.method === 'POST') {
       const b = await req.json().catch(() => ({}));
@@ -524,11 +662,13 @@ export class CamRelay {
       /* Polaris Navdata's ticket was checked on the way here (camPublic), and only for a pilot's channel; else the link */
       const pilot = qp && qp === this.pilot ? qp : '', byTicket = !!pilot && url.searchParams.get('auth') === 'ticket';
       if (!byTicket && url.searchParams.get('t') !== cfg.token) { server.accept(); server.close(4004, CAM_GONE); return ok(); }
+      const kid = byTicket ? kidOk(url.searchParams.get('kid') || '') : '';
+      if (byTicket && await this.unpairedTicket(kid, +url.searchParams.get('iat') || 0)) { server.accept(); server.close(4004, CAM_UNPAIRED); return ok(); }
       /* one Polaris Cam a channel: a new one replaces the old */
-      for (const w of this.socks('pub')) { try { w.close(4000, 'Another Polaris Cam took over'); } catch (e) { /* gone */ } }
+      for (const w of this.socks('pub')) { try { w.close(4000, 'Another Polaris Cam took over'); } catch (e) { /* gone */ } this.forget(w); }
       this.ctx.acceptWebSocket(server, ['pub']);
       const at = Date.now(); this.pub = { v: '', mode: 'jpeg', cams: [], at }; this.clearPictures();
-      try { server.serializeAttachment({ at, pub: this.pub, pilot, auth: byTicket ? 'ticket' : 'token' }); } catch (e) { /* kept in memory only */ }
+      try { server.serializeAttachment({ at, pub: this.pub, pilot, auth: byTicket ? 'ticket' : 'token', kid }); } catch (e) { /* kept in memory only */ }
       if (pilot) this.send(server, { t: 'id', pilot });
       this.tellAll();
       if (pilot) this.presence(true, server);
@@ -552,7 +692,7 @@ export class CamRelay {
       this.send(this.pubSock(), { t: 'watch', n: this.watchers() });
       this.to(this.viewers(server), { t: 'pub', pub: this.pubOut(), watchers: this.watchers() });
       /* a pilot's channel: the list put right, if it was wrong (a PC that went without a word) */
-      if (this.pilot) this.presence(!!this.pubSock());
+      if (this.pilot) this.presence(!!this.pubSock(), null, true);
       return ok();
     }
     server.accept(); server.close(4004, 'Not found'); return ok();
@@ -563,6 +703,9 @@ export class CamRelay {
       if (role !== 'pub') return;                    /* pictures come only from Polaris Cam */
       const fr = frameIn(msg); if (!fr) return;
       const now = Date.now();
+      /* a hello waiting whose second is up (where its timer has not run yet) */
+      const s = this.hel.get(ws); if (s && s.pend && now - s.at >= HELLO_MS) { if (s.timer) { this.cancel(s.timer); s.timer = 0; } this.helloTake(ws, s, now); }
+      if (!this.admit(fr, now)) return;               /* over the rate: dropped without a word */
       this.keep(fr, now);
       for (const w of this.viewers()) this.offer(w, fr, now);
       return;
@@ -573,15 +716,7 @@ export class CamRelay {
     if (!j || typeof j !== 'object') return;
     await this.conf();
     if (role === 'pub') {
-      if (j.t !== 'hello') return;
-      const a = this.att(ws) || {}, was = this.pub || a.pub || a, h = helloIn(j);
-      this.pub = { ...h, at: +was.at || Date.now() };
-      /* a camera whose codec changed: what was kept of it is of no use now */
-      for (const k of h.cams) { if (k.codec === 'h264') this.last[k.i] = null; else this.gop[k.i] = null; }
-      const pilot = this.pilotOf(ws);
-      try { ws.serializeAttachment({ at: this.pub.at, pub: this.pub, pilot, auth: a.auth === 'ticket' ? 'ticket' : 'token' }); } catch (e) { /* kept in memory only */ }
-      this.to(this.viewers(), { t: 'pub', pub: this.pubOut(), watchers: this.watchers() });
-      if (pilot) this.presence(true, ws);
+      if (j.t === 'hello') this.hello(ws, j);
       return;
     }
     if (role !== 'dir' && role !== 'view') return;
@@ -594,7 +729,7 @@ export class CamRelay {
   gone(ws) {
     let role = ''; try { role = this.ctx.getTags(ws)[0]; } catch (e) { return; }
     this.flow.delete(ws);
-    if (role === 'pub') this.dropPub(ws);
+    if (role === 'pub') { this.forget(ws); this.dropPub(ws); }
     else if (role === 'dir' || role === 'view') this.tellAll(ws);
   }
 }

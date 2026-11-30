@@ -8266,7 +8266,7 @@ const KB_T={
   grid:{name:"Grid",d:"Squared paper for sketches"},
   craft:{name:"Clearance (CRAFT)",d:"Clearance limit, Route, Altitude, Frequency, Transponder",fill:"Fill from flight plan"},
   atis:{name:"ATIS",d:"Information, wind, visibility, clouds, QNH, runway",fill:"Fill from ATIS"},
-  told:{name:"Takeoff & Landing",d:"Runways, flaps, speeds and distances",fill:"Fill from Performance"},
+  told:{name:"Takeoff & Landing",d:"Runways, flaps, speeds and distances",fill:"Fill from the plan"},
   hold:{name:"Holding",d:"Fix, inbound course, turns, legs, EFC, with a picture"},
   fuel:{name:"Fuel & Position Log",d:"Waypoints with planned and actual times and fuel",fill:"Fill from flight plan"},
   pirep:{name:"PIREP",d:"Pilot weather report in the UA / UUA order",fill:"Fill time and aircraft"}};

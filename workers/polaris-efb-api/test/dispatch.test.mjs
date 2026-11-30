@@ -168,7 +168,7 @@ function mkKv() { const m = new Map(); return { m, async get(k, t) { const v = m
 let WX = wxAll(), TAF_HOOK = null;   // TAF_HOOK: run once while the next TAF request is out (something happening meanwhile)
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (u) => {
-  if (/aviationweather\.gov\/api\/data\/taf/.test(String(u))) { if (TAF_HOOK) { const h = TAF_HOOK; TAF_HOOK = null; h(); } return new Response(JSON.stringify(Object.values(WX))); }
+  if (/aviationweather\.gov\/api\/data\/taf/.test(String(u))) { if (TAF_HOOK) { const h = TAF_HOOK; TAF_HOOK = null; await h(); } return new Response(JSON.stringify(Object.values(WX))); }
   throw new Error('no network in tests: ' + u);
 };
 const realNow = Date.now; let NOW = (T0 - 2 * H) * 1000; Date.now = () => NOW;
@@ -498,15 +498,52 @@ await test('review 5: the captain\'s acceptance checks the plan again under the 
   /* the soft findings are not those the captain saw (another alternate's, or the weather changed) */
   await assert.rejects(accept(['altnwx:RJBB']), /The check has changed since you saw it/);
   assert.equal(W.aocs().length, 0);
-  /* (b) a new plan stored while the acceptance waits for the weather: not released, the new plan is checked by its own call */
-  let next; TAF_HOOK = () => { next = C.call({ op: 'ciOfp', u: 'PAW0010', bookingId: '901', w, p: plan({ finT: 35 * 60, gen: T0 - H }) }); };
-  await assert.rejects(accept(['altnwx:RJTT']), /A new plan came in/);
-  const n2 = await next; assert.equal(n2.disp.res, 'hold'); assert.equal(n2.disp.key, planKey(plan({ finT: 35 * 60, gen: T0 - H })));
-  assert.equal(W.aocs().length, 0, 'nothing released for the old plan');
-  /* what the captain saw, on the plan as it is: released CAPT DISCRETION, kept on the check-in */
-  const ok = await accept(['altnwx:RJTT']); assert.equal(ok.disp.res, 'capt'); assert.equal(ok.disp.rel.no, 'PAW102/29NOV/R1');
-  assert.equal((await C.call({ op: 'ciGet', u: 'PAW0010' })).checkin.disp.rel.no, 'PAW102/29NOV/R1'); assert.equal(W.aocs().length, 1);
+  /* (b) a new plan posted while the acceptance waits for the weather: it is stored only in its turn (ciOfp runs whole
+     in the pilot's queue), so the plan the captain saw is released, and then the new one is checked on its own: a new
+     plan, not released by that acceptance */
+  const P1 = plan({ finT: 35 * 60 }), P2 = plan({ finT: 35 * 60, gen: T0 - H });
+  let next; TAF_HOOK = () => { next = C.call({ op: 'ciOfp', u: 'PAW0010', bookingId: '901', w, p: P2 }); };
+  const ok = await accept(['altnwx:RJTT']); assert.equal(ok.disp.res, 'capt'); assert.equal(ok.disp.rel.no, 'PAW102/29NOV/R1'); assert.equal(ok.disp.key, planKey(P1));
+  const n2 = await next; assert.equal(n2.disp.res, 'hold'); assert.equal(n2.disp.rel, null); assert.equal(n2.disp.key, planKey(P2));
+  const g = (await C.call({ op: 'ciGet', u: 'PAW0010' })).checkin;
+  assert.equal(g.disp.key, planKey(P2), 'the new plan\'s check is kept, not the old release'); assert.equal(g.relN, 1); assert.equal(W.aocs().length, 1);
+  /* its own acceptance: the next release number */
+  assert.equal((await accept(['altnwx:RJTT'])).disp.rel.no, 'PAW102/29NOV/R2'); assert.equal(W.aocs().length, 2);
   WX = wxAll();
+});
+
+await test('review round 2, 1: the plan key covers the whole summary the check reads: a ZFW over its limit, no final reserve or a later ETA is a new plan, checked again (never kept on the release before)', async () => {
+  const base = planKey(plan());
+  for (const o of [{ zfw: 196000 }, { fin: 0 }, { ete: 4 * H }, { ldw: 208000 }, { finT: 20 * 60 }, { toAlt: 'RCKH' }, { reg: 'B-58202' }]) assert.notEqual(planKey(plan(o)), base, JSON.stringify(o));
+  assert.equal(planKey(plan()), base); assert.match(base, /^[0-9a-z]+\.[0-9a-z]+$/);
+  const W = world({ [POLICY_KEY]: ON, [LOG_KEY]: [] }); const C = newCrew(W.env); WX = wxAll();
+  await C.call({ op: 'checkin', u: 'PAW0011', booking });
+  assert.equal((await C.call({ op: 'ciOfp', u: 'PAW0011', bookingId: '901', w, p: plan() })).disp.rel.no, 'PAW102/29NOV/R1');
+  /* the same flight, the ZFW now over MZFW (block, TOW and alternates as before: the old key would have kept the release) */
+  const r = await C.call({ op: 'ciOfp', u: 'PAW0011', bookingId: '901', w, p: plan({ zfw: 196000 }) });
+  assert.equal(r.disp.res, 'fail'); assert.equal(r.disp.rel, null); assert.deepEqual(keys(r.disp, 'hard'), ['zfw']);
+  assert.equal((await C.call({ op: 'ciGet', u: 'PAW0011' })).checkin.disp.res, 'fail');
+});
+
+await test('review round 2, 2: release turned off, or a minimum raised, while the weather is read: the acceptance and the check release nothing', async () => {
+  const W = world({ [POLICY_KEY]: ON, [LOG_KEY]: [] }); const C = newCrew(W.env);
+  WX = { ...wxAll(), RJTT: taf('RJTT', { visib: 1, clouds: [{ cover: 'BKN', base: 400 }] }) };
+  await C.call({ op: 'checkin', u: 'PAW0012', booking });
+  assert.equal((await C.call({ op: 'ciOfp', u: 'PAW0012', bookingId: '901', w, p: plan({ finT: 35 * 60 }) })).disp.res, 'hold');
+  const accept = () => C.call({ op: 'dispCapt', u: 'PAW0012', bookingId: '901', reason: 'RJTT improving', keys: ['altnwx:RJTT'] });
+  /* staff turn it off while the TAFs are out */
+  TAF_HOOK = () => disp(W.env, { policy: { on: false } });
+  await assert.rejects(accept(), /Dispatch release is off/);
+  /* on again; staff raise the final reserve to 45 min while the TAFs are out: the 35-minute plan fails now */
+  await disp(W.env, { policy: { on: true } });
+  TAF_HOOK = () => disp(W.env, { policy: { finalMin: 45 } });
+  await assert.rejects(accept(), /cannot be released as it is now \(Final reserve is 35 min/);
+  assert.equal(W.aocs().length, 0);
+  /* the plan check too: a good plan, release turned off while its weather is read, is not released */
+  await disp(W.env, { policy: { finalMin: 30 } }); WX = wxAll();
+  TAF_HOOK = () => disp(W.env, { policy: { on: false } });
+  const r = await C.call({ op: 'ciOfp', u: 'PAW0012', bookingId: '901', w, p: plan(), recheck: true });
+  assert.equal(r.disp, null); assert.equal(W.aocs().length, 0);
 });
 
 await test('review 8 (EFB 1130.1259): Check again still posts after STD + 1 h, with the plan; the EFB\'s own sync stops then', async () => {
@@ -517,12 +554,21 @@ await test('review 8 (EFB 1130.1259): Check again still posts after STD + 1 h, w
   const posts = [], std = Date.now() - 2 * 3600e3;
   const ofp = { general: { icao_airline: 'PAW', flight_number: '102' }, origin: { icao_code: 'RCTP' }, destination: { icao_code: 'RJAA' }, alternate: { icao_code: 'RJTT' }, params: { units: 'kgs', time_generated: '1795000000' },
     fuel: { plan_ramp: '25900', enroute_burn: '18000', reserve: '2700' }, weights: { est_zfw: '170000', est_tow: '195300' }, times: { reserve_time: '1800' }, aircraft: {} };
+  const RS = { ci: { bookingId: '901', from: 'RCTP', to: 'RJAA', std, disp: { res: 'ok', items: [] } } };
   const ciOfpSync = new Function('RS', 'ofp', 'authOn', 'authSrv', 'O', 'S', 'N', 'pmPost', 'dispGot', 'let ciOfpSent="";' + code + ';return ciOfpSync;')(
-    { ci: { bookingId: '901', from: 'RCTP', to: 'RJAA', std } }, ofp, () => true, () => 'https://efb-api.example', () => ({ o: ofp.origin, d: ofp.destination }),
+    RS, ofp, () => true, () => 'https://efb-api.example', () => ({ o: ofp.origin, d: ofp.destination }),
     (v) => (v == null ? '' : String(v)), (v) => (v == null || v === '' || !isFinite(+v) ? null : +v), async (u, body) => { posts.push(body); return { ok: true, disp: null }; }, () => {});
-  assert.equal(ciOfpSync(), undefined); assert.equal(posts.length, 0, 'not by itself after STD + 1 h');
+  assert.equal(ciOfpSync(), undefined); assert.equal(ciOfpSync(true), undefined); assert.equal(posts.length, 0, 'checked already: not by itself after STD + 1 h');
   const j = await ciOfpSync('re'); assert.deepEqual(j, { ok: true, disp: null }); assert.equal(posts.length, 1);
   assert.equal(posts[0].recheck, true); assert.equal(posts[0].p.finT, 1800); assert.deepEqual(posts[0].p.alts, ['RJTT']);
+  /* review round 2, 3: checked in late (or the plan loaded late), never checked: the check-in's and the plan load's sync post */
+  RS.ci = { bookingId: '902', from: 'RCTP', to: 'RJAA', std };
+  await ciOfpSync(true); assert.equal(posts.length, 2); assert.equal(posts[1].bookingId, '902'); assert.equal(posts[1].recheck, false);
+  RS.ci = { bookingId: '903', from: 'RCTP', to: 'RJAA', std, disp: null };
+  await ciOfpSync(); assert.equal(posts.length, 3, 'dispatch off or not answered yet (disp null): sent too');
+  /* anything the check reads changed (the old key missed the landing weight): sent again */
+  ofp.weights.est_ldw = '177300'; await ciOfpSync(); assert.equal(posts.length, 4);
+  await ciOfpSync(); assert.equal(posts.length, 4, 'nothing changed: not again');
 });
 
 await test('Flight Watch (watch.js): a checked-in flight moving without a release, and one released on the captain\'s discretion; nothing while the release is off', async () => {

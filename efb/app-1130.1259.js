@@ -11354,9 +11354,10 @@ function dispGot(j){if(!j||!RS.ci)return;if(j.dispErr)DISP.err=j.dispErr;if(j.di
   RS.ci.disp=j.disp;store.set("checkin",RS.ci);if(cur==="roster"||cur==="simbrief")render()}
 function ciOfpSync(force){try{
   const ci=RS.ci;if(!ci||!ci.bookingId||ofp._sample||typeof authOn!=="function"||!authOn()||!authSrv())return;
-  /* by itself not later than an hour after STD; a Check again the pilot asks for still goes (flights leave late, and
-     the server checks a late one for when it can still leave) */
-  if(ci.std&&Date.now()>ci.std+3600e3&&force!=="re")return;
+  /* by itself not later than an hour after STD once the plan has been checked; a flight late and never checked yet
+     (checked in, or its plan loaded, after that), and a Check again the pilot asks for, still go: flights leave late,
+     and the server checks a late one for when it can still leave */
+  if(ci.std&&Date.now()>ci.std+3600e3&&force!=="re"&&ci.disp)return;
   const x=O();if(S(x.o.icao_code)!==ci.from||S(x.d.icao_code)!==ci.to)return;
   const wt=ofp.weights||{},fu=ofp.fuel||{},ac=ofp.aircraft||{},pa=ofp.params||{};
   const w={units:/^lb/i.test(S(pa.units))?"lbs":"kgs",zfw:N(wt.est_zfw),mzfw:N(wt.max_zfw),tow:N(wt.est_tow),mtow:N(wt.max_tow),ldw:N(wt.est_ldw),mlw:N(wt.max_ldw),oew:N(wt.oew),
@@ -11364,7 +11365,8 @@ function ciOfpSync(force){try{
     block:N(fu.plan_ramp),tof:N(fu.plan_takeoff),trip:N(fu.est_burn),taxi:N(fu.taxi),seats:N(ac.max_passengers),reg:S(ac.reg),type:S(ac.icaocode)||S(ac.icao_code),gen:S(pa.time_generated)||S(pa.request_id)};
   if(w.zfw==null||w.tow==null)return;
   const p=dispPlan(),re=force==="re";
-  const key=ci.bookingId+"|"+w.gen+"|"+w.zfw+"|"+w.tow+"|"+p.block+"|"+p.alts.join("+");if(!force&&key===ciOfpSent)return;ciOfpSent=key;
+  /* sent again whenever anything the loadsheet or the dispatch check reads has changed */
+  const key=ci.bookingId+"|"+JSON.stringify(w)+"|"+JSON.stringify(p);if(!force&&key===ciOfpSent)return;ciOfpSent=key;
   return pmPost("/api/efb/crew/ofp",{bookingId:ci.bookingId,w,p,recheck:re}).then(j=>{dispGot(j);return j}).catch(er=>{ciOfpSent="";if(re)throw er})}catch(e){if(force==="re")return Promise.reject(e)}}
 setTimeout(()=>ciOfpSync(),6000);
 

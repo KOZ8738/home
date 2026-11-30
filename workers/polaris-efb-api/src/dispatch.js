@@ -110,7 +110,15 @@ export function cleanPlan(p) {
   if (o.block == null && o.trip == null) return null;
   return o;
 }
-export const planKey = (p) => [p.gen, p.block, p.tow, p.alts.join('+')].join('|');
+/* the plan as the check sees it: a hash of the whole cleaned summary (every field checkPlan reads; cleanPlan makes them
+   in one order), so any change (a ZFW over its limit, no final reserve, a later ETA) is a new plan, checked again,
+   never one that keeps the release of the plan before it. Two 32-bit FNV-1a hashes (different seeds, the second
+   mixed with the first) */
+export function planKey(p) {
+  const s = JSON.stringify(p); let a = 0x811c9dc5, b = 0x050c5d1f;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 16777619) ^ (a >>> 15); }
+  return (a >>> 0).toString(36) + '.' + (b >>> 0).toString(36);
+}
 
 /* ---- TAFs (aviationweather.gov's decoded JSON) ---- */
 const SM = 1609.344;

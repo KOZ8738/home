@@ -36,9 +36,11 @@
         M.d = {
             flt: air ? 'KOZ8738' : '', from: air ? (dest === 'RCTP' ? 'RCKH' : 'RCTP') : '', to: air ? dest : '',
             ci: air ? 30 : null, crz: air ? (scn === 'cruise' ? 350 : 240) : null,
-            v1: null, vr: null, v2: null, qnh: '1013', temp: '15', trans: '11000', flex: '', flaps: '',
+            v1: null, vr: null, v2: null, qnh: '1013', temp: '15', trans: '11000', flex: null, flaps: '',
             f: {}
         };
+        // 巡航高度層也給飛行程式用（爬到這個高度會顯示 ALT CRZ）
+        api().setCrz(M.d.crz);
     };
 
     // 可以自由輸入的欄位（只是顯示用）：存在 M.d.f 裡
@@ -103,6 +105,7 @@
                     if (fl >= 1000) fl = Math.round(fl / 100);
                     if (fl < 10 || fl > 398) return 'ENTRY OUT OF RANGE';
                     d.crz = fl;
+                    api().setCrz(fl);
                 }
             },
             slewX: () => { M.sub = 1; }
@@ -240,13 +243,24 @@
         const vSp = (v) => (v !== null ? S(String(v), 'c') : S(box(3), 'a'));
         const vEntry = (key) => (sp) => {
             if (!sp) return 'NOT ALLOWED';
-            if (sp === 'CLR') { d[key] = null; if (key === 'vr') api().setVR(null); return; }
+            if (sp === 'CLR') { d[key] = null; if (key === 'vr') api().setVR(null); if (key === 'v2') api().setV2(null); return; }
             if (!/^\d{2,3}$/.test(sp)) return 'FORMAT ERROR';
             const v = Number(sp);
             if (v < 90 || v > 200) return 'ENTRY OUT OF RANGE';
             d[key] = v;
             if (key === 'vr') api().setVR(v);
+            if (key === 'v2') api().setV2(v);   // SRS 用 V2＋10
             if (d.v1 && d.vr && d.v2 && !(d.v1 <= d.vr && d.vr <= d.v2)) say('V1/VR/V2 DISAGREE');
+        };
+        // FLEX TO TEMP：有輸入就用 FLEX 推力起飛（FMA 顯示 MAN FLX nn），CLR 回到 TOGA
+        const flexEntry = (sp) => {
+            if (!sp) return 'NOT ALLOWED';
+            if (sp === 'CLR') { d.flex = null; api().setFlex(null); return; }
+            if (!/^\d{1,2}$/.test(sp)) return 'FORMAT ERROR';
+            const v = Number(sp);
+            if (v > 75) return 'ENTRY OUT OF RANGE';
+            d.flex = v;
+            api().setFlex(v);
         };
         const mode = fl.spdMgd && !fl.spdPreset ? 'MANAGED' : 'SELECTED';
         if (name === 'TAKE OFF') {
@@ -256,11 +270,11 @@
                     [L('V1', 'RWY'), L(vSp(d.v1), S(api().runway().rwy, 'g'))],
                     [L('VR', 'TO SHIFT'), L(vSp(d.vr), free('toShift', '[M][    ]*'))],
                     [L('V2', 'FLAPS/THS'), L(vSp(d.v2), free('flaps', '[ ]/[    ]'))],
-                    [L('TRANS ALT', 'FLEX TO TEMP'), L(S(d.trans, 'c', true), free('flex', '[ ]°'))],
+                    [L('TRANS ALT', 'FLEX TO TEMP'), L(S(d.trans, 'c', true), S(d.flex !== null ? d.flex + '°' : '[ ]°', 'c'))],
                     [L('THR RED/ACC', 'ENG OUT ACC'), L(S('1500/1500', 'c', true), S('1500', 'c', true))],
                     [L('', 'NEXT '), L('', S('PHASE>'))]
                 ],
-                lsk: Object.assign({ L1: vEntry('v1'), L2: vEntry('vr'), L3: vEntry('v2'), R2: setFree('toShift'), R3: setFree('flaps'), R4: setFree('flex'), L4: (sp) => { if (!/^\d{3,5}$/.test(sp || '')) return sp ? 'FORMAT ERROR' : 'NOT ALLOWED'; d.trans = sp; } }, prevNext('TAKE OFF'))
+                lsk: Object.assign({ L1: vEntry('v1'), L2: vEntry('vr'), L3: vEntry('v2'), R2: setFree('toShift'), R3: setFree('flaps'), R4: flexEntry, L4: (sp) => { if (!/^\d{3,5}$/.test(sp || '')) return sp ? 'FORMAT ERROR' : 'NOT ALLOWED'; d.trans = sp; api().setTrans(Number(sp)); } }, prevNext('TAKE OFF'))
             };
         }
         if (name === 'CLB' || name === 'CRZ' || name === 'DES') {
@@ -487,6 +501,9 @@
         const on = !!fl.power;
         scr.classList.toggle('off', !on);
         const all = [];
+        // 開始起飛滾行時 V1／VR／V2 還沒輸入完：暫存列提示 CHECK TAKE OFF DATA（飛行程式會用預設的 VR 150、V2）
+        if (fl.phase === 'TO' && M.lastPh !== 'TO' && !(M.d.v1 && M.d.vr && M.d.v2)) say('CHECK TAKE OFF DATA');
+        M.lastPh = fl.phase;
         if (on) {
             const pg = current();
             all.push(lineCells(asL(pg.title), false));
@@ -495,7 +512,7 @@
                 all.push(lineCells(asL(r[0]), true));
                 all.push(lineCells(asL(r[1]), false));
             }
-            const sp = M.msg ? L(S(M.msg, M.msg === 'V1/VR/V2 DISAGREE' ? 'a' : 'w')) : L(S(M.sp, 'w'));
+            const sp = M.msg ? L(S(M.msg, M.msg === 'V1/VR/V2 DISAGREE' || M.msg === 'CHECK TAKE OFF DATA' ? 'a' : 'w')) : L(S(M.sp, 'w'));
             all.push(lineCells(sp, false));
         } else for (let k = 0; k < 14; k++) all.push(lineCells(null, false));
         all.forEach((cells, i) => {

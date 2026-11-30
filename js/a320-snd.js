@@ -19,6 +19,10 @@
     let prev = {};
     let lastTick = 0;
     let nextIgn = 0;
+    let prevPh = [];              // 上一次的發動機啟動階段（點著的瞬間要「轟」一聲）
+    // APU 啟動中的點火器（APU 只有一個點火器）；沒有 A.sys.engStart（舊版 sys）時發動機啟動中也算
+    const apuIgn = (st) => (st.apu.s === 'start' ? 'A' : '') ||
+        (A.sys && typeof A.sys.engStart === 'function' ? '' : (st.eng.some((e) => e.s === 'start') ? 'A' : ''));
 
     // ---------- 偏好 ----------
     try {
@@ -145,12 +149,14 @@
     // ---------- 常駐的聲音層 ----------
     function engineLayer(pan) {
         const out = gain(0);
+        // 聲道位置（左右發動機）：引擎層、啟動器哨聲、燃燒轟聲都接到這裡
+        let bus = master;
         if (ctx.createStereoPanner) {
-            const p = ctx.createStereoPanner();
-            p.pan.value = pan;
-            out.connect(p);
-            p.connect(master);
-        } else out.connect(master);
+            bus = ctx.createStereoPanner();
+            bus.pan.value = pan;
+            bus.connect(master);
+        }
+        out.connect(bus);
         const lp = biquad('lowpass', 300, 0.7);
         noiseSrc().connect(lp);
         lp.connect(gain(0.9, out));
@@ -162,7 +168,19 @@
         wg.connect(out);
         const rum = osc('triangle', 40);
         rum.connect(gain(0.5, out));
-        return { out, lp, whine, wg, rum };
+        // 啟動器（空氣渦輪）的尖銳哨聲：只有啟動閥開著時才有，音高跟著 N2 往上爬。
+        // 不跟著引擎層的總音量走（N2 很低時引擎層幾乎沒聲音）
+        const so = osc('sawtooth', 900);
+        const sf = biquad('bandpass', 2600, 5);
+        const sg = gain(0, bus);
+        so.connect(sf);
+        sf.connect(sg);
+        // 點著以後燃燒室的低沉轟聲（EGT 越高越響）
+        const comb = biquad('lowpass', 140, 0.9);
+        noiseSrc().connect(comb);
+        const cg = gain(0, bus);
+        comb.connect(cg);
+        return { out, lp, whine, wg, rum, so, sf, sg, cg };
     }
 
     function buildLayers() {
@@ -360,16 +378,38 @@
         const air = F && F.phase === 'AIR';
         const thrust = (F && F.thrust) || 0;
 
+        const S = A.sys;
+        const info = (i) => (S && typeof S.engStart === 'function' ? S.engStart(i) : null);
+        let ignOn = apuIgn(st);
         st.eng.forEach((e, i) => {
             const l = L.eng[i];
+            const es = info(i);
             const f = clamp(e.n2 / 90, 0, 1.1);
             const on = e.n2 > 1 ? 1 : 0;
-            const lev = on * (Math.pow(f, 1.4) * 0.5 + (e.s === 'run' ? thrust * 0.12 : 0));
+            // 還沒點著（啟動器帶轉、乾轉）時只有空氣聲，點著以後才有燃燒的厚度
+            const lit = e.s === 'run' || (es ? es.lit : e.s === 'start' && e.n2 > 25);
+            const lev = on * (Math.pow(f, 1.4) * 0.5 * (lit ? 1 : 0.6) + (e.s === 'run' ? thrust * 0.12 : 0));
             set(l.out.gain, lev, 0.2);
             set(l.lp.frequency, 160 + f * 1100 + thrust * 500, 0.25);
             set(l.whine.frequency, 260 + e.n2 * 16, 0.12);
             set(l.wg.gain, on * Math.pow(f, 2.2) * 0.07, 0.2);
             set(l.rum.frequency, 26 + e.n2 * 0.45, 0.2);
+            // 啟動器哨聲：啟動閥開著才響，N2 0 → 50 % 音高約 700 → 3700 Hz
+            const sv = !!(es && es.startValve);
+            set(l.so.frequency, 700 + e.n2 * 60, 0.15);
+            set(l.sf.frequency, 1400 + e.n2 * 70, 0.15);
+            set(l.sg.gain, sv ? 0.035 + clamp(e.n2 / 50, 0, 1) * 0.025 : 0, sv ? 0.35 : 0.6);
+            // 燃燒轟聲：點著之後跟著 EGT，起動中最明顯，到慢車後由引擎層接手
+            const starting = !!(es && es.lit && e.s === 'start');
+            set(l.cg.gain, starting ? clamp((e.egt - 60) / 550, 0, 1) * 0.16 : 0, 0.4);
+            // 點著的瞬間：一聲低沉的「轟」
+            const ph = es ? es.phase : '';
+            if (!quiet && ph === 'LIGHT' && prevPh[i] !== 'LIGHT' && prevPh[i] !== undefined) {
+                burst({ type: 'lowpass', f: 220, v: 0.55, d: 0.7 });
+                tone(48, 0.9, { v: 0.32, to: 30, a: 0.05 });
+            }
+            prevPh[i] = ph;
+            if (es && es.ign && es.ign.length > ignOn.length) ignOn = es.ign;
         });
 
         const apu = st.apu;
@@ -388,12 +428,13 @@
         const moving = air || (F && F.phase === 'ROLL');
         set(L.wind.out.gain, moving ? Math.pow(clamp(ias / 320, 0, 1.2), 3) * 0.07 : 0, 0.3);
 
-        // 點火器的答答聲
-        if (st.eng.some((e) => e.s === 'start') || apu.s === 'start') {
+        // 點火器的答答聲：只在點火器通電時（發動機：N2 16 % 到 50 %，或手動啟動 MASTER ON 之後；APU 啟動中）。
+        // 一個點火器約每 0.5 秒一下；A 和 B 都通電時是兩下
+        if (ignOn) {
             if (now > nextIgn) {
                 burst({ f: 2600, q: 1.2, v: 0.14, d: 0.015 });
-                burst({ f: 2600, q: 1.2, v: 0.1, d: 0.015, at: 0.09 });
-                nextIgn = now + 0.45 + Math.random() * 0.25;
+                if (ignOn === 'AB') burst({ f: 2300, q: 1.2, v: 0.12, d: 0.015, at: 0.11 });
+                nextIgn = now + 0.45 + Math.random() * 0.15;
             }
         }
 
@@ -409,7 +450,7 @@
 
     // 換情境或重置時呼叫，下一次 update 不會因為狀態突變而響提示音
     snd.reset = () => {
-        quiet = true; prev = {};
+        quiet = true; prev = {}; prevPh = [];
         sayPending = null; sayBusyUntil = 0;
         if (synth) { try { synth.cancel(); } catch (e) { /* 忽略 */ } }
     };

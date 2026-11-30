@@ -63,13 +63,40 @@
     function unlock() {
         if (!enabled || !AC) return;
         ensure();
-        if (ctx && ctx.state === 'suspended') ctx.resume();
+        syncRunning();
+    }
+
+    // suspend()/resume() 在舊版 Safari 不回傳 Promise，也可能直接丟錯
+    function quietly(fn) {
+        try { const p = fn(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* 忽略 */ }
+    }
+
+    // 常駐的聲音來源（約 14 個）一直在跑，音量是 0 也照樣耗 CPU，所以關掉聲音或分頁在背景時
+    // 把整個音訊環境暫停（模擬在背景時也停了，引擎聲不該一直響），回到前景、重新打開聲音時再繼續
+    let suspendTimer = 0;
+    function syncRunning() {
+        if (!ctx) return;
+        clearTimeout(suspendTimer);
+        const want = enabled && !document.hidden;
+        if (want) {
+            if (ctx.state === 'suspended') {
+                master.gain.cancelScheduledValues(ctx.currentTime);
+                master.gain.setValueAtTime(0, ctx.currentTime);
+                quietly(() => ctx.resume());
+                applyGain(0.3);
+            }
+        } else if (ctx.state === 'running') {
+            // 關掉聲音時先讓音量淡出再暫停；分頁切到背景就直接暫停
+            suspendTimer = setTimeout(() => {
+                if (!(enabled && !document.hidden) && ctx.state === 'running') quietly(() => ctx.suspend());
+            }, document.hidden ? 0 : 300);
+        }
     }
 
     snd.setEnabled = (on) => {
         enabled = !!on;
         save();
-        if (enabled) { unlock(); applyGain(0.4); } else if (ctx) applyGain(0.05);
+        if (enabled) { applyGain(0.4); unlock(); } else if (ctx) { applyGain(0.05); syncRunning(); }
     };
 
     snd.setVolume = (v) => {
@@ -347,6 +374,7 @@
 
     snd.init = () => {
         document.addEventListener('click', onClick, true);
+        document.addEventListener('visibilitychange', syncRunning);
         const first = () => {
             unlock();
             ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => document.removeEventListener(ev, first, true));

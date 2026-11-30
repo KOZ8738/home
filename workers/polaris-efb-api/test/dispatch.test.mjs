@@ -547,7 +547,9 @@ await test('review round 2, 2: release turned off, or a minimum raised, while th
 });
 
 await test('review 8 (EFB 1130.1259): Check again still posts after STD + 1 h, with the plan; the EFB\'s own sync stops then', async () => {
-  const src = readFileSync(new URL('../../../efb/app-1130.1259.js', import.meta.url), 'utf8');
+  /* the build the EFB loads (named in efb/index.html), so the test follows every new build */
+  const efb = new URL('../../../efb/', import.meta.url), app = readFileSync(new URL('index.html', efb), 'utf8').match(/<script src="(app-[\d.]+\.js)"/)[1];
+  const src = readFileSync(new URL(app, efb), 'utf8');
   const a = src.indexOf('function dispPlan()'), b = src.indexOf('\nsetTimeout(()=>ciOfpSync(),6000);');
   assert.ok(a > 0 && b > a, 'the EFB code found');
   const code = src.slice(a, b).replace(/^function dispGot[\s\S]*?\n(?=function ciOfpSync)/m, '');

@@ -17,7 +17,8 @@
        read different copies of the KV gate log never give two arrivals the same stand around the same time.
      - "doc:<name>" (Dec 2026): one instance for each document that is read, changed and written back whole (DOCS
        below): "ooo" the OOOI watch and log, "cal" the calendar, "roles" the admin's roles, "aoctpl" the wording of
-       the automatic AOC messages, "plan" the gate plan. A change is made on the document as this object has it, never
+       the automatic AOC messages, "plan" the gate plan, "disp" the dispatch release's policy and the log of its
+       checks (dispatch.js, written by staff and by every check in the crew object). A change is made on the document as this object has it, never
        on a KV copy: docEdit reads it (docGet: { v, ver }), changes it and hands it back with the version it read
        (docPut). One that another change beat to it is refused (stale), and docEdit makes it again on the newer
        document, so every change is made on the last one and none is lost; a check made in the change (the gate
@@ -52,6 +53,8 @@ export const DOCS = {
   roles: { 'admin:v1:roles': { deep: ['people', 'roles'] } },
   aoctpl: { 'aoc:v1:tpl': { deep: ['m'] } },
   plan: { 'stands:v1:plan': {} },
+  /* the dispatch release's policy and its log of checks (dispatch.js); an entry from before the ledger has no id */
+  disp: { 'disp:v1:policy': {}, 'disp:v1:log': { id: (x) => x.id || [x.t, x.u, x.bid, x.key, x.res].join('|'), sort: (a, b) => (b.t || 0) - (a.t || 0) } },
 };
 const shapeOf = (sp) => (sp.id ? 'array' : 'object'), SEP = '\u0000';
 /* a part is one value in the object's storage, 2 MB at most: what would not fit is refused (never half written) */

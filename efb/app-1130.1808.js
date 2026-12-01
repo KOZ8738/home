@@ -1820,6 +1820,8 @@ function prRteNm(la,lo,pts){let best=1e9;const R=3440.065,rad=Math.PI/180;
   return best}
 function prCruise(){try{const f=Math.round(N(O().g.initial_altitude)/100);return f>0?f:null}catch(e){return null}}
 function prFilter(list){if(prMode()!=="rte")return list;let pts=[];try{pts=routePts().pts||[]}catch(e){}if(pts.length<2)return list;const cf=prCruise();
+  /* COR: in route mode, the corridor width each side and the planned level where the report is (climb and descent too) */
+  if(corOn())return list.filter(r=>{const q=corNearC(r.la,r.lo);return q.in&&r.fl!=null&&q.alt!=null&&Math.abs(r.fl*100-q.alt)<=6000});
   return list.filter(r=>(cf==null||(r.fl!=null&&Math.abs(r.fl-cf)<=60))&&prRteNm(r.la,r.lo,pts)<=50)}
 /* turbulence: the chart "tent" (two for severe). icing: the cup with a stem (two stems for severe). */
 function prSym(r,X,Y){const k=[];const tb=r.tb>=2,ic=r.ic>=2,dx=tb&&ic?7:0;
@@ -1830,7 +1832,7 @@ function prDraw(P,z,w,h,V){PR.list=[];PR.shown=0;if(!prMode()||z<3||!MAP.c)retur
   /* reports are scattered, so no cell can be skipped. "Near route": only cells that can hold a report within 50 NM of the
      route (a cell's centre is at most ~430 NM from its corners), those the route crosses first; otherwise nearest the middle */
   let rk=null;if(prMode()==="rte"){let pts=[];try{pts=routePts().pts||[]}catch(e){}if(pts.length>1)rk=(la,lo)=>prRteNm(la,lo,pts)}
-  const keys=wxCells(V,10,36,rk,rk?480:null);
+  const keys=wxCells(V,10,36,rk,rk?430+(corOn()?COR.nm:50)/* COR */:null),cOut=prMode()==="all"&&corOn()?r=>!corNearC(r.la,r.lo).in:null/* COR: "All" fades the reports off the corridor */;
   keys.forEach(prLoad);const seen={};let all=[];
   keys.forEach(k=>{const c=PR.cells[k];if(c)c.reps.forEach(r=>{const id=prId(r);if(seen[id])return;seen[id]=1;const a=prAge(r);if(a!=null&&a>180)return;all.push(r)})});
   all=prFilter(all).sort((a,b)=>Math.max(b.tb,b.ic)-Math.max(a.tb,a.ic)||(prT(b)||0)-(prT(a)||0));
@@ -1838,7 +1840,7 @@ function prDraw(P,z,w,h,V){PR.list=[];PR.shown=0;if(!prMode()||z<3||!MAP.c)retur
   all.forEach(r=>{let lo=r.lo;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;const [X,Y]=P(r.la,lo);if(X<-10||Y<-10||X>w+10||Y>h+10)return;
     if(occ.some(o=>Math.abs(o[0]-X)<gap&&Math.abs(o[1]-Y)<gap))return;occ.push([X,Y]);const i=PR.list.length;PR.list.push(r);
     const sel=MAP.sel&&MAP.sel.t==="pr"&&MAP.sel.id===prId(r),a=prAge(r);if(sel)MAP.sel.i=i;
-    s+=`<g class="pr${a!=null&&a>90?" old":""}${sel?" sel":""}" data-pr="${i}"><circle class="prh" cx="${X}" cy="${Y}" r="13"/>${prSym(r,X,Y)}${z>=5&&r.fl!=null?`<text class="prl" x="${X+(r.tb>=2&&r.ic>=2?16:11)}" y="${Y+4}">${esc(String(r.fl).padStart(3,"0"))}</text>`:""}</g>`});
+    s+=`<g class="pr${a!=null&&a>90?" old":""}${sel?" sel":""}${cOut&&cOut(r)?" cor-out":""}" data-pr="${i}"><circle class="prh" cx="${X}" cy="${Y}" r="13"/>${prSym(r,X,Y)}${z>=5&&r.fl!=null?`<text class="prl" x="${X+(r.tb>=2&&r.ic>=2?16:11)}" y="${Y+4}">${esc(String(r.fl).padStart(3,"0"))}</text>`:""}</g>`});
   PR.shown=PR.list.length;return `<g class="prg">${s}</g>`}
 function prStat(){const m=prMode();if(!m)return"";if(!vam.url)return"Set the EFB server in Settings";if(PR.err&&!Object.values(PR.cells).some(c=>!c.fail))return"PIREPs: "+PR.err;
   if(MAP.z<3)return"Zoom in";const ld=Object.values(PR.loading).some(Boolean);
@@ -1852,6 +1854,227 @@ const PR_W=["","Light","Moderate","Severe","Extreme"];
   return _mi.apply(this,arguments)}}
 document.addEventListener("click",e=>{const t=e.target.closest("[data-mlpr]");if(!t)return;const v=t.dataset.mlpr;ML.pirep=v==="off"?null:v;store.set("mapL",ML);
   document.querySelectorAll("[data-mlpr]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.mlpr===v)));if(!ML.pirep&&MAP.sel&&MAP.sel.t==="pr"){MAP.sel=null;mapInfo()}drawMap();if(typeof mlStatus==="function")mlStatus()});
+
+/* ---------- COR: corridor weather in route mode (Dec 2026) ----------
+   With route mode on (rmOn(), the route-mode toggle) and a plan loaded, the weather that matters to the flight is
+   drawn as usual and the rest is faded (drawn at COR.FADE opacity, never hidden):
+   - the corridor: COR.nm each side of the route (25 NM by default, the FAA's "pertinent weather"; 25, 50 or 100 NM in
+     the Weather panel), along the great circle of each leg, and on to the alternate. Its round ends make the same ring
+     round the departure, destination and alternate. Every point of it has the plan's time (takeoff from the OFP plus
+     the nav log's time_total) and level (the nav log's altitude_feet: climb, cruise and descent);
+   - SIGMET, AIRMET, G-AIRMET and CWA areas (and international SIGMETs) count when they reach the corridor AND their
+     base to top takes in the planned level there AND they are valid while the aircraft is there (the times of the
+     part inside, 30 minutes more at the departure and arrival ends);
+   - METAR stations in the corridor (and the plan's airports) stay as they are, the others fade; the TAF in the
+     airport sheet shows the part in force at the plan's ETA there;
+   - radar and the model weather picture are dimmed outside the corridor (an SVG mask, a canvas mask in the worker);
+   - PIREPs "Near route" use the corridor width and the planned level at the report; "All" fades the ones outside;
+   - Map › Profile: SIGMET boxes within the corridor (faded when off in level or time) and the model's moderate or
+     worse turbulence and icing where the planned path goes through it.
+   When the plan's times have passed (an old plan), the times count from now. */
+const COR={PF:{tb:10,ic:.5},nm:[25,50,100].includes(+store.get("corNm",25))?+store.get("corNm",25):25,FADE:.3,ver:0,key:"",ok:false,L:[],apts:[],shift:false,
+  build:()=>corBuild(),near:(la,lo)=>corNear(la,lo),hitPoly:(ring,b,t,f,to)=>corHit(ring,b,t,f,to).hit,hit:(ring,b,t,f,to)=>corHit(ring,b,t,f,to),mask:(ctx,P,fade)=>corMask(ctx,P,fade)};
+/* until the route-mode toggle is in this build: on whenever a plan is loaded */
+function corRmStub(){return !ofp._sample&&store.get("corRmStub",true)!==false}
+function corOn(){let on=false;try{on=typeof rmOn==="function"?!!rmOn():typeof rmOn==="undefined"?corRmStub():false}catch(e){on=false}
+  on=on&&corGet();const st=on?COR.ver:-1;if(st!==COR.lastSt){COR.lastSt=st;corInval()}return on}
+/* everything drawn from the corridor is redrawn: the model picture, the profile, the SIGMET and station caches */
+function corInval(){COR.sig=null;COR.nc=new Map();COR._rk=null;COR._mk0=null;COR._md=null;try{if(typeof GWX!=="undefined"){GWX.drawnBox=null;setTimeout(()=>{try{gwxTick()}catch(e){}},0)}}catch(e){}
+  try{if(typeof TR!=="undefined")TR.pkey=""}catch(e){}}
+const corZ=s=>{if(s==null||!isFinite(s))return"—";const d=new Date(s*1000);return String(d.getUTCHours()).padStart(2,"0")+String(d.getUTCMinutes()).padStart(2,"0")+"Z"};
+const corLv=a=>a==null?"—":a<=50?"SFC":a>=18000?"FL"+String(Math.round(a/100)).padStart(3,"0"):fmt(Math.round(a/100)*100)+" ft";
+const corLvR=(a,b)=>{const x=corLv(a),y=corLv(b);return x===y?x:x+"–"+y};
+/* a SIGMET level in feet (the lists give feet; a top under 1,000 can only be a flight level) */
+const corFt=(v,top)=>{if(v==null||v===""||!isFinite(+v))return null;const n=+v;return top&&n>0&&n<1000?n*100:n};
+function corGet(){let rp;try{rp=routePts()}catch(e){return false}const pts=rp.pts||[];let cs=0;for(const q of pts)cs+=q.lat*7.13+q.lon*3.71;const tm=ofp.times||{};
+  const k=[O().id,pts.length,cs.toFixed(4),rp.altn?rp.altn.lat+","+rp.altn.lon:"",tm.est_off,tm.sched_off,COR.shift?Math.floor(Date.now()/300000):""].join("|");
+  if(k!==COR.key){COR.key=k;try{corBuild()}catch(e){COR.ok=false;COR.err=String(e&&e.message||e)}COR.ver++}return COR.ok}
+/* the corridor's centre line: points at most 20 NM apart along the great circle of each leg, each with distance, time and level */
+function corBuild(){const x=O(),rp=routePts(),pts=rp.pts||[];COR.L=[];COR.apts=[];COR.ok=false;COR.shift=false;if(ofp._sample||pts.length<2)return false;
+  const cruise=N(x.g.initial_altitude)||35000,gs=msGs()||420,R=Math.PI/180;
+  /* the plan's profile by nav-log distance: time from takeoff and level */
+  const pr=[{d:0,t:0,a:N(x.o.elevation)||0}];let cum=0;
+  (x.fixes||[]).forEach(f=>{cum+=N(f.distance)||0;const tt=N(f.time_total),aa=N(f.altitude_feet);pr.push({d:cum,t:tt!=null?tt:cum/gs*3600,a:aa!=null?aa:cruise})});
+  if(pr.length>1&&S((x.fixes||[]).slice(-1)[0].ident)===S(x.d.icao_code))pr[pr.length-1].a=N(x.d.elevation)||0;
+  const Dp=cum||1,prAt=dd=>{for(let i=1;i<pr.length;i++)if(pr[i].d>=dd){const a=pr[i-1],b=pr[i],f=(dd-a.d)/((b.d-a.d)||1);return{t:a.t+(b.t-a.t)*f,a:a.a+(b.a-a.a)*f}}const z=pr[pr.length-1];return{t:z.t,a:z.a}};
+  /* takeoff: the OFP's estimate; a plan whose arrival is over 30 minutes gone is counted from now */
+  const tm=ofp.times||{},now=Date.now()/1000,ete=N(tm.est_time_enroute)||pr[pr.length-1].t,out=N(tm.est_out)||N(tm.sched_out);
+  let T0=N(tm.est_off)||N(tm.sched_off)||(out?out+(N(tm.taxi_out)||0):null);if(!T0||T0+ete<now-1800){T0=now;COR.shift=true}COR.t0=T0;
+  const raw=[];let dr=0;pts.forEach((q,i)=>{if(i)dr+=msDist(pts[i-1],q);raw.push({la:q.lat,lo:q.lon,d:dr})});const Dr=dr||1,ks=rp.edited?Dr/Dp:1;
+  const mk=(la,lo,d)=>{const v=prAt(d*Dp/Dr);return{la,lo,d,t:T0+v.t*ks,a:v.a}};
+  const dens=(A,B,d0,seg,out,f)=>{const n=Math.ceil(seg/20);if(n<2)return;const g=msGc({lat:A.la,lon:A.lo},{lat:B.la,lon:B.lo},n);
+    for(let k=1;k<n;k++){let lo=g[k].lon;const pl=out[out.length-1].lo;while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360;out.push(f(g[k].lat,lo,d0+seg*k/n))}};
+  const Sm=[];raw.forEach((q,i)=>{if(i){const p=raw[i-1];dens(p,q,p.d,q.d-p.d,Sm,mk)}Sm.push(mk(q.la,q.lo,q.d))});
+  COR.L.push({role:"route",S:Sm});const dep=Sm[0],arr=Sm[Sm.length-1];
+  COR.apts.push({n:S(pts[0].n),la:dep.la,lo:dep.lo,t:T0,role:"dep"},{n:S(pts[pts.length-1].n),la:arr.la,lo:arr.lo,t:arr.t,role:"dest"});
+  const al=rp.altn;if(al&&isFinite(al.lat)&&isFinite(al.lon)){const Da=msDist({lat:arr.la,lon:arr.lo},al)||1,ca=N(x.a.cruise_altitude)||Math.min(cruise,25000),eteA=N(x.a.ete)||Da/(N(x.a.gs)||300)*3600;
+    const mkA=(la,lo,d)=>({la,lo,d,t:arr.t+eteA*d/Da,a:Math.min(ca,300*Math.min(d,Da-d))});const Sa=[mkA(arr.la,arr.lo,0)];let lo=al.lon;while(lo-arr.lo>180)lo-=360;while(lo-arr.lo<-180)lo+=360;
+    dens(Sa[0],{la:al.lat,lo},0,Da,Sa,mkA);Sa.push(mkA(al.lat,lo,Da));COR.L.push({role:"altn",S:Sa});COR.apts.push({n:S(al.n),la:al.lat,lo,t:arr.t+eteA,role:"altn"})}
+  COR.ok=true;return true}
+/* nearest point of the corridor's centre line: {in, dNm, eta (ms), alt (ft)} */
+function corNear(lat,lon){const o={in:false,dNm:Infinity,eta:null,alt:null,role:null};if(!corGet())return o;const R=Math.PI/180;
+  const nl=q=>{let d=q-lon;while(d>180)d-=360;while(d<-180)d+=360;return d};
+  for(const L of COR.L){const Sx=L.S;for(let i=0;i+1<Sx.length;i++){const A=Sx[i],B=Sx[i+1],cl=Math.cos((A.la+B.la)/2*R);
+    const ax=nl(A.lo)*cl,ay=A.la-lat,bx=nl(B.lo)*cl,by=B.la-lat,dx=bx-ax,dy=by-ay,L2=dx*dx+dy*dy;let t=L2?-(ax*dx+ay*dy)/L2:0;t=Math.max(0,Math.min(1,t));
+    const d=Math.hypot(ax+t*dx,ay+t*dy)*60;if(d<o.dNm){o.dNm=d;o.eta=(A.t+(B.t-A.t)*t)*1000;o.alt=A.a+(B.a-A.a)*t;o.role=L.role}}}
+  o.in=o.dNm<=COR.nm;return o}
+/* the same, kept per place until the corridor changes (stations and reports are asked about at every redraw) */
+function corNearC(lat,lon){if(!COR.nc)COR.nc=new Map();const k=lat.toFixed(3)+","+lon.toFixed(3);let v=COR.nc.get(k);if(!v){v=corNear(lat,lon);COR.nc.set(k,v)}return v}
+/* an area's corners made continuous across 180°, with its box */
+const COR_PC=new WeakMap();
+function corPoly(ring){if(!Array.isArray(ring)||ring.length<3)return null;let c=COR_PC.get(ring);if(c)return c;let pl=null;
+  const p=ring.map(q=>{let lo=+q[1];if(pl!=null){while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360}pl=lo;return[+q[0],lo]});
+  let a=90,b=-90,x0=1e9,x1=-1e9;p.forEach(q=>{if(q[0]<a)a=q[0];if(q[0]>b)b=q[0];if(q[1]<x0)x0=q[1];if(q[1]>x1)x1=q[1]});c={p,la0:a,la1:b,lo0:x0,lo1:x1};COR_PC.set(ring,c);return c}
+function corPip(la,lo,p){let ins=false;for(let i=0,j=p.length-1;i<p.length;j=i++){const ya=p[i][0],xa=p[i][1],yb=p[j][0],xb=p[j][1];if((ya>la)!==(yb>la)&&lo<(xb-xa)*(la-ya)/((yb-ya)||1e-9)+xa)ins=!ins}return ins}
+/* distance between two segments on a flat local plane (0 when they cross) */
+function corSS(ax,ay,bx,by,cx,cy,dx,dy){const cr=(px,py,qx,qy,rx,ry)=>(qx-px)*(ry-py)-(qy-py)*(rx-px);
+  const d1=cr(ax,ay,bx,by,cx,cy),d2=cr(ax,ay,bx,by,dx,dy),d3=cr(cx,cy,dx,dy,ax,ay),d4=cr(cx,cy,dx,dy,bx,by);if(((d1>0)!==(d2>0))&&((d3>0)!==(d4>0)))return 0;
+  const ps=(px,py,x1,y1,x2,y2)=>{const vx=x2-x1,vy=y2-y1,L=vx*vx+vy*vy;let t=L?((px-x1)*vx+(py-y1)*vy)/L:0;t=Math.max(0,Math.min(1,t));return Math.hypot(x1+t*vx-px,y1+t*vy-py)};
+  return Math.min(ps(ax,ay,cx,cy,dx,dy),ps(bx,by,cx,cy,dx,dy),ps(cx,cy,ax,ay,bx,by),ps(dx,dy,ax,ay,bx,by))}
+/* does the leg A-B come within nm of the area (shifted k degrees east)? */
+function corSegHit(A,B,P,k,nm){const R=Math.PI/180,ml=nm/60,cl=Math.max(.05,Math.cos((A.la+B.la)/2*R)),mo=ml/cl;
+  if(Math.max(A.la,B.la)+ml<P.la0||Math.min(A.la,B.la)-ml>P.la1||Math.max(A.lo,B.lo)+mo<P.lo0+k||Math.min(A.lo,B.lo)-mo>P.lo1+k)return false;
+  if(corPip(A.la,A.lo-k,P.p)||corPip(B.la,B.lo-k,P.p))return true;
+  const X=lo=>(lo-A.lo)*cl*60,Y=la=>(la-A.la)*60,bx=X(B.lo),by=Y(B.la),p=P.p;
+  for(let i=0,j=p.length-1;i<p.length;j=i++){const cx=X(p[j][1]+k),cy=Y(p[j][0]),dx=X(p[i][1]+k),dy=Y(p[i][0]);if(corSS(0,0,bx,by,cx,cy,dx,dy)<=nm)return true}return false}
+/* an area against the corridor: in reach, at the planned level, and valid while the aircraft is there */
+function corHit(ring,base,top,from,to){const r={hit:false,horiz:false,runs:[],why:""};if(!corGet())return r;const P=corPoly(ring);if(!P)return r;const nm=COR.nm;
+  const b=corFt(base,false),tp=corFt(top,true),bb=b==null?0:b,tt=tp==null?99900:tp,vf=brSec(from),vt=brSec(to);
+  for(const L of COR.L){const Sx=L.S;let lo0=1e9,lo1=-1e9;Sx.forEach(q=>{if(q.lo<lo0)lo0=q.lo;if(q.lo>lo1)lo1=q.lo});const ks=[-720,-360,0,360,720].filter(k=>P.lo0+k<=lo1+5&&P.lo1+k>=lo0-5);if(!ks.length)continue;
+    let run=null;const fin=()=>{if(!run)return;let a0=1e9,a1=-1e9;for(let i=run.i0;i<=run.i1+1;i++){a0=Math.min(a0,Sx[i].a);a1=Math.max(a1,Sx[i].a)}
+      let t0=Sx[run.i0].t,t1=Sx[run.i1+1].t;if(L.role==="route"&&run.i0===0)t0-=1800;if(run.i1+1===Sx.length-1)t1+=1800;
+      const altOk=a0<=tt&&a1>=bb,timeOk=(vf==null||vf<=t1)&&(vt==null||vt>=t0);r.runs.push({role:L.role,a0,a1,t0,t1,altOk,timeOk,d0:Sx[run.i0].d,d1:Sx[run.i1+1].d});run=null};
+    for(let i=0;i+1<Sx.length;i++){if(ks.some(k=>corSegHit(Sx[i],Sx[i+1],P,k,nm))){if(!run)run={i0:i,i1:i};else run.i1=i}else fin()}fin()}
+  r.horiz=r.runs.length>0;const rel=r.runs.find(q=>q.altOk&&q.timeOk);r.hit=!!rel;const alt=q=>q.role==="altn"?" (to the alternate)":"";
+  if(rel)r.why=`On route ${corZ(rel.t0)}–${corZ(rel.t1)}, ${corLvR(rel.a0,rel.a1)}${alt(rel)}`;
+  else if(r.horiz){const q=r.runs[0],why=[];if(!q.altOk)why.push(q.a1<bb?`below its base ${corLv(bb)}`:`above its top ${corLv(tt)}`);
+    if(!q.timeOk)why.push(vf!=null&&vf>q.t1?`it starts ${corZ(vf)}, after you pass`:`it ends ${corZ(vt)}, before you get there`);
+    r.why=`Near route ${corZ(q.t0)}–${corZ(q.t1)} at ${corLvR(q.a0,q.a1)}${alt(q)}, but ${why.join(" and ")}`}
+  else r.why=`More than ${nm} NM from the route`;
+  return r}
+/* every SIGMET of the list against the corridor, once per list and corridor; the fade for each */
+function corSigs(){if(!corOn()||!SIG.list)return null;if(COR.sig&&COR.sig.list===SIG.list&&COR.sig.ver===COR.ver)return COR.sig.h;
+  const h=SIG.list.map(s=>{try{return corHit(s.coords,s.base,s.top,s.from,s.to)}catch(e){return null}});COR.sig={list:SIG.list,ver:COR.ver,h};return h}
+function corSigF(){const h=corSigs();return h?h.map(x=>x&&x.hit?1:COR.FADE):null}
+/* ---- the mask: the corridor painted solid on a faded field (lines as [lat, lon, lat, lon, ...]) ---- */
+function corMaskData(){if(COR._md&&COR._md.ver===COR.ver&&COR._md.nm===COR.nm)return COR._md;
+  COR._md={ver:COR.ver,nm:COR.nm,fade:COR.FADE,K:[-360,0,360],L:COR.L.map(L=>{const a=[];L.S.forEach(q=>{a.push(+q.la.toFixed(4),+q.lo.toFixed(4))});return a})};return COR._md}
+/* paints the mask on a 2D context whose transform tf takes (longitude, Mercator latitude in degrees) to pixels; also runs in the weather worker */
+function corMaskPaint(g,m,tf,fade){const W=g.canvas.width,H=g.canvas.height,R=Math.PI/180,mv=la=>Math.log(Math.tan(Math.PI/4+Math.max(-85,Math.min(85,la))*R/2))/R;
+  g.save();g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation="source-over";g.clearRect(0,0,W,H);g.fillStyle="rgba(0,0,0,"+fade+")";g.fillRect(0,0,W,H);
+  g.setTransform(tf[0],0,0,tf[1],tf[2],tf[3]);g.strokeStyle="#000";g.lineCap="round";g.lineJoin="round";
+  for(const k of m.K)for(const L of m.L)for(let i=0;i+3<L.length;i+=2){const cl=Math.max(.05,Math.cos((L[i]+L[i+2])/2*R));g.lineWidth=2*m.nm/(60*cl);g.beginPath();g.moveTo(L[i+1]+k,mv(L[i]));g.lineTo(L[i+3]+k,mv(L[i+2]));g.stroke()}
+  g.restore()}
+const corMv=la=>{const R=Math.PI/180;return Math.log(Math.tan(Math.PI/4+la*R/2))/R};
+/* COR.mask(ctx, P): dims what is already on a canvas outside the corridor. P(lat, lon) gives the canvas's CSS pixels (Web
+   Mercator, as the map's), the canvas's own transform (device pixels) is taken into account. The mask is repainted only
+   when the corridor or the view changes. */
+function corMask(ctx,P,fade){if(!corOn())return false;const cv=ctx.canvas,T=ctx.getTransform(),p0=P(0,0),p1=P(0,1),p2=P(10,0),v2=corMv(10);
+  const tf=[T.a*(p1[0]-p0[0]),T.d*(p2[1]-p0[1])/v2,T.a*p0[0]+T.e,T.d*p0[1]+T.f],f=fade==null?COR.FADE:fade,k=[COR.ver,COR.nm,cv.width,cv.height,f,...tf.map(v=>v.toFixed(2))].join("|");
+  let mk=COR._mk;if(!mk)mk=COR._mk=document.createElement("canvas");if(COR._mk0!==k){if(mk.width!==cv.width||mk.height!==cv.height){mk.width=cv.width;mk.height=cv.height}corMaskPaint(mk.getContext("2d"),corMaskData(),tf,f);COR._mk0=k}
+  ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalCompositeOperation="destination-in";ctx.drawImage(mk,0,0);ctx.restore();return true}
+/* radar: its tiles under an SVG mask, the corridor's path worked out once per view */
+function corRadar(html,P,z,w,h){if(!html||!corOn())return html;const p0=P(0,0),k=[COR.ver,COR.nm,z,p0.join(","),w,h].join("|");
+  if(COR._rk!==k){COR._rk=k;const kpx=TS*Math.pow(2,z)/21600,R=Math.PI/180,m=corMaskData();let s="";
+    for(const k2 of m.K)for(const L of m.L){let d="",q0=null;const flush=()=>{if(d)s+=`<path d="${d}" stroke-width="${q0}"/>`;d=""};let last=null;
+      for(let i=0;i+3<L.length;i+=2){const a=P(L[i],L[i+1]+k2),b=P(L[i+2],L[i+3]+k2),wd=+Math.min(1e5,2*m.nm*kpx/Math.max(.05,Math.cos((L[i]+L[i+2])/2*R))).toFixed(1),hw=wd/2;
+        if(Math.max(a[0],b[0])+hw<-w||Math.min(a[0],b[0])-hw>2*w||Math.max(a[1],b[1])+hw<-h||Math.min(a[1],b[1])-hw>2*h){flush();last=null;continue}
+        if(q0==null||Math.abs(wd-q0)>q0*.04){flush();q0=wd;last=null}
+        if(!last||last[0]!==a[0]||last[1]!==a[1])d+=`M${a[0]} ${a[1]}`;d+=`L${b[0]} ${b[1]}`;last=b}flush()}
+    COR._rm=`<mask id="corRM" maskUnits="userSpaceOnUse" x="${-w}" y="${-h}" width="${3*w}" height="${3*h}"><rect x="${-w}" y="${-h}" width="${3*w}" height="${3*h}" fill="#fff" fill-opacity="${COR.FADE}"/><g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">${s}</g></mask>`}
+  return `<defs>${COR._rm}</defs><g mask="url(#corRM)">${html}</g>`}
+/* the model picture: painted in the worker, the mask goes with the request; without a worker it is applied here */
+{const _src=gwwSrc;gwwSrc=function(){return _src()+"\n"+corMaskPaint.toString()+"\n"+`const _corOM=onmessage;onmessage=async e=>{const q=e.data;if(!(q&&q.t==="draw"&&q.mask))return _corOM(e);
+  try{const cv=wImage(q.f,q.lv,q.w,q.s,q.e,q.n);if(cv){const R=Math.PI/180,mv=la=>Math.log(Math.tan(Math.PI/4+la*R/2))/R,ny=mv(q.n),sy=mv(q.s),W=cv.width,H=cv.height,mk=new OffscreenCanvas(W,H);
+      corMaskPaint(mk.getContext("2d"),q.mask,[W/(q.e-q.w),H/(sy-ny),-q.w*W/(q.e-q.w),-ny*H/(sy-ny)],q.mask.fade);const g=cv.getContext("2d");g.globalCompositeOperation="destination-in";g.drawImage(mk,0,0);g.globalCompositeOperation="source-over"}
+    const blob=cv?await cv.convertToBlob({type:"image/png"}):null;postMessage({id:q.id,blob,features:gwxContours(q.f,q.lv,q.w,q.s,q.e,q.n).concat(gwxPoints(q.f,q.lv,q.w,q.s,q.e,q.n))})}catch(err){postMessage({id:q.id,err:String(err&&err.message||err)})}}`}}
+{const _c=gwwCall;gwwCall=function(msg,tr){try{if(msg&&msg.t==="draw"&&corOn())msg.mask=corMaskData()}catch(e){}return _c.apply(this,arguments)}}
+{const _gi=gwxImage;gwxImage=function(f,lv,w,s,e,n){const u=_gi.apply(this,arguments);try{if(u&&corOn()&&GWX.img){const cv=GWX.img,W=cv.width,H=cv.height,ny=corMv(n),sy=corMv(s),mk=document.createElement("canvas");mk.width=W;mk.height=H;
+    corMaskPaint(mk.getContext("2d"),corMaskData(),[W/(e-w),H/(sy-ny),-w*W/(e-w),-ny*H/(sy-ny)],COR.FADE);const g=cv.getContext("2d");g.save();g.globalCompositeOperation="destination-in";g.drawImage(mk,0,0);g.restore();return cv.toDataURL("image/png")}}catch(er){}return u}}
+/* ---- METAR: station dots along the route (route mode only, zoomed out of the airport view) and the airport chip ---- */
+function corMtDots(P,z,w,h,V,skip){const keys=wxCells(V,10,12);keys.forEach(k=>mtLoad("10:"+k));const seen=new Set(),st=[];
+  Object.keys(MT.cells).forEach(k=>{const c=MT.cells[k];(c.st||[]).forEach(s=>{if(seen.has(s.i)||skip.has(s.i))return;seen.add(s.i);let lo=s.lo;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;
+    const p=P(s.la,lo);if(p[0]<-10||p[1]<-10||p[0]>w+10||p[1]>h+10)return;st.push({s,p,c:corNearC(s.la,s.lo)})})});
+  st.sort((a,b)=>(b.c.in-a.c.in)||a.c.dNm-b.c.dNm);const gap=z<6?14:z<8?11:9,occ=new Map(),r=z<7?4:5;let o="";
+  for(const q of st){const gx=Math.floor(q.p[0]/gap),gy=Math.floor(q.p[1]/gap);let hit=false;for(let i=-1;i<=1&&!hit;i++)for(let j=-1;j<=1&&!hit;j++){const v=occ.get((gx+i)+":"+(gy+j));if(v&&Math.hypot(v[0]-q.p[0],v[1]-q.p[1])<gap)hit=true}if(hit)continue;occ.set(gx+":"+gy,q.p);
+    o+=`<g class="cor-mt${q.c.in?"":" cor-out"}"><circle class="cor-mtd wx-${q.s.c||"NA"}" cx="${q.p[0]}" cy="${q.p[1]}" r="${r}"/><circle class="cor-mth" data-apt="${esc(q.s.i)}" data-aptab="wx" cx="${q.p[0]}" cy="${q.p[1]}" r="10"/>${z>=8&&q.c.in?`<text class="cor-mtl" x="${q.p[0]+7}" y="${q.p[1]+4}">${esc(q.s.i)}</text>`:""}</g>`}
+  COR.mtN=st.length;return o}
+{const _mt=mtDraw;mtDraw=function(P,z,w,h,V,skip){const r=_mt.apply(this,arguments);try{if(ML.wx&&z>=5&&z<11&&MAP.c&&r&&corOn())r.marks=corMtDots(P,z,w,h,V,skip||new Set())+r.marks}catch(e){MAP._drawErr="corridor METAR: "+mapErrText(e)}return r}}
+{const _mc=mtChip;mtChip=function(st){const r=_mc.apply(this,arguments);try{const el=document.getElementById("mtChip");if(el){const out=!!(st&&corOn()&&!COR.apts.some(a=>a.n===st.i)&&!corNearC(st.la,st.lo).in);if(el.classList.contains("cor-out")!==out)el.classList.toggle("cor-out",out)}}catch(e){}return r}}
+/* the plan's time at an airport: its own for the plan's airports, the corridor's for a station in it */
+function corEta(icao){if(!corOn())return null;const a=COR.apts.find(q=>q.n===icao);if(a)return{t:a.t*1000,role:a.role};
+  let s=null;for(const k in MT.cells){const f=(MT.cells[k].st||[]).find(q=>q.i===icao);if(f){s=f;break}}
+  const j=typeof AS!=="undefined"&&AS.data[icao],ap=j&&j.airport;if(!s&&ap&&isFinite(ap.lat)&&isFinite(ap.lon))s={la:+ap.lat,lo:+ap.lon};if(!s)return null;
+  const q=corNearC(s.la,s.lo);return q.in&&q.eta?{t:q.eta,role:"route"}:null}
+/* TAF in the airport sheet: the groups in force at the ETA marked, and what they give */
+function corTaf(raw,eta){const T=tafParse(raw);if(!T)return null;const R=S(raw).replace(/\s+/g," ").replace(/=$/,"").trim(),fr=new Date(T.from);
+  const at=(dd,hh,mm)=>{let t=Date.UTC(fr.getUTCFullYear(),fr.getUTCMonth(),dd,hh,mm||0);if(t<T.from-2*86400000)t=Date.UTC(fr.getUTCFullYear(),fr.getUTCMonth()+1,dd,hh,mm||0);return t};
+  const parts=R.split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|INTER\s|PROB\d{2}\s)/),fm=[];parts.forEach((p,i)=>{const m=p.match(/^FM(\d{2})(\d{2})(\d{2})/);if(m)fm.push({i,s:at(+m[1],+m[2],+m[3])})});
+  let base=0;fm.forEach(f=>{if(f.s<=eta)base=f.i});
+  const lines=parts.map((p,i)=>{let on=false;const m=p.match(/^(?:BECMG|TEMPO|INTER|PROB\d{2}(?:\s(?:TEMPO|INTER))?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/);
+    if(m){const s=at(+m[1],+m[2]),e=at(+m[3],+m[4]);on=/^BECMG/.test(p)?s<=eta&&i>base:s<=eta&&eta<e}else on=i===base;return{p,on:on&&eta>=T.from&&eta<T.to}});
+  return{T,lines,at:tafAt(T,eta)}}
+{const _aw=asWx;asWx=function(icao){const s=_aw.apply(this,arguments);try{const j=AS.data[icao],e=j&&j.taf&&j.taf.raw?corEta(icao):null;if(!e)return s;const x=corTaf(j.taf.raw,e.t);if(!x)return s;
+    const lbl={dep:"ETD",dest:"ETA",altn:"ETA alternate",route:"Overhead"}[e.role]||"ETA",z=corZ(e.t/1000),a=x.at;
+    const head=a?`<div class="cor-taf"><b>${lbl} ${z}</b> <i class="as-cat wx-${esc(a.cat)}">${esc(a.cat)}</i>${a.tempo?` <span>TEMPO ${esc(a.tempo)}</span>`:""}${COR.shift?" <small>times from now</small>":""}</div>`:`<div class="cor-taf"><b>${lbl} ${z}</b> <span>is outside this TAF</span></div>`;
+    const body=x.lines.map(l=>l.on?`<mark class="cor-on">${esc(l.p)}</mark>`:esc(l.p)).join("<br>");
+    return s.replace(/(<div class="as-wx"><div class="as-wxh"><span>TAF<\/span><\/div>)<p class="mono">[\s\S]*?<\/p>/,(m0,h)=>h+head+`<p class="mono">${body}</p>`)}catch(e){return s}}}
+/* ---- a SIGMET's pop-up: why it counts or not ---- */
+{const _mi=mapInfo;mapInfo=function(){const r=_mi.apply(this,arguments);try{const S2=MAP.sel,box=$("#mapInfo");if(box&&!box.hidden&&S2&&S2.t==="sig"&&SIG.list&&SIG.list[S2.i]&&!box.querySelector(".cor-why")){const h=corSigs();const x=h&&h[S2.i];
+    const at=box.querySelector(".cells");if(x)(at||box).insertAdjacentHTML(at?"afterend":"beforeend",`<div class="cor-why ${x.hit?"rel":"out"}"><b>${x.hit?"Pertinent":"Not on your flight"}</b><span>${esc(x.why)}${COR.shift?" · times from now":""}</span></div>`)}}catch(e){}return r}}
+/* ---- Map › Profile: SIGMETs within the corridor, and model turbulence and icing on the planned path ---- */
+function corPtPoly(la,lo,P,nm){for(const k of [-720,-360,0,360,720]){if(lo-k<P.lo0-5||lo-k>P.lo1+5)continue;if(corPip(la,lo-k,P.p))return true;const R=Math.PI/180,cl=Math.max(.05,Math.cos(la*R)),p=P.p;
+    for(let i=0,j=p.length-1;i<p.length;j=i++){const cx=(p[j][1]+k-lo)*cl*60,cy=(p[j][0]-la)*60,dx=(p[i][1]+k-lo)*cl*60,dy=(p[i][0]-la)*60,vx=dx-cx,vy=dy-cy,L=vx*vx+vy*vy;let t=L?-(cx*vx+cy*vy)/L:0;t=Math.max(0,Math.min(1,t));if(Math.hypot(cx+t*vx,cy+t*vy)<=nm)return true}}return false}
+{const _ps=pwxSig;pwxSig=function(o){if(!corOn())return _ps.apply(this,arguments);PWX.sb=[];PWX.sn=0;if(!PWX.L.sig||typeof SIG==="undefined")return;try{loadSig()}catch(e){}if(!SIG.list)return;
+  const h=corSigs();if(!h)return;const pw=o.W-o.ml-o.mr,ns=Math.max(40,Math.min(400,Math.round(pw/2))),P=[];for(let i=0;i<=ns;i++){const dd=o.d0+o.vis*i/ns;P.push(Object.assign({dd},trAlong(o.R.L,dd)))}
+  const C=sigCols(),now=Date.now()/1000,seen=new Set();
+  SIG.list.forEach((s,i)=>{const x=h[i];if(!x||!x.horiz)return;const te=brSec(s.to);if(te&&te<now)return;const Pp=corPoly(s.coords);if(!Pp)return;let st=null;const runs=[];
+    P.forEach((p,j)=>{const In=corPtPoly(p.la,p.lo,Pp,COR.nm);if(In&&st==null)st=j;if((!In||j===P.length-1)&&st!=null){runs.push([P[st].dd,P[In?j:j-1].dd]);st=null}});if(!runs.length)return;
+    const k=HZ(s.hazard),hz=String(s.hazard||s.kind||"").replace(/_/g," ").toUpperCase(),air=/AIRMET|CWA/i.test(s.kind||""),b=corFt(s.base,false),t=corFt(s.top,true);
+    const id=[s.kind,s.fir,hz,b,t,runs[0][0].toFixed(1)].join("|");if(seen.has(id))return;seen.add(id);PWX.sn++;const rel=x.hit?x.runs.find(q=>q.altOk&&q.timeOk):null;
+    runs.forEach(r=>PWX.sb.push({d0:r[0],d1:Math.max(r[1],r[0]+o.vis/ns),b,t,col:C[k]||C.ot,air,rel:!!x.hit,why:x.why,
+      lab:(air?(/CWA/i.test(s.kind)?"CWA ":"AIRMET "):"")+(s.qualifier?String(s.qualifier).toUpperCase()+" ":"")+hz+(rel?" · "+corZ(rel.t0)+"–"+corZ(rel.t1):"")}))})}}
+/* the planned level along the profile: moderate or worse turbulence (Ellrod index 10+) or icing (0.5+) there is drawn on the line (COR.PF) */
+{const _pt=pwxTop;pwxTop=function(c,o){_pt.apply(this,arguments);try{if(!PWX.on||!corOn()||o.R.ahead||(typeof NR!=="undefined"&&NR.div))return;const plan=trPlanAlt();if(plan.length<2)return;
+  const planAt=dd=>{for(let i=1;i<plan.length;i++)if(plan[i].d>=dd){const a=plan[i-1],b=plan[i],x=(dd-a.d)/((b.d-a.d)||1);return a.a+(b.a-a.a)*x}return plan[plan.length-1].a};
+  const lv=pwxWant(o.top).lv,lvA=lv.map(p=>PWX_A[p]),TG={};lv.forEach(q=>{TG[q]=PWX.L.turb&&PWX_NB[q]?pwxTurbG(q):null});const pw=o.W-o.ml-o.mr,nc=Math.max(20,Math.min(300,Math.round(pw/4)));
+  const at=(a,f)=>{for(let j=0;j+1<lvA.length;j++)if(a>=lvA[j]&&a<=lvA[j+1]){const u=f(lv[j]),v=f(lv[j+1]),x=(a-lvA[j])/(lvA[j+1]-lvA[j]);return u!=null&&v!=null?u+(v-u)*x:u!=null&&x<.5?u:v!=null&&x>=.5?v:null}return null};
+  const seg={tb:[],ic:[]};COR.pfMax={};for(let i=0;i<nc;i++){const dd=o.d0+o.vis*(i+.5)/nc,a=planAt(dd);if(a<1000)continue;const p=trAlong(o.R.L,dd);
+    const tb=PWX.L.turb?at(a,q=>TG[q]?gribAt(TG[q],p.la,p.lo):null):null,ic=PWX.L.ice?at(a,q=>q<400?null:pwxIce(pwxK(pwxAt(pwxF("TMP",q),p)),pwxAt(pwxF("CLMR",q),p),pwxAt(pwxF("TCDC",q),p))):null;
+    if(tb!=null&&tb>(COR.pfMax.tb||0))COR.pfMax.tb=tb;if(ic!=null&&ic>(COR.pfMax.ic||0))COR.pfMax.ic=ic;if(tb!=null&&tb>=COR.PF.tb)seg.tb.push([dd,tb]);if(ic!=null&&ic>=COR.PF.ic)seg.ic.push([dd,ic])}
+  const step=o.vis/nc,ff=typeof bpFont!=="undefined"&&bpFont?bpFont:"ui-monospace,monospace";c.save();c.lineCap="round";COR.pfx={tb:0,ic:0};
+  [["tb","rgb(245,140,40)","TURB"],["ic","rgb(70,150,255)","ICE"]].forEach(([k,col,lab],n)=>{let r0=null,prev=null;const runs=[];seg[k].forEach(([dd])=>{if(prev!=null&&dd-prev>step*1.5){runs.push([r0,prev]);r0=null}if(r0==null)r0=dd;prev=dd});if(r0!=null)runs.push([r0,prev]);COR.pfx[k]=runs.length;
+    runs.forEach(([a,b])=>{const x0=o.X(a-step/2),x1=o.X(b+step/2);c.strokeStyle=col;c.globalAlpha=.6;c.lineWidth=8;c.beginPath();for(let x=x0;x<=x1+.1;x+=2){const dd=o.d0+(x-o.ml)/(o.W-o.ml-o.mr)*o.vis,y=o.Y(planAt(dd))+(n?5:-5);x===x0?c.moveTo(x,y):c.lineTo(x,y)}c.stroke();
+      c.globalAlpha=1;if(x1-x0>26){c.font="700 9px "+ff;c.fillStyle=col;c.textAlign="left";c.textBaseline=n?"top":"bottom";c.fillText(lab,x0+2,o.Y(planAt(a))+(n?11:-11))}})});c.restore()}catch(e){COR.pfErr=String(e&&e.message||e)}}}
+{const _k=pwxKey;pwxKey=function(){let on=false;try{on=corOn()}catch(e){}return _k()+(on?",c"+COR.ver+"/"+COR.nm:"")}}
+/* ---- the width in the Weather panel (with a plan loaded) ---- */
+function corUi(){const p=document.getElementById("wxPanel");if(!p)return;let avail=false;try{avail=!ofp._sample&&routePts().pts.length>1}catch(e){}
+  let sec=p.querySelector(".cor-sec");if(!sec){p.querySelector(".ml-h").insertAdjacentHTML("afterend",`<div class="cor-sec"><span class="ml-h">Route corridor <small class="ml-s" data-mls="cor"></small></span><div class="ml-base ml-cor" role="group" aria-label="Corridor width each side of the route">${[25,50,100].map(n=>`<button data-cornm="${n}" aria-pressed="${COR.nm===n}">${n} NM</button>`).join("")}</div></div>`);sec=p.querySelector(".cor-sec")}
+  sec.hidden=!avail;const on=avail&&corOn(),st=sec.querySelector('[data-mls="cor"]');
+  if(st){let t="";if(avail){if(!on)t="Route mode off";else{const h=corSigs(),n=h?h.filter(x=>x&&x.hit).length:0;t="Each side"+(ML.sig&&h?" · "+n+" SIGMET"+(n===1?"":"s")+" on route":"")+(COR.shift?" · times from now":"")}}if(st.textContent!==t)st.textContent=t}
+  sec.querySelectorAll("[data-cornm]").forEach(b=>{const v=String(+b.dataset.cornm===COR.nm);if(b.getAttribute("aria-pressed")!==v)b.setAttribute("aria-pressed",v)})}
+{const _ms=mlStatus;mlStatus=function(){const r=_ms.apply(this,arguments);try{corUi()}catch(e){}return r}}
+document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-cornm]");if(!t)return;const n=+t.dataset.cornm;if(![25,50,100].includes(n)||n===COR.nm)return;
+  COR.nm=n;store.set("corNm",n);COR.ver++;corInval();corUi();if(cur==="map"){drawMap();try{mapInfo()}catch(er){}}});
+document.addEventListener("pefb:routemode",()=>{corInval();COR.lastSt=null;try{corUi()}catch(e){}if(cur==="map"){drawMap();try{mapInfo()}catch(er){}}});
+document.head.insertAdjacentHTML("beforeend",`<style>
+/* COR: corridor weather */
+.mapsvg g.pr.cor-out{opacity:.3}
+.mtchip.cor-out{opacity:.45}
+.mapsvg .cor-mt.cor-out{opacity:.3}
+.mapsvg .cor-mtd{stroke:var(--map-sea,#fff);stroke-width:1.2}
+.mapsvg .cor-mtd.wx-VFR{fill:var(--green,#30B455)}.mapsvg .cor-mtd.wx-MVFR{fill:var(--cyan,#2BB3C8)}.mapsvg .cor-mtd.wx-IFR{fill:var(--red,#E0342B)}.mapsvg .cor-mtd.wx-LIFR{fill:var(--magenta,#C2185B)}.mapsvg .cor-mtd.wx-NA{fill:var(--label,#888)}
+.mapsvg .cor-mth{fill:transparent;cursor:pointer}
+.mapsvg .cor-mtl{font:600 10px var(--f-ui);fill:var(--ink);paint-order:stroke;stroke:var(--map-sea,#fff);stroke-width:3px;stroke-linejoin:round}
+.mapinfo .cor-why{display:flex;flex-direction:column;gap:2px;padding:10px 14px;border-top:1px solid var(--line);font:400 12.5px var(--f-ui);color:var(--ink)}
+.mapinfo .cor-why b{font:600 11px var(--f-ui);letter-spacing:.08em;text-transform:uppercase;color:var(--label)}
+.mapinfo .cor-why.rel b{color:var(--red,#E0342B)}
+.as-wx .cor-taf{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:-2px 0 6px;font:500 12px var(--f-ui);color:var(--label)}
+.as-wx .cor-taf b{color:var(--ink)}
+.as-wx mark.cor-on{background:rgba(242,163,58,.22);color:inherit;border-radius:3px;padding:0 2px}
+#wxPanel .cor-sec[hidden]{display:none}
+</style>`);
+try{window.__efbCor={COR,corOn,corNear,corHit,corSigs,corGet,store,SIG:()=>SIG,MAP:()=>MAP,ML:()=>ML,PR:()=>PR,MT:()=>MT,drawMap:()=>drawMap(),mapInfo:()=>mapInfo(),asOpen:(i,t)=>asOpen(i,t),corRadar,corMask,PWX:()=>PWX,TR:()=>TR,GWX:()=>GWX,mapLoadAll:()=>mapLoadAll()}}catch(e){}
 
 /* Route edit, stage 1: change the plan's route on the map. The edited route is kept per OFP (store "rte:<id>"),
    the OFP itself is never changed. Added points are plain coordinates (or snap to an airport the map knows). */
@@ -7434,20 +7657,20 @@ function sigCols(){if(SIGC.col&&Date.now()-SIGC.at<4000)return SIGC.col;const cs
   SIGC.col={ts:v("--red")||"#E0342B",tb:v("--amber")||"#F2A33A",ic:v("--cyan")||"#2BB3C8",va:v("--magenta")||"#C2185B",ifr:v("--label")||"#556",ot:v("--label")||"#556",halo:v("--map-sea")||"#fff"};SIGC.at=Date.now();return SIGC.col}
 function sigDraw(P,w,h,z){const cv=$("#sigCv");SIGC.polys=[];if(!cv)return;const dpr=Math.min(2,window.devicePixelRatio||1),W=Math.round(w*dpr),H=Math.round(h*dpr);
   if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}cv.style.transform="";const g=cv.getContext("2d");g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);
-  if(!(ML.sig&&SIG.list&&SIG.list.length))return;g.setTransform(dpr,0,0,dpr,0,0);const C=sigCols(),labels=[];
+  if(!(ML.sig&&SIG.list&&SIG.list.length))return;g.setTransform(dpr,0,0,dpr,0,0);const C=sigCols(),labels=[],corF=corSigF()/* COR */;
   /* each area's corners, unwrapped across the date line, are worked out once per list */
   if(SIGC.list!==SIG.list){SIGC.list=SIG.list;SIGC.uw=SIG.list.map(s0=>{const co=s0&&s0.coords;if(!co||co.length<3)return null;let pl=null,ml=0;const uw=co.map(q=>{let lo=+q[1];if(pl!=null){while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360}pl=lo;ml+=lo;return[+q[0],lo]});return{uw,ml:ml/uw.length}})}
   SIG.list.forEach((s0,i)=>{const U=SIGC.uw[i];if(!U)return;const uw=U.uw,ml=U.ml;let sh=0;while(ml+sh-MAP.c.lon>180)sh-=360;while(ml+sh-MAP.c.lon<-180)sh+=360;
     let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,sx=0,sy=0;const pts=uw.map(q=>{const p=P(q[0],q[1]+sh);if(p[0]<x0)x0=p[0];if(p[0]>x1)x1=p[0];if(p[1]<y0)y0=p[1];if(p[1]>y1)y1=p[1];sx+=p[0];sy+=p[1];return p});
     if(x1<0||x0>w||y1<0||y0>h)return;
-    const k=HZ(s0.hazard),col=C[k]||C.ot,air=/AIRMET|CWA/.test(s0.kind),sel=MAP.sel&&MAP.sel.t==="sig"&&MAP.sel.i===i;
+    const k=HZ(s0.hazard),col=C[k]||C.ot,air=/AIRMET|CWA/.test(s0.kind),sel=MAP.sel&&MAP.sel.t==="sig"&&MAP.sel.i===i,cf=sel||!corF?1:corF[i]/* COR: faded off the corridor */;
     g.beginPath();pts.forEach((p,n)=>n?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();
-    g.globalAlpha=sel?.28:air?.05:z<3.5?.06:.12;g.fillStyle=col;g.fill();
-    g.globalAlpha=1;g.strokeStyle=col;g.lineWidth=sel?2.4:(z<3.5?1:1.6);g.setLineDash(air?[6,4]:[]);if(k!=="va"||sel)g.stroke();g.setLineDash([]);
+    g.globalAlpha=(sel?.28:air?.05:z<3.5?.06:.12)*cf;g.fillStyle=col;g.fill();
+    g.globalAlpha=cf;g.strokeStyle=col;g.lineWidth=sel?2.4:(z<3.5?1:1.6);g.setLineDash(air?[6,4]:[]);if(k!=="va"||sel)g.stroke();g.setLineDash([]);
     SIGC.polys.push({i,pts,b:[x0,y0,x1,y1]});
-    if(z>=4)labels.push({x:sx/pts.length,y:sy/pts.length,t:String(s0.hazard||s0.kind||"").toUpperCase(),col})});
+    g.globalAlpha=1;if(z>=4)labels.push({x:sx/pts.length,y:sy/pts.length,t:String(s0.hazard||s0.kind||"").toUpperCase(),col,a:cf})});
   if(labels.length){if(!SIGC.ff||SIGC.ffAt!==SIGC.at){SIGC.ff=getComputedStyle(cv).fontFamily;SIGC.ffAt=SIGC.at}g.font="700 10.5px "+SIGC.ff;g.textAlign="center";g.lineJoin="round";g.lineWidth=3;g.strokeStyle=C.halo;
-    labels.forEach(l=>{g.strokeText(l.t,l.x,l.y);g.fillStyle=l.col;g.fillText(l.t,l.x,l.y)})}}
+    labels.forEach(l=>{g.globalAlpha=l.a;g.strokeText(l.t,l.x,l.y);g.fillStyle=l.col;g.fillText(l.t,l.x,l.y)});g.globalAlpha=1}}
 /* the area under a tap (the smallest one when they overlap); the canvas may be moved by a gesture in progress */
 function sigPick(cx,cy){const cv=$("#sigCv");if(!cv||!SIGC.polys.length)return -1;const r=cv.getBoundingClientRect(),m=new DOMMatrix(getComputedStyle(cv).transform==="none"?undefined:getComputedStyle(cv).transform),k=m.a||1;
   const x=(cx-r.left)/k,y=(cy-r.top)/k;let best=-1,ba=Infinity;
@@ -7477,7 +7700,7 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   vecEnsure();
   if(geo&&!vecReady()){s+=`<path class="land" d="${geoFill(geo.land,P,V,K,w,h)}"/><path class="bord" d="${geoLine(geo.bord,P,V,K,w,h,false)}"/>`}
   if(ML.tiles&&!MAP.tileFail){const sty=isDark()?"dark_all":"light_all";s+=tileLayer((zt,x,y)=>`https://${"abcd"[(x+y)%4]}.basemaps.cartocdn.com/${sty}/${zt}/${x}/${y}.png`,"tile",z,ox,oy,w,h,18)}
-  if(ML.radar&&RADAR.path&&!RADAR.err&&radarHostOk(RADAR.host)&&radarPathOk(RADAR.path))s+=tileLayer((zt,x,y)=>`${RADAR.host}${RADAR.path}/256/${zt}/${x}/${y}/2/1_1.png`,"radar",z,ox,oy,w,h,7);
+  if(ML.radar&&RADAR.path&&!RADAR.err&&radarHostOk(RADAR.host)&&radarPathOk(RADAR.path))s+=corRadar(tileLayer((zt,x,y)=>`${RADAR.host}${RADAR.path}/256/${zt}/${x}/${y}/2/1_1.png`,"radar",z,ox,oy,w,h,7),P,z,w,h)/* COR: dimmed off the corridor */;
   const sBase=s;s="";
   if(ML.fir&&FIR.data&&!vecFirLn())s+=mapLayer("fir",()=>{let s="";let a="",o="",lb="";const seen=new Set(),occ=[];const fs=z<3?11:z<5?12.5:13.5;
     {const rp=routePts();rp.pts.filter(q=>q.apt).concat(rp.altn?[rp.altn]:[]).forEach(q=>{const [X,Y]=P(q.lat,q.lon);occ.push([X-14,Y-14,X+100,Y+14])})}
@@ -17548,7 +17771,7 @@ function pwxDraw(c,o){if(!PWX.on)return;PWX.o=o;pwxBand(o.R);const W0=pwxWant(o.
   for(let i=0;i<nc;i++)pts.push(trAlong(o.R.L,o.d0+o.vis*(i+.5)/nc));
   /* SIGMETs, faint, beneath the model layers */
   pwxSig(o);for(const x of PWX.sb){const x0=o.X(x.d0),x1=o.X(x.d1),y0=o.Y(x.t==null?o.top*1.02:Math.min(x.t,o.top*1.02)),y1=o.Y(x.b==null?0:x.b);if(y1-y0<1)continue;
-    c.save();c.globalAlpha=x.air?.08:.14;c.fillStyle=x.col;c.fillRect(x0,y0,x1-x0,y1-y0);c.globalAlpha=.9;c.strokeStyle=x.col;c.lineWidth=1.4;c.setLineDash(x.air?[5,4]:[]);
+    const cf=x.rel===false?COR.FADE:1/* COR: off the plan in level or time, faded */;c.save();c.globalAlpha=(x.air?.08:.14)*(x.rel?1.6:1)*cf;c.fillStyle=x.col;c.fillRect(x0,y0,x1-x0,y1-y0);c.globalAlpha=.9*cf;c.strokeStyle=x.col;c.lineWidth=1.4;c.setLineDash(x.air?[5,4]:[]);
     c.beginPath();c.moveTo(x0,y1);c.lineTo(x0,y0);if(x.t!=null)c.lineTo(x1,y0);else c.moveTo(x1,y0);c.lineTo(x1,y1);c.stroke();c.restore()}
   if(PWX.L.cld){const cl=o.dk?[205,214,228,.3]:[96,112,134,.36];
     pwxPaint(c,o,"cld",pts.map(p=>lv.map(q=>pwxAt(pwxF("TCDC",q),p))),lvA,v=>v==null||v<15?null:[cl[0],cl[1],cl[2],Math.min(1,(v-15)/85)*cl[3]])}
@@ -17562,7 +17785,7 @@ function pwxTop(c,o){if(!PWX.on)return;const ff=typeof bpFont!=="undefined"&&bpF
   c.save();c.font="700 9px "+ff;c.textAlign="left";c.textBaseline="top";const box=[];
   for(const x of PWX.sb){const x0=Math.max(o.ml+2,o.X(x.d0)+3),x1=o.X(x.d1)-3,y0=Math.max(o.mt+2,o.Y(x.t==null?o.top:Math.min(x.t,o.top))+3);if(x1-x0<24)continue;
     let t=x.lab+" "+pwxLvl(x.b)+"–"+(x.t==null?"?":pwxLvl(x.t));if(c.measureText(t).width>x1-x0){t=x.lab;if(c.measureText(t).width>x1-x0)continue}
-    const tw=c.measureText(t).width;if(box.some(r=>x0<r[2]&&x0+tw>r[0]&&y0<r[3]&&y0+11>r[1]))continue;box.push([x0-2,y0-2,x0+tw+2,y0+12]);c.fillStyle=x.col;halo(t,x0,y0)}
+    const tw=c.measureText(t).width;if(box.some(r=>x0<r[2]&&x0+tw>r[0]&&y0<r[3]&&y0+11>r[1]))continue;box.push([x0-2,y0-2,x0+tw+2,y0+12]);c.globalAlpha=x.rel===false?.5:1/* COR */;c.fillStyle=x.col;halo(t,x0,y0);c.globalAlpha=1}
   /* the wind: a small arrow the way the air moves along the route (the route runs left to right) and the knots */
   if(PWX.L.wind){const pw=o.W-o.ml-o.mr,nw=Math.max(2,Math.min(12,Math.floor(pw/130)));c.font="600 9.5px "+ff;c.textAlign="left";c.textBaseline="middle";
     const lv=PWX_LV.filter(p=>p<=850&&PWX_A[p]<o.top-500).reverse(),tl=o.dk?"#5EE08A":"#15803D",hd=o.dk?"#FDBA74":"#C2410C",lo=o.dk?"rgba(220,220,225,.75)":"rgba(70,70,80,.8)";

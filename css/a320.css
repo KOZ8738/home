@@ -625,26 +625,6 @@
 
 .ck-du-foot { display: flex; align-items: center; justify-content: space-between; height: 24px; padding: 0 2px; }
 .ck-du-name { color: var(--bz-ink, #aeb6bd); font-size: 0.62rem; font-weight: 700; letter-spacing: 0.1em; }
-.ck-efis { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-100); margin-top: 10px; }
-.ck-efis-g { display: flex; align-items: center; gap: 6px; }
-.ck-efb {
-    min-width: 44px;
-    height: 30px;
-    padding: 0 10px;
-    border: 1px solid #000;
-    border-radius: 6px;
-    background-color: #16191c;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
-    color: #d9dee2;
-    font-family: inherit;
-    cursor: pointer;
-}
-
-.ck-efb:hover { background-color: #1f2327; }
-.ck-efb[aria-pressed="true"] { color: var(--p-green); box-shadow: inset 0 -2px 0 var(--p-green); }
-.ck-efb:focus-visible { outline: var(--space-25) solid var(--accent-strong); outline-offset: 2px; }
-.ck-efb-sq { min-width: 30px; padding: 0; font-size: 1rem; }
-.ck-efis-rng { min-width: 56px; color: #d9dee2; text-align: center; font-variant-numeric: tabular-nums; }
 
 .ck-fma {
     display: grid;
@@ -681,10 +661,6 @@
 
 .ck-pfd,
 .ck-nd { position: relative; flex: 1; min-height: 0; }
-.ck-pfd-svg,
-.ck-nd-svg { display: block; width: 100%; height: 100%; }
-.ck-pfd.off .ck-pfd-svg,
-.ck-nd.off .ck-nd-svg { opacity: 0; }
 .ck-pfd.off::after,
 .ck-nd.off::after {
     content: "沒有電";
@@ -700,76 +676,7 @@
 
 .ck-readout { margin: var(--space-100) 0 0; min-height: 1rem; color: var(--ink-muted); }
 
-.ck-pfd-svg text,
-.ck-nd-svg text { font-family: "Manrope", sans-serif; font-weight: 600; }
-.pf-bg { fill: #000; }
-.pf-sky { fill: #1c8ad6; }
-.pf-gnd { fill: #87562b; }
-.noatt .pf-sky,
-.noatt .pf-gnd { fill: #111; }
-.pf-hor { stroke: #fff; stroke-width: 1.8; }
-.pf-lad,
-.pf-tick { stroke: #fff; stroke-width: 1.4; }
-.pf-arc { fill: none; stroke: #fff; stroke-width: 1.4; }
-.pf-edge { stroke: #fff; stroke-width: 1.4; }
-.pf-t { fill: #fff; font-size: 10px; }
-.pf-tn { fill: #fff; font-size: 13px; }
-.pf-ts { fill: #fff; font-size: 10px; }
-.pf-tb { font-size: 15px; }
-.pf-g { fill: var(--p-green); }
-.pf-c { fill: var(--p-cyan); }
-.pf-m { fill: var(--p-mag); }
-.pf-a { fill: var(--p-amber); }
-.pf-tape { fill: #565b61; }
-.pf-yel { fill: #ffe14a; stroke: #000; stroke-width: 0.6; }
-.pf-yref { stroke: #ffe14a; stroke-width: 3; }
-.pf-acs { fill: #000; stroke: #ffe14a; stroke-width: 2.4; stroke-linejoin: miter; }
-.pf-acc { fill: #000; stroke: #ffe14a; stroke-width: 2.2; }
-.pf-fd { stroke: var(--p-green); stroke-width: 3; stroke-linecap: round; }
-.pf-vls { fill: var(--p-amber); }
-.pf-amax { fill: #ff2b2b; }
-.pf-gd { fill: none; stroke: var(--p-green); stroke-width: 2; }
-.pf-tgt.m { fill: var(--p-mag); }
-.pf-tgt.c { fill: none; stroke: var(--p-cyan); stroke-width: 2; }
-.pf-trend { fill: none; stroke: #ffe14a; stroke-width: 2.2; }
-.pf-gndrib { fill: #e8262b; }
-.pf-selbox { fill: #000; stroke: var(--p-cyan); stroke-width: 1.4; }
-.pf-altwin { fill: #000; stroke: #ffe14a; stroke-width: 1.6; }
-.pf-altbig { fill: var(--p-green); font-size: 19px; font-weight: 700; }
-.pf-drum { fill: var(--p-green); font-size: 13px; font-weight: 700; }
-.pf-vs { stroke: var(--p-green); stroke-width: 2.6; }
-.pf-vs.warn { stroke: var(--p-amber); }
-.pf-vsbox { fill: #000; }
-.pf-crs { stroke: var(--p-mag); stroke-width: 2.4; }
-.pf-trk { fill: none; stroke: var(--p-green); stroke-width: 1.6; }
-.pf-hsel { fill: var(--p-cyan); }
-.pf-dot { fill: none; stroke: #fff; stroke-width: 1.4; }
-.pf-ilsc { stroke: #ffe14a; stroke-width: 2; }
-.pf-dia { fill: var(--p-mag); }
-.pf-ra { fill: var(--p-green); font-size: 17px; font-weight: 700; }
-.pf-ra.below { fill: var(--p-amber); }
-.pf-flag { fill: var(--p-red); font-size: 22px; font-weight: 700; }
-.pf-flag-s { font-size: 12px; }
 
-.nd-bg { fill: #000; }
-.nd-ring { fill: none; stroke: #fff; stroke-width: 1; stroke-dasharray: 3 5; }
-.nd-rose { fill: none; stroke: #fff; stroke-width: 1.5; }
-.nd-tick { stroke: #fff; stroke-width: 1.5; }
-.nd-w { fill: #fff; font-size: 14px; }
-.nd-s { font-size: 11px; }
-.nd-b { font-size: 16px; }
-.nd-g { fill: var(--p-green); font-size: 15px; }
-.nd-c { fill: var(--p-cyan); }
-.nd-lub { stroke: #ffe14a; stroke-width: 3; }
-.nd-ac { fill: none; stroke: #ffe14a; stroke-width: 3.4; stroke-linecap: round; }
-.nd-trk { fill: none; stroke: var(--p-green); stroke-width: 1.8; }
-.nd-hsel { fill: none; stroke: var(--p-cyan); stroke-width: 2; }
-.nd-route { stroke: var(--p-green); stroke-width: 2; }
-.nd-wpt { fill: #000; stroke: var(--p-green); stroke-width: 1.6; }
-.nd-wpt.to { stroke: #fff; }
-.nd-rwy { fill: none; stroke: #fff; stroke-width: 1.6; }
-.nd-cl { stroke: #fff; stroke-width: 1; stroke-dasharray: 6 5; }
-.nd-warr { fill: none; stroke: var(--p-green); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ---------- 中央座：MCDU ---------- */
 .mc-unit {
@@ -1113,8 +1020,9 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
 .ck-ckpt {
     --scr: 400px;            /* PFD、ND 螢幕邊長 */
     --scr-e: 380px;          /* E/WD、SD 螢幕邊長 */
-    --du-w: calc(var(--scr) + 20px);
-    --due-w: calc(var(--scr-e) + 20px);
+    /* 螢幕框比螢幕寬 40px：遮光板（EFIS＋FCU）需要這個寬度，又不會讓座艙變高 */
+    --du-w: calc(var(--scr) + 40px);
+    --due-w: calc(var(--scr-e) + 40px);
     --gap: 10px;
     /* 照明：白天 --amb 1；夜間 0，面板亮度看泛光燈（FLOOD），字的亮度看字燈（INTEG LT） */
     --amb: 1;
@@ -1195,44 +1103,37 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
     --p-dim: color-mix(in srgb, var(--lbl-gs) 60%, #1b1d20);
 }
 .ck-gs-mw { display: flex; flex-direction: column; justify-content: center; gap: 8px; }
-.ck-gs-mw .ck-mw-b { width: 62px; padding: 4px 0; }
+.ck-gs-mw .ck-mw-b { width: 56px; padding: 4px 0; }
 .ck-gs-efis { display: flex; align-items: center; gap: 8px; padding: 0 12px 0 0; border-right: 1px solid #0c0d0f; box-shadow: 1px 0 0 rgba(255, 255, 255, 0.05); }
 #a320-efis-slot:empty { display: none; }
-/* EFI 把新的 EFIS 控制面板畫進 #a320-efis-slot 之後，舊的簡易版本自動藏起來 */
-#a320-efis-slot:not(:empty) + .ck-efis { display: none; }
-.ck-gs .ck-efis { flex-direction: column; flex-wrap: nowrap; align-items: center; gap: 6px; margin: 0; }
-.ck-efis-t { margin: 0; color: var(--p-dim); font-size: 0.62rem; font-weight: 800; letter-spacing: 0.12em; }
-.ck-gs .ck-efb { height: 26px; padding: 0 8px; font-size: 0.66rem; color: var(--lbl-gs); }
-.ck-gs .ck-efb-sq { min-width: 28px; padding: 0; font-size: 0.9rem; }
-.ck-gs .ck-efis-rng { color: var(--lbl-gs); min-width: 50px; }
 .ck-gs .ck-glare { flex: 1 1 auto; display: flex; justify-content: center; min-width: 0; }
 
 /* FCU：桌機壓扁成一條，旋鈕兩邊是 − ＋（教學模式下面一排是「推」「拉」） */
-.ck-ckpt .ck-fcu { display: flex; align-items: flex-start; justify-content: center; gap: 16px; }
+.ck-ckpt .ck-fcu { display: flex; align-items: flex-start; justify-content: center; gap: 10px; }
 .ck-ckpt .ck-fcu-grp { gap: 4px; }
 .ck-ckpt .ck-fcu-lab { font-size: 0.7rem; gap: 8px; }
-.ck-ckpt .ck-win { padding: 4px 14px 4px 8px; }
-.ck-ckpt .ck-seg7 { height: 28px; }
+.ck-ckpt .ck-win { padding: 4px 12px 4px 6px; }
+.ck-ckpt .ck-seg7 { height: 26px; }
 .ck-ckpt .ck-md { top: 4px; right: 4px; width: 6px; height: 6px; }
 .ck-ckpt .ck-knob-wrap {
     display: grid;
-    grid-template-columns: 26px 58px 26px;
-    grid-template-rows: 27px 27px;
-    gap: 4px 6px;
+    grid-template-columns: 22px 52px 22px;
+    grid-template-rows: 24px 24px;
+    gap: 4px 4px;
     align-items: center;
 }
-.ck-ckpt .ck-knob { grid-column: 2; grid-row: 1 / 3; width: 58px; height: 58px; }
+.ck-ckpt .ck-knob { grid-column: 2; grid-row: 1 / 3; width: 52px; height: 52px; }
 .ck-ckpt .ck-knob-steps,
 .ck-ckpt .ck-knob-pp { display: contents; }
 .ck-ckpt .ck-knob-steps > :first-child { grid-column: 1; grid-row: 1; }
 .ck-ckpt .ck-knob-steps > :last-child { grid-column: 3; grid-row: 1; }
 .ck-ckpt .ck-knob-pp > :first-child { grid-column: 1; grid-row: 2; }
 .ck-ckpt .ck-knob-pp > :last-child { grid-column: 3; grid-row: 2; }
-.ck-ckpt .ck-mini { min-width: 26px; width: 26px; height: 26px; padding: 0; font-size: 0.74rem; }
+.ck-ckpt .ck-mini { min-width: 22px; width: 22px; height: 24px; padding: 0; font-size: 0.7rem; }
 .ck-real .ck-ckpt .ck-knob-steps > * { grid-row: 1 / 3; }
 .ck-ckpt .ck-note { display: none; }
-.ck-ckpt .ck-fcu-btns { gap: 6px; }
-.ck-ckpt .ck-fb { width: 56px; height: 40px; gap: 4px; font-size: 0.7rem; }
+.ck-ckpt .ck-fcu-btns { gap: 4px; }
+.ck-ckpt .ck-fb { width: 52px; height: 38px; gap: 4px; font-size: 0.66rem; }
 .ck-ckpt .ck-fb-light { width: 24px; height: 3px; }
 .ck-ckpt .g-spd {
     display: grid;
@@ -1245,6 +1146,18 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
 .ck-ckpt .g-spd > .ck-win { grid-area: win; }
 .ck-ckpt .g-spd > .ck-knob-wrap { grid-area: knob; }
 .ck-ckpt .g-spd > .ck-fb-wide { grid-area: btn; width: 50px; height: 38px; padding: 2px; flex-direction: column; white-space: normal; font-size: 0.56rem; line-height: 1.1; }
+/* HDG：EFI 的 HDG-V/S／TRK-FPA 鈕放在視窗和旋鈕右邊（真機在 HDG 和 ALT 之間），不要讓這組變高 */
+.ck-ckpt .g-hdg {
+    display: grid;
+    grid-template-columns: auto auto;
+    grid-template-areas: "lab lab" "win btn" "knob btn";
+    column-gap: 6px;
+    justify-items: center;
+}
+.ck-ckpt .g-hdg > .ck-fcu-lab { grid-area: lab; }
+.ck-ckpt .g-hdg > .ck-win { grid-area: win; }
+.ck-ckpt .g-hdg > .ck-knob-wrap { grid-area: knob; }
+.ck-ckpt .g-hdg > .efi-trkfpa { grid-area: btn; align-self: center; width: 50px; height: 44px; padding: 2px; flex-direction: column; white-space: normal; font-size: 0.54rem; line-height: 1.15; }
 .ck-ckpt .g-mid { align-self: center; }
 .ck-knob.pulled { transform: scale(1.06); }
 .ck-knob { transition: transform 120ms var(--ease); }
@@ -1253,7 +1166,7 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
 .ck-real .ck-tut-pp { display: none !important; }
 
 /* ---------- 主面板：PFD、ND、E/WD、SD ---------- */
-.ck-ckpt .ck-du-scr { width: var(--scr); }
+.ck-ckpt .ck-du-scr { width: var(--scr); margin-inline: auto; }
 .ck-ckpt .ck-du-e .ck-du-scr { width: var(--scr-e); }
 .ck-du-e { padding-bottom: 10px; }
 .ck-brt { display: inline-flex; }
@@ -1396,9 +1309,15 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
     width: 360px;
     max-height: var(--ck-h, none);
     overflow-y: auto;
+    overflow-x: hidden;
+    align-items: stretch;
     overscroll-behavior: contain;
     scrollbar-width: thin;
 }
+/* 側欄裡的東西不能比側欄寬（SOP 的流程按鈕列自己左右捲，不會讓整個側欄出現橫向捲軸） */
+.ck-aside > * { min-width: 0; max-width: 100%; }
+.ck-aside .sop-chips { max-width: 100%; overscroll-behavior-x: contain; }
+.ck-aside .sop-rs { overflow-wrap: normal; white-space: nowrap; }
 .ck-aside .ck-card { padding: 14px 16px; }
 .ck-acc > summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ck-acc > summary::-webkit-details-marker { display: none; }
@@ -1562,8 +1481,6 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
     .ck-ckpt .ecm-ecam .ew-ln { font-size: 0.72rem; }
     .ck-efis-home { margin-top: 8px; }
     .ck-efis-home .ck-gs-efis { justify-content: center; padding: 8px; border: 0; border-radius: 10px; background-color: #1b1d20; --p-dim: #9aa2a9; }
-    .ck-efis-home .ck-efis { flex-direction: row; flex-wrap: wrap; justify-content: center; }
-    .ck-efis-home .ck-efb { color: #e9ecef; }
     .ck-ckpt .ck-oh-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
     .ck-ckpt .ck-pedlev { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .ck-ckpt .lv-slider { height: 170px; }
@@ -1757,11 +1674,6 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
 .lv-ab-on { color: var(--p-cyan); }
 .lv-ab-dc.on,
 .lv-ab-on.on { opacity: 1; }
-.pf-fs { fill: var(--p-green); font-size: 11px; font-weight: 700; }
-.pf-fsl { stroke: var(--p-green); stroke-width: 1.6; }
-.pf-vfen { stroke: var(--p-amber); stroke-width: 1.6; }
-.pf-v1 { fill: var(--p-cyan); font-size: 11px; font-weight: 700; }
-.pf-vr { fill: none; stroke: var(--p-cyan); stroke-width: 1.6; }
 .ck-fma [data-c="a"] { color: var(--p-amber); }
 .ck-fma-top.abox { border-color: var(--p-amber); animation: ckBlink 1s steps(1, end) infinite; }
 @media (max-width: 900px) {
@@ -1939,6 +1851,80 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
 .efi-rot-opts { flex-wrap: wrap; justify-content: center; max-width: 220px; }
 .efi-navsel { flex-direction: row; align-items: flex-start; gap: var(--space-100); }
 .efi-navsel .ck-sel { width: 112px; }
+
+/* 遮光板裡的 EFIS 控制面板（整合）：和 FCU 一樣三層高（字 16、視窗 38、旋鈕 52），
+   旋轉開關只留指針旋鈕，刻度字排在旋鈕四周（像真機面板上印的字） */
+.ck-gs .efi-cp {
+    display: grid;
+    grid-template-columns: auto auto auto auto auto;
+    grid-template-rows: 16px 38px 56px;
+    grid-template-areas:
+        "cap  opts opts fdls nav1"
+        "win  opts opts fdls nav1"
+        "knob mode rng  unit nav2";
+    gap: 4px 6px;
+    align-items: center;
+    justify-items: center;
+}
+.ck-gs .efi-baro,
+.ck-gs .efi-nd,
+.ck-gs .efi-sels,
+.ck-gs .efi-navsel { display: contents; }
+.ck-gs .efi-baro > .efi-cap { grid-area: cap; font-size: 0.66rem; color: var(--p-white); }
+.ck-gs .efi-baro > .efi-win { grid-area: win; min-width: 84px; padding: 3px 8px; }
+.ck-gs .efi-win-v { font-size: 1.05rem; }
+.ck-gs .efi-win-l { font-size: 0.62rem; }
+.ck-gs .efi-baro > .ck-knob-wrap { grid-area: knob; }
+.ck-gs .efi-baro > .ck-sel { grid-area: unit; }
+.ck-gs .efi-fdls { grid-area: fdls; flex-direction: row; gap: 4px; padding: 0; }
+.ck-gs .efi-fdls .ck-fb { width: 36px; height: 30px; font-size: 0.6rem; }
+.ck-gs .efi-opts { grid-area: opts; flex-wrap: nowrap; gap: 3px; }
+.ck-gs .efi-opts .ck-fb { width: 31px; height: 30px; gap: 3px; font-size: 0.46rem; }
+.ck-gs .efi-opts .ck-fb-light { width: 18px; }
+.ck-gs .efi-sels > .efi-rot:first-child { grid-area: mode; }
+.ck-gs .efi-sels > .efi-rot:last-child { grid-area: rng; }
+.ck-gs .efi-navsel > .ck-sel:first-child { grid-area: nav1; }
+.ck-gs .efi-navsel > .ck-sel:last-child { grid-area: nav2; }
+
+/* 旋轉選擇開關：80×56 的框，旋鈕在中下，刻度字在上半圈，名稱在最下面 */
+.ck-gs .efi-cp .ck-sel { position: relative; display: block; width: 80px; height: 56px; gap: 0; }
+.ck-gs .efi-cp .ck-sel-dial { position: absolute; left: 25px; top: 17px; width: 30px; height: 30px; }
+.ck-gs .efi-cp .ck-sel-opts { position: absolute; inset: 0; display: block; max-width: none; }
+.ck-gs .efi-cp .ck-sel .ck-opt {
+    position: absolute;
+    min-height: 0;
+    padding: 0 1px;
+    border: 0;
+    border-radius: 2px;
+    background: none;
+    color: var(--p-dim);
+    font-size: 7px;
+    line-height: 9px;
+    white-space: nowrap;
+    transform: translate(-50%, -50%);
+}
+.ck-gs .efi-cp .ck-sel .ck-opt:hover { color: var(--p-white); }
+.ck-gs .efi-cp .ck-sel .ck-opt.on { background: none; color: var(--p-white); font-weight: 800; }
+.ck-gs .efi-cp .ck-sel .ck-pb-label { position: absolute; left: -4px; right: -4px; bottom: 0; max-width: none; font-size: 7px; line-height: 8px; text-align: center; color: var(--p-white); white-space: nowrap; }
+/* 刻度位置：圓心 (40, 32)，半徑 26，角度同旋鈕指針 */
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(1):nth-last-child(2) { left: 25px; top: 11px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(2):nth-last-child(1) { left: 55px; top: 11px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(1):nth-last-child(3) { left: 20px; top: 15px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(2):nth-last-child(2) { left: 40px; top: 5px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(3):nth-last-child(1) { left: 60px; top: 15px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(1):nth-last-child(5) { left: 15px; top: 23px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(2):nth-last-child(4) { left: 25px; top: 10px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(3):nth-last-child(3) { left: 40px; top: 5px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(4):nth-last-child(2) { left: 55px; top: 10px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(5):nth-last-child(1) { left: 65px; top: 23px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(1):nth-last-child(6) { left: 14px; top: 23px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(2):nth-last-child(5) { left: 21px; top: 12px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(3):nth-last-child(4) { left: 33px; top: 5px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(4):nth-last-child(3) { left: 47px; top: 5px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(5):nth-last-child(2) { left: 59px; top: 12px; }
+.ck-gs .efi-cp .ck-sel-opts > :nth-child(6):nth-last-child(1) { left: 66px; top: 23px; }
+.ck-gs-efis { padding-right: 10px; }
+
 
 @media (max-width: 900px) {
     .efi-cp { grid-template-columns: repeat(2, minmax(0, 1fr)); }

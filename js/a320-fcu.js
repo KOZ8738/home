@@ -1972,7 +1972,9 @@
         s.oy = s.kind === 'pfd' ? 0 : (h - s.H * s.k) / 2;   // PFD 貼著上面的 FMA
         readStyle(s);
         // FMA 的字跟著 PFD 的寬度縮放（真機的 FMA 字高約是畫面寬的 1/28）
-        if (s.kind === 'pfd' && fmaHost && w > 0) fmaHost.style.setProperty('--efi-fma-fs', Math.max(7, w * 0.034).toFixed(1) + 'px');
+        // 用版面寬度（offsetWidth，不含 LAY 對整個座艙設的 CSS zoom），不然字會被 zoom 縮兩次
+        const lw = s.host.offsetWidth || w;
+        if (s.kind === 'pfd' && fmaHost && lw > 0) fmaHost.style.setProperty('--efi-fma-fs', Math.max(7, lw * 0.034).toFixed(1) + 'px');
     }
     function watchScreens() {
         // 不在 ResizeObserver 的回呼裡改版面（FMA 的字變大會讓 PFD 容器變矮，會觸發「ResizeObserver loop」錯誤）：排到下一輪再做

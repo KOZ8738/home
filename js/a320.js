@@ -339,8 +339,7 @@
         A.ecam.build({ pages: $('ecamPages'), sd: $('sd'), ewd: $('ewd'), list: $('steps') });
         A.fcu.build({
             fcu: $('fcu'), fma: $('fma'), pfd: $('pfd'), map: $('ckMap'),
-            help: $('modeHelp'), readout: $('readout'), zoomIn: $('mapIn'), zoomOut: $('mapOut'),
-            ndModes: $('ndModes'), ndRange: $('ndRange')
+            help: $('modeHelp'), readout: $('readout')
         });
         if (A.mcdu) A.mcdu.build($('mcdu'));
         L.setup();

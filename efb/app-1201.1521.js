@@ -7889,18 +7889,30 @@ function rmMul(e,f){if(e==null)return f;if(typeof e==="number")return typeof f==
   return["*",e,f]}
 /* (not gated on isStyleLoaded(): that stays false while any tile is still coming in; a style still loading refuses
    the change, which is then simply tried again at the next full draw) */
+/* A chart laid on the Map (OVT) fades and hides the same layers: while it lies there route mode gives its own fade
+   back first (so OVT keeps the true originals), and fades again once OVT has restored them. A layer is given back
+   only while it still shows what route mode set. A new style (base map or theme switch) is faded again once it is in. */
+const rmJ=v=>JSON.stringify(v===undefined?null:v);
 function rmVec(on){const m=typeof VEC!=="undefined"&&VEC.map;if(!m||!VEC.ready)return;
-  if(RM.vecM!==m){RM.vecM=m;RM.vecDone=new Map()}
+  if(on&&typeof ovtActive==="function"&&ovtActive())on=false;
+  if(RM.vecM!==m){RM.vecM=m;RM.vecDone=new Map();try{m.on("styledata",()=>{if(RM.vecM!==m||RM.sdT)return;RM.sdT=setTimeout(()=>{RM.sdT=0;if(cur==="map")try{rmVec(rmOn())}catch(e){}},0)})}catch(e){}}
   const put=(id,p,v)=>{try{m.setPaintProperty(id,p,v);return true}catch(e){return false}};
-  if(!on){RM.vecDone.forEach((r,id)=>{let L=null;try{L=m.getLayer(id)}catch(e){}if(!L||L!==r.L||(RM_PROPS[L.type]||[]).every((p,i)=>put(id,p,r.orig[i])))RM.vecDone.delete(id)});return}
+  if(!on){RM.vecDone.forEach((r,id)=>{let L=null;try{L=m.getLayer(id)}catch(e){}
+    if(!L||L!==r.L||(RM_PROPS[L.type]||[]).every((p,i)=>{let c;try{c=m.getPaintProperty(id,p)}catch(e){return true}return rmJ(c)!==rmJ(r.set[i])||put(id,p,r.orig[i])}))RM.vecDone.delete(id)});return}
   let ids=m.style&&m.style._order;if(!Array.isArray(ids))try{ids=m.getStyle().layers.map(l=>l.id)}catch(e){ids=[]}
   const plan=rmPlanIcaos(),key=plan.join(",");
   for(const id of ids){if(!RM_VEC.test(id))continue;let L=null;try{L=m.getLayer(id)}catch(e){}if(!L)continue;const props=RM_PROPS[L.type];if(!props)continue;
-    const r=RM.vecDone.get(id);if(r&&r.L===L&&r.k===key)continue;
-    const orig=r&&r.L===L?r.orig:props.map(p=>{try{return m.getPaintProperty(id,p)}catch(e){return undefined}});
+    /* still showing what was set here: nothing to do (or only the plan's airports changed); a layer the style put back
+       (setStyle keeps unchanged layers and resets their paint) starts again from what it shows now */
+    const cur=props.map(p=>{try{return m.getPaintProperty(id,p)}catch(e){return undefined}}),r0=RM.vecDone.get(id),r=r0&&r0.L===L&&cur.every((c,i)=>rmJ(c)===rmJ(r0.set[i]))?r0:null;
+    if(r&&r.k===key)continue;
+    const orig=r?r.orig:cur;
     const f=id==="apt-pt"?["case",["in",["get","c"],["literal",plan]],1,RM.fade]:id==="apt-name"?["case",["in",["get","icao"],["literal",plan]],1,RM.fade]:RM.fade;
     const nv=orig.map(o=>rmMul(o,f));if(nv.some(v=>v==null))continue;
-    if(props.every((p,i)=>put(id,p,nv[i])))RM.vecDone.set(id,{L,orig,k:key});else props.forEach((p,i)=>put(id,p,orig[i]))}}
+    if(props.every((p,i)=>put(id,p,nv[i])))RM.vecDone.set(id,{L,orig,set:nv,k:key});else props.forEach((p,i)=>put(id,p,orig[i]))}}
+/* OVT runs once a frame from the chart painter: route mode steps back before it fades, and comes back after it restores */
+{const _s=ovtSync;ovtSync=function(){const ov=typeof ovtActive==="function"&&ovtActive(),was=typeof OVT!=="undefined"&&OVT.on;if(ov)try{rmVec(false)}catch(e){}
+  const r=_s.apply(this,arguments);if(!ov&&was&&!OVT.on)try{rmVec(rmOn())}catch(e){}return r}}
 /* the class on the map, the button, and the event when route mode comes into or out of effect */
 function rmSync(){const on=rmOn(),w=document.querySelector(".mapwrap");if(w&&w.classList.contains("rm-on")!==on)w.classList.toggle("rm-on",on);
   const b=document.getElementById("rmBtn");if(b){const has=rmHas();if(b.hidden===has){b.hidden=!has;b.disabled=!has}const p=String(on);if(b.getAttribute("aria-pressed")!==p)b.setAttribute("aria-pressed",p)}
@@ -7921,7 +7933,11 @@ function rmFlyFit(){mapFollowSet(false);rmFly(rmFitTarget())}
 function rmFly(t){rmFlyStop(false);if(typeof inrStop==="function")inrStop();if(typeof OVF!=="undefined"&&OVF.raf)ovFlyStop();if(typeof ZM!=="undefined"&&ZM.raf){cancelAnimationFrame(ZM.raf);ZM.raf=0;ZM.t=null}
   const {w,h}=mapSize(),jump=()=>{MAP.c={lat:t.lat,lon:t.lon};MAP.z=t.z;drawMap();updMapNote()};
   if(!MAP.c||!w||!h||document.hidden||reduced())return jump();
-  let lon1=t.lon;while(lon1-MAP.c.lon>180)lon1-=360;while(lon1-MAP.c.lon<-180)lon1+=360;
+  /* the route is drawn on one copy of the world (its longitudes unwrapped from the departure, past 180° on a Pacific
+     crossing): the view is moved onto that copy first (the base map looks the same 360° on), and the flight lands on the
+     target's own longitude, so the route is on screen all the way and at the end */
+  {let lo=MAP.c.lon;while(lo-t.lon>180)lo-=360;while(lo-t.lon<-180)lo+=360;if(lo!==MAP.c.lon){MAP.c={lat:MAP.c.lat,lon:lo};drawMap()}}
+  const lon1=t.lon;
   const z0=MAP.z,z1=t.z,a=mpx(MAP.c.lat,MAP.c.lon,z0),b=mpx(t.lat,lon1,z0);
   const rho=1.42,rho2=rho*rho,w0=Math.max(w,h),w1=w0/Math.pow(2,z1-z0),u1=Math.hypot(b[0]-a[0],b[1]-a[1]);
   let S0,W,U;
@@ -7933,7 +7949,7 @@ function rmFly(t){rmFlyStop(false);if(typeof inrStop==="function")inrStop();if(t
   const step=now=>{RMF.raf=0;if(cur!=="map"){RMF.set=null;return}
     /* someone else moved the map since the last frame: the flight ends there */
     if(RMF.set&&(MAP.c!==RMF.set.c||MAP.z!==RMF.set.z)){RMF.set=null;return}
-    const u=Math.min(1,(now-t0)/dur),s=ease(u)*S0;let lat,lon,z;
+    const u=Math.max(0,Math.min(1,(now-t0)/dur)),s=ease(u)*S0;let lat,lon,z;
     if(u>=1){lat=t.lat;lon=lon1;z=z1}else{const k=U(s),ll=munpx(a[0]+(b[0]-a[0])*k,a[1]+(b[1]-a[1])*k,z0);lat=ll[0];lon=ll[1];z=z0+Math.log2(1/W(s))}
     MAP.c={lat:Math.max(-85,Math.min(85,lat)),lon};MAP.z=Math.max(mapMinZ(),Math.min(ZMAX,z));
     if(u>=1){RMF.set=null;RM.flown++;drawMap();updMapNote();return}

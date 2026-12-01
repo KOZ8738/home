@@ -189,6 +189,25 @@
     116.598333,
     "Capital"
    ]
+  },
+  {
+   "gen": 1796092534,
+   "callsign": "OVO757",
+   "from": "ZGHA",
+   "to": "RCKH",
+   "type": "GLEX",
+   "reg": "B-60GH",
+   "out": 1796094600,
+   "fromPos": [
+    28.19,
+    113.218333,
+    "Huanghua"
+   ],
+   "toPos": [
+    22.576944,
+    120.350278,
+    "Kaohsiung Intl"
+   ]
   }
  ]
 }

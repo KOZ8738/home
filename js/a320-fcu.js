@@ -2857,7 +2857,7 @@
         // ---- 文字 ----
         // 左上：地速、真空速、風（風速 2 節以上才有箭頭）
         txt(c, s, 'GS', 8, 24, 14, '#fff');
-        txt(c, s, air ? String(Math.round(F.gsKt)) : '0', 34, 24, 19, COL.g);
+        txt(c, s, String(Math.round(air ? F.gsKt : Math.max(0, F.ias - (F.ias > 1 ? fcu.windComp().head : 0)))), 34, 24, 19, COL.g);   // 地面：滑行速度扣掉逆風分量
         txt(c, s, 'TAS', 84, 24, 14, '#fff');
         txt(c, s, air ? String(Math.round(tasFromIas(F.ias, F.alt))) : '---', 118, 24, 19, COL.g);
         if (air) txt(c, s, cfg.windSpd > 0 ? `${pad(cfg.windDir, 3)}/${cfg.windSpd}` : '---/---', 8, 46, 19, COL.g);

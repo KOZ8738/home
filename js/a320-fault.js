@@ -1027,22 +1027,35 @@
         if (prev > rh && ra <= rh) sayLater('RETARD', 3);
     }
 
-    // 高度提醒（C 和弦）：接近 FCU 選定高度 750 呎時響 1.5 秒；截獲（250 呎內）後又偏離超過 250 呎就一直響，
-    // 選新高度、按 MASTER WARN 或回到 250 呎內才停。起落架放下、或進場截獲下滑道後不提醒。
+    /* BAR：高度提醒 */
+    // 高度提醒（DSC-31-40 ALTITUDE ALERT、DSC-31-10 C CHORD）：FWC 比的是 ADIRS 的高度（機長的指示高度 f.altInd，
+    // 照目前的氣壓撥定）和 FCU 選定高度。接近選定高度到 750 呎內：C 和弦 1.5 秒、PFD 高度窗黃色脈動（還在接近時），
+    // 到 250 呎內停；截獲後又偏離超過 250 呎：C 和弦一直響、高度窗琥珀色閃爍，選新高度才都停，
+    // 按 MASTER WARN 或 EMER CANC 只停聲音，回到 250 呎內也停。
+    // 不提醒：縫翼放出而且起落架手柄放下、進場截獲下滑道之後、起落架放下鎖住。f.altAlert 給 PFD：'near'|'dev'|''
     function altAlert(st, f, t) {
-        if (f.phase !== 'AIR' || !st.buses.dcbat) { fwc.alt = null; fwc.cchordCont = false; return; }
-        const d = Math.abs(f.alt - f.altSel);
+        if (f.phase !== 'AIR' || !st.buses.dcbat) { fwc.alt = null; fwc.cchordCont = false; f.altAlert = ''; return; }
+        const h = typeof f.altInd === 'number' ? f.altInd : f.alt;
+        const d = Math.abs(h - f.altSel);
         const zoneOf = () => (d <= 250 ? 'cap' : d <= 750 ? 'near' : 'far');
-        if (!fwc.alt || fwc.alt.sel !== f.altSel) { fwc.alt = { sel: f.altSel, zone: zoneOf() }; fwc.cchordCont = false; return; }
+        if (!fwc.alt || fwc.alt.sel !== f.altSel) { fwc.alt = { sel: f.altSel, zone: zoneOf(), d }; fwc.cchordCont = false; f.altAlert = ''; return; }
         const z = fwc.alt;
-        const inhib = f.gearDown || ['G/S*', 'G/S', 'LAND', 'FLARE', 'FINAL'].includes(f.vert) || f.lat === 'LAND';
-        if (inhib) { z.zone = zoneOf(); fwc.cchordCont = false; return; }
-        if (z.zone === 'far' && d <= 750) { z.zone = zoneOf(); if (A.snd && A.snd.cchord) A.snd.cchord(1.5); }
+        const closing = d < z.d - 0.01;
+        const opening = d > z.d + 0.01;
+        z.d = d;
+        const slatsOut = (f.slatPos || 0) > 1;
+        const inhib = f.gearDown || (slatsOut && f.gearLever === 'DOWN') || ['G/S*', 'G/S', 'LAND', 'FLARE', 'FINAL'].includes(f.vert) || f.lat === 'LAND';
+        if (inhib) { z.zone = zoneOf(); fwc.cchordCont = false; f.altAlert = ''; return; }
+        if (z.zone === 'far' && d <= 750) { z.zone = zoneOf(); if (z.zone === 'near') { z.dir = 'in'; if (A.snd && A.snd.cchord) A.snd.cchord(1.5); } }
         else if (z.zone === 'near') { if (d <= 250) z.zone = 'cap'; else if (d > 750) z.zone = 'far'; }
         else if (z.zone === 'cap' && d > 250) { z.zone = 'dev'; fwc.cchordCont = true; fwc.cchordAt = 0; }
         else if (z.zone === 'dev' && d <= 250) { z.zone = 'cap'; fwc.cchordCont = false; }
+        // 黃色脈動只在接近中（距離在縮小）；停住或往外走就停
+        if (z.zone === 'near') { if (closing) z.dir = 'in'; else if (opening) z.dir = 'out'; }
+        f.altAlert = z.zone === 'dev' ? 'dev' : z.zone === 'near' && z.dir === 'in' ? 'near' : '';
         if (fwc.cchordCont && t >= fwc.cchordAt && A.snd && A.snd.cchord) { A.snd.cchord(1.5); fwc.cchordAt = t + 1500; }
     }
+    /* /BAR */
 
     root.addEventListener('a320:fcu', (e) => {
         const det = (e && e.detail) || {};

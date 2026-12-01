@@ -612,7 +612,8 @@
     // SD 下方固定資料（DSC-31-20 Permanent Data）：TAT、SAT、ISA（標準氣壓時）、UTC、GW
     function bottomHtml() {
         const s = S(), f = Fs();
-        const alt = f.phase === 'AIR' ? (f.alt || 0) : (f.elev || 0);
+        // BAR：標準大氣溫度和馬赫數看的是氣壓高度（和高度表撥定無關）；沒有 fcu.pressAlt 時照舊
+        const alt = A.fcu && typeof A.fcu.pressAlt === 'function' ? A.fcu.pressAlt() : f.phase === 'AIR' ? (f.alt || 0) : (f.elev || 0);
         const sat = Math.max(-56.5, 15 - 1.98 * alt / 1000);   // 本模擬沒有天氣溫度：用標準大氣（ISA +0）
         const m = f.phase === 'AIR' && A.fcu && A.fcu.machOf ? A.fcu.machOf(f.ias || 0, alt) : 0;
         const tat = (sat + 273.15) * (1 + 0.2 * m * m) - 273.15;

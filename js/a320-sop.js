@@ -67,7 +67,20 @@
     // 反推慢車：推力桿在 REV IDLE 檔附近
     const revIdle = (f) => (f.tla || [0, 0]).every((t) => t < -3 && t > -10);
     // 氣壓：地面設 STD 不對；QNH 值模擬沒有 ATIS 可比，由使用者確認
-    const baroChk = (f) => (f.baroStd ? false : undefined);
+    /* BAR：BARO REF（PRO-NOR-SOP：撥 QNH、過渡高度撥 STD、過渡高度層撥回 QNH、互相核對） */
+    // 撥的 QNH 和 ATIS（情境的實際 QNH，A.fcu.qnhMatch）比：相同＝相符、不同或 STD＝不符；沒有 fcu.qnhMatch 時由使用者確認
+    const baroChk = (f) => (f.baroStd ? false : A.fcu && typeof A.fcu.qnhMatch === 'function' ? A.fcu.qnhMatch() : undefined);
+    const altInd = (f) => (typeof f.altInd === 'number' ? f.altInd : f.alt || 0);
+    // 顯示：目前撥的值（inHg 時用 inHg），不符時後面帶 ATIS 的值
+    function baroVal(f) {
+        if (f.baroStd) return 'STD';
+        const inHg = !!(A.fcu && A.fcu.efis && A.fcu.efis.inHg);
+        const cur = inHg ? ((f.qnhIn || 2992) / 100).toFixed(2) : String(f.qnh);
+        const q = A.fcu && typeof A.fcu.atisQnh === 'function' ? A.fcu.atisQnh() : null;
+        const atis = q ? (inHg ? q.inHg : String(q.hpa)) : '';
+        return 'QNH ' + cur + (q && baroChk(f) === false ? '（ATIS ' + atis + '）' : '');
+    }
+    /* /BAR */
     const flapsForTo = () => {
         const f = F(), want = ((MD().f || {}).flaps || '').match(/^([123])/);
         const L = f.flapLever;
@@ -179,7 +192,7 @@
                 { t: 'FLX TO TEMP', v: 'INSERT (IF FLX)', w: 'PF', c: () => (num(MD().flex) ? true : undefined), val: () => (num(MD().flex) ? `${MD().flex}°` : 'TOGA'), h: '右 4 鍵輸入減推力起飛的假設溫度；不輸入就是 TOGA 起飛。' },
                 { t: 'FLAPS/THS', v: 'INSERT', w: 'PF', c: () => !!(MD().f && MD().f.flaps), val: () => (MD().f && MD().f.flaps) || '' },
                 { t: 'FMS PREPARATION', v: 'CROSSCHECK', w: 'PM' },
-                { t: 'BARO REF', v: 'SET', w: 'BOTH', c: (s, f) => baroChk(f), val: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) },
+                { t: 'BARO REF', v: 'SET', w: 'BOTH', c: (s, f) => baroChk(f), val: (s, f) => baroVal(f), h: '到「進場設定」看 ATIS 的 QNH，轉 EFIS 控制面板的氣壓旋鈕撥好（推入＝QNH）；地面上 PFD 的高度應該等於機場標高。' },
                 { t: 'FD', v: 'CHECK ON', w: 'PF-PM', c: () => fdOn() },
                 { t: 'SPD/MACH WINDOW', v: 'DASHED', w: 'PF', c: (s, f) => !!f.spdMgd, h: 'FCU 速度旋鈕推入（管理速度），速度窗顯示 ---。' },
                 { t: 'HDG-V/S / TRK-FPA', v: 'HDG-V/S', w: 'PF', c: (s, f) => (typeof f.trkFpa === 'boolean' ? !f.trkFpa : undefined) },
@@ -307,7 +320,7 @@
                 { t: 'NOSE / RWY TURN OFF', v: 'OFF', w: 'PM', c: (s) => (air() ? lt(s, 'nose', 'OFF') && lt(s, 'rwyto', 'OFF') : null) },
                 { t: 'APU BLEED / MASTER', v: 'OFF (IF USED FOR T.O)', w: 'PM', c: (s) => (air() && R.apuAtTo ? !s.pb.apubleed && !s.pb.apumaster : null) },
                 { t: 'ENG MODE', v: 'AS RQRD', w: 'PM', ...ASRQ((s) => s.sel.mode) },
-                { t: 'BARO REF (TRANS ALT)', v: 'STD', w: 'BOTH', c: (s, f) => (air() && f.alt > (f.transAlt || 11000) + 200 ? !!f.baroStd : null), val: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`), h: '過了過渡高度，按 FCU 旁的氣壓旋鈕改成 STD。' },
+                { t: 'BARO REF (TRANS ALT)', v: 'STD', w: 'BOTH', c: (s, f) => (air() && altInd(f) > (f.transAlt || 11000) + 200 ? !!f.baroStd : null), val: (s, f) => baroVal(f), h: '過了過渡高度，按 FCU 旁的氣壓旋鈕改成 STD。' },
                 { t: 'LAND (10 000 FT)', v: 'RETRACT', w: 'PM', c: (s) => (air() && agl() > 10000 ? lt(s, 'landl', 'RETR') && lt(s, 'landr', 'RETR') : null) },
                 { t: 'SEAT BELTS', v: 'AS RQRD', w: 'PM', ...ASRQ((s) => s.sel.seat) }
             ]
@@ -345,7 +358,7 @@
                 { t: 'DESCENT CLEARANCE', v: 'OBTAIN', w: 'PM' },
                 { t: 'FCU ALT', v: 'SET', w: 'PF', c: (s, f) => (air() ? f.altSel < f.alt - 200 || ev('desInit') : null), val: (s, f) => String(f.altSel) },
                 { t: 'DESCENT', v: 'INITIATE', w: 'PF', c: (s, f) => (air() ? latch('desInit', f.vs < -300 || ['DES', 'OP DES'].includes(f.vert)) : null) },
-                { t: 'BARO REF (TRANS LVL)', v: 'SET QNH', w: 'BOTH', c: (s, f) => (air() && f.alt < (f.transFl || 110) * 100 - 200 ? !f.baroStd : null), val: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) },
+                { t: 'BARO REF (TRANS LVL)', v: 'SET QNH', w: 'BOTH', c: (s, f) => (air() && altInd(f) < (f.transFl || 110) * 100 - 200 ? baroChk(f) : null), val: (s, f) => baroVal(f) },
                 { t: 'LAND (10 000 FT)', v: 'ON', w: 'PM', c: (s) => (air() && agl() < 10000 ? lt(s, 'landl', 'ON') && lt(s, 'landr', 'ON') : null) },
                 { t: 'SEAT BELTS', v: 'ON', w: 'PM', c: (s) => (air() && agl() < 10000 ? lt(s, 'seat', 'ON') : null) },
                 { t: 'LS', v: 'AS RQRD', w: 'PF-PM', ...ASRQ((s, f) => (typeof f.ls1 === 'boolean' ? (f.ls1 ? 'ON' : 'OFF') : '')) },
@@ -455,7 +468,7 @@
                 { c: 'ADIRS', r: 'NAV', chk: (s) => allIr(s, 'NAV') },
                 { c: 'FUEL QUANTITY', r: (s) => fmtKg(fob(s)), chk: (s) => fob(s) > 0 },
                 { c: 'T.O DATA', r: 'SET', chk: () => speedsSet() },
-                { c: 'BARO REF', r: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) + ' SET', w: 'BOTH', chk: (s, f) => baroChk(f) }
+                { c: 'BARO REF', r: (s, f) => baroVal(f) + ' SET', w: 'BOTH', chk: (s, f) => baroChk(f) }
             ]
         },
         {
@@ -499,7 +512,7 @@
                 { c: 'BRIEFING', r: 'CONFIRMED' },
                 { c: 'ECAM STATUS', r: 'CHECKED', chk: () => ev('stsAir') || noSts() || undefined },
                 { c: 'SEAT BELTS', r: 'ON', chk: (s) => lt(s, 'seat', 'ON') },
-                { c: 'BARO REF', r: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) + ' SET', w: 'BOTH', chk: (s, f) => baroChk(f) },
+                { c: 'BARO REF', r: (s, f) => baroVal(f) + ' SET', w: 'BOTH', chk: (s, f) => baroChk(f) },
                 { c: 'MINIMUM', r: (s, f) => (hasDh(f) ? `DH ${f.dh}` : num(f.mda) ? `MDA ${f.mda}` : '___') + ' SET', chk: (s, f) => hasMin(f) },
                 { c: 'ENG MODE SEL', r: (s) => `${s.sel.mode} (AS RQRD)`, chk: () => true }
             ]

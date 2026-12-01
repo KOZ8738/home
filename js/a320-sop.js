@@ -60,6 +60,14 @@
     // 最低高度：DH（數字或 'NO'）或 MDA
     const hasDh = (f) => f.dh !== null && f.dh !== undefined;
     const hasMin = (f) => hasDh(f) || num(f.mda);
+    // E/WD 沒有 STS 提醒（STATUS 頁沒有內容）時不用按 STS（PRO-NOR-SOP-09／-16）
+    const noSts = () => { try { const st = A.fault.ecp.view().status; return st.empty && !st.canc.length; } catch (e) { return false; } };
+    // 落地時的自動煞車設定（沒選自動煞車落地：自動煞車的項目不適用）
+    const abOffLdg = (f) => (R.tdAb !== undefined ? R.tdAb === 'OFF' : f.autoBrk === 'OFF');
+    // 反推慢車：推力桿在 REV IDLE 檔附近
+    const revIdle = (f) => (f.tla || [0, 0]).every((t) => t < -3 && t > -10);
+    // 氣壓：地面設 STD 不對；QNH 值模擬沒有 ATIS 可比，由使用者確認
+    const baroChk = (f) => (f.baroStd ? false : undefined);
     const flapsForTo = () => {
         const f = F(), want = ((MD().f || {}).flaps || '').match(/^([123])/);
         const L = f.flapLever;
@@ -123,13 +131,15 @@
             ]
         },
         {
-            id: 'prep', title: 'COCKPIT PREPARATION', code: 'PRO-NOR-SOP-06', cl: 'bstart',
+            id: 'prep', title: 'COCKPIT PREPARATION', code: 'PRO-NOR-SOP-06', cl: 'cprep',
             h: 'PF 照順序掃頂板（左欄由上到下、中欄、右欄），再做中央儀表板、中央座、FMGS（MCDU）和遮光板。暗艙原則：正常位置時按鈕都不亮。',
             items: [
                 { t: 'OVHD WHITE LIGHTS', v: 'ALL OFF', w: 'PF', key: 'white', c: () => scanList('prep').filter((d) => d.light).length === 0, val: () => { const n = scanList('prep').filter((d) => d.light).length; return n ? `${n} LIT` : ''; }, h: '頂板上亮白燈（OFF、MAN、ALTN、OVRD…）或琥珀燈的按鈕都不在正常位置；只允許 GEN FAULT。點這一項或到「頂板掃描」看是哪些。', scan: true },
                 { t: 'RCDR GND CTL', v: 'ON', w: 'PF', c: (s) => !!s.pb.rcdr },
-                { t: 'CVR TEST', v: 'PRESS', w: 'PF', c: () => ev('btn:cvrTest'), h: 'RCDR 面板的 CVR TEST（停留煞車要拉著）；真機會從喇叭聽到測試音。' },
+                { t: 'LOUDSPEAKERS', v: 'OFF', w: 'PF' },
                 { t: 'ACP INT/RAD', v: 'INT', w: 'PF', c: (s) => lt(s, 'audioIntRad', 'INT') },
+                { t: 'INT VOLUME', v: 'RELEASE', w: 'PF' },
+                { t: 'CVR TEST', v: 'PRESS', w: 'PF', c: () => ev('btn:cvrTest'), h: 'RCDR 面板的 CVR TEST（停留煞車要拉著）；真機會從喇叭聽到測試音。' },
                 { t: 'EVAC CAPT & PURS', v: 'AS RQRD', w: 'PF', ...ASRQ((s) => s.sel.evacCapt) },
                 { t: 'STROBE', v: 'AUTO', w: 'PF', c: (s) => lt(s, 'strobe', 'AUTO') },
                 { t: 'BEACON', v: 'OFF', w: 'PF', c: (s) => lt(s, 'beacon', 'OFF'), h: 'BEACON 要等到推出或開車許可才打開。' },
@@ -149,7 +159,7 @@
                 { t: 'CARGO HEAT', v: 'AS RQRD', w: 'PF', ...ASRQ((s) => s.sel.cargoAft) },
                 { t: 'ISIS / CLOCK', v: 'CHECK', w: 'PF' },
                 { t: 'A/SKID & N/W STRG', v: 'ON', w: 'PF' },
-                { t: 'ANN LT', v: 'TEST → BRT', w: 'PF', c: (s) => ev('annTest') && s.sel.ann === 'BRT', h: 'INT LT 面板的 ANN LT 撥到 TEST（燈全亮），再回 BRT。' },
+                { t: 'ANN LT', v: 'TEST → BRT (IF RQRD)', w: 'PF', c: (s) => (s.sel.ann === 'TEST' ? false : ev('annTest') ? true : undefined), h: '照當地規定需要時：INT LT 面板的 ANN LT 撥到 TEST（燈全亮），再回 BRT。不需要就點一下確認。' },
                 { t: 'COCKPIT DOOR', v: 'NORM', w: 'PF', c: (s) => lt(s, 'door', 'NORM') },
                 { t: 'SWITCHING PANEL', v: 'NORM', w: 'PF' },
                 { t: 'THRUST LEVERS', v: 'IDLE', w: 'PF', c: () => bothDet('IDLE') },
@@ -164,12 +174,12 @@
                 { t: 'F-PLN', v: 'COMPLETE & CHECK', w: 'PF', c: () => ev('mcdu:FPLN'), h: '按 F-PLN 頁看航路和離場跑道（本模擬已經有航路）。' },
                 { t: 'RAD NAV', v: 'CHECK', w: 'PF', c: () => ev('mcdu:RADNAV') },
                 { t: 'INIT B ZFW/ZFWCG', v: 'INSERT', w: 'PF', c: () => num(MD().zfw), val: () => (num(MD().zfw) ? `${MD().zfw.toFixed(1)}/${(MD().zfwcg || 27).toFixed(1)}` : ''), h: 'INIT 頁按右邊的 ↔（或 NEXT PAGE）到 INIT B，打 60.5/27.5 再按右 1 鍵。' },
-                { t: 'BLOCK FUEL', v: 'CHECK', w: 'PF', c: () => ev('mcdu:INITB'), val: (s) => fmtKg(fob(s)) },
+                { t: 'BLOCK FUEL', v: 'INSERT', w: 'PF', c: () => ev('mcdu:INITB'), val: (s) => fmtKg(fob(s)), h: '本模擬的 INIT B 直接用機上燃油當 BLOCK，不能輸入：叫出 INIT B 核對就算完成。' },
                 { t: 'PERF TO V1, VR, V2', v: 'INSERT', w: 'PF', c: () => speedsSet(), val: () => { const d = MD(); return num(d.v1) ? `${d.v1}/${d.vr}/${d.v2}` : ''; }, h: 'PERF TAKE OFF 頁左 1、2、3 鍵輸入 V1、VR、V2（V1 ≤ VR ≤ V2）。沒有 V2 就沒有 SRS。' },
-                { t: 'FLX TO TEMP', v: 'INSERT', w: 'PF', c: () => num(MD().flex), val: () => (num(MD().flex) ? `${MD().flex}°` : 'TOGA'), h: '右 4 鍵輸入減推力起飛的假設溫度；不輸入就是 TOGA 起飛。' },
+                { t: 'FLX TO TEMP', v: 'INSERT (IF FLX)', w: 'PF', c: () => (num(MD().flex) ? true : undefined), val: () => (num(MD().flex) ? `${MD().flex}°` : 'TOGA'), h: '右 4 鍵輸入減推力起飛的假設溫度；不輸入就是 TOGA 起飛。' },
                 { t: 'FLAPS/THS', v: 'INSERT', w: 'PF', c: () => !!(MD().f && MD().f.flaps), val: () => (MD().f && MD().f.flaps) || '' },
                 { t: 'FMS PREPARATION', v: 'CROSSCHECK', w: 'PM' },
-                { t: 'BARO REF', v: 'SET', w: 'BOTH', c: (s, f) => !f.baroStd, val: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) },
+                { t: 'BARO REF', v: 'SET', w: 'BOTH', c: (s, f) => baroChk(f), val: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) },
                 { t: 'FD', v: 'CHECK ON', w: 'PF-PM', c: () => fdOn() },
                 { t: 'SPD/MACH WINDOW', v: 'DASHED', w: 'PF', c: (s, f) => !!f.spdMgd, h: 'FCU 速度旋鈕推入（管理速度），速度窗顯示 ---。' },
                 { t: 'HDG-V/S / TRK-FPA', v: 'HDG-V/S', w: 'PF', c: (s, f) => (typeof f.trkFpa === 'boolean' ? !f.trkFpa : undefined) },
@@ -196,7 +206,7 @@
                 { t: 'WINDOWS / DOORS', v: 'CHECK CLOSED', w: 'PF-PM' },
                 { t: 'SLIDES', v: 'CHECK ARMED', w: 'PF-PM' },
                 { t: 'THRUST LEVERS', v: 'IDLE', w: 'PF', c: () => bothDet('IDLE') },
-                { t: 'PARK BRK', v: 'ON', w: 'PF', c: (s, f) => f.parkBrk === true, h: '不推出時拉著停留煞車。要推出時停留煞車放開，推完再拉上。' }
+                { t: 'PARK BRK', v: 'ON (IF NO PUSHBACK)', w: 'PF', c: (s, f) => (f.parkBrk === true ? true : undefined), h: '不推出時拉著停留煞車。要推出時停留煞車放開，推完再拉上（推出時點一下確認）。' }
             ]
         },
         {
@@ -223,18 +233,19 @@
                 { t: 'RUD TRIM', v: 'RESET / NEUTRAL', w: 'PM' },
                 { t: 'FLAPS', v: 'SET FOR TAKEOFF', w: 'PM', c: () => flapsForTo(), val: (s, f) => 'CONF ' + flapTxt(f.flapLever), h: '照 MCDU PERF TAKE OFF 的 FLAPS/THS 放襟翼（1、2 或 3）。' },
                 { t: 'PITCH TRIM', v: 'SET', w: 'PM' },
-                { t: 'ECAM STATUS', v: 'CHECK', w: 'BOTH', c: () => ev('stsEng'), h: '發動機都啟動後按 STS 看 STATUS 頁。' },
+                { t: 'ECAM STATUS', v: 'CHECK', w: 'BOTH', c: () => ev('stsEng') || noSts(), h: 'E/WD 出現 STS 提醒時，按 STS 看 STATUS 頁；沒有 STS 就不用按。' },
                 { t: 'NW STRG DISC MEMO', v: 'NOT DISPLAYED', w: 'PF', c: () => true },
                 { t: 'THRUST SETTING', v: 'CROSSCHECK', w: 'PF', val: () => { const l = A.fcu.thrLimit ? A.fcu.thrLimit() : null; return l ? `${l.mode}${l.flexT ? ' ' + l.flexT + '°' : ''} ${l.n1.toFixed(1)}` : ''; } },
                 { t: 'CLEAR TO DISCONNECT', v: 'ANNOUNCE', w: 'PF' }
             ]
         },
         {
-            id: 'taxi', title: 'TAXI', code: 'PRO-NOR-SOP-10', cl: 'bto',
+            id: 'taxi', title: 'TAXI', code: 'PRO-NOR-SOP-10', cl: 'taxi',
             h: '拿滑行許可、開滑行燈、放開停留煞車；檢查操縱面、FD、AUTO BRK MAX，最後做 T.O CONFIG 測試，T.O 備忘不能有藍字。',
             items: [
                 { t: 'TAXI CLEARANCE', v: 'OBTAIN', w: 'PM' },
                 { t: 'NOSE', v: 'TAXI', w: 'PF', c: (s) => lt(s, 'nose', 'TAXI') },
+                { t: 'RWY TURN OFF', v: 'ON', w: 'PF', c: (s) => lt(s, 'rwyto', 'ON') },
                 { t: 'PARK BRK', v: 'OFF', w: 'PF', c: (s, f) => f.parkBrk === false },
                 { t: 'BRAKES', v: 'CHECK', w: 'PF' },
                 { t: 'FLIGHT CONTROLS', v: 'CHECK', w: 'BOTH', c: () => ev('fctl'), h: '本模擬沒有側桿和方向舵踏板：發動機運轉（液壓有壓力）時按 ECAM 的 F/CTL 叫出操縱面頁檢查。' },
@@ -251,8 +262,8 @@
             ]
         },
         {
-            id: 'lineup', title: 'BEFORE TAKEOFF (LINE-UP)', code: 'PRO-NOR-SOP-11', cl: 'bto2',
-            h: '進跑道前：確認跑道、進場航道沒有飛機、STROBE ON；拿到起飛許可再開 NOSE T.O、RWY TURN OFF 和著陸燈。',
+            id: 'lineup', title: 'BEFORE TAKEOFF (LINE-UP)', code: 'PRO-NOR-SOP-11', cl: 'lineup',
+            h: '進跑道前：確認跑道、進場航道沒有飛機、STROBE ON、告知客艙組員。',
             items: [
                 { t: 'BRAKE TEMP', v: 'CHECK', w: 'PM' },
                 { t: 'LINE-UP CLEARANCE', v: 'OBTAIN', w: 'PM' },
@@ -261,37 +272,40 @@
                 { t: 'APPROACH PATH', v: 'CLEAR OF TRAFFIC', w: 'PF-PM' },
                 { t: 'STROBE', v: 'ON', w: 'PF', c: (s) => lt(s, 'strobe', 'ON') },
                 { t: 'PACKS', v: 'AS RQRD', w: 'PM', ...ASRQ((s) => (s.pb.pack1 && s.pb.pack2 ? 'ON' : 'OFF')) },
-                { t: 'CABIN CREW', v: 'ADVISE', w: 'PM' },
-                { t: 'NOSE', v: 'T.O', w: 'PF', c: (s) => lt(s, 'nose', 'T.O') },
-                { t: 'RWY TURN OFF', v: 'ON', w: 'PF', c: (s) => lt(s, 'rwyto', 'ON') },
-                { t: 'LAND', v: 'ON', w: 'PF', c: (s) => lt(s, 'landl', 'ON') && lt(s, 'landr', 'ON') }
+                { t: 'CABIN CREW', v: 'ADVISE', w: 'PM' }
             ]
         },
         {
             id: 'to', title: 'TAKEOFF', code: 'PRO-NOR-SOP-12',
             h: '推力桿推到 FLX 或 TOGA（或按「起飛」），PM 喊 THRUST SET、100 KT、V1，PF 抬頭；正爬升收起落架，減推力高度收到 CL，F 速度收 1、S 速度收 0。',
             items: [
+                { t: 'TAKEOFF CLEARANCE', v: 'OBTAIN', w: 'PM' },
+                { t: 'NOSE', v: 'T.O', w: 'PF', c: (s) => latch('noseTo', lt(s, 'nose', 'T.O')) },
+                { t: 'RWY TURN OFF', v: 'ON', w: 'PF', c: (s) => latch('rwyToOn', lt(s, 'rwyto', 'ON')) },
+                { t: 'LAND', v: 'ON', w: 'PF', c: (s) => latch('landOn', lt(s, 'landl', 'ON') && lt(s, 'landr', 'ON')) },
                 { t: 'TAKEOFF', v: 'ANNOUNCE', w: 'PF' },
+                { t: 'THRUST', v: '50 % N1', w: 'PF', c: (s, f) => latch('n150', (f.phase === 'GND' || f.phase === 'TO') && s.eng.every((e) => e.s === 'run' && e.n1 >= 45)) || ev('toThr'), val: (s) => `N1 ${s.eng[0].n1.toFixed(1)} / ${s.eng[1].n1.toFixed(1)}`, h: '先把推力桿推到 N1 約 50 %，兩具發動機穩定了再放開剎車、推到 FLX 或 TOGA。' },
+                { t: 'BRAKES', v: 'RELEASE', w: 'PF', c: (s, f) => latch('brkRel', f.parkBrk === false && (ev('n150') || ev('toThr'))) },
                 { t: 'THRUST LEVERS', v: 'FLX OR TOGA', w: 'PF', c: (s, f) => latch('toThr', bothDet('FLX', 'TOGA', 'MCT') || f.phase === 'TO' || f.phase === 'AIR') },
-                { t: 'BRAKES', v: 'RELEASE', w: 'PF', c: (s, f) => latch('brkRel', f.parkBrk === false && (ev('toThr'))) },
                 { t: 'THRUST SET', v: 'ANNOUNCE', w: 'PM', c: (s, f) => latch('thrSet', ev('toThr') && s.eng.every((e) => e.n1 > 75)), val: (s) => `N1 ${s.eng[0].n1.toFixed(1)} / ${s.eng[1].n1.toFixed(1)}` },
-                { t: 'ONE HUNDRED KNOTS', v: 'CROSSCHECK', w: 'PM', c: (s, f) => latch('kt100', ev('toThr') && f.ias >= 100) },
+                { t: 'ONE HUNDRED KNOTS', v: 'ANNOUNCE / CROSSCHECK', w: 'PM-PF', c: (s, f) => latch('kt100', ev('toThr') && f.ias >= 100) },
                 { t: 'V1', v: 'ANNOUNCE', w: 'PM', c: (s, f) => (num(MD().v1) ? latch('v1', ev('toThr') && f.ias >= MD().v1) : null) },
                 { t: 'ROTATION', v: 'PERFORM', w: 'PF', c: (s, f) => latch('airborne', f.phase === 'AIR') },
                 { t: 'L/G', v: 'UP', w: 'PM', c: (s, f) => latch('gearUp', f.phase === 'AIR' && f.gearLever === 'UP'), h: '正爬升（POSITIVE CLIMB）後 PF 下令，PM 把起落架手柄收上（G 鍵）。' },
                 { t: 'AP', v: 'AS RQRD', w: 'PF', ...ASRQ((s, f) => (f.ap1 || f.ap2 ? 'ON' : 'OFF')) },
                 { t: 'THRUST LEVERS (THR RED)', v: 'CL', w: 'PF', c: (s, f) => latch('thrCl', f.phase === 'AIR' && bothDet('CL')), h: 'PFD 上 LVR CLB 閃：把推力桿收到 CL，A/THR 開始作動。' },
+                { t: 'PACK 1 + 2', v: 'ON (IF APPLICABLE)', w: 'PM', c: (s, f) => (ev('thrCl') ? latch('packsOn', s.pb.pack1 && s.pb.pack2) : null) },
                 { t: 'FLAPS', v: '1 AT F, 0 AT S', w: 'PM', c: (s, f) => latch('flaps0', f.phase === 'AIR' && f.flapLever === 0) }
             ]
         },
         {
-            id: 'climb', title: 'AFTER TAKEOFF / CLIMB', code: 'PRO-NOR-SOP-13/14', cl: 'atc',
+            id: 'climb', title: 'AFTER TAKEOFF / CLIMB', code: 'PRO-NOR-SOP-13/14',
             h: '收襟翼後解除地面擾流板預位、關滑行／跑道脫離燈；過渡高度把氣壓設 STD；10000 呎收著陸燈。',
             items: [
                 { t: 'GND SPLRS', v: 'DISARM', w: 'PM', c: (s, f) => (air() ? !f.spdArm : null) },
                 { t: 'L/G', v: 'CHECK UP', w: 'PM', c: (s, f) => (air() ? f.gearLever === 'UP' && (f.gearPos || 0) < 0.01 : null) },
                 { t: 'NOSE / RWY TURN OFF', v: 'OFF', w: 'PM', c: (s) => (air() ? lt(s, 'nose', 'OFF') && lt(s, 'rwyto', 'OFF') : null) },
-                { t: 'APU BLEED / MASTER', v: 'OFF (IF USED)', w: 'PM', c: (s) => (air() ? !s.pb.apubleed && !s.pb.apumaster : null) },
+                { t: 'APU BLEED / MASTER', v: 'OFF (IF USED FOR T.O)', w: 'PM', c: (s) => (air() && R.apuAtTo ? !s.pb.apubleed && !s.pb.apumaster : null) },
                 { t: 'ENG MODE', v: 'AS RQRD', w: 'PM', ...ASRQ((s) => s.sel.mode) },
                 { t: 'BARO REF (TRANS ALT)', v: 'STD', w: 'BOTH', c: (s, f) => (air() && f.alt > (f.transAlt || 11000) + 200 ? !!f.baroStd : null), val: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`), h: '過了過渡高度，按 FCU 旁的氣壓旋鈕改成 STD。' },
                 { t: 'LAND (10 000 FT)', v: 'RETRACT', w: 'PM', c: (s) => (air() && agl() > 10000 ? lt(s, 'landl', 'RETR') && lt(s, 'landr', 'RETR') : null) },
@@ -314,13 +328,13 @@
             items: [
                 { t: 'WEATHER / LANDING INFO', v: 'OBTAIN', w: 'PM' },
                 { t: 'BARO REF', v: 'PRESET', w: 'PM', val: () => `QNH ${MD().qnh || ''}` },
-                { t: 'ECAM STATUS', v: 'CHECK', w: 'PM', c: () => ev('stsAir') },
+                { t: 'ECAM STATUS', v: 'CHECK', w: 'PM', c: () => ev('stsAir') || noSts() },
                 { t: 'F-PLN', v: 'CHECK', w: 'PF', c: () => ev('mcdu:FPLN') },
                 { t: 'RAD NAV', v: 'CHECK', w: 'PF', c: () => ev('mcdu:RADNAV') },
                 { t: 'PERF APPR', v: 'COMPLETE', w: 'PF', c: (s, f) => ev('mcdu:PERF:APPR') && (hasMin(f)), val: (s, f) => (hasDh(f) ? `DH ${f.dh}` : num(f.mda) ? `MDA ${f.mda}` : ''), h: 'PERF 頁翻到 APPR，輸入 QNH、溫度、風和 DH（或 MDA）。' },
                 { t: 'GPWS LDG FLAP 3', v: 'AS RQRD', w: 'PF', ...ASRQ((s) => (s.pb.gpwsLdg ? 'ON' : 'OFF')) },
                 { t: 'LDG ELEV', v: 'AUTO', w: 'PF', c: (s) => lt(s, 'ldgElev', 'AUTO') },
-                { t: 'AUTO BRK', v: 'AS RQRD', w: 'PF', ...ASRQ((s, f) => f.autoBrk || '') },
+                { t: 'AUTO BRK', v: 'AS RQRD', w: 'PF', c: (s, f) => f.autoBrk !== 'MAX', val: (s, f) => f.autoBrk || '', h: '進場用 LO 或 MED（或不用）；MAX 只用在起飛。' },
                 { t: 'ARRIVAL BRIEFING', v: 'PERFORM', w: 'BOTH' }
             ]
         },
@@ -343,14 +357,14 @@
             h: '啟動進場階段（管理速度減速），按 APPR 武裝 LOC 和 G/S；綠點收 1、2000 呎前收 2、放輪、預位擾流板，再放 3 和 FULL，LDG 備忘不能有藍字。',
             items: [
                 { t: 'APPROACH PHASE', v: 'ACTIVATE', w: 'BOTH', c: () => { try { return A.fcu.api.phase() === 'APPR'; } catch (e) { return undefined; } } },
-                { t: 'MANAGED SPEED', v: 'CHECK', w: 'PF', c: (s, f) => !!f.spdMgd },
+                { t: 'MANAGED SPEED', v: 'CHECK', w: 'PF', c: (s, f) => (f.spdMgd ? true : undefined), h: 'ATC 要求時可以用選定速度：那時點一下確認。' },
                 { t: 'APPR pb', v: 'PRESS', w: 'PF', c: (s, f) => latch('appr', !!(f.apprArm || f.locArm || f.lat === 'LOC' || ['G/S', 'LAND', 'FLARE'].includes(f.vert))) },
-                { t: 'BOTH AP', v: 'AS RQRD (CAT 3)', w: 'PF', ...ASRQ((s, f) => (f.ap1 && f.ap2 ? 'AP 1+2' : f.ap1 ? 'AP 1' : f.ap2 ? 'AP 2' : 'OFF')) },
+                { t: 'BOTH AP', v: 'ENGAGE', w: 'PF', c: (s, f) => (latch('bothAp', ev('appr') && f.ap1 && f.ap2) ? true : ev('appr') ? false : null), val: (s, f) => (f.ap1 && f.ap2 ? 'AP 1+2' : f.ap1 ? 'AP 1' : f.ap2 ? 'AP 2' : 'OFF'), h: '按了 APPR 之後接上 AP1 和 AP2（FMA 顯示 CAT 3 能力需要兩個 AP）。' },
                 { t: 'LOC / G/S', v: 'CAPTURE', w: 'PF', c: (s, f) => latch('locGs', f.lat === 'LOC' && ['G/S', 'LAND', 'FLARE'].includes(f.vert)), val: (s, f) => `${f.lat || '-'} / ${f.vert || '-'}` },
                 { t: 'FLAPS 1 (GREEN DOT)', v: 'SELECT', w: 'PM', c: (s, f) => f.flapLever >= 1 },
                 { t: 'FLAPS 2', v: 'SELECT', w: 'PM', c: (s, f) => f.flapLever >= 2 },
                 { t: 'L/G', v: 'DOWN', w: 'PM', c: (s, f) => f.gearLever === 'DOWN', h: '襟翼 2 之後放起落架（G 鍵）。' },
-                { t: 'AUTO BRK', v: 'CONFIRM', w: 'PM', c: (s, f) => f.autoBrk === 'LO' || f.autoBrk === 'MED', val: (s, f) => f.autoBrk || '' },
+                { t: 'AUTO BRK', v: 'CONFIRM', w: 'PM', c: (s, f) => f.autoBrk !== 'MAX', val: (s, f) => f.autoBrk || '' },
                 { t: 'GND SPLRS', v: 'ARM', w: 'PM', c: (s, f) => !!f.spdArm },
                 { t: 'NOSE / RWY TURN OFF', v: 'T.O / ON', w: 'PM', c: (s) => lt(s, 'nose', 'T.O') && lt(s, 'rwyto', 'ON') },
                 { t: 'FLAPS 3', v: 'SELECT', w: 'PM', c: (s, f) => f.flapLever >= 3 },
@@ -371,9 +385,10 @@
                 { t: 'THRUST LEVERS', v: 'IDLE (RETARD)', w: 'PF', c: (s, f) => latch('retardIdle', ((f.phase === 'AIR' && agl() < 60) || f.phase === 'ROLL') && [0, 1].every((i) => ['IDLE', 'REV'].includes(det(i)))) },
                 { t: 'REVERSERS', v: 'REV MAX / IDLE', w: 'PF', c: (s, f) => latch('rev', (f.rev || [0, 0]).some((r) => r > 0.5)) },
                 { t: 'GND SPLRS', v: 'CHECK EXTENDED', w: 'PM', c: (s, f) => latch('gndSpl', (f.gndSpl || 0) > 0.5) },
-                { t: 'AUTO BRK', v: 'MONITOR (DECEL)', w: 'PM', c: (s, f) => latch('decel', !!(f.abDecel || f.abActive)) },
-                { t: 'SEVENTY KNOTS: REV', v: 'IDLE / STOW', w: 'PF', c: (s, f) => latch('revStow', f.phase === 'ROLL' && f.ias < 70 && ev('rev') && (f.rev || [0, 0]).every((r) => r < 0.1)) },
-                { t: 'AUTO BRK (< 20 KT)', v: 'DISENGAGE', w: 'PF', c: (s, f) => latch('abOff', ev('decel') && f.autoBrk === 'OFF') },
+                { t: 'AUTO BRK', v: 'MONITOR (DECEL)', w: 'PM', c: (s, f) => (latch('decel', !!(f.abDecel || f.abActive)) ? true : abOffLdg(f) ? null : false) },
+                { t: 'SEVENTY KNOTS: THR LEVERS', v: 'REV IDLE', w: 'PF', c: (s, f) => (latch('revIdle70', f.phase === 'ROLL' && f.ias < 72 && ev('rev') && revIdle(f)) ? true : ev('rev') ? false : null), h: '70 節時把推力桿收到反推慢車（REV IDLE），到滑行速度再收回反推。' },
+                { t: 'REVERSERS (TAXI SPEED)', v: 'STOW', w: 'PF', c: (s, f) => (latch('revStow', ev('rev') && f.ias < 40 && (f.rev || [0, 0]).every((r) => r < 0.1)) ? true : ev('rev') ? false : null) },
+                { t: 'AUTO BRK (< 20 KT)', v: 'DISENGAGE', w: 'PF', c: (s, f) => (latch('abOff', ev('decel') && f.autoBrk === 'OFF') ? true : abOffLdg(f) ? null : false) },
                 { t: 'AP', v: 'OFF', w: 'PF', c: (s, f) => latch('apOffLdg', (f.phase === 'ROLL' || ev('fmaFlare')) && !f.ap1 && !f.ap2) }
             ]
         },
@@ -401,7 +416,7 @@
                 { t: 'ANTI ICE', v: 'OFF', w: 'PM', c: (s) => !s.pb.wai && !s.pb.eai1 && !s.pb.eai2 },
                 { t: 'APU BLEED', v: 'AS RQRD', w: 'PM', ...ASRQ((s) => (s.pb.apubleed ? 'ON' : 'OFF')) },
                 { t: 'Y ELEC PUMP', v: 'OFF', w: 'PF', c: (s) => !s.pb.hydYel },
-                { t: 'EXT PWR / APU', v: 'AVAIL', w: 'PF', c: (s) => s.apu.s === 'run' || (s.pb.ext && extAvail()) || extAvail() },
+                { t: 'EXT PWR / APU', v: 'ON / AVAIL', w: 'PF', c: (s) => s.apu.s === 'run' || (s.pb.ext && extAvail()) },
                 { t: 'ENG MASTERS', v: 'OFF', w: 'PF', c: (s) => lt(s, 'm1', 'OFF') && lt(s, 'm2', 'OFF') },
                 { t: 'WING / BEACON', v: 'OFF', w: 'PF', c: (s) => lt(s, 'wing', 'OFF') && lt(s, 'beacon', 'OFF') },
                 { t: 'FUEL PUMPS', v: 'OFF', w: 'PM', c: (s) => fuelPumps.every((k) => !s.pb[k]) },
@@ -434,15 +449,18 @@
     // c 挑戰、r 回答、w 誰回答、chk 模擬能驗證時的判斷（true 才自動打勾），line＝這一項開始在「線下」
     const CLS = [
         {
-            id: 'bstart', title: 'BEFORE START', items: [
-                { c: 'COCKPIT PREP', r: 'COMPLETED', w: 'BOTH', chk: () => flowDone('prep') || undefined },
+            id: 'cprep', title: 'COCKPIT PREPARATION', items: [
                 { c: 'GEAR PINS & COVERS', r: 'REMOVED' },
                 { c: 'SIGNS', r: 'ON/AUTO', chk: (s) => s.sel.seat !== 'OFF' && s.sel.nosmk !== 'OFF' },
                 { c: 'ADIRS', r: 'NAV', chk: (s) => allIr(s, 'NAV') },
                 { c: 'FUEL QUANTITY', r: (s) => fmtKg(fob(s)), chk: (s) => fob(s) > 0 },
                 { c: 'T.O DATA', r: 'SET', chk: () => speedsSet() },
-                { c: 'BARO REF', r: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) + ' SET', w: 'BOTH', chk: (s, f) => !f.baroStd },
-                { c: 'WINDOWS / DOORS', r: 'CLOSED', w: 'BOTH', line: true },
+                { c: 'BARO REF', r: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) + ' SET', w: 'BOTH', chk: (s, f) => baroChk(f) }
+            ]
+        },
+        {
+            id: 'bstart', title: 'BEFORE START', items: [
+                { c: 'WINDOWS / DOORS', r: 'CLOSED', w: 'BOTH' },
                 { c: 'BEACON', r: 'ON', chk: (s) => lt(s, 'beacon', 'ON') },
                 { c: 'THR LEVERS', r: 'IDLE', chk: () => bothDet('IDLE') },
                 { c: 'PARKING BRAKE', r: (s, f) => `${f.parkBrk ? 'ON' : 'OFF'} (AS RQRD)`, chk: () => true }
@@ -451,21 +469,25 @@
         {
             id: 'astart', title: 'AFTER START', items: [
                 { c: 'ANTI ICE', r: (s) => `${s.pb.eai1 || s.pb.eai2 || s.pb.wai ? 'ON' : 'OFF'} (AS RQRD)`, chk: () => true },
-                { c: 'ECAM STATUS', r: 'CHECKED', chk: () => ev('stsEng') },
+                { c: 'ECAM STATUS', r: 'CHECKED', chk: () => ev('stsEng') || noSts() },
                 { c: 'PITCH TRIM', r: '___ %' },
                 { c: 'RUDDER TRIM', r: 'ZERO' }
             ]
         },
         {
-            id: 'bto', title: 'BEFORE TAKEOFF', items: [
+            id: 'taxi', title: 'TAXI', items: [
                 { c: 'FLIGHT CONTROLS', r: 'CHECKED', w: 'BOTH', chk: () => ev('fctl') || undefined },
                 { c: 'FLIGHT INSTRUMENTS', r: 'CHECKED', w: 'BOTH' },
                 { c: 'BRIEFING', r: 'CONFIRMED' },
                 { c: 'FLAP SETTING', r: (s, f) => 'CONF ' + flapTxt(f.flapLever), w: 'BOTH', chk: () => flapsForTo() },
                 { c: 'V1, VR, V2 / FLX TEMP', r: () => { const d = MD(); return num(d.v1) ? `${d.v1}, ${d.vr}, ${d.v2} / ${num(d.flex) ? d.flex + '°' : 'TOGA'}` : '___'; }, w: 'BOTH', chk: () => speedsSet() },
                 { c: 'ATC', r: 'SET' },
-                { c: 'ECAM MEMO', r: 'T.O NO BLUE', chk: () => toMemoOk() },
-                { c: 'TAKEOFF RWY', r: () => { try { return A.fcu.api.runway().rwy; } catch (e) { return '___'; } }, w: 'BOTH', line: true },
+                { c: 'ECAM MEMO', r: 'T.O NO BLUE', chk: () => toMemoOk() }
+            ]
+        },
+        {
+            id: 'lineup', title: 'LINE-UP', items: [
+                { c: 'TAKEOFF RWY', r: () => { try { return A.fcu.api.runway().rwy; } catch (e) { return '___'; } }, w: 'BOTH' },
                 { c: 'CABIN CREW', r: 'ADVISED' },
                 { c: 'TCAS', r: 'TA OR TA/RA' },
                 { c: 'ENG MODE SEL', r: (s) => `${s.sel.mode} (AS RQRD)`, chk: () => true },
@@ -473,19 +495,11 @@
             ]
         },
         {
-            id: 'atc', title: 'AFTER TAKEOFF / CLIMB', items: [
-                { c: 'LDG GEAR', r: 'UP', chk: (s, f) => f.gearLever === 'UP' && (f.gearPos || 0) < 0.01 },
-                { c: 'FLAPS', r: 'RETRACTED', chk: (s, f) => f.flapLever === 0 && (f.flapPos || 0) < 0.5 && (f.slatPos || 0) < 0.5 },
-                { c: 'PACKS', r: 'ON', chk: (s) => s.pb.pack1 && s.pb.pack2 },
-                { c: 'BARO REF', r: 'STD SET', w: 'BOTH', line: true, chk: (s, f) => !!f.baroStd }
-            ]
-        },
-        {
             id: 'appr', title: 'APPROACH', items: [
                 { c: 'BRIEFING', r: 'CONFIRMED' },
-                { c: 'ECAM STATUS', r: 'CHECKED', chk: () => ev('stsAir') || undefined },
+                { c: 'ECAM STATUS', r: 'CHECKED', chk: () => ev('stsAir') || noSts() || undefined },
                 { c: 'SEAT BELTS', r: 'ON', chk: (s) => lt(s, 'seat', 'ON') },
-                { c: 'BARO REF', r: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) + ' SET', w: 'BOTH', chk: (s, f) => !f.baroStd },
+                { c: 'BARO REF', r: (s, f) => (f.baroStd ? 'STD' : `QNH ${f.qnh}`) + ' SET', w: 'BOTH', chk: (s, f) => baroChk(f) },
                 { c: 'MINIMUM', r: (s, f) => (hasDh(f) ? `DH ${f.dh}` : num(f.mda) ? `MDA ${f.mda}` : '___') + ' SET', chk: (s, f) => hasMin(f) },
                 { c: 'ENG MODE SEL', r: (s) => `${s.sel.mode} (AS RQRD)`, chk: () => true }
             ]
@@ -502,14 +516,14 @@
             id: 'aldg', title: 'AFTER LANDING', items: [
                 { c: 'FLAPS', r: 'RETRACTED', chk: (s, f) => f.flapLever === 0 },
                 { c: 'SPOILERS', r: 'DISARMED', chk: (s, f) => !f.spdArm },
-                { c: 'APU', r: 'START', chk: (s) => s.apu.s === 'run' || s.apu.s === 'start' },
+                { c: 'APU', r: (s) => `${s.apu.s === 'run' ? 'AVAIL' : s.apu.s === 'start' ? 'START' : 'OFF'} (AS RQRD)`, chk: () => true },
                 { c: 'RADAR', r: 'OFF' },
                 { c: 'PRED W/S', r: 'OFF' }
             ]
         },
         {
             id: 'park', title: 'PARKING', items: [
-                { c: 'APU BLEED', r: 'ON', chk: (s) => !!s.pb.apubleed },
+                { c: 'APU BLEED', r: (s) => `${s.pb.apubleed ? 'ON' : 'OFF'} (AS RQRD)`, chk: () => true },
                 { c: 'ENGINES', r: 'OFF', chk: (s) => lt(s, 'm1', 'OFF') && lt(s, 'm2', 'OFF') },
                 { c: 'SEAT BELTS', r: 'OFF', chk: (s) => lt(s, 'seat', 'OFF') },
                 { c: 'EXT LT', r: 'AS RQRD', chk: () => true },
@@ -527,7 +541,7 @@
         }
     ];
     // 「線上」／「線下」：BEFORE TAKEOFF 的線上部分在 TAXI 流程後做，線下在 LINE-UP；bto2＝同一張表的線下
-    const clIdx = (id) => { const i = CLS.findIndex((c) => c.id === (id === 'bto2' ? 'bto' : id)); return i < 0 ? 0 : i; };
+    const clIdx = (id) => { const i = CLS.findIndex((c) => c.id === id); return i < 0 ? 0 : i; };
 
     // ---------- 頂板「暗艙」掃描（flow scan grader）----------
     // 1. 每個頂板按鈕：亮白燈、琥珀燈或紅燈＝不在正常位置（只允許發動機沒在轉時的 GEN FAULT；綠色 AVAIL、藍色 ON 是正常的暫時狀態）
@@ -743,7 +757,7 @@
             ui.read = keepRead;
             const scn = f.scenario || 'cruise';
             ui.flow = flowIdx(scn === 'cold' ? 'ext' : scn === 'ils' ? 'appr' : 'crz');
-            ui.cl = clIdx(scn === 'cold' ? 'bstart' : scn === 'ils' ? 'appr' : 'atc');
+            ui.cl = clIdx(scn === 'cold' ? 'cprep' : 'appr');
             if (scn !== 'cold') mark('airborne');
             lastHtml = {};
         }
@@ -774,6 +788,9 @@
         const v = A.fault && A.fault.ecp ? A.fault.ecp.view() : null;
         if (v && v.toNormal) mark('toNormal');
         if (f.phase === 'AIR') mark('airborne');
+        if (f.phase === 'ROLL' && R.tdAb === undefined) R.tdAb = f.autoBrk;
+        if (f.phase === 'AIR' && R.tdAb !== undefined) R.tdAb = undefined;
+        if (R.apuAtTo === undefined && (ev('toThr') || f.phase === 'TO')) R.apuAtTo = s.apu.s === 'run' || !!s.pb.apubleed;
         // 所有流程的判斷都跑一次：裡面的 latch 才會在沒顯示的時候也記下來
         FLOWS.forEach((fl, fi) => { if (!R.snap[fl.id]) fl.items.forEach((x, i) => itemState(fl, i)); void fi; });
     }
@@ -782,7 +799,7 @@
     let host = null, body = null;
     let lastHtml = {};
     const tut = () => !A.realistic;
-    const WHO = { PF: 'PF', PM: 'PM', CM1: 'CM1', CM2: 'CM2', BOTH: 'BOTH', 'PF-PM': 'PF/PM' };
+    const WHO = { PF: 'PF', PM: 'PM', CM1: 'CM1', CM2: 'CM2', BOTH: 'BOTH', 'PF-PM': 'PF/PM', 'PM-PF': 'PM→PF' };
     const ST_TXT = { ok: '相符', bad: '不符', na: '不適用', man: '待確認', conf: '已確認' };
 
     function dotsLine(a, b) { return `<span class="sop-ch">${esc(a)}</span><span class="sop-dots" aria-hidden="true"></span><span class="sop-rs">${esc(b)}</span>`; }
@@ -829,7 +846,7 @@
         h += '</ul>';
         if (fl.cl) {
             const c = CLS[clIdx(fl.cl)];
-            h += `<p class="sop-next"><button type="button" class="sop-btn" data-act="gocl" data-cl="${fl.cl}">接著做 ${esc(c.title)}${fl.cl === 'bto2' ? '（線下）' : fl.cl === 'bto' ? '（到線上）' : ''} 檢查表</button></p>`;
+            h += `<p class="sop-next"><button type="button" class="sop-btn" data-act="gocl" data-cl="${fl.cl}">接著做 ${esc(c.title)} 檢查表</button></p>`;
         }
         return h;
     }

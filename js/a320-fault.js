@@ -56,6 +56,8 @@
     // 按 FIRE 按鈕會停掉那個火警的鈴聲（火警燈要等火熄了才滅）
     const SILENCED_BY = { fire1: 'fire1', fire2: 'fire2', apuFire: 'fireapu' };
     const FL100 = 10100;   // 失壓：降到 FL100（含）以下
+    // BAR：飛行高度層看的是氣壓高度（和高度表撥定無關）；沒有 fcu.pressAlt 時用飛行模型的高度
+    const flAlt = (f) => (A.fcu && typeof A.fcu.pressAlt === 'function' ? A.fcu.pressAlt() : (f && f.alt) || 0);
     // ELEC EMER CONFIG 的 STATUS（RAT 最低速度、替代法則、AP／A/THR 不能用）
     const EMER_STS = { lim: ['MIN RAT SPEED ........ 140 KT'], info: ['ALTN LAW : PROT LOST'], inop: ['GEN 1+2', 'AP 1+2', 'A/THR'] };
     // 一般的琥珀色警戒在 T.O INHIBIT（flight phase 3、4、5）和 LDG INHIBIT（7、8）時抑制（DSC-31-15 Flight Phases）
@@ -369,7 +371,7 @@
     DEFS.push({
         id: 'decomp', group: '空調與座艙', label: '座艙急速失壓', sev: 'warn', page: 'PRESS',
         desc: '機身破損，客艙高度很快爬升，超過 9550 呎出現紅色 CAB PR EXCESS CAB ALT。照 ECAM 做：戴上組員氧氣面罩（沒有感測，做完按 ECAM 的 CLR 確認）、SIGNS ON、緊急下降到 FL100。客艙高度超過 14000 呎乘客面罩會自動掉下，沒掉就按 MASK MAN ON。破洞不會自己好：到 FL100 以下、程序都做完，警告才結束，之後最高只能飛 FL100。',
-        can: () => (inAir() && F().alt > 10000 ? '' : '要在空中、高度超過 10000 呎。'),
+        can: () => (inAir() && flAlt(F()) > 10000 ? '' : '要在空中、高度超過 10000 呎。'),
         title: () => 'CAB PR EXCESS CAB ALT',
         start: (st, d) => { d.masks = false; d.maskFail = Math.random() < 0.3; d.ack = {}; d.sb = false; d.desc = false; },
         tick: (st, d) => {
@@ -377,13 +379,13 @@
             if (!d.masks && st.pb.maskMan) { d.masks = true; A.toast('MASK MAN ON：乘客氧氣面罩放下。'); }
             if (F().expedite) d.sb = true;
             // 緊急下降已開始：FCU 高度設在 FL100 以下、而且正在快速下降（或已經在 FL100 以下）
-            if ((F().altSel <= 10000 && F().vs < -1000) || F().alt <= FL100) d.desc = true;
+            if ((F().altSel <= 10000 && F().vs < -1000) || flAlt(F()) <= FL100) d.desc = true;
             // 警告不會因為降到 10000 呎以下就自己消失：要在 10000 呎以下、程序都做完才結束（破洞還在，之後只顯示限制）
-            if (!d.done && inAir() && F().alt <= FL100 && byId.decomp.lines(st, d).every((l) => l.note || l.ok)) {
+            if (!d.done && inAir() && flAlt(F()) <= FL100 && byId.decomp.lines(st, d).every((l) => l.note || l.ok)) {
                 d.done = true;
                 A.toast('緊急下降完成，已在 FL100 以下。機身還是漏氣：最高只能飛 FL100（MAX FL 100/MEA-MORA）。');
             }
-            if (d.done && F().alt > 10500) d.done = false;   // 又爬回 10000 呎以上：警告回來
+            if (d.done && flAlt(F()) > 10500) d.done = false;   // 又爬回 10000 呎以上：警告回來
             return '';
         },
         lines: (st, d) => {
@@ -393,10 +395,10 @@
                 { t: 'CREW OXY MASKS ........ USE', ok: !!d.ack.oxy && !!st.pb.oxy, manual: 'oxy' },
                 { t: 'SIGNS ........ ON', ok: st.sel.seat === 'ON' && st.sel.nosmk === 'ON' },
                 { t: 'EMER DESCENT ........ INITIATE', ok: d.desc },
-                { t: 'SPD BRK ........ FULL（本模擬用 EXPED 代替）', ok: d.sb || f.alt <= FL100 },
+                { t: 'SPD BRK ........ FULL（本模擬用 EXPED 代替）', ok: d.sb || flAlt(f) <= FL100 },
                 { t: 'ENG MODE SEL ........ IGN', ok: st.sel.mode === 'IGN/START' },
                 { t: 'ATC NOTIFY　XPDR 7700 ........ CONSIDER', note: true },
-                { t: 'MAX FL ........ 100/MEA-MORA', ok: f.alt <= FL100 }
+                { t: 'MAX FL ........ 100/MEA-MORA', ok: flAlt(f) <= FL100 }
             ];
             if (st.cabAlt > 14000 && !d.masks) L.push({ t: 'PAX OXY MASKS ........ MAN ON', ok: !!st.pb.maskMan });
             return L;
@@ -585,7 +587,7 @@
         }
         if (A.sys.cabExcess() && !has('decomp')) {
             add({ key: 'cab', lvl: 3, title: 'CAB PR EXCESS CAB ALT', page: 'PRESS',
-                lines: [{ t: 'CREW OXY MASKS ........ USE', note: true }, { t: 'SIGNS ........ ON', ok: signsOn(st) }, { t: 'EMER DESCENT ........ INITIATE', ok: !!f && f.alt <= FL100 }] });
+                lines: [{ t: 'CREW OXY MASKS ........ USE', note: true }, { t: 'SIGNS ........ ON', ok: signsOn(st) }, { t: 'EMER DESCENT ........ INITIATE', ok: !!f && flAlt(f) <= FL100 }] });
         }
         if (f && f.apOffWarn) add({ key: 'apOff', lvl: 3, own: true, title: 'AUTO FLT AP OFF', inh: () => false });
         if (f && f.athrOffWarn) add({ key: 'athrOff', lvl: 2, own: true, title: 'AUTO FLT A/THR OFF', inh: () => false, lines: [{ t: 'THR LEVERS ........ MOVE', note: true }] });
@@ -662,6 +664,7 @@
             // ENG THRUST LOCKED（PRO-ABN-ENG、DSC-22_30-50-40）：A/THR 非正常斷開後 5 秒內推力桿沒動，之後每 5 秒重複
             if (f.thrLk && fwc.thrLkAt !== null && st.t - fwc.thrLkAt >= 5) add({ key: 'thrLk', own: true, title: 'ENG THRUST LOCKED', page: 'ENG', inh: () => false, lines: [{ t: 'THR LEVERS ........ MOVE', ok: false }] });
         }
+        lftCollect(st, f, add);   // LFT：F/CTL SPD BRK STILL OUT
         const both = has('hydG') && has('hydY') && st.flt.hydG.kind !== 'pump' && st.flt.hydY.kind !== 'pump';
         if (both) add({ key: 'altn', title: 'F/CTL ALTN LAW', sub: ['(PROT LOST)'], page: 'F/CTL', sts: { proc: ['L/G ........ GRVTY EXTN'], info: ['ALTN LAW : PROT LOST'] } });
         // T.O CONFIG 警告（DSC-31-15 Configuration Warnings）：按 T.O CONFIG（停機剎車除外）或加起飛推力時觸發
@@ -676,7 +679,9 @@
     // ---------- 顯示狀態（CLR、RCL、STS、EMER CANC）----------
     // act：已經顯示出來的警告（key → 順序）；cleared：按 CLR 清掉但還存在的（RCL 叫得回來）；
     // canc：EMER CANC 取消的警戒（整趟飛行，key → 標題）；secDone：次要故障頁已經 CLR 過
+    const lft = { st: null };   // LFT：AUTO BRK OFF／SPD BRK STILL OUT 的狀態（dispReset 會清掉）
     function dispReset() {
+        Object.assign(lft, { st: null, abOffAt: null, abCaut: null, sbAmberT: null });
         Object.assign(fwc, {
             list: [], stsOnly: [], act: {}, cleared: {}, canc: {}, secDone: {}, seq: 0, newAlert: false, restoring: false,
             stsShown: false, normalUntil: 0, stsNormalUntil: 0, rclPh: null, cfgLatch: {}, toMemo: false, toNormal: false,
@@ -1027,22 +1032,35 @@
         if (prev > rh && ra <= rh) sayLater('RETARD', 3);
     }
 
-    // 高度提醒（C 和弦）：接近 FCU 選定高度 750 呎時響 1.5 秒；截獲（250 呎內）後又偏離超過 250 呎就一直響，
-    // 選新高度、按 MASTER WARN 或回到 250 呎內才停。起落架放下、或進場截獲下滑道後不提醒。
+    /* BAR：高度提醒 */
+    // 高度提醒（DSC-31-40 ALTITUDE ALERT、DSC-31-10 C CHORD）：FWC 比的是 ADIRS 的高度（機長的指示高度 f.altInd，
+    // 照目前的氣壓撥定）和 FCU 選定高度。接近選定高度到 750 呎內：C 和弦 1.5 秒、PFD 高度窗黃色脈動（還在接近時），
+    // 到 250 呎內停；截獲後又偏離超過 250 呎：C 和弦一直響、高度窗琥珀色閃爍，選新高度才都停，
+    // 按 MASTER WARN 或 EMER CANC 只停聲音，回到 250 呎內也停。
+    // 不提醒：縫翼放出而且起落架手柄放下、進場截獲下滑道之後、起落架放下鎖住。f.altAlert 給 PFD：'near'|'dev'|''
     function altAlert(st, f, t) {
-        if (f.phase !== 'AIR' || !st.buses.dcbat) { fwc.alt = null; fwc.cchordCont = false; return; }
-        const d = Math.abs(f.alt - f.altSel);
+        if (f.phase !== 'AIR' || !st.buses.dcbat) { fwc.alt = null; fwc.cchordCont = false; f.altAlert = ''; return; }
+        const h = typeof f.altInd === 'number' ? f.altInd : f.alt;
+        const d = Math.abs(h - f.altSel);
         const zoneOf = () => (d <= 250 ? 'cap' : d <= 750 ? 'near' : 'far');
-        if (!fwc.alt || fwc.alt.sel !== f.altSel) { fwc.alt = { sel: f.altSel, zone: zoneOf() }; fwc.cchordCont = false; return; }
+        if (!fwc.alt || fwc.alt.sel !== f.altSel) { fwc.alt = { sel: f.altSel, zone: zoneOf(), d }; fwc.cchordCont = false; f.altAlert = ''; return; }
         const z = fwc.alt;
-        const inhib = f.gearDown || ['G/S*', 'G/S', 'LAND', 'FLARE', 'FINAL'].includes(f.vert) || f.lat === 'LAND';
-        if (inhib) { z.zone = zoneOf(); fwc.cchordCont = false; return; }
-        if (z.zone === 'far' && d <= 750) { z.zone = zoneOf(); if (A.snd && A.snd.cchord) A.snd.cchord(1.5); }
+        const closing = d < z.d - 0.01;
+        const opening = d > z.d + 0.01;
+        z.d = d;
+        const slatsOut = (f.slatPos || 0) > 1;
+        const inhib = f.gearDown || (slatsOut && f.gearLever === 'DOWN') || ['G/S*', 'G/S', 'LAND', 'FLARE', 'FINAL'].includes(f.vert) || f.lat === 'LAND';
+        if (inhib) { z.zone = zoneOf(); z.dir = ''; fwc.cchordCont = false; f.altAlert = ''; return; }
+        if (z.zone === 'far' && d <= 750) { z.zone = zoneOf(); if (z.zone === 'near') { z.dir = 'in'; if (A.snd && A.snd.cchord) A.snd.cchord(1.5); } }
         else if (z.zone === 'near') { if (d <= 250) z.zone = 'cap'; else if (d > 750) z.zone = 'far'; }
         else if (z.zone === 'cap' && d > 250) { z.zone = 'dev'; fwc.cchordCont = true; fwc.cchordAt = 0; }
         else if (z.zone === 'dev' && d <= 250) { z.zone = 'cap'; fwc.cchordCont = false; }
+        // 黃色脈動只在接近中（距離在縮小）；停住或往外走就停
+        if (z.zone === 'near') { if (closing) z.dir = 'in'; else if (opening || Math.abs(f.vs || 0) < 30) z.dir = 'out'; }
+        f.altAlert = z.zone === 'dev' ? 'dev' : z.zone === 'near' && z.dir === 'in' ? 'near' : '';
         if (fwc.cchordCont && t >= fwc.cchordAt && A.snd && A.snd.cchord) { A.snd.cchord(1.5); fwc.cchordAt = t + 1500; }
     }
+    /* /BAR */
 
     root.addEventListener('a320:fcu', (e) => {
         const det = (e && e.detail) || {};
@@ -1073,6 +1091,7 @@
         // 警告都消失了：MASTER WARN 熄滅；琥珀色警戒的情況都結束了：MASTER CAUT 熄滅（DSC-31-30 ATTENTION GETTERS）
         if (mw.warn && !Object.keys(fwc.red).length && !fwc.ap) mw.warn = false;
         if (mw.caut && !fwc.athr && !(f && f.lvrCaut) && !fwc.list.some((a) => a.lvl === 2 && fwc.act[a.key])) mw.caut = false;
+        if (f) lftTick(st, f);   // LFT：AUTO BRK OFF（語音、單響、MASTER CAUT）
 
         // 聲音（要有直流電）
         fwc.crcOn = Object.keys(fwc.red).some((k) => !fwc.red[k].ack && !(SILENCED_BY[k] && st.pb[SILENCED_BY[k]]));
@@ -1089,6 +1108,59 @@
             if (fwc.sayNext) { if (snd && snd.say) snd.say(fwc.sayNext.text); fwc.lastSay = fwc.sayNext.text; fwc.sayNext = null; }
         }
     }
+
+    /* LFT */
+    // ---------- AUTO BRK OFF 備忘、F/CTL SPD BRK STILL OUT ----------
+    // AUTO BRK OFF（DSC-32-30-20 MEMO DISPLAY／AUDIO INDICATORS）：落地接地後或中止起飛時，機組解除自動煞車
+    // （按 AUTO BRK 鈕、踩煞車）或自動煞車失效（失去綠系統液壓或電源）。機組解除且速度大於 33 節：語音
+    // AUTO BRAKE OFF 一次、單響、MASTER CAUT 亮 3 秒；失效：語音兩次、單響、MASTER CAUT 亮著（按 MASTER CAUT 熄）。
+    // 備忘的顯示時間 FCOM 沒有寫：照 WHEEL 頁 AUTO BRK 字樣在解除後閃 10 秒，備忘也顯示 10 秒（琥珀色）。
+    // 起飛離地時的自動解除不算（不是機組解除也不是失效）。
+    // F/CTL SPD BRK STILL OUT（PRO-ABN-F_CTL）：琥珀色 SPEED BRK 備忘（減速板該收回了）顯示超過 30 秒，level 2
+    // （單響、MASTER CAUT），只有機組注意、沒有處置動作；抑制照一般的琥珀色警戒（flight phase 3、4、5、7、8）。
+    const AB_MEMO_S = 10, SB_CAUT_S = 30;
+    function lftRun(st) {
+        if (lft.st === st) return;
+        const f = F();
+        Object.assign(lft, { st, abPrev: f.autoBrk || 'OFF', phPrev: f.phase, iasPrev: f.ias || 0, abOffAt: null, abCaut: null, sbAmberT: null });
+    }
+    // 減速板該收回（SPEED BRK 備忘琥珀色，DSC-27-20-30）：空中減速板手柄不在 RET，而且
+    // 有發動機推力大於慢車（N1 比慢車高 3% 以上，或手動推力時推力桿在 IDLE 以上），或減速板被抑制（CONF FULL、
+    // 推力桿超過 MCT、A.FLOOR、α PROT：手柄要先收回 RET）
+    function spdBrkAmber() {
+        const f = F(), st = S();
+        if (!st || f.phase !== 'AIR' || !(typeof f.spdBrk === 'number' && f.spdBrk > 0.05)) return false;
+        if (f.sbLatch) return true;
+        const idle = typeof A.fcu.idleN1 === 'function' ? A.fcu.idleN1() : 19.5;
+        return st.eng.some((e, i) => e.s === 'run' && (e.n1 > idle + 3 || (!f.athrActive && Array.isArray(f.tla) && f.tla[i] > 0.6)));
+    }
+    fault.spdBrkAmber = () => !!A.fcu && !!S() && spdBrkAmber();
+    function lftCollect(st, f, add) {
+        if (!f) return;
+        lftRun(st);
+        if (spdBrkAmber()) { if (lft.sbAmberT === null) lft.sbAmberT = st.t; } else lft.sbAmberT = null;
+        if (lft.sbAmberT !== null && st.t - lft.sbAmberT > SB_CAUT_S) add({ key: 'spdBrkOut', title: 'F/CTL SPD BRK STILL OUT', page: 'F/CTL' });
+    }
+    function lftTick(st, f) {
+        lftRun(st);
+        const ab = f.autoBrk || 'OFF';
+        if (lft.abPrev !== 'OFF' && ab === 'OFF' && (f.phase === 'ROLL' || lft.phPrev === 'ROLL')) {
+            lft.abOffAt = st.t;
+            const fail = !f.power || st.hyd.g < 1500;
+            if (fail) { lft.abCaut = { fail: true }; sayLater('AUTO BRAKE OFF, AUTO BRAKE OFF', 2); fwc.chime = true; }
+            else if (Math.max(f.ias || 0, lft.iasPrev) > 33) { lft.abCaut = { until: st.t + 3, cautWas: mw.caut }; sayLater('AUTO BRAKE OFF', 2); fwc.chime = true; }
+        }
+        if (ab !== 'OFF') { lft.abOffAt = null; lft.abCaut = null; }
+        if (lft.abCaut) {
+            const on = lft.abCaut.fail ? fault.autoBrkOffMemo() : st.t < lft.abCaut.until;
+            if (on) mw.caut = true; else { if (!lft.abCaut.fail) mw.caut = !!lft.abCaut.cautWas; lft.abCaut = null; }
+        }
+        lft.abPrev = ab; lft.phPrev = f.phase; lft.iasPrev = f.ias || 0;
+    }
+    fault.autoBrkOffMemo = () => !!S() && lft.st === S() && lft.abOffAt !== null && S().t - lft.abOffAt < AB_MEMO_S;
+    const lftMcPush = fault.mcPush;
+    fault.mcPush = () => { lftMcPush(); lft.abCaut = null; };
+    /* /LFT */
 
     // ---------- 每 0.1 秒 ----------
     fault.tick = function () {

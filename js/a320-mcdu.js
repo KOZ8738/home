@@ -36,7 +36,8 @@
         M.d = {
             flt: air ? 'KOZ8738' : '', from: air ? (dest === 'RCTP' ? 'RCKH' : 'RCTP') : '', to: air ? dest : '',
             ci: air ? 30 : null, crz: air ? (scn === 'cruise' ? 350 : 240) : null,
-            v1: null, vr: null, v2: null, qnh: '1013', temp: '15', trans: '11000', flex: null, flaps: '',
+            // BAR：PERF APPR 的 QNH 沒輸入時是琥珀色方框（必填）；進場情境當作已經照 ATIS 輸入（a320-fcu.js 的 1002）
+            v1: null, vr: null, v2: null, qnh: scn === 'ils' ? '1002' : '', temp: '15', trans: '11000', flex: null, flaps: '',
             // 零油重（噸）和重心：空中情境當作已經輸入 58.0/27.0；冷艙沒輸入（飛行程式照樣用 58.0 假設）
             zfw: air ? 58.0 : null, zfwcg: air ? 27.0 : null,
             f: {}
@@ -49,6 +50,23 @@
     // 可以自由輸入的欄位（只是顯示用）：存在 M.d.f 裡
     const free = (key, empty, col) => (M.d.f[key] ? S(M.d.f[key], col || 'c') : S(empty, 'c'));
     const setFree = (key) => (sp) => { if (!sp) return 'NOT ALLOWED'; if (sp === 'CLR') { delete M.d.f[key]; return; } if (sp.length > 10) return 'FORMAT ERROR'; M.d.f[key] = sp; };
+
+    /* BAR：PERF APPR QNH 的輸入（DSC-22_20-20-10 PERF APPR [1L]、DSC-22_20-20-30 QNH）：3–4 位數＝hPa（745–1050）；
+       4 位數 2200–3248、兩位數（29＝29.00）或帶小數點（29.9、29.92）＝inHg（22.00–32.48）。存成顯示的字串 */
+    function qnhEntry(sp) {
+        if (!sp) return { err: 'NOT ALLOWED' };
+        if (sp === 'CLR') return { v: '' };
+        let m = /^\d{2}(\.\d{1,2})?$/.exec(sp);
+        if (m || (/^\d{4}$/.test(sp) && Number(sp) >= 2200 && Number(sp) <= 3248)) {
+            const v = m ? Number(sp) : Number(sp) / 100;
+            return v >= 22 && v <= 32.48 ? { v: v.toFixed(2) } : { err: 'ENTRY OUT OF RANGE' };
+        }
+        m = /^\d{3,4}$/.exec(sp);
+        if (!m) return { err: 'FORMAT ERROR' };
+        const h = Number(sp);
+        return h >= 745 && h <= 1050 ? { v: String(h) } : { err: 'ENTRY OUT OF RANGE' };
+    }
+    /* /BAR */
 
     const PAGES = {};
 
@@ -337,7 +355,7 @@
             return {
                 title: L('', '', S('APPR', tcol)),
                 rows: [
-                    [L('QNH', 'FINAL', 'FLP RETR'), L(S(d.qnh, 'c'), S(ty + api().runway().rwy, 'g'), cs('f', 'F'))],
+                    [L('QNH', 'FINAL', 'FLP RETR'), L(d.qnh ? S(d.qnh, 'c') : S(box(4), 'a'), S(ty + api().runway().rwy, 'g'), cs('f', 'F'))],
                     [L('TEMP', 'MDA', 'SLT RETR'), L(S(d.temp + '°', 'c', true), mda !== null ? S(String(mda), 'c') : S('[    ]', 'c'), cs('s', 'S'))],
                     [L('MAG WIND', 'DH', 'CLEAN'), L(S(`${pad(wc.windDir, 3)}°/${pad(wc.windSpd, 3)}`, 'c', true), dh === 'NO' ? S('NO', 'c') : dh !== null ? S(String(dh), 'c') : S('[    ]', 'c'), cs('gd', 'O'))],
                     [L('TRANS FL', 'LDG CONF'), L(S('FL' + pad(api().getTransFl(), 3), 'c', !d.transFlSet), c3 ? S('CONF3', 'g') : S('CONF3*', 'c', true))],
@@ -345,7 +363,7 @@
                     [L(' PREV', 'NEXT '), L(S('<PHASE'), S('PHASE>'))]
                 ],
                 lsk: Object.assign({
-                    L1: (sp) => { if (!/^\d{4}$/.test(sp || '')) return sp ? 'FORMAT ERROR' : 'NOT ALLOWED'; d.qnh = sp; },
+                    L1: (sp) => { const q = qnhEntry(sp); if (q.err) return q.err; d.qnh = q.v; },
                     L2: (sp) => { if (!/^-?\d{1,2}$/.test(sp || '')) return sp ? 'FORMAT ERROR' : 'NOT ALLOWED'; d.temp = sp; },
                     R2: (sp) => {
                         if (!sp) return 'NOT ALLOWED';

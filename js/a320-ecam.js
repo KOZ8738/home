@@ -14,6 +14,7 @@
     // 只做了一部分的頁（按鈕上的提示）
     const PARTIAL = { COND: 1, DOOR: 1, WHEEL: 1 };
     const IDLE_N1 = 19.5, MAX_N1 = 93;   // 和 a320-sys.js 的發動機模型一樣（CFM56-5B）
+    const EGT_RED = 950, N1_RED = 104;     // 紅線（DSC-70-90-40、LIM-ENG）
     const ZFW = 58000;                     // MCDU INIT B 的 ZFW（58.0 噸）
 
     let hosts = null;
@@ -25,7 +26,8 @@
     let lastSd = '', lastEwd = '';
     // 給顯示用的小狀態：F.USED、AVAIL（沒有 ENG 的 sys.engAvail 時自己算）、CABIN READY、連續點火、APU／ENG 頁自動出現的計時
     const freshMem = () => ({ simT: 0, fused: [0, 0], runAt: [null, null], prevS: ['off', 'off'], signsAt: null, ignGnd: false, prevMode: 'NORM',
-        apuRunAt: null, modeNormAt: null, prevFlap: null, prevSlat: null, flapMoveAt: -99, cabAltPrev: null, cabVs: 0, idleAt: null });
+        apuRunAt: null, modeNormAt: null, prevFlap: null, prevSlat: null, flapMoveAt: -99, cabAltPrev: null, cabVs: 0, idleAt: null,
+        egtX: [null, null], n1X: [null, null], gndStart: [false, false] });   // LFT：EGT／N1 超限記號
     const mem = freshMem();
     let memSt = null;   // 這些小狀態屬於哪一個 sys.state（換情境＝新的物件）
 
@@ -166,7 +168,15 @@
         const fl = flaps();
         if (fl.fp !== null && (fl.fp !== mem.prevFlap || fl.sp !== mem.prevSlat)) mem.flapMoveAt = s.t;
         mem.prevFlap = fl.fp; mem.prevSlat = fl.sp;
-        void f;
+        // LFT：EGT／N1 超限（DSC-70-90-40 EGT EXCEEDANCE、N1 EXCEEDANCE）：超過紅線就記住達到的最高值（紅色記號），
+        // 降回紅線以下也留著，到下一次地面啟動程序開始才消失
+        s.eng.forEach((e, i) => {
+            const gs = engStarting(i) && f.phase !== 'AIR';
+            if (gs && !mem.gndStart[i]) { mem.egtX[i] = null; mem.n1X[i] = null; }
+            mem.gndStart[i] = gs;
+            if (e.egt > EGT_RED) mem.egtX[i] = Math.max(mem.egtX[i] || 0, e.egt);
+            if (e.n1 > N1_RED) mem.n1X[i] = Math.max(mem.n1X[i] || 0, e.n1);
+        });
     }
     const cabinReady = () => mem.signsAt !== null && S().t - mem.signsAt >= 30;
 
@@ -191,21 +201,27 @@
     function n1Gauge(i, cx, cy, lim) {
         const s = S(), f = Fs(), e = s.eng[i];
         const r = 40;
-        let g = arc(cx, cy, r, n1Deg(0), n1Deg(104), 'ew-scale') + arc(cx, cy, r, n1Deg(104), n1Deg(110), 'ew-red', 3);
+        let g = arc(cx, cy, r, n1Deg(0), n1Deg(N1_RED), 'ew-scale') + arc(cx, cy, r, n1Deg(N1_RED), n1Deg(110), 'ew-red', 3);
         for (let v = 0; v <= 100; v += 10) g += tick(cx, cy, r - (v % 50 ? 4 : 7), r, n1Deg(v), 'ew-scale');
         g += T(...P(cx, cy, r - 15, n1Deg(50)), '5', 'ew-tk', 'middle') + T(...P(cx, cy, r - 15, n1Deg(100)).map((v, k) => v + (k ? 4 : 0)), '10', 'ew-tk', 'middle');
         // 琥珀色 N1 限制（推力桿在 TOGA 的最大 N1）
         g += tick(cx, cy, r - 2, r + 6, n1Deg(lim.togaN1), 'ew-amb', 2.5);
-        const colour = e.n1 > 104 ? 'r' : e.n1 > lim.togaN1 + 0.5 ? 'a' : 'g';
-        // A/THR 接著：N1 指令和目前 N1 之間的綠色弧（transient N1）
-        // 只有 A/THR 作動時才有（武裝時推力照推力桿，沒有 N1 指令；DSC-70-90-40 N1 COMMAND）
-        if ((typeof f.athrActive === 'boolean' ? f.athrActive : f.athr) && e.s === 'run') {
+        const colour = e.n1 > N1_RED ? 'r' : e.n1 > lim.togaN1 + 0.5 ? 'a' : 'g';
+        // LFT：N1 超限記號（紅色，達到的最高 N1）
+        if (mem.n1X[i] !== null) g += tick(cx, cy, r - 5, r + 5, n1Deg(mem.n1X[i]), 'ew-xmark', 2.5);
+        // A/THR 作動時（DSC-70-90-40 N1 COMMAND、TRANSIENT N1、N1 TREND；武裝時推力照推力桿，沒有 N1 指令）：
+        // N1 指令（綠色記號）、指令和目前 N1 之間的四段綠弧（transient N1）、綠色三角形指出 N1 往哪邊變（N1 trend）
+        const athrAct = typeof f.athrActive === 'boolean' ? f.athrActive : !!f.athr;
+        if (athrAct && e.s === 'run') {
             const c = n1Cmd(i);
-            if (Math.abs(c - e.n1) > 0.3) g += arc(cx, cy, r + 4, n1Deg(Math.min(c, e.n1)), n1Deg(Math.max(c, e.n1)), 'ew-trans', 2);
+            if (Math.abs(c - e.n1) > 0.3) g += transientN1(cx, cy, r + 4, e.n1, c) + trendTri(cx, cy, r + 4, e.n1, c > e.n1);
             g += tick(cx, cy, r + 1, r + 9, n1Deg(c), 'ew-cmd', 2.5);
         }
-        // 藍色圓圈：推力桿位置
-        if (e.s === 'run' || e.s === 'start') { const [x, y] = P(cx, cy, r + 5, n1Deg(tlaN1(i, lim))); g += `<circle class="ew-tla" cx="${f1(x)}" cy="${f1(y)}" r="3.6"/>`; }
+        // 藍色圓圈（THRUST LEVER POSITION）：手動推力＝發動機穩定後的 N1（N1 指令）；A/THR 作動＝推力桿位置對應的 N1
+        if (e.s === 'run' || e.s === 'start') {
+            const v = athrAct || e.s !== 'run' ? tlaN1(i, lim) : n1Cmd(i);
+            const [x, y] = P(cx, cy, r + 5, n1Deg(v)); g += `<circle class="ew-tla" cx="${f1(x)}" cy="${f1(y)}" r="3.6"/>`;
+        }
         // 指針和數字
         g += tick(cx, cy, 6, r - 1, n1Deg(e.n1), 'ew-ndl ' + colour, 2.6);
         g += `<rect class="ew-box" x="${cx + 3}" y="${cy + 5}" width="42" height="17" rx="1.5"/>` + T(cx + 41, cy + 18.5, e.n1.toFixed(1), 'ew-dig ' + colour, 'end');
@@ -216,14 +232,34 @@
         if (engAvail(i)) g += `<g class="${availPulse(i) ? 'ew-pulse' : ''}"${availPulse(i) ? pulseAt() : ''}><rect class="ew-avb" x="${cx - 30}" y="${cy + 24}" width="34" height="13"/>` + T(cx - 13, cy + 34.5, 'AVAIL', 'ew-av', 'middle') + '</g>';
         return g;
     }
+    // LFT：transient N1 的四段綠弧（DSC-70-90-40 TRANSIENT N1）：從目前 N1 到 N1 指令；差太小時畫一段
+    function transientN1(cx, cy, r, n1, cmd) {
+        const a = n1Deg(Math.min(n1, cmd)), b = n1Deg(Math.max(n1, cmd)), span = a - b;
+        if (span < 3) return arc(cx, cy, r, a, b, 'ew-trans4', 2);
+        const gap = Math.min(1.5, span * 0.1), seg = (span - 3 * gap) / 4;
+        let g = '';
+        for (let k = 0; k < 4; k++) { const s0 = a - k * (seg + gap); g += arc(cx, cy, r, s0, s0 - seg, 'ew-trans4', 2); }
+        return g;
+    }
+    // LFT：N1 trend 的綠色三角形：在目前 N1 的位置，沿著刻度指向 N1 指令那一邊（up＝N1 增加）
+    function trendTri(cx, cy, r, n1, up) {
+        const d = n1Deg(n1) * Math.PI / 180;
+        const dir = up ? [Math.sin(d), Math.cos(d)] : [-Math.sin(d), -Math.cos(d)];   // 螢幕座標：沿刻度往 N1 指令
+        const nr = [Math.cos(d), -Math.sin(d)];                                          // 徑向
+        const [px, py] = P(cx, cy, r, n1Deg(n1));
+        const pt = (u, v) => `${f1(px + dir[0] * u + nr[0] * v)},${f1(py + dir[1] * u + nr[1] * v)}`;
+        return `<polygon class="ew-trend" points="${pt(7, 0)} ${pt(0, 4)} ${pt(0, -4)}"/>`;
+    }
     function egtGauge(i, cx, cy, hideAmber) {
         const e = S().eng[i];
         const r = 28;
         // 琥珀色限制線：啟動中 725 °C、其他 915 °C，起飛／重飛模式不顯示；紅線 950 °C（DSC-70-90-40）
         const amberLim = (engStarting(i) || e.s === 'start') && Fs().phase !== 'AIR' ? 725 : 915;
-        const c = e.egt > 950 ? 'r' : !hideAmber && e.egt > amberLim ? 'a' : 'g';
-        let g = arc(cx, cy, r, egtDeg(0), egtDeg(950), 'ew-scale') + arc(cx, cy, r, egtDeg(950), egtDeg(1000), 'ew-red', 3);
+        const c = e.egt > EGT_RED ? 'r' : !hideAmber && e.egt > amberLim ? 'a' : 'g';
+        let g = arc(cx, cy, r, egtDeg(0), egtDeg(EGT_RED), 'ew-scale') + arc(cx, cy, r, egtDeg(EGT_RED), egtDeg(1000), 'ew-red', 3);
         if (!hideAmber) g += tick(cx, cy, r - 3, r + 6, egtDeg(amberLim), 'ew-amb', 2.5);
+        // LFT：EGT 超限記號（紅色，達到的最高 EGT；DSC-70-90-40 EGT EXCEEDANCE）
+        if (mem.egtX[i] !== null) g += tick(cx, cy, r - 5, r + 5, egtDeg(mem.egtX[i]), 'ew-xmark', 2.5);
         g += tick(cx, cy, 5, r - 1, egtDeg(e.egt), 'ew-ndl ' + c, 2.4);
         g += T(cx, cy + 15, String(Math.round(e.egt)), 'ew-dig ' + c, 'middle');
         return g;
@@ -235,7 +271,11 @@
         lim.togaN1 = A.fcu && typeof A.fcu.n1Max === 'function' ? A.fcu.n1Max()
             : A.fcu && typeof A.fcu.thrLimit === 'function' && lim.mode === 'TOGA' ? lim.n1 : MAX_N1;
         // EGT 琥珀線不顯示：起飛／重飛模式、反推、A.FLOOR（DSC-70-90-40）
-        const hideAmber = lim.mode === 'TOGA' || lim.mode === 'FLX' || lim.mode === 'MREV' || !!f.aFloor;
+        // LFT：「選了起飛／重飛模式」＝推力桿真的在 TOGA 或 FLX（LEV 的 fcu.state.toThr），不是地面上一直顯示的
+        // TOGA／FLX 推力限制（不然地面啟動時 725 °C 的線永遠不會出現）
+        const revSel = A.fcu && typeof A.fcu.tlaDetent === 'function' && [0, 1].some((i) => A.fcu.tlaDetent(i) === 'REV');
+        const toGa = typeof f.toThr === 'string' ? !!f.toThr || f.phase === 'TO' : lim.mode === 'TOGA' || lim.mode === 'FLX';
+        const hideAmber = toGa || lim.mode === 'MREV' || revSel || !!f.aFloor;
         let g = '';
         const X = [66, 194], CX = 130;
         X.forEach((x, i) => { g += n1Gauge(i, x, 52, lim) + egtGauge(i, x, 124, hideAmber); });
@@ -388,7 +428,8 @@
         const pk = parkBrk();
         if (pk === true && [1, 2, 9, 10].includes(ph)) right.push({ t: 'PARK BRK', c: 'g' });
         const sb = field(['spdBrk']);
-        if (air && num(sb) && sb > 0.05) right.push({ t: 'SPEED BRK', c: aboveIdle() ? 'a' : 'g' });
+        // 琥珀色＝該收回（LFT：和 F/CTL SPD BRK STILL OUT 同一個條件，在 a320-fault.js）
+        if (air && num(sb) && sb > 0.05) right.push({ t: 'SPEED BRK', c: (typeof A.fault.spdBrkAmber === 'function' ? A.fault.spdBrkAmber() : aboveIdle()) ? 'a' : 'g' });
         // HYD PTU：PTU 在轉（一邊沒壓力、另一邊有）
         const pG = s.eng[0].n2 >= 50 && s.pb.hydEng1 && !s.pb.fire1 && !s.flt.hydG;
         const pY = (s.eng[1].n2 >= 50 && s.pb.hydEng2 && !s.pb.fire2 && !s.flt.hydY) || (s.pb.hydYel && s.buses.ac2);
@@ -412,6 +453,8 @@
         if ((s.pb.fC1 || s.pb.fC2) && A.sys.anyAC() && s.fuel.C > 0 && run > 0) right.push({ t: 'CTR TK FEEDG', c: 'g' });
         const ab = autoBrk();
         if (ab && ab !== 'OFF') right.push({ t: `AUTO BRK ${ab}`, c: 'g' });
+        // LFT：落地／中止起飛時解除或失效後 10 秒（a320-fault.js 的 AUTO BRK OFF，DSC-32-30-20）
+        else if (typeof A.fault.autoBrkOffMemo === 'function' && A.fault.autoBrkOffMemo()) right.push({ t: 'AUTO BRK OFF', c: 'a' });
         if (s.pb.gpwsFlap === false) right.push({ t: 'GPWS FLAP MODE OFF', c: 'g' });
         if (s.pb.gpwsLdg) right.push({ t: 'GPWS FLAP 3', c: 'g' });
         if (s.pb.gpwsTerr === false) right.push({ t: 'TERR OFF', c: (ph === 2 && !v.toNormal && !v.toMemo) || ph === 6 ? 'g' : 'a' });
@@ -612,7 +655,8 @@
     // SD 下方固定資料（DSC-31-20 Permanent Data）：TAT、SAT、ISA（標準氣壓時）、UTC、GW
     function bottomHtml() {
         const s = S(), f = Fs();
-        const alt = f.phase === 'AIR' ? (f.alt || 0) : (f.elev || 0);
+        // BAR：標準大氣溫度和馬赫數看的是氣壓高度（和高度表撥定無關）；沒有 fcu.pressAlt 時照舊
+        const alt = A.fcu && typeof A.fcu.pressAlt === 'function' ? A.fcu.pressAlt() : f.phase === 'AIR' ? (f.alt || 0) : (f.elev || 0);
         const sat = Math.max(-56.5, 15 - 1.98 * alt / 1000);   // 本模擬沒有天氣溫度：用標準大氣（ISA +0）
         const m = f.phase === 'AIR' && A.fcu && A.fcu.machOf ? A.fcu.machOf(f.ias || 0, alt) : 0;
         const tat = (sat + 273.15) * (1 + 0.2 * m * m) - 273.15;

@@ -1,5 +1,5 @@
 // ECAM：E/WD（發動機儀表、襟翼、FOB、警告和備忘）、SD（系統頁、STATUS、下方的 TAT／SAT／UTC／GW）、
-// ECAM 控制面板（ECP），還有冷艙啟動流程表。
+// ECAM 控制面板（ECP）。程序和檢查表在 a320-sop.js。
 // 警告清單、flight phase 和 CLR／RCL／STS／EMER CANC／T.O CONFIG 的邏輯在 a320-fault.js（FWC），這裡只負責顯示。
 // 參考 FCOM DSC-31-15（E/WD）、DSC-31-20（SD）、DSC-31-25（ECAM 處置順序）、DSC-31-30（ECP）、DSC-70-90-40（發動機顯示）。
 (function (root) {
@@ -22,7 +22,7 @@
     let manual = null;          // 手動選的 SD 頁（null＝自動）
     let allIdx = null;          // 按住 ALL：每 3 秒換一頁
     let allTimer = 0;
-    let lastSd = '', lastEwd = '', lastList = '';
+    let lastSd = '', lastEwd = '';
     // 給顯示用的小狀態：F.USED、AVAIL（沒有 ENG 的 sys.engAvail 時自己算）、CABIN READY、連續點火、APU／ENG 頁自動出現的計時
     const mem = { simT: 0, fused: [0, 0], runAt: [null, null], prevS: ['off', 'off'], signsAt: null, ignGnd: false, prevMode: 'NORM',
         apuRunAt: null, modeNormAt: null, prevFlap: null, prevSlat: null, flapMoveAt: -99, cabAltPrev: null, cabVs: 0, idleAt: null };
@@ -337,6 +337,23 @@
         }
         return null;
     }
+    // 給 a320-sop.js（程序和檢查表）：T.O／LDG 備忘每一項做到了沒有、現在有沒有顯示，還有 SD 正在顯示哪一頁
+    ecam.memoCheck = function () {
+        const s = S(), f = Fs();
+        if (!s || !A.fault || !A.fault.ecp) return null;
+        const v = A.fault.ecp.view();
+        const fl = flaps(), sa = splrArm(), ab = autoBrk();
+        const signs = A.fault.signsOn();
+        const f3 = !!s.pb.gpwsLdg || (typeof A.sys.flightCtlOK === 'function' && !A.sys.flightCtlOK());
+        const agl = (f.alt || 0) - (f.elev || 0);
+        return {
+            toShown: v.phase === 2 && (v.toMemo || (v.bothRunT !== null && s.t - v.bothRunT >= 120)),
+            ldgShown: (v.phase === 6 && agl < 2000 && v.ldgArm) || v.phase === 7 || v.phase === 8,
+            to: { autoBrk: ab === 'MAX', signs, cabin: cabinReady(), splrs: sa === true, flaps: fl.ok && fl.lever >= 1 && fl.lever <= 3, toConfig: !!v.toNormal },
+            ldg: { gear: gearDown(), signs, cabin: cabinReady(), splrs: sa === true, flaps: f3 ? fl.ok && fl.lever === 3 : fl.ok && fl.lever === 4, flapsTxt: f3 ? 'FLAPS 3' : 'FLAPS FULL' },
+            cabin: cabinReady(), memos: memos(v), view: v
+        };
+    };
     // 其他備忘（各系統章節的 MEMO DISPLAY）：左欄放 IRS、標誌燈、地面擾流板；其他放右欄
     function memos(v) {
         const s = S(), f = Fs();
@@ -611,39 +628,6 @@
         return `<div class="sd-page">${pageHtml(page, v)}</div>` + bottomHtml();
     }
 
-    // ---------- 冷艙啟動流程 ----------
-    const STEPS = [
-        ['電池：BAT 1、BAT 2 按下（ON）', (s) => s.pb.bat1 && s.pb.bat2, '頂板 ELEC'],
-        ['接上地面電源：EXT PWR 按下', (s) => s.buses.ac1 && s.buses.ac2, '頂板 ELEC'],
-        ['ADIRS：IR 1、2、3 撥到 NAV，等 ALIGN 燈熄滅', () => A.sys.navAligned() === 3, '頂板 ADIRS'],
-        ['燃油泵：六個全部打開（OFF 燈熄滅）', (s) => ['fL1', 'fL2', 'fC1', 'fC2', 'fR1', 'fR2'].every((k) => s.pb[k]), '頂板 FUEL'],
-        ['APU：MASTER SW 按下，再按 START，等 AVAIL', (s) => s.apu.s === 'run' || s.eng.every((e) => e.s === 'run'), '頂板 APU'],
-        ['APU BLEED 按下（供發動機啟動用的引氣）', (s) => s.pb.apubleed || s.eng.every((e) => e.s === 'run'), '頂板 AIR COND'],
-        ['BEACON 開、SEAT BELTS 撥到 ON', (s) => s.sel.beacon === 'ON' && s.sel.seat === 'ON' || s.sel.seat === 'AUTO' && s.sel.beacon === 'ON', '頂板 EXT LT／SIGNS'],
-        ['ENG MODE 撥到 IGN/START，MASTER 2 撥到 ON，等到 AVAIL', (s) => s.eng[1].s === 'run', '頂板 ENGINE'],
-        ['MASTER 1 撥到 ON，等到 AVAIL', (s) => s.eng[0].s === 'run', '頂板 ENGINE'],
-        ['ENG MODE 回 NORM，關掉 APU MASTER SW 和 APU BLEED', (s) => s.sel.mode === 'NORM' && !s.pb.apubleed && !s.pb.apumaster, '頂板 ENGINE／APU'],
-        ['確認 GEN 1、GEN 2、ENG 1/2 BLEED、PACK 1/2 都在正常位置', (s) => s.pb.gen1 && s.pb.gen2 && s.pb.bleed1 && s.pb.bleed2 && s.pb.pack1 && s.pb.pack2 && s.buses.src === 'GEN', '頂板'],
-        ['按 ECAM 的 T.O CONFIG，看 E/WD 的 T.O 備忘（藍色是還沒做的項目）', () => !!A.fault && A.fault.ecp.view().toNormal, 'ECAM 控制面板'],
-        ['切到 FCU 頁，在 MCDU PERF TAKE OFF 輸入 V1／VR／V2（沒有 V2 就沒有 SRS），設定 SPD／HDG／ALT，按「起飛」', () => A.fcu && A.fcu.state.phase !== 'GND', 'FCU']
-    ];
-
-    function listHtml() {
-        const s = S();
-        const done = STEPS.map((x) => !!x[1](s));
-        let next = -1;
-        for (let i = 0; i < STEPS.length; i++) { if (!done[i]) { next = i; break; } }
-        // 起飛之後前面的步驟都算完成
-        if (done[STEPS.length - 1]) next = -1;
-        let html = '';
-        STEPS.forEach((x, i) => {
-            const d = done[i] || (done[STEPS.length - 1] && i < STEPS.length);
-            const cls = d ? 'done' : i === next ? 'next' : '';
-            html += `<li class="${cls}"${i === next ? ' aria-current="step"' : ''}><span class="ck-mark" aria-hidden="true"></span><span class="ck-step-t">${x[0]}</span><span class="ck-step-w caption-5">${x[2]}</span></li>`;
-        });
-        return html;
-    }
-
     // ---------- ECAM 控制面板（ECP）----------
     function btn(label, cls, aria, onClick) {
         const b = el('button', 'ecp-b ' + (cls || ''));
@@ -745,7 +729,7 @@
             const eh = ewdHtml();
             if (force || eh !== lastEwd) { hosts.ewd.innerHTML = eh; lastEwd = eh; }
         } else if (lastEwd !== 'off') { hosts.ewd.innerHTML = ''; lastEwd = 'off'; }
-        const li = listHtml();
-        if (force || li !== lastList) { hosts.list.innerHTML = li; lastList = li; }
+        // 程序與檢查表（a320-sop.js）跟著 ECAM 每 0.1 秒更新
+        if (A.sop && typeof A.sop.tick === 'function') A.sop.tick(!!force);
     };
 })(window);

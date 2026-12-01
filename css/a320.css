@@ -1321,3 +1321,105 @@
     .ew-pulse { animation: none; }
 }
 /* /ECM */
+
+/* SOP ---------- 標準作業程序、正常檢查表、頂板掃描（a320-sop.js 產生內容，放在 #a320-sop-slot） ---------- */
+#a320-sop-slot { min-width: 0; }
+.sop { --sop-ok: #17803d; --sop-bad: #b35c00; --sop-man: #2f5fd0; --sop-na: var(--ink-muted); min-width: 0; }
+:root[data-theme="dark"] .sop { --sop-ok: #4fd67a; --sop-bad: #ffb224; --sop-man: #7fa6ff; }
+.sop-top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-100); }
+.sop-top h2 { margin: 0; }
+.sop-src { color: var(--ink-muted); margin-left: var(--space-50); }
+.sop.closed .sop-in { display: none; }
+.sop-tabs { display: flex; gap: var(--space-50); margin: var(--space-200) 0 var(--space-100); flex-wrap: wrap; }
+.sop-tab,
+.sop-btn,
+.sop-chip {
+    font: inherit;
+    font-size: 0.8rem;
+    line-height: 1.1rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-full);
+    background-color: var(--surface);
+    color: var(--ink);
+    padding: 4px 12px;
+    cursor: pointer;
+}
+.sop-tab[aria-selected="true"],
+.sop-chip.on { background-color: var(--accent); color: var(--dark-2); border-color: var(--accent); }
+.sop-btn.sop-pri { background-color: var(--ink); color: var(--surface); border-color: var(--ink); }
+.sop-btn:disabled { opacity: 0.45; cursor: default; }
+.sop-tab:focus-visible,
+.sop-btn:focus-visible,
+.sop-chip:focus-visible,
+.sop-row:focus-visible { outline: var(--space-25) solid var(--accent-strong); outline-offset: 1px; }
+.sop-chips { display: flex; gap: var(--space-50); overflow-x: auto; padding-bottom: var(--space-50); scrollbar-width: thin; }
+.sop-chip { white-space: nowrap; border-radius: var(--radius-md); font-size: 0.72rem; padding: 3px 8px; }
+.sop-chip.done { border-color: var(--sop-ok); }
+.sop-tk { display: inline-block; width: 6px; height: 10px; margin-right: 6px; border: solid var(--sop-ok); border-width: 0 2px 2px 0; transform: rotate(45deg) translateY(-2px); }
+.sop-chip.on .sop-tk { border-color: var(--dark-2); }
+.sop-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-100); margin-top: var(--space-100); flex-wrap: wrap; }
+.sop-title { margin: 0; font-size: 0.95rem; font-weight: 800; letter-spacing: 0.02em; }
+.sop-code { margin: 2px 0 0; color: var(--ink-muted); }
+.sop-btns { display: flex; gap: var(--space-50); align-items: center; flex-wrap: wrap; }
+.sop-say { display: inline-flex; gap: 4px; align-items: center; font-size: 0.8rem; }
+.sop-intro { margin: var(--space-75) 0 0; color: var(--ink-muted); max-width: 80ch; }
+.sop-list { list-style: none; margin: var(--space-100) 0 0; padding: 0; display: grid; gap: 2px; }
+.sop-it { border-radius: var(--radius-md); }
+.sop-row {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: var(--space-75);
+    align-items: center;
+    width: 100%;
+    padding: 5px 8px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+button.sop-row { cursor: pointer; }
+button.sop-row:hover { background-color: var(--surface-hover); }
+.sop-tx { display: flex; align-items: baseline; gap: 4px; min-width: 0; font-family: var(--a320-ecam-font, "Consolas", "Menlo", ui-monospace, monospace); font-size: 0.8rem; font-weight: 700; }
+.sop-ch { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.sop-dots { flex: 1 1 12px; min-width: 12px; border-bottom: 2px dotted currentColor; opacity: 0.35; transform: translateY(-3px); }
+.sop-rs { flex: 0 1 auto; text-align: right; overflow-wrap: anywhere; }
+.sop-who { font-size: 0.66rem; font-weight: 800; color: var(--ink-muted); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 5px; white-space: nowrap; }
+.sop-pn { color: var(--ink-muted); font-weight: 600; margin-right: 4px; white-space: nowrap; }
+.sop-mk { width: 16px; height: 16px; border: 2px solid currentColor; border-radius: 50%; position: relative; box-sizing: border-box; }
+.sop-it.st-ok .sop-mk { background-color: var(--sop-ok); border-color: var(--sop-ok); }
+.sop-it.st-conf .sop-mk { background-color: var(--sop-man); border-color: var(--sop-man); }
+.sop-it.st-ok .sop-mk::after,
+.sop-it.st-conf .sop-mk::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--surface); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.sop-it.st-ok .sop-rs { color: var(--sop-ok); }
+.sop-it.st-bad .sop-mk { border-color: var(--sop-bad); background-color: var(--sop-bad); }
+.sop-it.st-bad .sop-mk::after { content: "!"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--surface); font-size: 10px; font-weight: 900; line-height: 1; }
+.sop-it.st-bad .sop-rs,
+.sop-it.st-bad .sop-now { color: var(--sop-bad); }
+.sop-it.st-man .sop-mk { border-style: dashed; color: var(--sop-man); }
+.sop-it.st-na { opacity: 0.55; }
+.sop-it.st-na .sop-mk { border-color: var(--sop-na); }
+.sop-it.st-na .sop-mk::after { content: ""; position: absolute; left: 2px; right: 2px; top: 5px; border-top: 2px solid var(--sop-na); }
+.sop-it.asrq .sop-rs { color: var(--ink-muted); }
+.sop-it.cur { background-color: var(--accent); color: var(--dark-2); }
+.sop-it.cur .sop-who { color: var(--dark-2); border-color: var(--dark-2); }
+.sop-it.cur button.sop-row:hover { background-color: transparent; }
+.sop-sub { margin: -2px 0 4px 34px; display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--ink-muted); }
+.sop-val { font-family: var(--a320-ecam-font, "Consolas", "Menlo", ui-monospace, monospace); color: var(--ink); font-weight: 700; }
+.sop-man { color: var(--sop-man); }
+.sop-hint { flex-basis: 100%; max-width: 80ch; }
+.sop-line { text-align: center; color: var(--ink-muted); font-size: 0.75rem; letter-spacing: 0.4em; border-top: 1px dashed var(--line); margin: 4px 0; padding-top: 2px; }
+.sop-next { margin: var(--space-100) 0 0; }
+.sop-scan-ctl { display: flex; gap: var(--space-100); align-items: center; flex-wrap: wrap; }
+.sop-scan-ctl select { font: inherit; font-size: 0.8rem; margin-left: 4px; padding: 3px 6px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.sop-clean { color: var(--sop-ok); font-weight: 700; margin: var(--space-100) 0 0; }
+.sop-bad-n { color: var(--sop-bad); font-weight: 700; margin: var(--space-100) 0 0; }
+.sop-empty { color: var(--ink-muted); margin-top: var(--space-100); }
+.ck-real .sop-src { display: none; }
+@media (max-width: 640px) {
+    .sop-row { grid-template-columns: 16px minmax(0, 1fr); }
+    .sop-who { grid-column: 2; justify-self: start; }
+    .sop-sub { margin-left: 26px; }
+}
+/* /SOP */

@@ -5778,7 +5778,7 @@ function vsSprite(col,halo,s,dpr){const key=col+"|"+halo+"|"+s.toFixed(3)+"|"+dp
   for(let i=0;i<VS_ROT;i++){const r=i*VS_STEP*Math.PI/180,co=Math.cos(r)*s*dpr,si=Math.sin(r)*s*dpr;g.setTransform(co,si,-si,co,i*S+R,R);g.stroke(VS_GLYPH);g.fill(VS_GLYPH)}
   sp={cv,S,R};VS_SPR.set(key,sp);return sp}
 /* painted after the airport geometry and any chart overlay, so the traffic lies on top of them (under the SVG labels and route) */
-function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c)return;const cv=$("#mapCv");if(!cv)return;const {w,h}=mapSize();if(!w||!h)return;
+function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c){/* LBL */VS.lb=null;return}const cv=$("#mapCv");if(!cv)return;const {w,h}=mapSize();if(!w||!h)return;
   const g=cv.getContext("2d"),dpr=Math.min(2,window.devicePixelRatio||1),z=MAP.z,Wd=TS*Math.pow(2,z),c=mpx(MAP.c.lat,MAP.c.lon,z),ox=c[0]-w/2,oy=c[1]-h/2,C=vsColors();
   const skip=new Set(ML.traffic&&MAP.live?MAP.live.map(f=>String(f.callsign||"").toUpperCase()):[]);
   const sel=MAP.sel&&MAP.sel.t==="vs"?MAP.sel.id:null,ground=z>=9,s0=z<3.5?.5:z<5?.6:z<7?.72:.85,pad=14,now=Date.now(),dt=vsDt(now);let selXY=null;vsAnimAt=now;
@@ -5806,7 +5806,9 @@ function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c)return;const cv=$("#map
        grid, so as the aircraft moved two neighbours took turns. Now a name shown in the last frame keeps its place
        before any other, a new one needs a little clear room around it, the boxes are the names' own, and the Polaris
        traffic layer's names (on the map's SVG) count as taken, so the two layers no longer write over each other. */
-    const prev=VS.lbl||new Set(),shown=new Set(),R=[],hit=(a,m)=>{for(const b of R)if(a[0]-m<b[2]&&a[2]+m>b[0]&&a[1]-m<b[3]&&a[3]+m>b[1])return true;return false};
+    /* LBL: the taken boxes on a 64 px grid (this runs at every frame of a pan, with hundreds of callsigns and boxes) */
+    const prev=VS.lbl||new Set(),shown=new Set(),RG=new Map(),R={push(b){for(let gx=Math.floor(b[0]/64),x1=Math.floor(b[2]/64);gx<=x1;gx++)for(let gy=Math.floor(b[1]/64),y1=Math.floor(b[3]/64);gy<=y1;gy++){const k=gx*8192+gy,L0=RG.get(k);if(L0)L0.push(b);else RG.set(k,[b])}}},
+      hit=(a,m)=>{for(let gx=Math.floor((a[0]-m)/64),x1=Math.floor((a[2]+m)/64);gx<=x1;gx++)for(let gy=Math.floor((a[1]-m)/64),y1=Math.floor((a[3]+m)/64);gy<=y1;gy++){const L0=RG.get(gx*8192+gy);if(L0)for(const b of L0)if(a[0]-m<b[2]&&a[2]+m>b[0]&&a[1]-m<b[3]&&a[3]+m>b[1])return true}return false};
     /* LBL: the labels the last full draw placed (the route, airports, Polaris traffic, runway numbers, weather tags and the
        rest: lblSeed) are taken; the full draw kept room for these callsigns (vsLblReserve) before the lower ones were placed */
     lblSeed(R,w,h,"vs",true);
@@ -5821,7 +5823,7 @@ function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c)return;const cv=$("#map
       if(!must&&(ovUnder(lx+tw/2,ly+(two?6:0),4)||hit(box,prev.has(p.c)?0:5)))continue;
       R.push(box);shown.add(p.c);g.globalAlpha=rmA(p);g.fillStyle=p.pol?C.pol:p.g<50?C.gnd:C.ac;g.strokeText(p.c,lx,ly);g.fillText(p.c,lx,ly);
       if(two){g.font=`500 9.5px ${C.mono}`;g.strokeText(l2,lx,ly+12);g.fillText(l2,lx,ly+12);g.font=`700 10.5px ${C.mono}`}}
-    VS.lbl=shown}else VS.lbl=null;
+    VS.lbl=shown}else{VS.lbl=null;/* LBL: no callsigns painted, none to keep room for */VS.lb=null}
   g.restore()}
 /* LBL: in a full draw, room for the VATSIM callsigns as the last frame painted them (moved to this view; the aircraft move
    little in between), so the weather tags and the rest go elsewhere; whether one of them gets it is the placer's call */
@@ -5918,7 +5920,7 @@ function atcDraw(P,w,h,z){const cv=$("#atcCv"),ct=$("#atcTop");ATC.polys=[];ATC.
       g.stroke();
       ATC.polys.push({k:a.k,R,b:[p0[0],p0[1],p1[0],p1[1]],ar:Math.max(1,(p1[0]-p0[0])*(p1[1]-p0[1]))});
       /* labels: a centre's at its label point, an approach's under its bottom edge */
-      if(z>=(app?4.5:2.6)){const q=app&&a.bl?P(a.bl[1],a.bl[0]+k):P(a.ly,a.lx+k);chips.push({t:atcLbl(a),x:q[0],y:app?q[1]+11:q[1],on,k:a.k})}}}
+      if(z>=(app?4.5:2.6)){const q=app&&a.bl?P(a.bl[1],a.bl[0]+k):P(a.ly,a.lx+k);chips.push({t:atcLbl(a),x:q[0],y:app?q[1]+11:q[1],on,k:a.k,wk:k/* LBL: the world copy */})}}}
   /* the labels and the airports' marks on #atcTop, over the aircraft (they are what a tap opens) */
   gt.font="700 10.5px "+C.mono;gt.textAlign="center";gt.textBaseline="middle";
   chips.sort((p,q)=>q.on-p.on);
@@ -5926,7 +5928,7 @@ function atcDraw(P,w,h,z){const cv=$("#atcCv"),ct=$("#atcTop");ATC.polys=[];ATC.
      at their label point or just above or below it; painted when the placer has decided */
   const rmF0=typeof rmOn==="function"&&rmOn()?LBL_P.fade:0;
   for(const c of chips){const tw=gt.measureText(c.t).width+10,r=[c.x-tw/2,c.y-8,c.x+tw/2,c.y+8];if(r[2]<0||r[0]>w||r[3]<0||r[1]>h)continue;
-    lblAdd({id:"atc:"+c.k,pri:c.on?LBL_P.own+.5:LBL_P.atc+rmF0,must:c.on,k:"atc",x:c.x,y:c.y,w:tw,h:16,c:[[-tw/2,-8],[-tw/2,-26],[-tw/2,10]],draw:(x0,y0)=>{const R=[x0,y0,x0+tw,y0+16],cx=x0+tw/2,cy=y0+8;
+    lblAdd({id:"atc:"+c.k+":"+c.wk,pri:c.on?LBL_P.own+.5:LBL_P.atc+rmF0,must:c.on,k:"atc",x:c.x,y:c.y,w:tw,h:16,c:[[-tw/2,-8],[-tw/2,-26],[-tw/2,10]],draw:(x0,y0)=>{const R=[x0,y0,x0+tw,y0+16],cx=x0+tw/2,cy=y0+8;
       gt.save();gt.setTransform(dpr,0,0,dpr,0,0);gt.font="700 10.5px "+C.mono;gt.textAlign="center";gt.textBaseline="middle";
       atcRR(gt,R[0],R[1],tw,16,3);gt.fillStyle=C.chip;gt.fill();if(c.on){gt.strokeStyle=C.ink;gt.lineWidth=1.2;gt.stroke()}gt.fillStyle=C.chipInk;gt.fillText(c.t,cx,cy+.5);gt.restore();
       ATC.chips.push({k:c.k,b:R})}})}
@@ -7908,11 +7910,13 @@ function lblSeed(occ,w,h,skip,obs){const f=TXB.f;if(!f||!MAP.c||!LBL.acc)return;
   const k=Math.pow(2,MAP.z-f.z),c1=mpx(MAP.c.lat,MAP.c.lon,f.z),world=TS*Math.pow(2,f.z);let dx=c1[0]-f.cx;while(dx>world/2)dx-=world;while(dx<-world/2)dx+=world;const dy=c1[1]-f.cy;
   const X=x=>(x-dx-w/2)*k+w/2,Y=y=>(y-dy-h/2)*k+h/2;
   /* zoomed since: a box keeps its size round its middle (labels don't scale with the map) */
-  for(const b of obs&&LBL.hob?LBL.acc.concat(LBL.hob):LBL.acc){if(skip&&b[4]===skip)continue;const cx=X((b[0]+b[2])/2),cy=Y((b[1]+b[3])/2),hw=(b[2]-b[0])/2,hh=(b[3]-b[1])/2;occ.push([cx-hw,cy-hh,cx+hw,cy+hh])}}
+  /* (off the screen now: left out) */
+  const one=b=>{if(skip&&b[4]===skip)return;const cx=X((b[0]+b[2])/2),cy=Y((b[1]+b[3])/2),hw=(b[2]-b[0])/2,hh=(b[3]-b[1])/2;if(cx+hw<-40||cx-hw>w+40||cy+hh<-40||cy-hh>h+40)return;occ.push([cx-hw,cy-hh,cx+hw,cy+hh])};
+  for(const b of LBL.acc)one(b);if(obs&&LBL.hob)for(const b of LBL.hob)one(b)}
 /* MapLibre's airport marks and names (the Airports layer): the canvas labels keep clear of them. Their boxes are worked out
    from the rendered features (icon at the point, ICAO code and name under it, as aptsLayers lays them out). Other MapLibre
    labels (places, airways, fixes) are left to MapLibre's own collision: they lie under the SVG and cost too much to ask for. */
-function lblVecObs(w,h){const m=typeof VEC!=="undefined"&&VEC.map;if(!m||!vecReady())return;const z=MAP.z,P0=g=>{try{const p=m.project(g);return p.x<-80||p.y<-60||p.x>w+80||p.y>h+60?null:p}catch(e){return null}};
+function lblVecObs(w,h){const m=typeof VEC!=="undefined"&&VEC.map;if(!m||!vecReady())return;/* MapLibre's zoom (vecSync: MAP.z - 1), which its layers' zoom steps use */const z=Math.max(0,MAP.z-1),P0=g=>{try{const p=m.project(g);return p.x<-80||p.y<-60||p.x>w+80||p.y>h+60?null:p}catch(e){return null}};
   if(aptsOn()&&m.getLayer("apt-pt")){const F=lblAptF();
     const ts=z<3?10:z>=9?11.5:10+(z-3)/6*1.5,two=z>=9,seen=new Set();let n=0;
     for(const f of F){if(n>600)break;const p=f.properties||{},c=String(p.c||"");if(!c||seen.has(c))continue;seen.add(c);const g=f.geometry&&f.geometry.coordinates;if(!g)continue;
@@ -7933,11 +7937,14 @@ function lblPlanSet(){if(LBL.plan&&LBL.plan.at===LBL.gen)return LBL.plan.s;const
 /* MapLibre leaves out the code and name of the airports whose diagram is drawn (the diagram's own label has them, beside
    it); the mark stays, so a tap still opens the airport. Set again only when the list changes or the style is new. */
 function lblAptText(){const m=typeof VEC!=="undefined"&&VEC.map;if(!m||!vecReady()||!aptsOn())return;let L=null;try{L=m.getLayer("apt-pt")}catch(e){}if(!L)return;
-  const list=[...(LBL.diag||[])].sort(),key=list.join(",");if(m._lblL===L&&m._lblK===key)return;
+  /* a new style (theme, base map) puts MapLibre's text back, keeping the same layer: looked at again once it is in */
+  if(m._lblSd!==m){m._lblSd=m;try{m.on("styledata",()=>{if(m._lblT)return;m._lblT=setTimeout(()=>{m._lblT=0;if(cur==="map")try{lblAptText()}catch(e){}},0)})}catch(e){}}
+  const list=[...(LBL.diag||[])].sort(),key=list.join(",");let now="";try{now=JSON.stringify(m.getLayoutProperty("apt-pt","text-field"))}catch(e){}
+  if(m._lblL===L&&m._lblK===key&&m._lblJ===now)return;
   let orig;try{orig=aptsLayers(isDark())[0].layout["text-field"]}catch(e){return}
   /* "zoom" may only be the input of the outermost step: the test goes into each of its outputs */
   const no=v=>["case",["in",["get","c"],["literal",list]],Array.isArray(v)&&v[0]==="format"?["format","",{}]:"",v],tf=!list.length?orig:Array.isArray(orig)&&orig[0]==="step"?orig.map((v,i)=>i>=2&&i%2===0?no(v):v):no(orig);
-  try{m.setLayoutProperty("apt-pt","text-field",tf);m._lblL=L;m._lblK=key}catch(e){}}
+  try{m.setLayoutProperty("apt-pt","text-field",tf);m._lblL=L;m._lblK=key;m._lblJ=JSON.stringify(m.getLayoutProperty("apt-pt","text-field"))}catch(e){}}
 /* MapLibre's rendered airport marks, asked for once per full draw (the labels and the ATC marks both use them) */
 function lblAptF(){if(LBL.aptF&&LBL.aptF.at===LBL.gen)return LBL.aptF.F;let F=[];const m=typeof VEC!=="undefined"&&VEC.map;
   try{if(m&&vecReady()&&aptsOn()&&m.getLayer("apt-pt"))F=m.queryRenderedFeatures({layers:["apt-pt"]})}catch(e){F=[]}LBL.aptF={at:LBL.gen,F};return F}
@@ -8092,7 +8099,7 @@ function mapErrClear(){const had=MAP.lastErr||MAP._errW||!MAP._errClr;MAP._errCl
 const mapErrText=e=>{const m=(e&&e.message)||String(e),at=((e&&e.stack)||"").split("\n").find(l=>/\d+:\d+/.test(l))||"";return m+(at?" · "+at.trim().slice(-60):"")};
 /* one layer that fails is left out of this frame; the rest of the map still draws and lines up */
 function mapLayer(name,f){try{const r=f();return r==null?"":r}catch(e){MAP._drawErr=name+": "+mapErrText(e);return""}}
-function drawMap(){MAP._drawErr=null;try{const ok=drawMap0();if(ok===true){if(MAP._drawErr)mapErrNote(MAP._drawErr);else mapErrClear()}}catch(e){mapErrNote(mapErrText(e));const a=$("#mapSvg"),b=$("#mapBase");if(a)a.style.transform="";if(b)b.style.transform="";try{mapCanvas()}catch(x){}try{if(typeof mlStatus==="function")mlStatus()}catch(x){}}}
+function drawMap(){MAP._drawErr=null;try{const ok=drawMap0();if(ok===true){if(MAP._drawErr)mapErrNote(MAP._drawErr);else mapErrClear()}}catch(e){mapErrNote(mapErrText(e));const a=$("#mapSvg"),b=$("#mapBase");if(a)a.style.transform="";if(b)b.style.transform="";try{mapCanvas()}catch(x){}try{if(typeof mlStatus==="function")mlStatus()}catch(x){}}finally{/* LBL: a draw that failed half way leaves no placer open (a later label is then drawn at once, not queued) */if(LBL.open){LBL.open=false;LBL.q.length=0;LBL.obs.length=0}}}
 function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if(!w||!h)return;if(!MAP.c)mapFit();mapClampC(h);
   const z=MAP.z,c=mpx(MAP.c.lat,MAP.c.lon,z),ox=c[0]-w/2,oy=c[1]-h/2;const P=(la,lo)=>{const q=mpx(la,lo,z);return[+(q[0]-ox).toFixed(1),+(q[1]-oy).toFixed(1)]};
   const tl=munpx(ox,oy,z),br=munpx(ox+w,oy+h,z),V={lo1:tl[1],lo2:br[1],la1:br[0],la2:tl[0]};const K=[-360,0,360];let s="";

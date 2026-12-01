@@ -107,8 +107,8 @@ const req = (q) => new URL('https://api.example/api/efb/aero?' + q);
 const waits = [];
 const ctx = { waitUntil(p) { waits.push(p); } };
 
-await test('set=nav: built from OurAirports once, then read from KV', async () => {
-  globalThis.fetch = okFetch; fetches = []; _aeroReset();
+await test('set=nav: built from OurAirports once, then from the edge, or from KV in a cold place', async () => {
+  globalThis.fetch = okFetch; fetches = []; _aeroReset(); edge.clear();
   const env = { STORE: mkKv() };
   const r = await aeroRoute(req('set=nav'), env, ctx, H, D);
   assert.equal(r.status, 200);
@@ -117,56 +117,103 @@ await test('set=nav: built from OurAirports once, then read from KV', async () =
   const j = await r.json();
   assert.equal(j.v, '2026-12-01');
   assert.equal(j.nav.length, 5 + 1200);
-  assert.deepEqual(fetches.map((u) => u.split('/').pop()), ['navaids.csv', 'runways.csv']);
+  assert.deepEqual(fetches.map((u) => u.split('/').pop()).sort(), ['navaids.csv', 'runways.csv']);
   assert.ok(env.STORE.m.has('aero:v1:nav') && env.STORE.m.has('aero:v1:rwy') && env.STORE.m.has('aero:v1:t'));
-  fetches = []; _aeroReset();
+  await Promise.all(waits.splice(0));
+  /* the edge answers: KV is not read */
+  fetches = []; _aeroReset(); env.STORE.gets.length = 0;
   const j2 = await (await aeroRoute(req('set=nav'), env, ctx, H, D)).json();
   assert.equal(j2.nav.length, j.nav.length);
+  assert.deepEqual(env.STORE.gets, []);
+  /* an edge that hasn't it: read from KV, nothing fetched */
+  edge.clear(); _aeroReset();
+  const j3 = await (await aeroRoute(req('set=nav'), env, ctx, H, D)).json();
+  assert.equal(j3.nav.length, j.nav.length);
   assert.equal(fetches.length, 0, 'read from KV, nothing fetched');
+  await Promise.all(waits.splice(0));
 });
 
-await test('cell=: the runways of one cell, kept at the edge; a bad cell is refused', async () => {
+await test('cell=: the runways of one cell, kept at the edge (a cold isolate reads no KV); a bad cell is refused', async () => {
   globalThis.fetch = okFetch; fetches = []; _aeroReset(); edge.clear();
   const env = { STORE: mkKv() };
   const j = await (await aeroRoute(req('cell=16,120'), env, ctx, H, D)).json();
   assert.deepEqual(j.cell, [16, 120]);
   assert.deepEqual(j.rwy.map((x) => x[0]), ['RCKH']);
   await Promise.all(waits.splice(0));
-  assert.ok([...edge.keys()].some((k) => /aero-cache\.local\/v1\/2026-12-01\/16\/120$/.test(k)), 'kept at the edge per version');
-  /* the same cell again from another isolate: the edge answers, KV's runways are not read */
+  assert.ok([...edge.keys()].some((k) => /aero-cache\.local\/v2\/16\/120$/.test(k)), 'kept at the edge');
+  /* the same cell again from a cold isolate: the edge answers, KV is not read at all */
   _aeroReset(); env.STORE.gets.length = 0;
   const j2 = await (await aeroRoute(req('cell=16,120'), env, ctx, H, D)).json();
   assert.deepEqual(j2, j);
+  assert.deepEqual(env.STORE.gets, []);
   await assert.rejects(aeroRoute(req('cell=5,112'), env, ctx, H, D), (e) => e.status === 400);
   await assert.rejects(aeroRoute(req(''), env, ctx, H, D), (e) => e.status === 400);
+  await assert.rejects(aeroRoute(req('cell=24,-184'), env, ctx, H, D), (e) => e.status === 400);
 });
 
-await test('OurAirports down: 502, nothing kept; a cold start asks once for several cells', async () => {
+await test('the cell at 176 runs on across the date line (180 is not on the 8-degree grid)', () => {
+  const R = [['PADK', '05', 51.87, -176.65, '23', 51.89, -176.63, 7790], ['NFFN', '02', 17.74, 177.44, '20', 17.77, 177.45, 10500], ['PAKN', '12', 58.68, -156.65, '30', 58.67, -156.6, 8901]];
+  assert.deepEqual(rwyCell(R, 48, 176).map((x) => x[0]), ['PADK']);
+  assert.deepEqual(rwyCell(R, 16, 176).map((x) => x[0]), ['NFFN']);
+  assert.deepEqual(rwyCell(R, 48, -176), []);
+  assert.deepEqual(rwyCell(R, 56, -160).map((x) => x[0]), ['PAKN']);
+  /* every longitude falls in exactly one cell of the grid */
+  for (let lo = -180; lo < 180; lo += 0.37) { const n = Array.from({ length: 45 }, (_, i) => -176 + i * 8).filter((c) => rwyCell([['X', '', 1, lo, '', 1, lo, 1]], 0, c).length).length; assert.equal(n, 1, String(lo)); }
+});
+
+await test('OurAirports down: 502, nothing kept; the store down: 503, no rebuild; a refused write still answers', async () => {
   _aeroReset(); edge.clear(); fetches = [];
   globalThis.fetch = async (u) => { fetches.push(String(u)); return new Response('busy', { status: 503 }); };
   const env = { STORE: mkKv() };
-  await assert.rejects(aeroRoute(req('set=nav'), env, ctx, H, D), (e) => e.status === 502 && /OurAirports navaids\.csv 503/.test(e.message));
+  await assert.rejects(aeroRoute(req('set=nav'), env, ctx, H, D), (e) => e.status === 502 && /OurAirports (navaids|runways)\.csv 503/.test(e.message));
   assert.equal(env.STORE.m.size, 0);
   /* a short file (a broken download) is not kept either */
   globalThis.fetch = async (u) => new Response(/navaids/.test(u) ? NAV_HEAD + '\n' + NAV_ROWS.join('\n') : RWY_CSV);
   await assert.rejects(aeroRoute(req('set=nav'), env, ctx, H, D), (e) => e.status === 502 && /incomplete/.test(e.message));
   assert.equal(env.STORE.m.size, 0);
-  /* three cells at once on a cold isolate: one build */
-  fetches = []; globalThis.fetch = async (u) => { await new Promise((r) => setTimeout(r, 5)); return okFetch(u); };
-  const rs = await Promise.all(['16,120', '24,112', '24,120'].map((c) => aeroRoute(req('cell=' + c), env, ctx, H, D)));
-  assert.ok(rs.every((r) => r.status === 200));
-  assert.equal(fetches.length, 2, 'navaids.csv and runways.csv once: ' + fetches.join(' '));
+  /* KV can't be read: 503, nothing fetched, nothing written */
+  fetches = []; globalThis.fetch = okFetch;
+  const down = { ...mkKv(), async get() { throw new Error('KV down'); }, async put() { throw new Error('should not write'); } };
+  await assert.rejects(aeroRoute(req('cell=16,120'), { STORE: down }, ctx, H, D), (e) => e.status === 503);
+  await assert.rejects(aeroRoute(req('set=nav'), { STORE: down }, ctx, H, D), (e) => e.status === 503);
+  assert.equal(fetches.length, 0);
+  /* KV refuses the write (the day's writes used up): the built data still goes out */
+  const full = mkKv(); full.put = async () => { throw new Error('KV put() limit exceeded'); };
+  const r = await aeroRoute(req('cell=24,112'), { STORE: full }, ctx, H, D);
+  assert.equal(r.status, 200);
+  assert.deepEqual((await r.json()).rwy.map((x) => x[0]), ['ZGHA']);
+  await Promise.all(waits.splice(0));
 });
 
-await test('older than 14 days: served from KV, built again in the background', async () => {
-  _aeroReset(); globalThis.fetch = okFetch;
+await test('several cells at once on a cold isolate: each request builds for itself (no promise shared between requests)', async () => {
+  _aeroReset(); edge.clear(); fetches = [];
+  const env = { STORE: mkKv() };
+  globalThis.fetch = async (u) => { await new Promise((r) => setTimeout(r, 5)); return okFetch(u); };
+  const rs = await Promise.all(['16,120', '24,112', '24,120'].map((c) => aeroRoute(req('cell=' + c), env, ctx, H, D)));
+  assert.ok(rs.every((r) => r.status === 200));
+  assert.equal(fetches.length, 6);
+  /* once built, this isolate keeps the runways: the next cell reads nothing */
+  fetches = []; env.STORE.gets.length = 0;
+  assert.equal((await aeroRoute(req('cell=32,-128'), env, ctx, H, D)).status, 200);
+  assert.equal(fetches.length, 0); assert.deepEqual(env.STORE.gets, []);
+  const src = readFileSync(new URL('../src/aero.js', import.meta.url), 'utf8');
+  assert.ok(!/MEM\.\w+\s*=\s*[^;]*aeroBuild\(/.test(src) && !/building/.test(src), 'no build promise kept in the isolate');
+  await Promise.all(waits.splice(0));
+});
+
+await test('older than 14 days: served from KV, built again in the background, once an hour per isolate', async () => {
+  _aeroReset(); globalThis.fetch = okFetch; edge.clear();
   const env = { STORE: mkKv() };
   await aeroRoute(req('set=nav'), env, ctx, H, D);
-  NOW = T0 + 15 * 86400_000; fetches = []; waits.length = 0;
+  await Promise.all(waits.splice(0));
+  NOW = T0 + 15 * 86400_000; fetches = []; edge.clear();
   const r = await aeroRoute(req('set=nav'), env, ctx, H, D);
   assert.equal(r.status, 200);
-  assert.equal(waits.length, 1, 'a rebuild in the background');
-  await Promise.all(waits.splice(0));
+  const bg = waits.splice(0);
+  assert.equal(bg.length, 2, 'the edge write and a rebuild in the background');
+  /* another request meanwhile does not start a second one */
+  edge.clear(); await aeroRoute(req('set=nav'), env, ctx, H, D);
+  await Promise.all(waits.splice(0)); await Promise.all(bg);
   assert.equal(fetches.length, 2);
   assert.equal(+env.STORE.m.get('aero:v1:t'), NOW);
   NOW = T0;
@@ -197,8 +244,8 @@ function grab(start) {
 }
 const box = {};
 vm.createContext(box);
-vm.runInContext(['const S=', 'const N=', 'function aeroDest(', 'function aeroBrg(', 'function aeroCl(', 'function aeroRwEnds(', 'const aeroRwN=', 'function aeroRteLegs('].map(grab).join('\n')
-  + '\nthis.f={aeroDest,aeroBrg,aeroCl,aeroRwEnds,aeroRwN,aeroRteLegs};', box);
+vm.runInContext(['const S=', 'const N=', 'const AERO_RW=', 'const aeroWrap=', 'const aeroRwKey=', 'function aeroDest(', 'function aeroBrg(', 'function aeroCl(', 'function aeroRwEnds(', 'const aeroRwOpp=', 'const aeroRwN=', 'function aeroRteLegs('].map(grab).join('\n')
+  + '\nthis.f={aeroDest,aeroBrg,aeroCl,aeroRwEnds,aeroRwN,aeroRwOpp,aeroRwKey,aeroRteLegs};', box);
 const F0 = box.f, plain = (v) => JSON.parse(JSON.stringify(v));
 /* (values made in the vm are another realm's arrays: compared as plain data) */
 const F = Object.fromEntries(Object.entries(F0).map(([k, fn]) => [k, (...a) => plain(fn(...a))]));
@@ -216,10 +263,19 @@ await test('EFB: an extended centreline is 10 NM with a tick each NM, longer at 
   g.ticks.forEach((t, i) => { const mid = [(t[0][0] + t[1][0]) / 2, (t[0][1] + t[1][1]) / 2]; assert.ok(Math.abs(nmBetween(g.line[0], mid) - (i + 1)) < 0.05); });
 });
 
+await test('EFB: the cell of a plan airport is always one the server serves', () => {
+  for (const [la, lo] of [[51.88, -176.64], [28.2, -177.38], [22.58, 120.35], [37.62, -122.38], [-89.99, 0], [0, -180], [0, 179.99]]) {
+    const k = F.aeroRwKey(la, lo), [cla, clo] = k.split(',').map(Number);
+    assert.ok(cla % 8 === 0 && clo % 8 === 0 && cla >= -88 && cla <= 80 && clo >= -176 && clo <= 176, k);
+  }
+  assert.equal(F.aeroRwKey(51.88, -176.64), '48,176');
+});
+
 await test('EFB: runway ends point away from the runway', () => {
   const e = F.aeroRwEnds(['RCKH', '09', 22.5776, 120.335, '27', 22.5766, 120.365, 10335]);
   assert.equal(e[0].id, '09'); assert.ok(Math.abs(e[0].out - 272) < 1, String(e[0].out));
   assert.equal(e[1].id, '27'); assert.ok(Math.abs(e[1].out - 92) < 1, String(e[1].out));
+  assert.equal(F.aeroRwOpp('09'), '27'); assert.equal(F.aeroRwOpp('18L'), '36R'); assert.equal(F.aeroRwOpp('36C'), '18C'); assert.equal(F.aeroRwOpp('27'), '09');
   assert.equal(F.aeroRwN('RW9'), '09'); assert.equal(F.aeroRwN('36R'), '36R'); assert.equal(F.aeroRwN('rw18l'), '18L');
 });
 

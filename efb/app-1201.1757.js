@@ -1233,7 +1233,8 @@ function aeroCells(sz,b,c,cap){const keys=[],la1=Math.max(-88,Math.floor(b.s/sz)
   const d=k=>{const p=k.split(",").map(Number);return Math.hypot(p[0]+sz/2-c.lat,aeroWrap(p[1]+sz/2-c.lng))};return keys.sort((a,b2)=>d(a)-d(b2)).slice(0,cap)}
 const aeroBoxIn=(B,la0,lo0,la1,lo1)=>B.some(x=>!(la1<=x[0]||la0>=x[2]||lo1<=x[1]||lo0>=x[3]));
 function aeroIfrIn(lv,key){const p=String(key).split(",").map(Number),sz=IFR_SZ[lv];if(aeroBoxIn(AERO_US,p[0],p[1],p[0]+sz,p[1]+sz))return true;try{return cnCellIn(lv,key)&&cnAuthed()}catch(e){return false}}
-const aeroRwKey=(la,lo)=>Math.floor(la/AERO_RW)*AERO_RW+","+Math.floor(aeroWrap(lo)/AERO_RW)*AERO_RW;
+/* (180 is not on the 8-degree grid: west of -176 is the cell at 176, which runs on across the date line) */
+const aeroRwKey=(la,lo)=>Math.max(-88,Math.min(88-AERO_RW,Math.floor(la/AERO_RW)*AERO_RW))+","+aeroWrap(Math.floor(aeroWrap(lo)/AERO_RW)*AERO_RW);
 /* ---- loading ---- */
 function aeroNavLoad(){if(!vam.url||AERO.nav||AERO.navBusy||Date.now()<AERO.navNext)return;AERO.navBusy=true;
   vamGet("/api/efb/aero?set=nav",45000).then(j=>{if(!j||!Array.isArray(j.nav))throw new Error((j&&j.error)||"No data");AERO.nav=j.nav;AERO.navV=j.v||"";AERO.navFails=0;AERO.err=null;AERO.ver++})
@@ -1262,6 +1263,8 @@ function aeroCl(la,lo,out,nm){const n=nm||10,end=aeroDest(la,lo,out,n),ticks=[];
   return{line:[[+lo.toFixed(6),+la.toFixed(6)],end],ticks}}
 /* a runway [apt, le, lela, lelo, he, hela, helo, len] -> both ends: { id, la, lo, out } (out: the bearing away from the runway) */
 function aeroRwEnds(r){return[{id:r[1],la:r[2],lo:r[3],out:aeroBrg(r[5],r[6],r[2],r[3])},{id:r[4],la:r[5],lo:r[6],out:aeroBrg(r[2],r[3],r[5],r[6])}]}
+/* the other end of a runway: 09 -> 27, 18L -> 36R */
+const aeroRwOpp=s=>{const m=aeroRwN(s).match(/^(\d\d)([LRC]?)$/);return m?String((+m[1]+17)%36+1).padStart(2,"0")+({L:"R",R:"L"}[m[2]]||m[2]):""};
 const aeroRwN=s=>{const m=S(s).toUpperCase().replace(/^RW/,"").match(/^(\d{1,2})([LRC]?)$/);return m?String(+m[1]).padStart(2,"0")+m[2]:S(s).toUpperCase()};
 /* the plan's airways, from its navigation log: one line per run of legs on the same airway (not SIDs, STARs or directs) */
 function aeroRteLegs(fixes,o){const F=[];let prev=null,grp=null,plo=null;const uw=lo=>{if(plo!=null){while(lo-plo>180)lo-=360;while(lo-plo<-180)lo+=360}plo=lo;return lo};
@@ -1273,12 +1276,12 @@ function aeroRteLegs(fixes,o){const F=[];let prev=null,grp=null,plo=null;const u
     if(awy&&prev){if(grp&&grp.i===via)grp.c.push(p);else{grp={i:via,c:[prev,p]};F.push(grp)}}else grp=null;prev=p});
   return F}
 /* the route's points, on a 0.1-degree grid, for "is this on the route" */
-function aeroRteIdx(){const e=typeof reGet==="function"?reGet():null,k=(ofp&&ofp._sample?"":O().id)+"|"+(e?e.length+":"+(e[0]&&e[0].n)+(e[e.length-1]&&e[e.length-1].n):"")+"|"+aeroRm();
+function aeroRteIdx(){const e=typeof reGet==="function"?reGet():null,k=(ofp&&ofp._sample?"":O().id)+"|"+(e?e.map(q=>q.n+"@"+(+q.lat).toFixed(3)+","+(+q.lon).toFixed(3)).join(" "):"")+"|"+aeroRm();
   if(AERO.ixK===k&&AERO.ix)return AERO.ix;AERO.ixK=k;const M=new Map();
   if(aeroRm())try{routePts().pts.forEach(q=>{if(q.apt||q.toc)return;const lo=aeroWrap(q.lon),key=Math.round(q.lat*10)+","+Math.round(lo*10);let L=M.get(key);if(!L)M.set(key,L=[]);L.push({n:S(q.n).toUpperCase(),la:q.lat,lo})})}catch(e){}
   return AERO.ix={M,k}}
 function aeroNearRte(ix,la,lo,id){if(!ix||!ix.M.size)return false;const a=Math.round(la*10),b=Math.round(aeroWrap(lo)*10),dl=.03/Math.max(.2,Math.cos(la*Math.PI/180));
-  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++){const L=ix.M.get((a+i)+","+(b+j));if(L)for(const p of L)if(Math.abs(p.la-la)<.03&&Math.abs(aeroWrap(p.lo-lo))<dl&&(!id||p.n===id))return true}return false}
+  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++){let bj=b+j;if(bj>1800)bj-=3600;else if(bj<-1800)bj+=3600;const L=ix.M.get((a+i)+","+bj);if(L)for(const p of L)if(Math.abs(p.la-la)<.03&&Math.abs(aeroWrap(p.lo-lo))<dl&&(!id||p.n===id))return true}return false}
 /* ---- the data set MapLibre draws ---- */
 function aeroDataKey(){let np="";try{if(typeof NP!=="undefined")aeroPlan().forEach(p=>{const d=NP.data[p.n];np+=d?d.at||1:0})}catch(e){}
   return [IFR.ver,AERO.ver,aeroFull()&&!ifrLv()?1:0,aeroRteIdx().k,np].join("|")}
@@ -1289,7 +1292,8 @@ function aeroFC(){const F=[],full=aeroFull()&&!ifrLv(),ix=aeroRteIdx(),navIx=new
   const put=(M,id,la,lo)=>{let L=M.get(id);if(!L)M.set(id,L=[]);L.push([la,lo])};
   const near=(M,id,la,lo,d)=>{const L=M.get(id);return !!L&&L.some(p=>Math.abs(p[0]-la)<d&&Math.abs(aeroWrap(p[1]-lo))<d/Math.max(.2,Math.cos(la*Math.PI/180)))};
   if(full){const seenR=new Set(),seenF=new Set(),seenN=new Set();
-    Object.keys(IFR.cells).forEach(k=>{const lv=k[0],c=IFR.cells[k];if(!c||!c.d||(lv!=="H"&&lv!=="L"))return;const d=c.d;
+    /* high cells first: a route or navaid in both keeps the high level (shown from further out) */
+    Object.keys(IFR.cells).sort((a,b)=>(a[0]==="H"?0:1)-(b[0]==="H"?0:1)).forEach(k=>{const lv=k[0],c=IFR.cells[k];if(!c||!c.d||(lv!=="H"&&lv!=="L"))return;const d=c.d;
       (d.routes||[]).forEach(r=>{const rk=r[0]+"|"+r[1];if(seenR.has(rk))return;seenR.add(rk);const id=S(r[1]),rn=/^[TQ]\d/.test(id)||/RNAV/i.test(r[2])?1:0;
         (r[9]||[]).forEach(g=>{if(!g||g.length<2)return;const a=g[0],b=g[g.length-1],rt=aeroNearRte(ix,a[1],a[0])&&aeroNearRte(ix,b[1],b[0])?1:0;
           F.push({type:"Feature",geometry:{type:"LineString",coordinates:g},properties:{t:"awy",lv,i:id,rn,rt}})})});
@@ -1322,7 +1326,7 @@ function aeroFC(){const F=[],full=aeroFull()&&!ifrLv(),ix=aeroRteIdx(),navIx=new
   /* a plan airport OurAirports has no runway ends for: the runways the simulator gave (Polaris Navdata), one per end */
   plan.forEach(ap=>{if(done.has(ap.n)||typeof NP==="undefined")return;let d=null;try{d=NP.data[ap.n]||(typeof npLocal==="function"?npLocal(ap.n):null)}catch(e){}
     const rw=d&&Array.isArray(d.rw)?d.rw.filter(x=>isFinite(x.la)&&isFinite(x.lo)&&isFinite(x.h)):[];
-    rw.forEach(x=>{const e={id:x.n,la:+x.la,lo:+x.lo,out:((+x.h+180)%360)},mine=aeroRwN(ap.rw)&&aeroRwN(x.n)===aeroRwN(ap.rw);cl(e,ap.role==="arr"&&mine?2:1)})});
+    rw.forEach(x=>{const e={id:x.n,la:+x.la,lo:+x.lo,out:((+x.h+180)%360)},r=aeroRwN(ap.rw),mine=r&&aeroRwN(x.n)===r,far=r&&aeroRwOpp(x.n)===r;cl(e,(ap.role==="arr"&&mine)||(ap.role==="dep"&&far)?2:1)})});
   return{type:"FeatureCollection",features:F}}
 function aeroRteFC(){const F=[];if(aeroRm()&&!(typeof reGet==="function"&&reGet())){const x=O();aeroRteLegs(x.fixes,x.o).forEach(g=>F.push({type:"Feature",geometry:{type:"LineString",coordinates:g.c},properties:{i:g.i}}))}
   return{type:"FeatureCollection",features:F}}
@@ -1369,7 +1373,9 @@ function aeroLayers(dark,sat,rm,full){const D=dark||sat,t=D?"-d":"-l",F=["Noto S
   st.sources.aero={type:"geojson",data:aeroFC(),buffer:64,tolerance:.4};st.sources.aerorte={type:"geojson",data:aeroRteFC(),buffer:64,tolerance:.4};AERO.setKey=aeroDataKey();AERO.rteKey=aeroRteKey();
   if(full)st.layers=st.layers.filter(l=>!/^oaip-nav/.test(l.id));
   const L=aeroLayers(dark,baseKey()==="sat",aeroRm(),full);
-  {const i=st.layers.findIndex(l=>/^(water-name|apt-name|place-)/.test(l.id));if(i<0)st.layers=st.layers.concat(L.lines);else st.layers.splice(i,0,...L.lines)}
+  /* an FAA chart base map (opaque raster over the vector map's names) has the lines over it, under the symbols */
+  const ras=!!BASES[baseKey()].ras&&baseKey()!=="sat";
+  {const i=st.layers.findIndex(l=>ras?l.id==="apt-pt":/^(water-name|apt-name|place-)/.test(l.id));if(i<0)st.layers=st.layers.concat(L.lines);else st.layers.splice(i,0,...L.lines)}
   {const i=st.layers.findIndex(l=>l.id==="apt-pt");if(i<0)st.layers=st.layers.concat(L.syms);else st.layers.splice(i,0,...L.syms)}
   return st}}
 function aeroRteKey(){return aeroRteIdx().k+"|"+(typeof reGet==="function"&&reGet()?1:0)}
@@ -1378,9 +1384,13 @@ function aeroTick(){const m=VEC.map;if(!m||!VEC.ready||!aeroOn())return;
   if(!m._aeroImg){m._aeroImg=true;m.on("styleimagemissing",e=>{const id=e.id;try{if(m.hasImage(id))return;if(/^ifr-/.test(id))m.addImage(id,ifrIcon(id),{pixelRatio:2});else if(/^aero-/.test(id))m.addImage(id,aeroIcon(id),{pixelRatio:2})}catch(er){}})}
   const now=Date.now();
   /* a new data set is cut into tiles again by MapLibre: never in the middle of a pan or pinch, at most about 3 times a second */
-  if(!mapBusy()&&now-AERO.setAt>350){const k=aeroDataKey();if(k!==AERO.setKey){const s=m.getSource("aero");if(s){AERO.setKey=k;AERO.setAt=now;try{s.setData(aeroFC())}catch(e){}}}
-    const rk=aeroRteKey();if(rk!==AERO.rteKey){const s=m.getSource("aerorte");if(s){AERO.rteKey=rk;try{s.setData(aeroRteFC())}catch(e){}}}}
-  if(now-AERO.tickAt<300)return;AERO.tickAt=now;
+  /* whatever is put off here (a data set during a gesture or inside the 350 ms, cells inside the 300 ms) is done by one
+     coalesced call a little later: data that comes in meanwhile asks only through mapSched, which can land in that window */
+  const later=()=>{if(!AERO.tm&&cur==="map")AERO.tm=setTimeout(()=>{AERO.tm=0;if(cur==="map")try{aeroTick()}catch(e){}},400)};
+  if(mapBusy()||now-AERO.setAt<=350)later();
+  else{const k=aeroDataKey();if(k!==AERO.setKey){const s=m.getSource("aero");if(s){AERO.setAt=now;try{s.setData(aeroFC());AERO.setKey=k}catch(e){later()}}}
+    const rk=aeroRteKey();if(rk!==AERO.rteKey){const s=m.getSource("aerorte");if(s){try{s.setData(aeroRteFC());AERO.rteKey=rk}catch(e){later()}}}}
+  if(now-AERO.tickAt<300){later();return}AERO.tickAt=now;
   const z=m.getZoom();let bb,c;try{bb=m.getBounds();c=m.getCenter()}catch(e){return}const b={s:bb.getSouth(),w:bb.getWest(),n:bb.getNorth(),e:bb.getEast()};
   const full=aeroFull()&&!ifrLv(),plan=aeroPlan();
   if(full&&z>=4){aeroNavLoad();

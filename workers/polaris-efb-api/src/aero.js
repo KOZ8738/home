@@ -13,8 +13,7 @@
 
    KV (STORE): aero:v1:nav and aero:v1:rwy (the whole world, built from the two CSV files, ~0.5 and ~1 MB),
    aero:v1:t (when). Rebuilt in the background every 14 days, like the airports (apts). Each answer is kept at the
-   edge for a day (per version), and the parsed runways in the isolate for an hour, so a pan over a region reads KV
-   once. Public, like the airports: the data is public domain. */
+   edge for a day, and the parsed runways in the isolate for an hour, so a pan over a region reads KV once at most. Public, like the airports: the data is public domain. */
 
 const SRC = 'https://davidmegginson.github.io/ourairports-data/';
 const KV_P = 'aero:v1:', REBUILD = 14 * 86400_000, MEM_TTL = 3600_000;
@@ -76,10 +75,11 @@ export function rwyRows(text) {
   return out;
 }
 
-/* the runways of one cell (by the le end) */
+/* the runways of one cell (by the le end); 180 is not on the 8-degree grid, so the cell at 176 runs on across the
+   date line to -176 (Adak, Midway, Wallis) */
 export function rwyCell(rows, la, lo, sz) {
-  const s = sz || AERO_CELL;
-  return rows.filter((r) => r[2] >= la && r[2] < la + s && r[3] >= lo && r[3] < lo + s);
+  const s = sz || AERO_CELL, wrap = lo + s > 180;
+  return rows.filter((r) => r[2] >= la && r[2] < la + s && (wrap ? r[3] >= lo || r[3] < lo + s - 360 : r[3] >= lo && r[3] < lo + s));
 }
 export function cellParse(v, sz) {
   const s = sz || AERO_CELL, m = String(v || '').match(/^(-?\d{1,2}),(-?\d{1,3})$/); if (!m) return null;
@@ -87,30 +87,33 @@ export function cellParse(v, sz) {
   return [la, lo];
 }
 
-/* the whole world, from OurAirports, into KV */
+/* the whole world, from OurAirports, into KV. A store that refuses the write (full, the day's writes used up) still
+   lets this answer go out. */
 export async function aeroBuild(env, fetchT) {
   const get = async (f) => { const r = await fetchT(SRC + f, 30000, { headers: { 'User-Agent': 'PolarisEFB/1.0 (virtual airline EFB)' } }); if (!r.ok) throw new Error('OurAirports ' + f + ' ' + r.status); return r.text(); };
-  const nav = navRows(await get('navaids.csv')), rwy = rwyRows(await get('runways.csv'));
+  const [nt, rt] = await Promise.all([get('navaids.csv'), get('runways.csv')]);
+  const nav = navRows(nt), rwy = rwyRows(rt);
   if (nav.length < 1000 || rwy.length < 1000) throw new Error('OurAirports data looks incomplete');
   const v = new Date().toISOString().slice(0, 10), a = JSON.stringify({ v, nav }), b = JSON.stringify({ v, rwy });
   const kv = env && env.STORE;
-  if (kv) { await kv.put(KV_P + 'nav', a, { expirationTtl: 60 * 86400 }); await kv.put(KV_P + 'rwy', b, { expirationTtl: 60 * 86400 }); await kv.put(KV_P + 't', String(Date.now()), { expirationTtl: 60 * 86400 }); }
+  if (kv) { try { await kv.put(KV_P + 'nav', a, { expirationTtl: 60 * 86400 }); await kv.put(KV_P + 'rwy', b, { expirationTtl: 60 * 86400 }); await kv.put(KV_P + 't', String(Date.now()), { expirationTtl: 60 * 86400 }); } catch (e) { console.warn('[aero] KV', e && e.message); } }
   MEM.rwy = { at: Date.now(), v, rows: rwy };
   return { nav: a, rwy: b };
 }
 
-const MEM = { rwy: null, building: null };
-/* one build at a time in this isolate (a pan asks for several cells at once on a cold start) */
-function buildOnce(env, fetchT) {
-  if (!MEM.building) MEM.building = aeroBuild(env, fetchT).finally(() => { MEM.building = null; });
-  return MEM.building;
-}
+/* Only finished values are kept in the isolate (MEM.rwy), never a promise: Workers refuse a promise made by one request
+   to another (see cached() in index.js). A missing data set is built by the request that finds it missing; the
+   background rebuild after 14 days is started at most once an hour per isolate (MEM.rebuildAt), and nobody waits on it. */
+const MEM = { rwy: null, rebuildAt: 0 };
+class StoreDown extends Error {}
 async function body(env, ctx, set, fetchT) {
   const kv = env && env.STORE;
-  let b = kv ? await kv.get(KV_P + set).catch(() => null) : null;
-  if (!b) return (await buildOnce(env, fetchT))[set];
-  const t = kv ? +(await kv.get(KV_P + 't').catch(() => 0)) || 0 : 0;
-  if (Date.now() - t > REBUILD && ctx && ctx.waitUntil && !MEM.building) ctx.waitUntil(buildOnce(env, fetchT).catch(() => {}));
+  if (!kv) return (await aeroBuild(env, fetchT))[set];
+  /* a store that can't be read is not a missing data set: no rebuild (and its writes) from every request meanwhile */
+  let b; try { b = await kv.get(KV_P + set); } catch (e) { throw new StoreDown('the store can’t be read just now'); }
+  if (!b) return (await aeroBuild(env, fetchT))[set];
+  let t = null; try { t = +(await kv.get(KV_P + 't')) || 0; } catch (e) { t = null; }
+  if (t != null && Date.now() - t > REBUILD && ctx && ctx.waitUntil && Date.now() - MEM.rebuildAt > 3600_000) { MEM.rebuildAt = Date.now(); ctx.waitUntil(aeroBuild(env, fetchT).catch((e) => console.warn('[aero] rebuild', e && e.message))); }
   return b;
 }
 async function rwyAll(env, ctx, fetchT) {
@@ -120,24 +123,23 @@ async function rwyAll(env, ctx, fetchT) {
   return MEM.rwy;
 }
 
-/* d: { fetchT, HttpError } from index.js */
+/* d: { fetchT, HttpError } from index.js. Both answers are kept at the edge for a day under a fixed key, looked up first,
+   so a cold isolate serves a region already asked for without reading KV (a rebuild shows within a day). */
 export async function aeroRoute(url, env, ctx, h, d) {
   const set = url.searchParams.get('set'), cellQ = url.searchParams.get('cell');
   const hdr = { ...h, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=86400' };
-  if (set === 'nav') {
-    const b = await body(env, ctx, 'nav', d.fetchT).catch((e) => { throw new d.HttpError(502, 'Navaids are not available just now (' + (e.message || 'error') + ')'); });
-    return new Response(b, { status: 200, headers: hdr });
-  }
-  const c = cellParse(cellQ); if (!c) throw new d.HttpError(400, 'set=nav, or cell=lat,lon on the ' + AERO_CELL + ' degree grid');
-  const all = await rwyAll(env, ctx, d.fetchT).catch((e) => { throw new d.HttpError(502, 'Runways are not available just now (' + (e.message || 'error') + ')'); });
-  const cache = typeof caches !== 'undefined' ? caches.default : null, ck = new Request('https://aero-cache.local/v1/' + all.v + '/' + c[0] + '/' + c[1]);
+  const c = set === 'nav' ? null : cellParse(cellQ); if (set !== 'nav' && !c) throw new d.HttpError(400, 'set=nav, or cell=lat,lon on the ' + AERO_CELL + ' degree grid');
+  const fail = (what) => (e) => { throw new d.HttpError(e instanceof StoreDown ? 503 : 502, what + ' are not available just now (' + ((e && e.message) || 'error') + ')'); };
+  const cache = typeof caches !== 'undefined' ? caches.default : null, ck = new Request('https://aero-cache.local/v2/' + (c ? c[0] + '/' + c[1] : 'nav'));
   let r = cache ? await cache.match(ck) : null;
   if (!r) {
-    r = new Response(JSON.stringify({ v: all.v, cell: c, rwy: rwyCell(all.rows, c[0], c[1]) }), { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=86400' } });
-    if (cache) { const p = cache.put(ck, r.clone()); if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p; }
+    const txt = c ? await rwyAll(env, ctx, d.fetchT).then((all) => JSON.stringify({ v: all.v, cell: c, rwy: rwyCell(all.rows, c[0], c[1]) }), fail('Runways'))
+      : await body(env, ctx, 'nav', d.fetchT).catch(fail('Navaids'));
+    r = new Response(txt, { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=86400' } });
+    if (cache) { const p = cache.put(ck, r.clone()).catch(() => {}); if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p; }
   }
   const hd = new Headers(r.headers); for (const [k, v] of Object.entries(hdr)) hd.set(k, v);
   return new Response(r.body, { status: 200, headers: hd });
 }
 /* (tests) */
-export function _aeroReset() { MEM.rwy = null; MEM.building = null; }
+export function _aeroReset() { MEM.rwy = null; MEM.rebuildAt = 0; }

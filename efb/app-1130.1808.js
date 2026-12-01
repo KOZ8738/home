@@ -27,6 +27,8 @@ const cell=(k,v,cls)=>`<div class="cell"><span class="k">${k}</span><span class=
 /* theme */
 function isDark(){const t=store.get("theme","auto");return t==="night"||(t==="auto"&&matchMedia("(prefers-color-scheme: dark)").matches)}
 function applyTheme(){const t=store.get("theme","auto");if(t==="auto")root.removeAttribute("data-theme");else root.setAttribute("data-theme",t==="night"?"dark":"light");
+  /* MUI: the classes some drawings and styles ask for (:root.dark, :root:not(.light)), set only while a theme is forced */
+  root.classList.toggle("dark",t==="night");root.classList.toggle("light",t==="day");
 }
 applyTheme();
 
@@ -2104,7 +2106,7 @@ const AS={open:false,icao:null,tab:store.get("asTab","charts"),cat:store.get("as
 const AS_CATS=[["STAR","Arrivals"],["APP","Approaches"],["TAXI","Airport diagram,Hot spots,LAHSO"],["SID","Departures"],["REF","Minimums,Other"]];
 const asCatOf=g=>{for(const c of AS_CATS)if(c[1].split(",").includes(g))return c[0];return"REF"};
 function asOpen(icao,tab){if(icao)AS.icao=String(icao).toUpperCase();if(!AS.icao){const a=chApts()[0];AS.icao=a?a[1]:"KSFO"}if(tab){AS.tab=tab;store.set("asTab",tab)}AS.view="apt";AS.open=true;
-  const lp=$("#mlPanel");if(lp)lp.hidden=true;asLoad(AS.icao);if(typeof ovLoad==="function")ovLoad(AS.icao);asUi()}
+  const lp=$("#mlPanel");if(lp){lp.hidden=true;const lb=$("#mlBtn");if(lb)lb.setAttribute("aria-expanded","false")/* MUI */}asLoad(AS.icao);if(typeof ovLoad==="function")ovLoad(AS.icao);asUi()}
 function asLoad(icao,n){if(!vam.url||!icao||AS.data[icao]||AS.loading[icao])return;AS.loading[icao]=true;delete AS.err[icao];
   vamGet("/api/efb/airport?icao="+encodeURIComponent(icao),25000).then(j=>{if(j&&j.error&&!j.airport&&!j.notFound)throw new Error(j.error);AS.data[icao]=j})
     .catch(e=>{if(!n){setTimeout(()=>{AS.loading[icao]=false;asLoad(icao,1)},1500);return"retry"}AS.err[icao]=e.message})
@@ -10214,7 +10216,9 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 @container screen (min-width:761px){.screen .chwrap.split.split{grid-template-columns:var(--sdw) minmax(0,1fr)}}
 @media (min-width:821px){.screen .kb.kb{grid-template-columns:var(--sdw) 1fr}}
 /* the tab bar: a light grey by day, so it reads as a bar under the white panels */
-:root:not([data-theme="dark"]) .screen{--ft-bg:#E6EBEC}
+/* MUI: by day only. Automatic with a dark system keeps the dark bar (before, it got this grey under the night ink) */
+:root[data-theme="light"] .screen{--ft-bg:#E6EBEC}
+@media not all and (prefers-color-scheme:dark){:root:not([data-theme="dark"]) .screen{--ft-bg:#E6EBEC}}
 /* the OFP's cover in Documents: its first page */
 .dk-ofp{position:absolute;inset:0;width:100%;height:100%;background:#fff;display:block}
 .dk-ofp text{font-family:ui-monospace,Menlo,Consolas,"Courier New",monospace;font-size:13px;fill:#111;white-space:pre}
@@ -10460,18 +10464,26 @@ document.head.insertAdjacentHTML("beforeend",`<style>
    A bar the width of the Map in place of the small player: Layers, the layer's name and frame, the frame's time; the
    colour scale; then play, NOW, back, a timeline of the frames to tap or drag along, and forward. The Map's panels
    and notes sit above it (--mb). */
-const RBX={drag:false};
+/* MUI: shown only while the Radar layer is on, and then as a small chip by the (i) button (play, the frame's time):
+   the full timeline and colour scale open from the chip and fold back into it, and only the full one takes room at
+   the Map's bottom edge (--rbh). The map itself always fills the view under it, so nothing needs resizing. The
+   choice is kept (rbFull). */
+const RBX={drag:false,full:store.get("rbFull",false)};
 const rbZ=t=>{const d=new Date(t*1000);return pad(d.getUTCHours())+pad(d.getUTCMinutes())+"Z"};
 radarBar=function(){const el=$("#radarBar");if(!el)return;const wrap=el.parentElement,off=!ML.radar||!RADAR.frames.length||RADAR.err;
-  if(wrap)wrap.classList.toggle("rb-on",!off);/* set only when it changes: showing it plays its opening animation */
-  if(off){if(!el.hidden)el.hidden=true;return}if(el.hidden)el.hidden=false;el.classList.add("rbx");el.classList.remove("rb-c");
+  if(wrap)wrap.classList.toggle("rb-on",!off&&RBX.full);/* set only when it changes: showing it plays its opening animation */
+  if(off){if(!el.hidden)el.hidden=true;return}if(el.hidden)el.hidden=false;el.classList.toggle("rbx",RBX.full);el.classList.toggle("rbm",!RBX.full);el.classList.remove("rb-c");
   const F=RADAR.frames,n=F.length,i=Math.max(0,Math.min(n-1,RADAR.i==null?n-1:RADAR.i)),f=F[i],ago=Math.max(0,Math.round((Date.now()/1000-f.time)/60)),live=i===n-1;
+  const playB=`<button type="button" class="rbx-ic" data-rb="play" aria-label="${RADAR.play?"Pause":"Play"} radar loop">${RADAR.play?'<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'}</button>`;
+  /* MUI: the chip */
+  if(!RBX.full){const h=`<div class="rbm-in">${playB}<button type="button" class="rbm-t${live?" live":""}" data-rb="full" aria-expanded="false" aria-label="Radar ${rbZ(f.time)}, ${live?"latest":ago+" min ago"}. Show radar timeline"><svg viewBox="0 0 24 24" aria-hidden="true" class="rd"><path d="M12 12 19 5"/><path d="M5.6 5.6a9 9 0 1 0 12.8 0M8.5 8.5a5 5 0 1 0 7 0"/><circle cx="12" cy="12" r="1.3"/></svg><b>${rbZ(f.time)}</b><span>${live?"Latest":ago+" min"}</span><svg viewBox="0 0 24 24" aria-hidden="true" class="cv"><path d="M6 15l6-6 6 6"/></svg></button></div>`;
+    if(el._rbh!==h){const fk=el.contains(document.activeElement)&&document.activeElement.dataset.rb;el._rbh=h;el.innerHTML=h;if(fk){const q=el.querySelector(`[data-rb="${fk}"]`);if(q)q.focus()}}return}
   /* a label under the half hours; under every frame when there are few */
   const lab=k=>n<=7||new Date(F[k].time*1000).getUTCMinutes()%30===0;
   /* asked for at every frame of a pan: only rewritten when it changes, so a press on a button is not lost */
   const html=`<div class="rbx-top"><button type="button" class="rbx-btn" data-rb="layers">Layers</button>
       <div class="rbx-t"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12 19 5M12 12a0 0 0 0 0 0 0"/><path d="M5.6 5.6a9 9 0 1 0 12.8 0M8.5 8.5a5 5 0 1 0 7 0"/><circle cx="12" cy="12" r="1.3"/></svg><b>Radar</b><span class="rbx-n">${i+1}/${n}</span></div>
-      <span class="rbx-now${live?" live":""}"><b>${rbZ(f.time)}</b>${live?"Latest":ago+" min ago"}</span></div>
+      <div class="rbx-end"><span class="rbx-now${live?" live":""}"><b>${rbZ(f.time)}</b>${live?"Latest":ago+" min ago"}</span><button type="button" class="rbx-btn rbx-min" data-rb="min" aria-expanded="true" aria-label="Hide radar timeline"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button></div></div>
     <div class="rbx-leg" aria-hidden="true"><i></i><div><span>Light</span><span>Moderate</span><span>Heavy</span><span>Extreme</span></div></div>
     <div class="rbx-row"><button type="button" class="rbx-ic" data-rb="play" aria-label="${RADAR.play?"Pause":"Play"} radar loop">${RADAR.play?'<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'}</button>
       <button type="button" class="rbx-ic rbx-nowb" data-rb="now" aria-label="Latest frame"${live?" disabled":""}>NOW</button>
@@ -10479,10 +10491,14 @@ radarBar=function(){const el=$("#radarBar");if(!el)return;const wrap=el.parentEl
       <div class="rbx-track" data-rbtrack role="slider" tabindex="0" aria-label="Radar frame" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="${i+1}" aria-valuetext="${rbZ(f.time)}">
         ${F.map((q,k)=>`<i class="${k<i?"p":k===i?"c":""}${lab(k)?" l":""}">${lab(k)?`<span>${rbZ(q.time)}</span>`:""}</i>`).join("")}<em style="left:${((i+.5)/n*100).toFixed(2)}%"></em></div>
       <button type="button" class="rbx-ic" data-rb="next" aria-label="Later frame"><svg viewBox="0 0 24 24" class="s"><path d="M9 5l7 7-7 7"/></svg></button></div>`;
-  if(el._rbh!==html){el._rbh=html;el.innerHTML=html}};
+  if(el._rbh!==html){const fk=el.contains(document.activeElement)&&document.activeElement.dataset.rb;/* MUI: keep the focus on the pressed button */
+    el._rbh=html;el.innerHTML=html;if(fk){const q=el.querySelector(`[data-rb="${fk}"]`);if(q)q.focus()}}};
+/* MUI: open the timeline from the chip, fold it back; the focus goes to the button that does the opposite */
+function rbFull(on){RBX.full=!!on;store.set("rbFull",RBX.full);radarBar();const q=document.querySelector(`#radarBar [data-rb="${on?"min":"full"}"]`);if(q)q.focus()}
 function rbAt(x){const t=document.querySelector("#radarBar [data-rbtrack]");if(!t||!RADAR.frames.length)return;const r=t.getBoundingClientRect(),n=RADAR.frames.length,k=Math.max(0,Math.min(n-1,Math.floor((x-r.left)/r.width*n)));if(k!==RADAR.i){radarPlay(false);radarSet(k)}}
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-rb]");if(!t||t.disabled)return;const v=t.dataset.rb,n=RADAR.frames.length;
   if(v==="layers"){try{wxPanelSet(true)}catch(er){}}
+  else if(v==="full"||v==="min")rbFull(v==="full");/* MUI */
   else if(v==="play")radarPlay(!RADAR.play);
   else if(v==="now"){radarPlay(false);radarSet(n-1)}
   else if(v==="prev"){radarPlay(false);radarSet(Math.max(0,RADAR.i-1))}
@@ -10533,6 +10549,18 @@ document.head.insertAdjacentHTML("beforeend",`<style>
   .rbx-t{font-size:13px}.rbx-now{padding:10px 8px 0}
   .rbx-track i span{font-size:9.5px}}
 @media (prefers-reduced-motion:reduce){.rbx-track em{transition:none}}
+/* MUI: the timeline's fold button, and the chip it folds into (bottom right, beside the (i) button, above the pinned charts) */
+.rbx-end{justify-self:end;display:flex;align-items:center;gap:6px}
+.rbx-min{display:grid;place-items:center;padding:0;width:36px}.rbx-min svg,.rbm-t svg.cv{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.screen.screen.screen[data-app="map"] .mapwrap .radarbar.rbm{left:auto!important;right:calc(max(8px,env(safe-area-inset-right,0px)) + 34px)!important;top:auto!important;bottom:calc(var(--pinh,0px) + 8px)!important;
+  width:auto!important;height:auto;padding:0!important;gap:0;border-radius:4px;background:transparent;border:0;box-shadow:0 8px 22px -14px var(--shadow);z-index:6;font-family:var(--f-ui)}
+.rbm-in{display:flex;align-items:stretch;height:36px}
+.rbm-in .rbx-ic{border-radius:4px 0 0 4px;margin:0}
+.rbm-t{display:flex;align-items:center;gap:7px;height:36px;box-sizing:border-box;margin-left:-1px;padding:0 9px 0 10px;border:1px solid var(--line);border-radius:0 4px 4px 0;background:var(--panel);color:var(--label);font:500 11.5px var(--f-ui);white-space:nowrap;cursor:pointer}
+.rbm-t b{font:600 12.5px var(--f-mono);color:var(--ink);letter-spacing:.03em}
+.rbm-t.live span{color:var(--green);font-weight:600}
+.rbm-t svg.rd{width:17px;height:17px;fill:none;stroke:var(--ink);stroke-width:1.6;stroke-linecap:round}
+.rbm-t:active{background:var(--line)}
 /* the pinned charts: in the middle of the Map's free width and on its bottom edge (on top of the radar timeline when
    it is open); when a panel opens on the left (Airports, NRST, the flight plan) they slide to the middle of what is left */
 @container screen (min-width:641px){
@@ -11019,6 +11047,11 @@ document.head.insertAdjacentHTML("beforeend",`<style>
    held sideways, up to 88 / 40 / 16 px on a large monitor */
 .screen{--ft-h:clamp(68px,calc(2.2cqw + 46px),88px);--ft-icn:clamp(28px,calc(.9cqw + 20px),40px);--ft-fs:clamp(12px,calc(.3cqw + 9.5px),16px);--ft-utc:clamp(20px,calc(.7cqw + 14px),30px);--ft-bg:var(--panel);--ft-ink:var(--ink);--ft-dim:var(--label);--ft-on:var(--brand);--ft-line:var(--line)}
 :root[data-theme="dark"] .screen{--ft-bg:#050506;--ft-ink:#F1F2F2;--ft-dim:#A1A4A6;--ft-on:#7CC2C9;--ft-line:#232326}
+/* MUI: Automatic with a dark system gets Night's colours, here and in the rules that had only the Night form */
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .screen{--ft-bg:#050506;--ft-ink:#F1F2F2;--ft-dim:#A1A4A6;--ft-on:#7CC2C9;--ft-line:#232326}
+  :root:not([data-theme="light"]) .fd-ic,:root:not([data-theme="light"]) .fm .fm-ic,:root:not([data-theme="light"]) .mc-row.on{color:var(--accent)}
+  :root:not([data-theme="light"]) .as-flb.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+  :root:not([data-theme="light"]) .vev-ap{color:#6FB6E8}:root:not([data-theme="light"]) .theme-btn .glow{opacity:0}}
 .ftabs{display:none}
 .screen.ft-on .appwin{grid-template-rows:var(--sbh) auto minmax(0,1fr) auto auto}
 .screen.ft-on .appwin>main{grid-row:3/4!important}
@@ -11135,6 +11168,41 @@ document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;
   if(cur!=="map"||e.defaultPrevented||document.getElementById("cxPick")||(typeof CV!=="undefined"&&CV.open))return;
   if(e.target&&/INPUT|TEXTAREA|SELECT/.test(e.target.tagName||""))return;
   for(const [open,close] of MAP_ESC){let on=false;try{on=open()}catch(x){}if(!on)continue;e.preventDefault();e.stopPropagation();try{close()}catch(x){}return}},true);
+/* MUI: the Map's pop-overs (Layers, Weather, the ⋯ menu) are one at a time. Opening one closes the others, however it
+   was opened (a tap, the keyboard, the radar timeline's Layers button); a tap or click anywhere else, the focus moving
+   elsewhere, or Esc closes it, and after Esc the focus goes back to what opened it. Opened from the keyboard, the
+   focus moves into it (the panels come later in the page than their buttons); ↑ ↓ move along the ⋯ menu. */
+const MPOP={ml:["#mlPanel","#mlBtn"],wx:["#wxPanel","#wxBtn"],mc:["#mcMenu","#mcMore"],from:{}};
+function mpIsOpen(k){const p=document.querySelector(MPOP[k][0]);return!!(p&&!p.hidden)}
+function mpClose(k){if(!mpIsOpen(k))return;
+  if(k==="mc")mcMenu(false);else if(k==="wx")wxPanelSet(false);
+  else{const p=$("#mlPanel"),b=$("#mlBtn");p.hidden=true;if(b)b.setAttribute("aria-expanded","false")}}
+function mpOthers(k){for(const o of["ml","wx","mc"])if(o!==k)mpClose(o)}
+function mpFirst(k){const p=document.querySelector(MPOP[k][0]);if(!p)return;
+  const q=[...p.querySelectorAll('button:not([disabled]),[href],input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])')].find(x=>x.offsetParent);if(q)q.focus()}
+{const _w=wxPanelSet;wxPanelSet=function(open){if(open){if(!mpIsOpen("wx"))MPOP.from.wx=document.activeElement;mpOthers("wx")}return _w.apply(this,arguments)}}
+{const _m=mcMenu;mcMenu=function(on){if(on){if(!mpIsOpen("mc"))MPOP.from.mc=document.activeElement;mpOthers("mc")}return _m.apply(this,arguments)}}
+/* outside: a click that came without a pointer press first (the keyboard, an assistive tool); a press is handled by each pop-over's own pointerdown */
+document.addEventListener("click",e=>{if(cur!=="map"||!e.target.closest)return;
+  for(const k of["ml","wx","mc"])if(mpIsOpen(k)&&!e.target.closest(MPOP[k].join(",")))mpClose(k)},true);
+document.addEventListener("click",e=>{if(cur!=="map"||!e.target.closest)return;const kb=e.detail===0;
+  if(e.target.closest("#mlBtn")&&mpIsOpen("ml")){MPOP.from.ml=e.target.closest("#mlBtn");mpOthers("ml");if(kb)mpFirst("ml")}
+  else if(kb&&e.target.closest("#wxBtn,[data-rb=layers]")&&mpIsOpen("wx"))mpFirst("wx");
+  else if(kb&&e.target.closest("#mcMore")&&mpIsOpen("mc"))mpFirst("mc");
+  /* a ⋯ row pressed a hidden button: the focus goes back to ⋯ */
+  else if(e.target.closest(".mcmenu [data-mc]")&&!mpIsOpen("mc"))setTimeout(()=>{const a=document.activeElement;if(!a||a===document.body||!a.isConnected||!a.offsetParent||a.closest(".mcmenu")){const b=$("#mcMore");if(b)b.focus()}},0)});
+function mpFocusOut(t){if(cur!=="map"||!t||!t.closest||t===document.body)return;for(const k of["ml","wx","mc"])if(mpIsOpen(k)&&!t.closest(MPOP[k].join(",")))mpClose(k)}
+document.addEventListener("focusin",e=>mpFocusOut(e.target));
+document.addEventListener("keydown",e=>{if(e.key==="Tab")setTimeout(()=>mpFocusOut(document.activeElement),0)});/* also when the window itself is not focused */
+/* Esc, before the Map's own Esc (which closes one thing at a time): every open pop-over, the focus back to its opener */
+window.addEventListener("keydown",e=>{if(e.key!=="Escape"||cur!=="map"||e.defaultPrevented)return;
+  if(document.getElementById("cxPick")||(typeof CV!=="undefined"&&CV.open))return;
+  const open=["mc","ml","wx"].filter(mpIsOpen);if(!open.length)return;e.preventDefault();e.stopPropagation();
+  const k=open[0],f=MPOP.from[k],ret=f&&f.isConnected&&f.offsetParent&&f!==document.body?f:document.querySelector(MPOP[k][1]);
+  open.forEach(mpClose);if(ret)try{ret.focus()}catch(x){}},true);
+document.addEventListener("keydown",e=>{if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;const m=document.getElementById("mcMenu");if(!m||!e.target.closest||!e.target.closest("#mcMenu,#mcMore"))return;
+  const it=[...m.querySelectorAll("button:not([disabled])")];if(!it.length)return;e.preventDefault();const i=it.indexOf(document.activeElement);
+  it[i<0?(e.key==="ArrowDown"?0:it.length-1):(i+(e.key==="ArrowDown"?1:it.length-1))%it.length].focus()});
 {const _u=updBar;updBar=function(){const r=_u.apply(this,arguments);mcPlace();return r}}
 {const _u=asUi;asUi=function(){const r=_u.apply(this,arguments);mcPlace();return r}}
 {const _f=fpUi;fpUi=function(){const r=_f.apply(this,arguments);mcPlace();return r}}

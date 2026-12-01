@@ -14,7 +14,7 @@
     const INTRO = {
         cruise: '巡航：FL350、M.78，AP1 和 A/THR 已接上，沿航線飛。試試把 ALT 轉到 10000，再拉出旋鈕。',
         ils: '進場：離地約 3000 呎，正從側面切入最後進場航道。按 APPR（ILS 會同時武裝 LOC 和 G/S），讓飛機自己截獲。右邊可以換跑道、天氣、風和故障。',
-        cold: '冷艙：電池關閉，所有燈都是暗的。照下方的流程表一步一步開，到「頂板」分頁操作。'
+        cold: '冷艙：電池關閉，所有燈都是暗的。照程序面板一步一步開，到「頂板」分頁操作。'
     };
 
     function applyScenario(name, quiet) {
@@ -56,18 +56,30 @@
         root.requestAnimationFrame(frame);
     }
 
+    // 分頁（LAY）：駕駛艙／頂板／故障。
+    // 桌機：「頂板」是駕駛艙的另一個視角（data-view="oh"：頂板換掉遮光板、PFD／ND 和中央座，ECAM 留在右邊），
+    // 手機：頂板是可以滑到的最後一個畫面，「頂板」分頁直接滑過去。「故障」分頁把整個駕駛艙藏起來。
     function setupTabs() {
         const ids = ['Fcu', 'Oh', 'Flt'];
         const tabs = ids.map((n) => $('tab' + n));
-        const panes = ids.map((n) => $('pane' + n));
+        const ck = $('paneFcu');
+        const row = $('ckStageRow');
         const show = (i, focus) => {
             tabs.forEach((t, j) => {
                 t.setAttribute('aria-selected', String(i === j));
                 t.tabIndex = i === j ? 0 : -1;
-                panes[j].hidden = i !== j;
             });
+            row.hidden = i === 2;
+            $('paneFlt').hidden = i !== 2;
+            if (L.phone()) {
+                ck.dataset.view = 'fcu';
+                if (i === 1) L.goSlide('頂板');
+            } else {
+                ck.dataset.view = i === 1 ? 'oh' : 'fcu';
+            }
             if (focus) tabs[i].focus();
             try { localStorage.setItem('a320-tab', String(i)); } catch (e) { /* 無痕模式等情況，忽略 */ }
+            L.fit();
         };
         tabs.forEach((t, i) => {
             t.addEventListener('click', () => show(i));
@@ -87,8 +99,242 @@
         return show;
     }
 
+    // ================= 版面（LAY）=================
+    // 桌機（≥ 900px 寬）：整個駕駛艙是固定設計尺寸的格線，用 CSS zoom 等比例縮放到剛好塞進視窗（不用捲動）；
+    // 手機（< 900px）：遮光板變成黏在上方的迷你 FCU 列，下面是左右滑動的畫面（PFD／ND／ECAM／MCDU／中央座／頂板）。
+    const L = (function () {
+        const mqPhone = root.matchMedia('(max-width: 899px)');
+        const phone = () => mqPhone.matches;
+        let slides = null, pager = null, slideEls = [], active = 0, ro = null, pending = null, pendingAt = 0;
+
+        // 等比例縮放：先用 zoom 1 量出設計尺寸，再算出塞得進視窗的倍率
+        function fit() {
+            const ck = $('paneFcu'), row = $('ckStageRow');
+            if (!ck || !row) return;
+            if (phone() || row.hidden) {
+                ck.style.zoom = '';
+                row.classList.remove('ck-docked');
+                row.style.removeProperty('--ck-h');
+                A.ui.zoom = 1;
+                return syncHeight();
+            }
+            ck.style.zoom = '1';
+            const w = ck.offsetWidth, h = ck.offsetHeight;
+            const aside = $('ckAside');
+            const docked = root.innerWidth >= 1200;
+            row.classList.toggle('ck-docked', docked);
+            const sideW = docked && aside ? aside.offsetWidth + 16 : 0;
+            const availW = row.clientWidth - sideW;
+            const top = row.getBoundingClientRect().top + root.scrollY;
+            const availH = root.innerHeight - top - 10;
+            const zw = availW / w, zh = availH / h;
+            // 高度太矮時不要縮到看不清楚（最小 0.58），寧可讓頁面捲動
+            const z = Math.max(0.45, Math.min(1.35, zw, Math.max(zh, 0.58)));
+            ck.style.zoom = z.toFixed(4);
+            row.style.setProperty('--ck-h', Math.round(h * z) + 'px');
+            A.ui.zoom = z;
+        }
+
+        // ---------- 手機：左右滑動的畫面 ----------
+        function setupSlides() {
+            slides = $('ckSlides');
+            pager = $('ckPager');
+            slideEls = Array.from(slides.querySelectorAll('.ck-sl'));
+            slideEls.forEach((s, i) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'ck-pg caption-1';
+                b.textContent = s.dataset.slide;
+                b.addEventListener('click', () => goSlide(i, true));
+                pager.append(b);
+            });
+            let t = 0;
+            slides.addEventListener('scroll', () => {
+                if (!phone()) return;
+                clearTimeout(t);
+                t = setTimeout(() => {
+                    // 按切換列捲過去的途中不要改目前畫面（平滑捲動會經過中間的畫面）
+                    if (pending !== null) {
+                        if (Math.abs(slides.scrollLeft - pending * slides.clientWidth) > 2 && performance.now() - pendingAt < 1500) return;
+                        pending = null;
+                    }
+                    const i = Math.round(slides.scrollLeft / Math.max(1, slides.clientWidth));
+                    if (i !== active) setActive(i);
+                }, 90);
+            }, { passive: true });
+            if (root.ResizeObserver) { ro = new ResizeObserver(() => syncHeight()); slideEls.forEach((s) => ro.observe(s)); }
+            let saved = 0;
+            try { saved = Number(localStorage.getItem('a320-slide')) || 0; } catch (e) { saved = 0; }
+            setActive(Math.max(0, Math.min(slideEls.length - 1, saved)), true);
+        }
+        function setActive(i, noSave) {
+            active = i;
+            Array.from(pager.children).forEach((b, j) => b.setAttribute('aria-current', j === i ? 'true' : 'false'));
+            slideEls.forEach((s, j) => s.classList.toggle('ck-sl-on', j === i));
+            if (!noSave) { try { localStorage.setItem('a320-slide', String(i)); } catch (e) { /* 忽略 */ } }
+            syncHeight();
+            const cur = pager.children[i];
+            if (cur && phone() && cur.scrollIntoView) pager.scrollTo({ left: cur.offsetLeft - pager.clientWidth / 2 + cur.offsetWidth / 2, behavior: 'smooth' });
+        }
+        function goSlide(i, smooth) {
+            if (typeof i === 'string') i = slideEls.findIndex((s) => s.dataset.slide === i);
+            if (i < 0 || !slides) return;
+            setActive(i);
+            if (!phone()) return;
+            pending = i;
+            pendingAt = performance.now();
+            const reduce = root.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            slides.scrollTo({ left: i * slides.clientWidth, behavior: smooth && !reduce ? 'smooth' : 'auto' });
+        }
+        // 滑動容器的高度跟著目前的畫面，不然短的畫面下面會留一大片空白
+        function syncHeight() {
+            if (!slides) return;
+            if (!phone()) { slides.style.height = ''; return; }
+            const s = slideEls[active];
+            if (s) slides.style.height = s.offsetHeight + 'px';
+        }
+
+        // EFIS 控制面板：桌機在遮光板上（FCU 左邊），手機搬到 ND 畫面下面
+        function placeEfis() {
+            const box = $('ckEfisBox');
+            if (!box) return;
+            const home = phone() ? $('ckEfisHome') : $('ckGs');
+            if (phone()) { if (box.parentNode !== home) home.append(box); }
+            else if (box.parentNode !== home) home.insertBefore(box, home.querySelector('.ck-glare'));
+        }
+
+        function onMode() {
+            placeEfis();
+            const ck = $('paneFcu');
+            const ohTab = $('tabOh');
+            if (phone() && ck.dataset.view === 'oh') { ck.dataset.view = 'fcu'; goSlide('頂板'); }
+            else if (!phone() && ohTab && ohTab.getAttribute('aria-selected') === 'true') ck.dataset.view = 'oh';
+            if (phone()) goSlide(active);
+            fit();
+        }
+
+        function setup() {
+            setupSlides();
+            placeEfis();
+            const onChange = () => onMode();
+            if (mqPhone.addEventListener) mqPhone.addEventListener('change', onChange); else mqPhone.addListener(onChange);
+            // rAF 在背景分頁可能不會跑，所以再補一次計時器
+            let rt = 0;
+            root.addEventListener('resize', () => { clearTimeout(rt); fit(); rt = setTimeout(fit, 150); });
+            if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
+            // 手機：畫面切換列黏在迷你 FCU 下面，要知道 FCU 列有多高
+            const gs = $('ckGs'), ck = $('paneFcu');
+            const gsH = () => ck.style.setProperty('--gs-h', gs.offsetHeight + 'px');
+            if (root.ResizeObserver) new ResizeObserver(gsH).observe(gs);
+            gsH();
+        }
+        return { phone, fit, goSlide, setup, syncHeight };
+    })();
+    A.layout = L;   // 除錯和自動測試：A320.layout.fit()、A320.layout.goSlide('ECAM')
+
+    // 遮光板／中央座的零件搬家：引擎 MASTER、ENG MODE 原本由 a320-sys.js 畫在頂板下面，真機在中央座
+    function movePedestalParts() {
+        const eng = document.querySelector('#overhead .ck-oh-ped');
+        const host = $('ckPedEng');
+        if (eng && host) host.append(eng);
+    }
+
+    // 螢幕亮度旋鈕和「照明與亮度」面板
+    function setupLighting() {
+        const U = A.ui;
+        const ck = $('paneFcu');
+        U.applyBrightness();
+        document.querySelectorAll('.ck-brt[data-brt]').forEach((h) => h.append(U.brtKnob(h.dataset.brt)));
+
+        // 面板照明（FCOM DSC-33-10-30：OVHD INTEG LT、INTEG LT MAIN PNL & PED、遮光板 INTEG LT、FLOOD LT MAIN PNL、FLOOD LT PED）
+        const LIGHTS = [['oh', 'OVHD INTEG LT（頂板字燈）'], ['main', 'INTEG LT MAIN PNL & PED（主面板、中央座字燈）'], ['gs', 'GLARESHIELD INTEG LT（遮光板字燈）'],
+            ['fmain', 'FLOOD LT MAIN PNL（主面板泛光燈）'], ['fped', 'FLOOD LT PED（中央座泛光燈）']];
+        const lt = { amb: 'day', oh: 0.7, main: 0.7, gs: 0.7, fmain: 0.35, fped: 0.35 };
+        try { Object.assign(lt, JSON.parse(localStorage.getItem('a320-light') || '{}')); } catch (e) { /* 忽略 */ }
+        const applyLt = () => {
+            ck.dataset.light = lt.amb === 'night' ? 'night' : 'day';
+            LIGHTS.forEach(([k]) => ck.style.setProperty('--lt-' + k, String(lt[k])));
+            try { localStorage.setItem('a320-light', JSON.stringify(lt)); } catch (e) { /* 忽略 */ }
+        };
+        const rows = $('ckLightRows');
+        const range = (label, val, onInput) => {
+            const lab = document.createElement('label');
+            lab.className = 'ck-pop-r caption-5';
+            const sp = document.createElement('span');
+            sp.textContent = label;
+            const inp = document.createElement('input');
+            inp.type = 'range'; inp.min = '0'; inp.max = '100'; inp.value = String(Math.round(val * 100));
+            inp.addEventListener('input', () => onInput(Number(inp.value) / 100));
+            lab.append(sp, inp);
+            return { lab, inp };
+        };
+        LIGHTS.forEach(([k, label]) => rows.append(range(label, lt[k], (v) => { lt[k] = v; applyLt(); }).lab));
+        const amb = document.querySelector(`input[name="ckAmb"][value="${lt.amb === 'night' ? 'night' : 'day'}"]`);
+        if (amb) amb.checked = true;
+        document.querySelectorAll('input[name="ckAmb"]').forEach((r) => r.addEventListener('change', () => { if (r.checked) { lt.amb = r.value; applyLt(); } }));
+        applyLt();
+
+        const brt = $('ckBrtRows');
+        U.DUS.forEach((du) => {
+            const r = range(U.DU_NAME[du], U.brightness(du), (v) => U.setBrightness(du, v));
+            A.on('brightness', (x) => { if (x.du === du) r.inp.value = String(Math.round(x.v * 100)); });
+            brt.append(r.lab);
+        });
+
+        // 彈出面板：點按鈕開關，點外面或 Esc 關
+        const btn = $('ckLightBtn'), pop = $('ckLightPop');
+        const open = (on) => { pop.hidden = !on; btn.setAttribute('aria-expanded', String(on)); };
+        btn.addEventListener('click', () => open(pop.hidden));
+        document.addEventListener('pointerdown', (e) => { if (!pop.hidden && !pop.contains(e.target) && !btn.contains(e.target)) open(false); });
+        return { close: () => { if (pop.hidden) return false; open(false); btn.focus(); return true; } };
+    }
+
+    // 駕駛艙全螢幕：藏起網站的導覽列、頁尾和回到頂部按鈕，只留駕駛艙；按鈕或 Esc 離開
+    function setupChrome(light) {
+        const html = document.documentElement;
+        const fsBtn = $('ckFs');
+        const setFs = (on) => {
+            html.classList.toggle('ck-fs', on);
+            fsBtn.setAttribute('aria-pressed', String(on));
+            fsBtn.setAttribute('aria-label', on ? '離開駕駛艙全螢幕（Esc）' : '駕駛艙全螢幕：藏起網站導覽列');
+            if (on) root.scrollTo(0, 0);
+            L.fit();
+        };
+        fsBtn.addEventListener('click', () => setFs(!html.classList.contains('ck-fs')));
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || e.defaultPrevented) return;
+            if (light.close()) { e.preventDefault(); return; }
+            if (html.classList.contains('ck-fs')) { e.preventDefault(); setFs(false); fsBtn.focus(); }
+        });
+        setFs(false);
+
+        // 手機：情境、速度等設定收在「設定」按鈕後面
+        const more = $('ckMore'), ctl = $('ckCtl');
+        more.addEventListener('click', () => {
+            const on = more.getAttribute('aria-expanded') !== 'true';
+            more.setAttribute('aria-expanded', String(on));
+            ctl.classList.toggle('open', on);
+        });
+        // 手機：迷你 FCU 可以收起來（只剩四個視窗）
+        const gs = $('ckGs'), fold = $('ckGsFold');
+        fold.addEventListener('click', () => {
+            const folded = !gs.classList.contains('folded');
+            gs.classList.toggle('folded', folded);
+            fold.setAttribute('aria-expanded', String(!folded));
+            fold.textContent = folded ? '展開 FCU' : '收起 FCU';
+            L.syncHeight();
+        });
+
+        // 回到頂部的初音按鈕：駕駛艙在畫面上時藏起來，不要蓋住螢幕和中央座
+        const ck = $('paneFcu');
+        if (root.IntersectionObserver && ck) {
+            new IntersectionObserver((es) => es.forEach((en) => html.classList.toggle('ck-in-view', en.isIntersecting)), { threshold: 0.02 }).observe(ck);
+        }
+    }
+
     function init() {
         A.sys.build($('overhead'));
+        movePedestalParts();
         A.fault.build($('faults'));
         A.ecam.build({ pages: $('ecamPages'), sd: $('sd'), ewd: $('ewd'), list: $('steps') });
         A.fcu.build({
@@ -97,7 +343,9 @@
             ndModes: $('ndModes'), ndRange: $('ndRange')
         });
         if (A.mcdu) A.mcdu.build($('mcdu'));
+        L.setup();
         setupTabs();
+        setupChrome(setupLighting());
 
         const params = new URLSearchParams(location.search);
         const wanted = params.get('s');
@@ -119,6 +367,7 @@
         setupRealism();
 
         setupSound();
+        L.fit();
         root.requestAnimationFrame(frame);
     }
 
@@ -170,6 +419,7 @@
             A.realistic = !!on;
             if (wrap) wrap.classList.toggle('ck-real', A.realistic);
             if (A.ecam) A.ecam.render(true);
+            L.fit();   // 教學模式的「推／拉」按鈕和說明會改變遮光板高度
         };
         let saved = false;
         try { saved = localStorage.getItem('a320-real') === '1'; } catch (e) { saved = false; }

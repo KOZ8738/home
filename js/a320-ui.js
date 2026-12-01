@@ -175,13 +175,24 @@
         const spin = (deg) => { angle += deg; rot.setAttribute('transform', `rotate(${angle} 32 32)`); };
         const turn = (dir) => { spin(dir * 15); if (A.snd) A.snd.tick(); def.onTurn(dir); };
 
-        // 拖曳旋轉：每 18 度一格
+        // 拖曳旋轉：每 18 度一格；按住不動 0.55 秒＝拉出（觸控螢幕沒有右鍵和 Shift）
         let drag = null;
+        let holdT = 0;
+        const stopHold = () => { clearTimeout(holdT); holdT = 0; };
         k.addEventListener('pointerdown', (e) => {
             if (e.button === 2) return;
             const r = k.getBoundingClientRect();
-            drag = { cx: r.left + r.width / 2, cy: r.top + r.height / 2, last: Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)), acc: 0, moved: false, x: e.clientX, y: e.clientY, id: e.pointerId };
+            drag = { cx: r.left + r.width / 2, cy: r.top + r.height / 2, last: Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)), acc: 0, moved: false, held: false, x: e.clientX, y: e.clientY, id: e.pointerId };
             k.setPointerCapture(e.pointerId);
+            stopHold();
+            holdT = setTimeout(() => {
+                holdT = 0;
+                if (!drag || drag.moved) return;
+                drag.held = true;
+                k.classList.add('pulled');
+                setTimeout(() => k.classList.remove('pulled'), 220);
+                def.onPull();
+            }, 550);
         });
         k.addEventListener('pointermove', (e) => {
             if (!drag || e.pointerId !== drag.id) return;
@@ -191,7 +202,7 @@
             if (d < -Math.PI) d += 2 * Math.PI;
             drag.last = a;
             drag.acc += d;
-            if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 5) drag.moved = true;
+            if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 5) { drag.moved = true; stopHold(); }
             const step = (18 * Math.PI) / 180;
             while (Math.abs(drag.acc) >= step) {
                 const dir = drag.acc > 0 ? 1 : -1;
@@ -201,13 +212,15 @@
         });
         const end = (e) => {
             if (!drag || e.pointerId !== drag.id) return;
-            const moved = drag.moved;
+            const moved = drag.moved || drag.held;
             drag = null;
+            stopHold();
             if (!moved && e.type === 'pointerup') (e.shiftKey ? def.onPull : def.onPush)();
         };
         k.addEventListener('pointerup', end);
         k.addEventListener('pointercancel', end);
-        k.addEventListener('contextmenu', (e) => { e.preventDefault(); def.onPull(); });
+        // 右鍵＝拉出；觸控長按也會送 contextmenu（Android），那次已經由上面的計時器拉過了
+        k.addEventListener('contextmenu', (e) => { e.preventDefault(); if (e.pointerType === 'touch' || (drag && drag.held)) return; def.onPull(); });
         k.addEventListener('wheel', (e) => { e.preventDefault(); turn(e.deltaY < 0 ? 1 : -1); }, { passive: false });
         k.addEventListener('keydown', (e) => {
             if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); turn(1); }
@@ -248,10 +261,17 @@
         };
         const stepRow = el('div', 'ck-knob-steps');
         stepRow.append(mini('−', `${def.label} 減少`, () => turn(-1), true), mini('＋', `${def.label} 增加`, () => turn(1), true));
-        const pp = el('div', 'ck-knob-pp');
-        pp.append(mini('推', `${def.label} 推入（${def.pushHelp || 'push'}）`, def.onPush), mini('拉', `${def.label} 拉出（${def.pullHelp || 'pull'}）`, def.onPull));
+        // 「推」「拉」中文按鈕只在教學模式顯示（擬真模式由 CSS 藏起來），旋鈕本身的滑鼠提示一直都在
+        const pp = el('div', 'ck-knob-pp ck-tut-pp');
+        const pushB = mini('推', `${def.label} 推入（${def.pushHelp || 'push'}）`, def.onPush);
+        const pullB = mini('拉', `${def.label} 拉出（${def.pullHelp || 'pull'}）`, def.onPull);
+        pushB.title = `推入：${def.pushHelp || 'push'}`;
+        pullB.title = `拉出：${def.pullHelp || 'pull'}`;
+        pp.append(pushB, pullB);
         wrap.append(k, stepRow, pp);
         k.setAttribute('aria-label', `${def.label} 旋鈕：方向鍵轉動，Enter 推入，Shift＋Enter 或空白鍵拉出`);
+        k.title = `${def.label} 旋鈕\n轉動：拖曳、滾輪或方向鍵\n點一下／Enter＝推入（${def.pushHelp || 'push'}）\nShift＋點、右鍵、長按或空白鍵＝拉出（${def.pullHelp || 'pull'}）` +
+            (def.onRing ? '\n外圈：點一下切換 100／1000 呎' : '');
         return { el: wrap, knob: k };
     }
 
@@ -271,6 +291,87 @@
         };
     }
 
-    A.ui = { el, svgEl, ann, pushButton, selector, seg7, knob, fcuButton, toast };
+    // ---------- 螢幕亮度（LAY）----------
+    // 每個顯示器一個 0–1 的值（0＝關掉，FCOM DSC-31-50／DSC-31-30：亮度旋鈕轉到底就是 OFF）。
+    // 值同時寫成 .ck-wrap 上的 CSS 變數 --a320-dim-pfd／-nd／-ewd／-sd／-mcdu，a320.css 用 filter: brightness() 套到螢幕上；
+    // 畫面程式也可以用 A320.ui.brightness('pfd') 讀，或聽 A320.on('brightness', ({du, v}) => …)。
+    const DUS = ['pfd', 'nd', 'ewd', 'sd', 'mcdu'];
+    const DU_NAME = { pfd: 'PFD', nd: 'ND', ewd: 'UPPER ECAM（E/WD）', sd: 'LOWER ECAM（SD）', mcdu: 'MCDU' };
+    const BRT = { pfd: 1, nd: 1, ewd: 1, sd: 1, mcdu: 1 };
+    try {
+        const s = JSON.parse(localStorage.getItem('a320-brt') || 'null');
+        if (s) DUS.forEach((d) => { if (typeof s[d] === 'number' && s[d] >= 0 && s[d] <= 1) BRT[d] = s[d]; });
+    } catch (e) { /* 無痕模式等情況，忽略 */ }
+    const brtHost = () => document.querySelector('.ck-wrap') || document.documentElement;
+    // 別名：EFI 用 'pfd'／'nd'；'uecam'／'lecam' 等於 'ewd'／'sd'
+    const ALIAS = { uecam: 'ewd', lecam: 'sd', upper: 'ewd', lower: 'sd' };
+    function brightness(du) {
+        if (!du) return Object.assign({}, BRT);
+        du = ALIAS[du] || du;
+        return du in BRT ? BRT[du] : 1;
+    }
+    function setBrightness(du, v) {
+        du = ALIAS[du] || du;
+        if (!(du in BRT)) return;
+        v = Math.round(Math.max(0, Math.min(1, Number(v) || 0)) * 100) / 100;
+        const changed = BRT[du] !== v;
+        BRT[du] = v;
+        brtHost().style.setProperty('--a320-dim-' + du, String(v));
+        if (!changed) return;
+        try { localStorage.setItem('a320-brt', JSON.stringify(BRT)); } catch (e) { /* 忽略 */ }
+        A.emit('brightness', { du, v });
+    }
+    function applyBrightness() { DUS.forEach((d) => brtHost().style.setProperty('--a320-dim-' + d, String(BRT[d]))); }
+
+    // 小型亮度旋鈕（螢幕框、ECAM 控制面板上）：上下拖曳、滾輪、方向鍵；指針從 7 點鐘（OFF）轉到 5 點鐘（最亮）
+    function brtKnob(du) {
+        const k = el('span', 'ck-bk');
+        k.tabIndex = 0;
+        k.setAttribute('role', 'slider');
+        k.setAttribute('aria-label', `${DU_NAME[du]} 亮度`);
+        k.setAttribute('aria-valuemin', '0');
+        k.setAttribute('aria-valuemax', '100');
+        k.title = `${DU_NAME[du]} 亮度（OFF／BRT）：上下拖曳、滾輪或方向鍵；轉到底＝關閉螢幕`;
+        k.dataset.du = du;
+        const s = svgEl('svg', { viewBox: '0 0 32 32', 'aria-hidden': 'true' });
+        svgEl('circle', { cx: 16, cy: 16, r: 13, class: 'ck-bk-body' }, s);
+        const ptr = svgEl('line', { x1: 16, y1: 16, x2: 16, y2: 5, class: 'ck-bk-ptr' }, s);
+        k.append(s);
+        const show = () => {
+            const v = BRT[du];
+            ptr.setAttribute('transform', `rotate(${-135 + v * 270} 16 16)`);
+            k.setAttribute('aria-valuenow', String(Math.round(v * 100)));
+            k.setAttribute('aria-valuetext', v <= 0 ? 'OFF（螢幕關閉）' : `${Math.round(v * 100)}%`);
+            k.classList.toggle('off', v <= 0);
+        };
+        const nudge = (d) => { setBrightness(du, BRT[du] + d); if (A.snd && A.snd.tick) A.snd.tick(); };
+        let drag = null;
+        k.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            drag = { y: e.clientY, x: e.clientX, v: BRT[du], id: e.pointerId };
+            k.setPointerCapture(e.pointerId);
+            k.focus({ preventScroll: true });
+        });
+        k.addEventListener('pointermove', (e) => {
+            if (!drag || e.pointerId !== drag.id) return;
+            setBrightness(du, drag.v + ((drag.y - e.clientY) + (e.clientX - drag.x)) / 120);
+        });
+        const end = (e) => { if (drag && e.pointerId === drag.id) drag = null; };
+        k.addEventListener('pointerup', end);
+        k.addEventListener('pointercancel', end);
+        k.addEventListener('wheel', (e) => { e.preventDefault(); nudge(e.deltaY < 0 ? 0.05 : -0.05); }, { passive: false });
+        k.addEventListener('keydown', (e) => {
+            const m = { ArrowUp: 0.05, ArrowRight: 0.05, ArrowDown: -0.05, ArrowLeft: -0.05, PageUp: 0.2, PageDown: -0.2, Home: -1, End: 1 }[e.key];
+            if (m === undefined) return;
+            e.preventDefault();
+            nudge(m);
+        });
+        A.on('brightness', (x) => { if (x.du === du) show(); });
+        show();
+        return k;
+    }
+
+    A.ui = { el, svgEl, ann, pushButton, selector, seg7, knob, fcuButton, toast, brightness, setBrightness, applyBrightness, brtKnob, DUS, DU_NAME };
     A.toast = toast;
 })(window);

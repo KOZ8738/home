@@ -662,6 +662,7 @@
             // ENG THRUST LOCKED（PRO-ABN-ENG、DSC-22_30-50-40）：A/THR 非正常斷開後 5 秒內推力桿沒動，之後每 5 秒重複
             if (f.thrLk && fwc.thrLkAt !== null && st.t - fwc.thrLkAt >= 5) add({ key: 'thrLk', own: true, title: 'ENG THRUST LOCKED', page: 'ENG', inh: () => false, lines: [{ t: 'THR LEVERS ........ MOVE', ok: false }] });
         }
+        lftCollect(st, f, add);   // LFT：F/CTL SPD BRK STILL OUT
         const both = has('hydG') && has('hydY') && st.flt.hydG.kind !== 'pump' && st.flt.hydY.kind !== 'pump';
         if (both) add({ key: 'altn', title: 'F/CTL ALTN LAW', sub: ['(PROT LOST)'], page: 'F/CTL', sts: { proc: ['L/G ........ GRVTY EXTN'], info: ['ALTN LAW : PROT LOST'] } });
         // T.O CONFIG 警告（DSC-31-15 Configuration Warnings）：按 T.O CONFIG（停機剎車除外）或加起飛推力時觸發
@@ -1086,6 +1087,7 @@
         // 警告都消失了：MASTER WARN 熄滅；琥珀色警戒的情況都結束了：MASTER CAUT 熄滅（DSC-31-30 ATTENTION GETTERS）
         if (mw.warn && !Object.keys(fwc.red).length && !fwc.ap) mw.warn = false;
         if (mw.caut && !fwc.athr && !(f && f.lvrCaut) && !fwc.list.some((a) => a.lvl === 2 && fwc.act[a.key])) mw.caut = false;
+        if (f) lftTick(st, f);   // LFT：AUTO BRK OFF（語音、單響、MASTER CAUT）
 
         // 聲音（要有直流電）
         fwc.crcOn = Object.keys(fwc.red).some((k) => !fwc.red[k].ack && !(SILENCED_BY[k] && st.pb[SILENCED_BY[k]]));
@@ -1102,6 +1104,60 @@
             if (fwc.sayNext) { if (snd && snd.say) snd.say(fwc.sayNext.text); fwc.lastSay = fwc.sayNext.text; fwc.sayNext = null; }
         }
     }
+
+    /* LFT */
+    // ---------- AUTO BRK OFF 備忘、F/CTL SPD BRK STILL OUT ----------
+    // AUTO BRK OFF（DSC-32-30-20 MEMO DISPLAY／AUDIO INDICATORS）：落地接地後或中止起飛時，機組解除自動煞車
+    // （按 AUTO BRK 鈕、踩煞車）或自動煞車失效（失去綠系統液壓或電源）。機組解除且速度大於 33 節：語音
+    // AUTO BRAKE OFF 一次、單響、MASTER CAUT 亮 3 秒；失效：語音兩次、單響、MASTER CAUT 亮著（按 MASTER CAUT 熄）。
+    // 備忘的顯示時間 FCOM 沒有寫：照 WHEEL 頁 AUTO BRK 字樣在解除後閃 10 秒，備忘也顯示 10 秒（琥珀色）。
+    // 起飛離地時的自動解除不算（不是機組解除也不是失效）。
+    // F/CTL SPD BRK STILL OUT（PRO-ABN-F_CTL）：琥珀色 SPEED BRK 備忘（減速板該收回了）顯示超過 30 秒，level 2
+    // （單響、MASTER CAUT），只有機組注意、沒有處置動作；抑制照一般的琥珀色警戒（flight phase 3、4、5、7、8）。
+    const AB_MEMO_S = 10, SB_CAUT_S = 30;
+    const lft = { st: null };
+    function lftRun(st) {
+        if (lft.st === st) return;
+        const f = F();
+        Object.assign(lft, { st, abPrev: f.autoBrk || 'OFF', phPrev: f.phase, iasPrev: f.ias || 0, abOffAt: null, abCaut: null, sbAmberT: null });
+    }
+    // 減速板該收回（SPEED BRK 備忘琥珀色，DSC-27-20-30）：空中減速板手柄不在 RET，而且
+    // 有發動機推力大於慢車（N1 比慢車高 3% 以上，或手動推力時推力桿在 IDLE 以上），或減速板被抑制（CONF FULL、
+    // 推力桿超過 MCT、A.FLOOR、α PROT：手柄要先收回 RET）
+    function spdBrkAmber() {
+        const f = F(), st = S();
+        if (!st || f.phase !== 'AIR' || !(typeof f.spdBrk === 'number' && f.spdBrk > 0.05)) return false;
+        if (f.sbLatch) return true;
+        const idle = typeof A.fcu.idleN1 === 'function' ? A.fcu.idleN1() : 19.5;
+        return st.eng.some((e, i) => e.s === 'run' && (e.n1 > idle + 3 || (!f.athrActive && Array.isArray(f.tla) && f.tla[i] > 0.6)));
+    }
+    fault.spdBrkAmber = () => !!A.fcu && !!S() && spdBrkAmber();
+    function lftCollect(st, f, add) {
+        if (!f) return;
+        lftRun(st);
+        if (spdBrkAmber()) { if (lft.sbAmberT === null) lft.sbAmberT = st.t; } else lft.sbAmberT = null;
+        if (lft.sbAmberT !== null && st.t - lft.sbAmberT > SB_CAUT_S) add({ key: 'spdBrkOut', title: 'F/CTL SPD BRK STILL OUT', page: 'F/CTL' });
+    }
+    function lftTick(st, f) {
+        lftRun(st);
+        const ab = f.autoBrk || 'OFF';
+        if (lft.abPrev !== 'OFF' && ab === 'OFF' && (f.phase === 'ROLL' || lft.phPrev === 'ROLL')) {
+            lft.abOffAt = st.t;
+            const fail = !f.power || st.hyd.g < 1500;
+            if (fail) { lft.abCaut = { fail: true }; sayLater('AUTO BRAKE OFF, AUTO BRAKE OFF', 2); fwc.chime = true; }
+            else if (Math.max(f.ias || 0, lft.iasPrev) > 33) { lft.abCaut = { until: st.t + 3 }; sayLater('AUTO BRAKE OFF', 2); fwc.chime = true; }
+        }
+        if (ab !== 'OFF') { lft.abOffAt = null; lft.abCaut = null; }
+        if (lft.abCaut) {
+            const on = lft.abCaut.fail ? fault.autoBrkOffMemo() : st.t < lft.abCaut.until;
+            if (on) mw.caut = true; else lft.abCaut = null;
+        }
+        lft.abPrev = ab; lft.phPrev = f.phase; lft.iasPrev = f.ias || 0;
+    }
+    fault.autoBrkOffMemo = () => !!S() && lft.st === S() && lft.abOffAt !== null && S().t - lft.abOffAt < AB_MEMO_S;
+    const lftMcPush = fault.mcPush;
+    fault.mcPush = () => { lftMcPush(); lft.abCaut = null; };
+    /* /LFT */
 
     // ---------- 每 0.1 秒 ----------
     fault.tick = function () {

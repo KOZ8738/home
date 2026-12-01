@@ -27,8 +27,6 @@ const cell=(k,v,cls)=>`<div class="cell"><span class="k">${k}</span><span class=
 /* theme */
 function isDark(){const t=store.get("theme","auto");return t==="night"||(t==="auto"&&matchMedia("(prefers-color-scheme: dark)").matches)}
 function applyTheme(){const t=store.get("theme","auto");if(t==="auto")root.removeAttribute("data-theme");else root.setAttribute("data-theme",t==="night"?"dark":"light");
-  /* MUI: the classes some drawings and styles ask for (:root.dark, :root:not(.light)), set only while a theme is forced */
-  root.classList.toggle("dark",t==="night");root.classList.toggle("light",t==="day");
 }
 applyTheme();
 
@@ -1820,8 +1818,6 @@ function prRteNm(la,lo,pts){let best=1e9;const R=3440.065,rad=Math.PI/180;
   return best}
 function prCruise(){try{const f=Math.round(N(O().g.initial_altitude)/100);return f>0?f:null}catch(e){return null}}
 function prFilter(list){if(prMode()!=="rte")return list;let pts=[];try{pts=routePts().pts||[]}catch(e){}if(pts.length<2)return list;const cf=prCruise();
-  /* COR: in route mode, the corridor width each side and the planned level where the report is (climb and descent too) */
-  if(corOn())return list.filter(r=>{const q=corNearC(r.la,r.lo);return q.in&&r.fl!=null&&q.alt!=null&&Math.abs(r.fl*100-q.alt)<=6000});
   return list.filter(r=>(cf==null||(r.fl!=null&&Math.abs(r.fl-cf)<=60))&&prRteNm(r.la,r.lo,pts)<=50)}
 /* turbulence: the chart "tent" (two for severe). icing: the cup with a stem (two stems for severe). */
 function prSym(r,X,Y){const k=[];const tb=r.tb>=2,ic=r.ic>=2,dx=tb&&ic?7:0;
@@ -1832,7 +1828,7 @@ function prDraw(P,z,w,h,V){PR.list=[];PR.shown=0;if(!prMode()||z<3||!MAP.c)retur
   /* reports are scattered, so no cell can be skipped. "Near route": only cells that can hold a report within 50 NM of the
      route (a cell's centre is at most ~430 NM from its corners), those the route crosses first; otherwise nearest the middle */
   let rk=null;if(prMode()==="rte"){let pts=[];try{pts=routePts().pts||[]}catch(e){}if(pts.length>1)rk=(la,lo)=>prRteNm(la,lo,pts)}
-  const keys=wxCells(V,10,36,rk,rk?430+(corOn()?COR.nm:50)/* COR */:null),cOut=prMode()==="all"&&corOn()?r=>!corNearC(r.la,r.lo).in:null/* COR: "All" fades the reports off the corridor */;
+  const keys=wxCells(V,10,36,rk,rk?480:null);
   keys.forEach(prLoad);const seen={};let all=[];
   keys.forEach(k=>{const c=PR.cells[k];if(c)c.reps.forEach(r=>{const id=prId(r);if(seen[id])return;seen[id]=1;const a=prAge(r);if(a!=null&&a>180)return;all.push(r)})});
   all=prFilter(all).sort((a,b)=>Math.max(b.tb,b.ic)-Math.max(a.tb,a.ic)||(prT(b)||0)-(prT(a)||0));
@@ -1840,7 +1836,7 @@ function prDraw(P,z,w,h,V){PR.list=[];PR.shown=0;if(!prMode()||z<3||!MAP.c)retur
   all.forEach(r=>{let lo=r.lo;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;const [X,Y]=P(r.la,lo);if(X<-10||Y<-10||X>w+10||Y>h+10)return;
     if(occ.some(o=>Math.abs(o[0]-X)<gap&&Math.abs(o[1]-Y)<gap))return;occ.push([X,Y]);const i=PR.list.length;PR.list.push(r);
     const sel=MAP.sel&&MAP.sel.t==="pr"&&MAP.sel.id===prId(r),a=prAge(r);if(sel)MAP.sel.i=i;
-    s+=`<g class="pr${a!=null&&a>90?" old":""}${sel?" sel":""}${cOut&&cOut(r)?" cor-out":""}" data-pr="${i}"><circle class="prh" cx="${X}" cy="${Y}" r="13"/>${prSym(r,X,Y)}${z>=5&&r.fl!=null?`<text class="prl" x="${X+(r.tb>=2&&r.ic>=2?16:11)}" y="${Y+4}">${esc(String(r.fl).padStart(3,"0"))}</text>`:""}</g>`});
+    s+=`<g class="pr${a!=null&&a>90?" old":""}${sel?" sel":""}" data-pr="${i}"><circle class="prh" cx="${X}" cy="${Y}" r="13"/>${prSym(r,X,Y)}${z>=5&&r.fl!=null?`<text class="prl" x="${X+(r.tb>=2&&r.ic>=2?16:11)}" y="${Y+4}">${esc(String(r.fl).padStart(3,"0"))}</text>`:""}</g>`});
   PR.shown=PR.list.length;return `<g class="prg">${s}</g>`}
 function prStat(){const m=prMode();if(!m)return"";if(!vam.url)return"Set the EFB server in Settings";if(PR.err&&!Object.values(PR.cells).some(c=>!c.fail))return"PIREPs: "+PR.err;
   if(MAP.z<3)return"Zoom in";const ld=Object.values(PR.loading).some(Boolean);
@@ -1854,227 +1850,6 @@ const PR_W=["","Light","Moderate","Severe","Extreme"];
   return _mi.apply(this,arguments)}}
 document.addEventListener("click",e=>{const t=e.target.closest("[data-mlpr]");if(!t)return;const v=t.dataset.mlpr;ML.pirep=v==="off"?null:v;store.set("mapL",ML);
   document.querySelectorAll("[data-mlpr]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.mlpr===v)));if(!ML.pirep&&MAP.sel&&MAP.sel.t==="pr"){MAP.sel=null;mapInfo()}drawMap();if(typeof mlStatus==="function")mlStatus()});
-
-/* ---------- COR: corridor weather in route mode (Dec 2026) ----------
-   With route mode on (rmOn(), the route-mode toggle) and a plan loaded, the weather that matters to the flight is
-   drawn as usual and the rest is faded (drawn at COR.FADE opacity, never hidden):
-   - the corridor: COR.nm each side of the route (25 NM by default, the FAA's "pertinent weather"; 25, 50 or 100 NM in
-     the Weather panel), along the great circle of each leg, and on to the alternate. Its round ends make the same ring
-     round the departure, destination and alternate. Every point of it has the plan's time (takeoff from the OFP plus
-     the nav log's time_total) and level (the nav log's altitude_feet: climb, cruise and descent);
-   - SIGMET, AIRMET, G-AIRMET and CWA areas (and international SIGMETs) count when they reach the corridor AND their
-     base to top takes in the planned level there AND they are valid while the aircraft is there (the times of the
-     part inside, 30 minutes more at the departure and arrival ends);
-   - METAR stations in the corridor (and the plan's airports) stay as they are, the others fade; the TAF in the
-     airport sheet shows the part in force at the plan's ETA there;
-   - radar and the model weather picture are dimmed outside the corridor (an SVG mask, a canvas mask in the worker);
-   - PIREPs "Near route" use the corridor width and the planned level at the report; "All" fades the ones outside;
-   - Map › Profile: SIGMET boxes within the corridor (faded when off in level or time) and the model's moderate or
-     worse turbulence and icing where the planned path goes through it.
-   When the plan's times have passed (an old plan), the times count from now. */
-const COR={PF:{tb:10,ic:.5},nm:[25,50,100].includes(+store.get("corNm",25))?+store.get("corNm",25):25,FADE:.3,ver:0,key:"",ok:false,L:[],apts:[],shift:false,
-  build:()=>corBuild(),near:(la,lo)=>corNear(la,lo),hitPoly:(ring,b,t,f,to)=>corHit(ring,b,t,f,to).hit,hit:(ring,b,t,f,to)=>corHit(ring,b,t,f,to),mask:(ctx,P,fade)=>corMask(ctx,P,fade)};
-/* until the route-mode toggle is in this build: on whenever a plan is loaded */
-function corRmStub(){return !ofp._sample&&store.get("corRmStub",true)!==false}
-function corOn(){let on=false;try{on=typeof rmOn==="function"?!!rmOn():typeof rmOn==="undefined"?corRmStub():false}catch(e){on=false}
-  on=on&&corGet();const st=on?COR.ver:-1;if(st!==COR.lastSt){COR.lastSt=st;corInval()}return on}
-/* everything drawn from the corridor is redrawn: the model picture, the profile, the SIGMET and station caches */
-function corInval(){COR.sig=null;COR.nc=new Map();COR._rk=null;COR._mk0=null;COR._md=null;try{if(typeof GWX!=="undefined"){GWX.drawnBox=null;setTimeout(()=>{try{gwxTick()}catch(e){}},0)}}catch(e){}
-  try{if(typeof TR!=="undefined")TR.pkey=""}catch(e){}}
-const corZ=s=>{if(s==null||!isFinite(s))return"—";const d=new Date(s*1000);return String(d.getUTCHours()).padStart(2,"0")+String(d.getUTCMinutes()).padStart(2,"0")+"Z"};
-const corLv=a=>a==null?"—":a<=50?"SFC":a>=18000?"FL"+String(Math.round(a/100)).padStart(3,"0"):fmt(Math.round(a/100)*100)+" ft";
-const corLvR=(a,b)=>{const x=corLv(a),y=corLv(b);return x===y?x:x+"–"+y};
-/* a SIGMET level in feet (the lists give feet; a top under 1,000 can only be a flight level) */
-const corFt=(v,top)=>{if(v==null||v===""||!isFinite(+v))return null;const n=+v;return top&&n>0&&n<1000?n*100:n};
-function corGet(){let rp;try{rp=routePts()}catch(e){return false}const pts=rp.pts||[];let cs=0;for(const q of pts)cs+=q.lat*7.13+q.lon*3.71;const tm=ofp.times||{};
-  const k=[O().id,pts.length,cs.toFixed(4),rp.altn?rp.altn.lat+","+rp.altn.lon:"",tm.est_off,tm.sched_off,COR.shift?Math.floor(Date.now()/300000):""].join("|");
-  if(k!==COR.key){COR.key=k;try{corBuild()}catch(e){COR.ok=false;COR.err=String(e&&e.message||e)}COR.ver++}return COR.ok}
-/* the corridor's centre line: points at most 20 NM apart along the great circle of each leg, each with distance, time and level */
-function corBuild(){const x=O(),rp=routePts(),pts=rp.pts||[];COR.L=[];COR.apts=[];COR.ok=false;COR.shift=false;if(ofp._sample||pts.length<2)return false;
-  const cruise=N(x.g.initial_altitude)||35000,gs=msGs()||420,R=Math.PI/180;
-  /* the plan's profile by nav-log distance: time from takeoff and level */
-  const pr=[{d:0,t:0,a:N(x.o.elevation)||0}];let cum=0;
-  (x.fixes||[]).forEach(f=>{cum+=N(f.distance)||0;const tt=N(f.time_total),aa=N(f.altitude_feet);pr.push({d:cum,t:tt!=null?tt:cum/gs*3600,a:aa!=null?aa:cruise})});
-  if(pr.length>1&&S((x.fixes||[]).slice(-1)[0].ident)===S(x.d.icao_code))pr[pr.length-1].a=N(x.d.elevation)||0;
-  const Dp=cum||1,prAt=dd=>{for(let i=1;i<pr.length;i++)if(pr[i].d>=dd){const a=pr[i-1],b=pr[i],f=(dd-a.d)/((b.d-a.d)||1);return{t:a.t+(b.t-a.t)*f,a:a.a+(b.a-a.a)*f}}const z=pr[pr.length-1];return{t:z.t,a:z.a}};
-  /* takeoff: the OFP's estimate; a plan whose arrival is over 30 minutes gone is counted from now */
-  const tm=ofp.times||{},now=Date.now()/1000,ete=N(tm.est_time_enroute)||pr[pr.length-1].t,out=N(tm.est_out)||N(tm.sched_out);
-  let T0=N(tm.est_off)||N(tm.sched_off)||(out?out+(N(tm.taxi_out)||0):null);if(!T0||T0+ete<now-1800){T0=now;COR.shift=true}COR.t0=T0;
-  const raw=[];let dr=0;pts.forEach((q,i)=>{if(i)dr+=msDist(pts[i-1],q);raw.push({la:q.lat,lo:q.lon,d:dr})});const Dr=dr||1,ks=rp.edited?Dr/Dp:1;
-  const mk=(la,lo,d)=>{const v=prAt(d*Dp/Dr);return{la,lo,d,t:T0+v.t*ks,a:v.a}};
-  const dens=(A,B,d0,seg,out,f)=>{const n=Math.ceil(seg/20);if(n<2)return;const g=msGc({lat:A.la,lon:A.lo},{lat:B.la,lon:B.lo},n);
-    for(let k=1;k<n;k++){let lo=g[k].lon;const pl=out[out.length-1].lo;while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360;out.push(f(g[k].lat,lo,d0+seg*k/n))}};
-  const Sm=[];raw.forEach((q,i)=>{if(i){const p=raw[i-1];dens(p,q,p.d,q.d-p.d,Sm,mk)}Sm.push(mk(q.la,q.lo,q.d))});
-  COR.L.push({role:"route",S:Sm});const dep=Sm[0],arr=Sm[Sm.length-1];
-  COR.apts.push({n:S(pts[0].n),la:dep.la,lo:dep.lo,t:T0,role:"dep"},{n:S(pts[pts.length-1].n),la:arr.la,lo:arr.lo,t:arr.t,role:"dest"});
-  const al=rp.altn;if(al&&isFinite(al.lat)&&isFinite(al.lon)){const Da=msDist({lat:arr.la,lon:arr.lo},al)||1,ca=N(x.a.cruise_altitude)||Math.min(cruise,25000),eteA=N(x.a.ete)||Da/(N(x.a.gs)||300)*3600;
-    const mkA=(la,lo,d)=>({la,lo,d,t:arr.t+eteA*d/Da,a:Math.min(ca,300*Math.min(d,Da-d))});const Sa=[mkA(arr.la,arr.lo,0)];let lo=al.lon;while(lo-arr.lo>180)lo-=360;while(lo-arr.lo<-180)lo+=360;
-    dens(Sa[0],{la:al.lat,lo},0,Da,Sa,mkA);Sa.push(mkA(al.lat,lo,Da));COR.L.push({role:"altn",S:Sa});COR.apts.push({n:S(al.n),la:al.lat,lo,t:arr.t+eteA,role:"altn"})}
-  COR.ok=true;return true}
-/* nearest point of the corridor's centre line: {in, dNm, eta (ms), alt (ft)} */
-function corNear(lat,lon){const o={in:false,dNm:Infinity,eta:null,alt:null,role:null};if(!corGet())return o;const R=Math.PI/180;
-  const nl=q=>{let d=q-lon;while(d>180)d-=360;while(d<-180)d+=360;return d};
-  for(const L of COR.L){const Sx=L.S;for(let i=0;i+1<Sx.length;i++){const A=Sx[i],B=Sx[i+1],cl=Math.cos((A.la+B.la)/2*R);
-    const ax=nl(A.lo)*cl,ay=A.la-lat,bx=nl(B.lo)*cl,by=B.la-lat,dx=bx-ax,dy=by-ay,L2=dx*dx+dy*dy;let t=L2?-(ax*dx+ay*dy)/L2:0;t=Math.max(0,Math.min(1,t));
-    const d=Math.hypot(ax+t*dx,ay+t*dy)*60;if(d<o.dNm){o.dNm=d;o.eta=(A.t+(B.t-A.t)*t)*1000;o.alt=A.a+(B.a-A.a)*t;o.role=L.role}}}
-  o.in=o.dNm<=COR.nm;return o}
-/* the same, kept per place until the corridor changes (stations and reports are asked about at every redraw) */
-function corNearC(lat,lon){if(!COR.nc)COR.nc=new Map();const k=lat.toFixed(3)+","+lon.toFixed(3);let v=COR.nc.get(k);if(!v){v=corNear(lat,lon);COR.nc.set(k,v)}return v}
-/* an area's corners made continuous across 180°, with its box */
-const COR_PC=new WeakMap();
-function corPoly(ring){if(!Array.isArray(ring)||ring.length<3)return null;let c=COR_PC.get(ring);if(c)return c;let pl=null;
-  const p=ring.map(q=>{let lo=+q[1];if(pl!=null){while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360}pl=lo;return[+q[0],lo]});
-  let a=90,b=-90,x0=1e9,x1=-1e9;p.forEach(q=>{if(q[0]<a)a=q[0];if(q[0]>b)b=q[0];if(q[1]<x0)x0=q[1];if(q[1]>x1)x1=q[1]});c={p,la0:a,la1:b,lo0:x0,lo1:x1};COR_PC.set(ring,c);return c}
-function corPip(la,lo,p){let ins=false;for(let i=0,j=p.length-1;i<p.length;j=i++){const ya=p[i][0],xa=p[i][1],yb=p[j][0],xb=p[j][1];if((ya>la)!==(yb>la)&&lo<(xb-xa)*(la-ya)/((yb-ya)||1e-9)+xa)ins=!ins}return ins}
-/* distance between two segments on a flat local plane (0 when they cross) */
-function corSS(ax,ay,bx,by,cx,cy,dx,dy){const cr=(px,py,qx,qy,rx,ry)=>(qx-px)*(ry-py)-(qy-py)*(rx-px);
-  const d1=cr(ax,ay,bx,by,cx,cy),d2=cr(ax,ay,bx,by,dx,dy),d3=cr(cx,cy,dx,dy,ax,ay),d4=cr(cx,cy,dx,dy,bx,by);if(((d1>0)!==(d2>0))&&((d3>0)!==(d4>0)))return 0;
-  const ps=(px,py,x1,y1,x2,y2)=>{const vx=x2-x1,vy=y2-y1,L=vx*vx+vy*vy;let t=L?((px-x1)*vx+(py-y1)*vy)/L:0;t=Math.max(0,Math.min(1,t));return Math.hypot(x1+t*vx-px,y1+t*vy-py)};
-  return Math.min(ps(ax,ay,cx,cy,dx,dy),ps(bx,by,cx,cy,dx,dy),ps(cx,cy,ax,ay,bx,by),ps(dx,dy,ax,ay,bx,by))}
-/* does the leg A-B come within nm of the area (shifted k degrees east)? */
-function corSegHit(A,B,P,k,nm){const R=Math.PI/180,ml=nm/60,cl=Math.max(.05,Math.cos((A.la+B.la)/2*R)),mo=ml/cl;
-  if(Math.max(A.la,B.la)+ml<P.la0||Math.min(A.la,B.la)-ml>P.la1||Math.max(A.lo,B.lo)+mo<P.lo0+k||Math.min(A.lo,B.lo)-mo>P.lo1+k)return false;
-  if(corPip(A.la,A.lo-k,P.p)||corPip(B.la,B.lo-k,P.p))return true;
-  const X=lo=>(lo-A.lo)*cl*60,Y=la=>(la-A.la)*60,bx=X(B.lo),by=Y(B.la),p=P.p;
-  for(let i=0,j=p.length-1;i<p.length;j=i++){const cx=X(p[j][1]+k),cy=Y(p[j][0]),dx=X(p[i][1]+k),dy=Y(p[i][0]);if(corSS(0,0,bx,by,cx,cy,dx,dy)<=nm)return true}return false}
-/* an area against the corridor: in reach, at the planned level, and valid while the aircraft is there */
-function corHit(ring,base,top,from,to){const r={hit:false,horiz:false,runs:[],why:""};if(!corGet())return r;const P=corPoly(ring);if(!P)return r;const nm=COR.nm;
-  const b=corFt(base,false),tp=corFt(top,true),bb=b==null?0:b,tt=tp==null?99900:tp,vf=brSec(from),vt=brSec(to);
-  for(const L of COR.L){const Sx=L.S;let lo0=1e9,lo1=-1e9;Sx.forEach(q=>{if(q.lo<lo0)lo0=q.lo;if(q.lo>lo1)lo1=q.lo});const ks=[-720,-360,0,360,720].filter(k=>P.lo0+k<=lo1+5&&P.lo1+k>=lo0-5);if(!ks.length)continue;
-    let run=null;const fin=()=>{if(!run)return;let a0=1e9,a1=-1e9;for(let i=run.i0;i<=run.i1+1;i++){a0=Math.min(a0,Sx[i].a);a1=Math.max(a1,Sx[i].a)}
-      let t0=Sx[run.i0].t,t1=Sx[run.i1+1].t;if(L.role==="route"&&run.i0===0)t0-=1800;if(run.i1+1===Sx.length-1)t1+=1800;
-      const altOk=a0<=tt&&a1>=bb,timeOk=(vf==null||vf<=t1)&&(vt==null||vt>=t0);r.runs.push({role:L.role,a0,a1,t0,t1,altOk,timeOk,d0:Sx[run.i0].d,d1:Sx[run.i1+1].d});run=null};
-    for(let i=0;i+1<Sx.length;i++){if(ks.some(k=>corSegHit(Sx[i],Sx[i+1],P,k,nm))){if(!run)run={i0:i,i1:i};else run.i1=i}else fin()}fin()}
-  r.horiz=r.runs.length>0;const rel=r.runs.find(q=>q.altOk&&q.timeOk);r.hit=!!rel;const alt=q=>q.role==="altn"?" (to the alternate)":"";
-  if(rel)r.why=`On route ${corZ(rel.t0)}–${corZ(rel.t1)}, ${corLvR(rel.a0,rel.a1)}${alt(rel)}`;
-  else if(r.horiz){const q=r.runs[0],why=[];if(!q.altOk)why.push(q.a1<bb?`below its base ${corLv(bb)}`:`above its top ${corLv(tt)}`);
-    if(!q.timeOk)why.push(vf!=null&&vf>q.t1?`it starts ${corZ(vf)}, after you pass`:`it ends ${corZ(vt)}, before you get there`);
-    r.why=`Near route ${corZ(q.t0)}–${corZ(q.t1)} at ${corLvR(q.a0,q.a1)}${alt(q)}, but ${why.join(" and ")}`}
-  else r.why=`More than ${nm} NM from the route`;
-  return r}
-/* every SIGMET of the list against the corridor, once per list and corridor; the fade for each */
-function corSigs(){if(!corOn()||!SIG.list)return null;if(COR.sig&&COR.sig.list===SIG.list&&COR.sig.ver===COR.ver)return COR.sig.h;
-  const h=SIG.list.map(s=>{try{return corHit(s.coords,s.base,s.top,s.from,s.to)}catch(e){return null}});COR.sig={list:SIG.list,ver:COR.ver,h};return h}
-function corSigF(){const h=corSigs();return h?h.map(x=>x&&x.hit?1:COR.FADE):null}
-/* ---- the mask: the corridor painted solid on a faded field (lines as [lat, lon, lat, lon, ...]) ---- */
-function corMaskData(){if(COR._md&&COR._md.ver===COR.ver&&COR._md.nm===COR.nm)return COR._md;
-  COR._md={ver:COR.ver,nm:COR.nm,fade:COR.FADE,K:[-360,0,360],L:COR.L.map(L=>{const a=[];L.S.forEach(q=>{a.push(+q.la.toFixed(4),+q.lo.toFixed(4))});return a})};return COR._md}
-/* paints the mask on a 2D context whose transform tf takes (longitude, Mercator latitude in degrees) to pixels; also runs in the weather worker */
-function corMaskPaint(g,m,tf,fade){const W=g.canvas.width,H=g.canvas.height,R=Math.PI/180,mv=la=>Math.log(Math.tan(Math.PI/4+Math.max(-85,Math.min(85,la))*R/2))/R;
-  g.save();g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation="source-over";g.clearRect(0,0,W,H);g.fillStyle="rgba(0,0,0,"+fade+")";g.fillRect(0,0,W,H);
-  g.setTransform(tf[0],0,0,tf[1],tf[2],tf[3]);g.strokeStyle="#000";g.lineCap="round";g.lineJoin="round";
-  for(const k of m.K)for(const L of m.L)for(let i=0;i+3<L.length;i+=2){const cl=Math.max(.05,Math.cos((L[i]+L[i+2])/2*R));g.lineWidth=2*m.nm/(60*cl);g.beginPath();g.moveTo(L[i+1]+k,mv(L[i]));g.lineTo(L[i+3]+k,mv(L[i+2]));g.stroke()}
-  g.restore()}
-const corMv=la=>{const R=Math.PI/180;return Math.log(Math.tan(Math.PI/4+la*R/2))/R};
-/* COR.mask(ctx, P): dims what is already on a canvas outside the corridor. P(lat, lon) gives the canvas's CSS pixels (Web
-   Mercator, as the map's), the canvas's own transform (device pixels) is taken into account. The mask is repainted only
-   when the corridor or the view changes. */
-function corMask(ctx,P,fade){if(!corOn())return false;const cv=ctx.canvas,T=ctx.getTransform(),p0=P(0,0),p1=P(0,1),p2=P(10,0),v2=corMv(10);
-  const tf=[T.a*(p1[0]-p0[0]),T.d*(p2[1]-p0[1])/v2,T.a*p0[0]+T.e,T.d*p0[1]+T.f],f=fade==null?COR.FADE:fade,k=[COR.ver,COR.nm,cv.width,cv.height,f,...tf.map(v=>v.toFixed(2))].join("|");
-  let mk=COR._mk;if(!mk)mk=COR._mk=document.createElement("canvas");if(COR._mk0!==k){if(mk.width!==cv.width||mk.height!==cv.height){mk.width=cv.width;mk.height=cv.height}corMaskPaint(mk.getContext("2d"),corMaskData(),tf,f);COR._mk0=k}
-  ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalCompositeOperation="destination-in";ctx.drawImage(mk,0,0);ctx.restore();return true}
-/* radar: its tiles under an SVG mask, the corridor's path worked out once per view */
-function corRadar(html,P,z,w,h){if(!html||!corOn())return html;const p0=P(0,0),k=[COR.ver,COR.nm,z,p0.join(","),w,h].join("|");
-  if(COR._rk!==k){COR._rk=k;const kpx=TS*Math.pow(2,z)/21600,R=Math.PI/180,m=corMaskData();let s="";
-    for(const k2 of m.K)for(const L of m.L){let d="",q0=null;const flush=()=>{if(d)s+=`<path d="${d}" stroke-width="${q0}"/>`;d=""};let last=null;
-      for(let i=0;i+3<L.length;i+=2){const a=P(L[i],L[i+1]+k2),b=P(L[i+2],L[i+3]+k2),wd=+Math.min(1e5,2*m.nm*kpx/Math.max(.05,Math.cos((L[i]+L[i+2])/2*R))).toFixed(1),hw=wd/2;
-        if(Math.max(a[0],b[0])+hw<-w||Math.min(a[0],b[0])-hw>2*w||Math.max(a[1],b[1])+hw<-h||Math.min(a[1],b[1])-hw>2*h){flush();last=null;continue}
-        if(q0==null||Math.abs(wd-q0)>q0*.04){flush();q0=wd;last=null}
-        if(!last||last[0]!==a[0]||last[1]!==a[1])d+=`M${a[0]} ${a[1]}`;d+=`L${b[0]} ${b[1]}`;last=b}flush()}
-    COR._rm=`<mask id="corRM" maskUnits="userSpaceOnUse" x="${-w}" y="${-h}" width="${3*w}" height="${3*h}"><rect x="${-w}" y="${-h}" width="${3*w}" height="${3*h}" fill="#fff" fill-opacity="${COR.FADE}"/><g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">${s}</g></mask>`}
-  return `<defs>${COR._rm}</defs><g mask="url(#corRM)">${html}</g>`}
-/* the model picture: painted in the worker, the mask goes with the request; without a worker it is applied here */
-{const _src=gwwSrc;gwwSrc=function(){return _src()+"\n"+corMaskPaint.toString()+"\n"+`const _corOM=onmessage;onmessage=async e=>{const q=e.data;if(!(q&&q.t==="draw"&&q.mask))return _corOM(e);
-  try{const cv=wImage(q.f,q.lv,q.w,q.s,q.e,q.n);if(cv){const R=Math.PI/180,mv=la=>Math.log(Math.tan(Math.PI/4+la*R/2))/R,ny=mv(q.n),sy=mv(q.s),W=cv.width,H=cv.height,mk=new OffscreenCanvas(W,H);
-      corMaskPaint(mk.getContext("2d"),q.mask,[W/(q.e-q.w),H/(sy-ny),-q.w*W/(q.e-q.w),-ny*H/(sy-ny)],q.mask.fade);const g=cv.getContext("2d");g.globalCompositeOperation="destination-in";g.drawImage(mk,0,0);g.globalCompositeOperation="source-over"}
-    const blob=cv?await cv.convertToBlob({type:"image/png"}):null;postMessage({id:q.id,blob,features:gwxContours(q.f,q.lv,q.w,q.s,q.e,q.n).concat(gwxPoints(q.f,q.lv,q.w,q.s,q.e,q.n))})}catch(err){postMessage({id:q.id,err:String(err&&err.message||err)})}}`}}
-{const _c=gwwCall;gwwCall=function(msg,tr){try{if(msg&&msg.t==="draw"&&corOn())msg.mask=corMaskData()}catch(e){}return _c.apply(this,arguments)}}
-{const _gi=gwxImage;gwxImage=function(f,lv,w,s,e,n){const u=_gi.apply(this,arguments);try{if(u&&corOn()&&GWX.img){const cv=GWX.img,W=cv.width,H=cv.height,ny=corMv(n),sy=corMv(s),mk=document.createElement("canvas");mk.width=W;mk.height=H;
-    corMaskPaint(mk.getContext("2d"),corMaskData(),[W/(e-w),H/(sy-ny),-w*W/(e-w),-ny*H/(sy-ny)],COR.FADE);const g=cv.getContext("2d");g.save();g.globalCompositeOperation="destination-in";g.drawImage(mk,0,0);g.restore();return cv.toDataURL("image/png")}}catch(er){}return u}}
-/* ---- METAR: station dots along the route (route mode only, zoomed out of the airport view) and the airport chip ---- */
-function corMtDots(P,z,w,h,V,skip){const keys=wxCells(V,10,12);keys.forEach(k=>mtLoad("10:"+k));const seen=new Set(),st=[];
-  Object.keys(MT.cells).forEach(k=>{const c=MT.cells[k];(c.st||[]).forEach(s=>{if(seen.has(s.i)||skip.has(s.i))return;seen.add(s.i);let lo=s.lo;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;
-    const p=P(s.la,lo);if(p[0]<-10||p[1]<-10||p[0]>w+10||p[1]>h+10)return;st.push({s,p,c:corNearC(s.la,s.lo)})})});
-  st.sort((a,b)=>(b.c.in-a.c.in)||a.c.dNm-b.c.dNm);const gap=z<6?14:z<8?11:9,occ=new Map(),r=z<7?4:5;let o="";
-  for(const q of st){const gx=Math.floor(q.p[0]/gap),gy=Math.floor(q.p[1]/gap);let hit=false;for(let i=-1;i<=1&&!hit;i++)for(let j=-1;j<=1&&!hit;j++){const v=occ.get((gx+i)+":"+(gy+j));if(v&&Math.hypot(v[0]-q.p[0],v[1]-q.p[1])<gap)hit=true}if(hit)continue;occ.set(gx+":"+gy,q.p);
-    o+=`<g class="cor-mt${q.c.in?"":" cor-out"}"><circle class="cor-mtd wx-${q.s.c||"NA"}" cx="${q.p[0]}" cy="${q.p[1]}" r="${r}"/><circle class="cor-mth" data-apt="${esc(q.s.i)}" data-aptab="wx" cx="${q.p[0]}" cy="${q.p[1]}" r="10"/>${z>=8&&q.c.in?`<text class="cor-mtl" x="${q.p[0]+7}" y="${q.p[1]+4}">${esc(q.s.i)}</text>`:""}</g>`}
-  COR.mtN=st.length;return o}
-{const _mt=mtDraw;mtDraw=function(P,z,w,h,V,skip){const r=_mt.apply(this,arguments);try{if(ML.wx&&z>=5&&z<11&&MAP.c&&r&&corOn())r.marks=corMtDots(P,z,w,h,V,skip||new Set())+r.marks}catch(e){MAP._drawErr="corridor METAR: "+mapErrText(e)}return r}}
-{const _mc=mtChip;mtChip=function(st){const r=_mc.apply(this,arguments);try{const el=document.getElementById("mtChip");if(el){const out=!!(st&&corOn()&&!COR.apts.some(a=>a.n===st.i)&&!corNearC(st.la,st.lo).in);if(el.classList.contains("cor-out")!==out)el.classList.toggle("cor-out",out)}}catch(e){}return r}}
-/* the plan's time at an airport: its own for the plan's airports, the corridor's for a station in it */
-function corEta(icao){if(!corOn())return null;const a=COR.apts.find(q=>q.n===icao);if(a)return{t:a.t*1000,role:a.role};
-  let s=null;for(const k in MT.cells){const f=(MT.cells[k].st||[]).find(q=>q.i===icao);if(f){s=f;break}}
-  const j=typeof AS!=="undefined"&&AS.data[icao],ap=j&&j.airport;if(!s&&ap&&isFinite(ap.lat)&&isFinite(ap.lon))s={la:+ap.lat,lo:+ap.lon};if(!s)return null;
-  const q=corNearC(s.la,s.lo);return q.in&&q.eta?{t:q.eta,role:"route"}:null}
-/* TAF in the airport sheet: the groups in force at the ETA marked, and what they give */
-function corTaf(raw,eta){const T=tafParse(raw);if(!T)return null;const R=S(raw).replace(/\s+/g," ").replace(/=$/,"").trim(),fr=new Date(T.from);
-  const at=(dd,hh,mm)=>{let t=Date.UTC(fr.getUTCFullYear(),fr.getUTCMonth(),dd,hh,mm||0);if(t<T.from-2*86400000)t=Date.UTC(fr.getUTCFullYear(),fr.getUTCMonth()+1,dd,hh,mm||0);return t};
-  const parts=R.split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|INTER\s|PROB\d{2}\s)/),fm=[];parts.forEach((p,i)=>{const m=p.match(/^FM(\d{2})(\d{2})(\d{2})/);if(m)fm.push({i,s:at(+m[1],+m[2],+m[3])})});
-  let base=0;fm.forEach(f=>{if(f.s<=eta)base=f.i});
-  const lines=parts.map((p,i)=>{let on=false;const m=p.match(/^(?:BECMG|TEMPO|INTER|PROB\d{2}(?:\s(?:TEMPO|INTER))?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/);
-    if(m){const s=at(+m[1],+m[2]),e=at(+m[3],+m[4]);on=/^BECMG/.test(p)?s<=eta&&i>base:s<=eta&&eta<e}else on=i===base;return{p,on:on&&eta>=T.from&&eta<T.to}});
-  return{T,lines,at:tafAt(T,eta)}}
-{const _aw=asWx;asWx=function(icao){const s=_aw.apply(this,arguments);try{const j=AS.data[icao],e=j&&j.taf&&j.taf.raw?corEta(icao):null;if(!e)return s;const x=corTaf(j.taf.raw,e.t);if(!x)return s;
-    const lbl={dep:"ETD",dest:"ETA",altn:"ETA alternate",route:"Overhead"}[e.role]||"ETA",z=corZ(e.t/1000),a=x.at;
-    const head=a?`<div class="cor-taf"><b>${lbl} ${z}</b> <i class="as-cat wx-${esc(a.cat)}">${esc(a.cat)}</i>${a.tempo?` <span>TEMPO ${esc(a.tempo)}</span>`:""}${COR.shift?" <small>times from now</small>":""}</div>`:`<div class="cor-taf"><b>${lbl} ${z}</b> <span>is outside this TAF</span></div>`;
-    const body=x.lines.map(l=>l.on?`<mark class="cor-on">${esc(l.p)}</mark>`:esc(l.p)).join("<br>");
-    return s.replace(/(<div class="as-wx"><div class="as-wxh"><span>TAF<\/span><\/div>)<p class="mono">[\s\S]*?<\/p>/,(m0,h)=>h+head+`<p class="mono">${body}</p>`)}catch(e){return s}}}
-/* ---- a SIGMET's pop-up: why it counts or not ---- */
-{const _mi=mapInfo;mapInfo=function(){const r=_mi.apply(this,arguments);try{const S2=MAP.sel,box=$("#mapInfo");if(box&&!box.hidden&&S2&&S2.t==="sig"&&SIG.list&&SIG.list[S2.i]&&!box.querySelector(".cor-why")){const h=corSigs();const x=h&&h[S2.i];
-    const at=box.querySelector(".cells");if(x)(at||box).insertAdjacentHTML(at?"afterend":"beforeend",`<div class="cor-why ${x.hit?"rel":"out"}"><b>${x.hit?"Pertinent":"Not on your flight"}</b><span>${esc(x.why)}${COR.shift?" · times from now":""}</span></div>`)}}catch(e){}return r}}
-/* ---- Map › Profile: SIGMETs within the corridor, and model turbulence and icing on the planned path ---- */
-function corPtPoly(la,lo,P,nm){for(const k of [-720,-360,0,360,720]){if(lo-k<P.lo0-5||lo-k>P.lo1+5)continue;if(corPip(la,lo-k,P.p))return true;const R=Math.PI/180,cl=Math.max(.05,Math.cos(la*R)),p=P.p;
-    for(let i=0,j=p.length-1;i<p.length;j=i++){const cx=(p[j][1]+k-lo)*cl*60,cy=(p[j][0]-la)*60,dx=(p[i][1]+k-lo)*cl*60,dy=(p[i][0]-la)*60,vx=dx-cx,vy=dy-cy,L=vx*vx+vy*vy;let t=L?-(cx*vx+cy*vy)/L:0;t=Math.max(0,Math.min(1,t));if(Math.hypot(cx+t*vx,cy+t*vy)<=nm)return true}}return false}
-{const _ps=pwxSig;pwxSig=function(o){if(!corOn())return _ps.apply(this,arguments);PWX.sb=[];PWX.sn=0;if(!PWX.L.sig||typeof SIG==="undefined")return;try{loadSig()}catch(e){}if(!SIG.list)return;
-  const h=corSigs();if(!h)return;const pw=o.W-o.ml-o.mr,ns=Math.max(40,Math.min(400,Math.round(pw/2))),P=[];for(let i=0;i<=ns;i++){const dd=o.d0+o.vis*i/ns;P.push(Object.assign({dd},trAlong(o.R.L,dd)))}
-  const C=sigCols(),now=Date.now()/1000,seen=new Set();
-  SIG.list.forEach((s,i)=>{const x=h[i];if(!x||!x.horiz)return;const te=brSec(s.to);if(te&&te<now)return;const Pp=corPoly(s.coords);if(!Pp)return;let st=null;const runs=[];
-    P.forEach((p,j)=>{const In=corPtPoly(p.la,p.lo,Pp,COR.nm);if(In&&st==null)st=j;if((!In||j===P.length-1)&&st!=null){runs.push([P[st].dd,P[In?j:j-1].dd]);st=null}});if(!runs.length)return;
-    const k=HZ(s.hazard),hz=String(s.hazard||s.kind||"").replace(/_/g," ").toUpperCase(),air=/AIRMET|CWA/i.test(s.kind||""),b=corFt(s.base,false),t=corFt(s.top,true);
-    const id=[s.kind,s.fir,hz,b,t,runs[0][0].toFixed(1)].join("|");if(seen.has(id))return;seen.add(id);PWX.sn++;const rel=x.hit?x.runs.find(q=>q.altOk&&q.timeOk):null;
-    runs.forEach(r=>PWX.sb.push({d0:r[0],d1:Math.max(r[1],r[0]+o.vis/ns),b,t,col:C[k]||C.ot,air,rel:!!x.hit,why:x.why,
-      lab:(air?(/CWA/i.test(s.kind)?"CWA ":"AIRMET "):"")+(s.qualifier?String(s.qualifier).toUpperCase()+" ":"")+hz+(rel?" · "+corZ(rel.t0)+"–"+corZ(rel.t1):"")}))})}}
-/* the planned level along the profile: moderate or worse turbulence (Ellrod index 10+) or icing (0.5+) there is drawn on the line (COR.PF) */
-{const _pt=pwxTop;pwxTop=function(c,o){_pt.apply(this,arguments);try{if(!PWX.on||!corOn()||o.R.ahead||(typeof NR!=="undefined"&&NR.div))return;const plan=trPlanAlt();if(plan.length<2)return;
-  const planAt=dd=>{for(let i=1;i<plan.length;i++)if(plan[i].d>=dd){const a=plan[i-1],b=plan[i],x=(dd-a.d)/((b.d-a.d)||1);return a.a+(b.a-a.a)*x}return plan[plan.length-1].a};
-  const lv=pwxWant(o.top).lv,lvA=lv.map(p=>PWX_A[p]),TG={};lv.forEach(q=>{TG[q]=PWX.L.turb&&PWX_NB[q]?pwxTurbG(q):null});const pw=o.W-o.ml-o.mr,nc=Math.max(20,Math.min(300,Math.round(pw/4)));
-  const at=(a,f)=>{for(let j=0;j+1<lvA.length;j++)if(a>=lvA[j]&&a<=lvA[j+1]){const u=f(lv[j]),v=f(lv[j+1]),x=(a-lvA[j])/(lvA[j+1]-lvA[j]);return u!=null&&v!=null?u+(v-u)*x:u!=null&&x<.5?u:v!=null&&x>=.5?v:null}return null};
-  const seg={tb:[],ic:[]};COR.pfMax={};for(let i=0;i<nc;i++){const dd=o.d0+o.vis*(i+.5)/nc,a=planAt(dd);if(a<1000)continue;const p=trAlong(o.R.L,dd);
-    const tb=PWX.L.turb?at(a,q=>TG[q]?gribAt(TG[q],p.la,p.lo):null):null,ic=PWX.L.ice?at(a,q=>q<400?null:pwxIce(pwxK(pwxAt(pwxF("TMP",q),p)),pwxAt(pwxF("CLMR",q),p),pwxAt(pwxF("TCDC",q),p))):null;
-    if(tb!=null&&tb>(COR.pfMax.tb||0))COR.pfMax.tb=tb;if(ic!=null&&ic>(COR.pfMax.ic||0))COR.pfMax.ic=ic;if(tb!=null&&tb>=COR.PF.tb)seg.tb.push([dd,tb]);if(ic!=null&&ic>=COR.PF.ic)seg.ic.push([dd,ic])}
-  const step=o.vis/nc,ff=typeof bpFont!=="undefined"&&bpFont?bpFont:"ui-monospace,monospace";c.save();c.lineCap="round";COR.pfx={tb:0,ic:0};
-  [["tb","rgb(245,140,40)","TURB"],["ic","rgb(70,150,255)","ICE"]].forEach(([k,col,lab],n)=>{let r0=null,prev=null;const runs=[];seg[k].forEach(([dd])=>{if(prev!=null&&dd-prev>step*1.5){runs.push([r0,prev]);r0=null}if(r0==null)r0=dd;prev=dd});if(r0!=null)runs.push([r0,prev]);COR.pfx[k]=runs.length;
-    runs.forEach(([a,b])=>{const x0=o.X(a-step/2),x1=o.X(b+step/2);c.strokeStyle=col;c.globalAlpha=.6;c.lineWidth=8;c.beginPath();for(let x=x0;x<=x1+.1;x+=2){const dd=o.d0+(x-o.ml)/(o.W-o.ml-o.mr)*o.vis,y=o.Y(planAt(dd))+(n?5:-5);x===x0?c.moveTo(x,y):c.lineTo(x,y)}c.stroke();
-      c.globalAlpha=1;if(x1-x0>26){c.font="700 9px "+ff;c.fillStyle=col;c.textAlign="left";c.textBaseline=n?"top":"bottom";c.fillText(lab,x0+2,o.Y(planAt(a))+(n?11:-11))}})});c.restore()}catch(e){COR.pfErr=String(e&&e.message||e)}}}
-{const _k=pwxKey;pwxKey=function(){let on=false;try{on=corOn()}catch(e){}return _k()+(on?",c"+COR.ver+"/"+COR.nm:"")}}
-/* ---- the width in the Weather panel (with a plan loaded) ---- */
-function corUi(){const p=document.getElementById("wxPanel");if(!p)return;let avail=false;try{avail=!ofp._sample&&routePts().pts.length>1}catch(e){}
-  let sec=p.querySelector(".cor-sec");if(!sec){p.querySelector(".ml-h").insertAdjacentHTML("afterend",`<div class="cor-sec"><span class="ml-h">Route corridor <small class="ml-s" data-mls="cor"></small></span><div class="ml-base ml-cor" role="group" aria-label="Corridor width each side of the route">${[25,50,100].map(n=>`<button data-cornm="${n}" aria-pressed="${COR.nm===n}">${n} NM</button>`).join("")}</div></div>`);sec=p.querySelector(".cor-sec")}
-  sec.hidden=!avail;const on=avail&&corOn(),st=sec.querySelector('[data-mls="cor"]');
-  if(st){let t="";if(avail){if(!on)t="Route mode off";else{const h=corSigs(),n=h?h.filter(x=>x&&x.hit).length:0;t="Each side"+(ML.sig&&h?" · "+n+" SIGMET"+(n===1?"":"s")+" on route":"")+(COR.shift?" · times from now":"")}}if(st.textContent!==t)st.textContent=t}
-  sec.querySelectorAll("[data-cornm]").forEach(b=>{const v=String(+b.dataset.cornm===COR.nm);if(b.getAttribute("aria-pressed")!==v)b.setAttribute("aria-pressed",v)})}
-{const _ms=mlStatus;mlStatus=function(){const r=_ms.apply(this,arguments);try{corUi()}catch(e){}return r}}
-document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-cornm]");if(!t)return;const n=+t.dataset.cornm;if(![25,50,100].includes(n)||n===COR.nm)return;
-  COR.nm=n;store.set("corNm",n);COR.ver++;corInval();corUi();if(cur==="map"){drawMap();try{mapInfo()}catch(er){}}});
-document.addEventListener("pefb:routemode",()=>{corInval();COR.lastSt=null;try{corUi()}catch(e){}if(cur==="map"){drawMap();try{mapInfo()}catch(er){}}});
-document.head.insertAdjacentHTML("beforeend",`<style>
-/* COR: corridor weather */
-.mapsvg g.pr.cor-out{opacity:.3}
-.mtchip.cor-out{opacity:.45}
-.mapsvg .cor-mt.cor-out{opacity:.3}
-.mapsvg .cor-mtd{stroke:var(--map-sea,#fff);stroke-width:1.2}
-.mapsvg .cor-mtd.wx-VFR{fill:var(--green,#30B455)}.mapsvg .cor-mtd.wx-MVFR{fill:var(--cyan,#2BB3C8)}.mapsvg .cor-mtd.wx-IFR{fill:var(--red,#E0342B)}.mapsvg .cor-mtd.wx-LIFR{fill:var(--magenta,#C2185B)}.mapsvg .cor-mtd.wx-NA{fill:var(--label,#888)}
-.mapsvg .cor-mth{fill:transparent;cursor:pointer}
-.mapsvg .cor-mtl{font:600 10px var(--f-ui);fill:var(--ink);paint-order:stroke;stroke:var(--map-sea,#fff);stroke-width:3px;stroke-linejoin:round}
-.mapinfo .cor-why{display:flex;flex-direction:column;gap:2px;padding:10px 14px;border-top:1px solid var(--line);font:400 12.5px var(--f-ui);color:var(--ink)}
-.mapinfo .cor-why b{font:600 11px var(--f-ui);letter-spacing:.08em;text-transform:uppercase;color:var(--label)}
-.mapinfo .cor-why.rel b{color:var(--red,#E0342B)}
-.as-wx .cor-taf{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:-2px 0 6px;font:500 12px var(--f-ui);color:var(--label)}
-.as-wx .cor-taf b{color:var(--ink)}
-.as-wx mark.cor-on{background:rgba(242,163,58,.22);color:inherit;border-radius:3px;padding:0 2px}
-#wxPanel .cor-sec[hidden]{display:none}
-</style>`);
-try{window.__efbCor={COR,corOn,corNear,corHit,corSigs,corGet,store,SIG:()=>SIG,MAP:()=>MAP,ML:()=>ML,PR:()=>PR,MT:()=>MT,drawMap:()=>drawMap(),mapInfo:()=>mapInfo(),asOpen:(i,t)=>asOpen(i,t),corRadar,corMask,PWX:()=>PWX,TR:()=>TR,GWX:()=>GWX,mapLoadAll:()=>mapLoadAll()}}catch(e){}
 
 /* Route edit, stage 1: change the plan's route on the map. The edited route is kept per OFP (store "rte:<id>"),
    the OFP itself is never changed. Added points are plain coordinates (or snap to an airport the map knows). */
@@ -2329,7 +2104,7 @@ const AS={open:false,icao:null,tab:store.get("asTab","charts"),cat:store.get("as
 const AS_CATS=[["STAR","Arrivals"],["APP","Approaches"],["TAXI","Airport diagram,Hot spots,LAHSO"],["SID","Departures"],["REF","Minimums,Other"]];
 const asCatOf=g=>{for(const c of AS_CATS)if(c[1].split(",").includes(g))return c[0];return"REF"};
 function asOpen(icao,tab){if(icao)AS.icao=String(icao).toUpperCase();if(!AS.icao){const a=chApts()[0];AS.icao=a?a[1]:"KSFO"}if(tab){AS.tab=tab;store.set("asTab",tab)}AS.view="apt";AS.open=true;
-  const lp=$("#mlPanel");if(lp){lp.hidden=true;const lb=$("#mlBtn");if(lb)lb.setAttribute("aria-expanded","false")/* MUI */}asLoad(AS.icao);if(typeof ovLoad==="function")ovLoad(AS.icao);asUi()}
+  const lp=$("#mlPanel");if(lp)lp.hidden=true;asLoad(AS.icao);if(typeof ovLoad==="function")ovLoad(AS.icao);asUi()}
 function asLoad(icao,n){if(!vam.url||!icao||AS.data[icao]||AS.loading[icao])return;AS.loading[icao]=true;delete AS.err[icao];
   vamGet("/api/efb/airport?icao="+encodeURIComponent(icao),25000).then(j=>{if(j&&j.error&&!j.airport&&!j.notFound)throw new Error(j.error);AS.data[icao]=j})
     .catch(e=>{if(!n){setTimeout(()=>{AS.loading[icao]=false;asLoad(icao,1)},1500);return"retry"}AS.err[icao]=e.message})
@@ -5529,7 +5304,6 @@ function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c)return;const cv=$("#map
   const g=cv.getContext("2d"),dpr=Math.min(2,window.devicePixelRatio||1),z=MAP.z,Wd=TS*Math.pow(2,z),c=mpx(MAP.c.lat,MAP.c.lon,z),ox=c[0]-w/2,oy=c[1]-h/2,C=vsColors();
   const skip=new Set(ML.traffic&&MAP.live?MAP.live.map(f=>String(f.callsign||"").toUpperCase()):[]);
   const sel=MAP.sel&&MAP.sel.t==="vs"?MAP.sel.id:null,ground=z>=9,s0=z<3.5?.5:z<5?.6:z<7?.72:.85,pad=14,now=Date.now(),dt=vsDt(now);let selXY=null;vsAnimAt=now;
-  /* RTM */const rmF=typeof rmOn==="function"&&rmOn()?RM.fade:1,rmMe=rmF<1&&typeof vsMe==="function"?(vsMe()||{}).c:null,rmA=p=>p.c===rmMe||p.c===sel?1:rmF;
   const draw=[];for(const p of VS.list){if(skip.has(p.c))continue;if(!ground&&p.g<50&&p.c!==sel)continue;
     const of=vsOff(p,now),px=p.x+p.vx*dt+of[0],py=p.y+p.vy*dt+of[1];const wrap=Math.round(c[0]/Wd-px),x=(px+wrap)*Wd-ox,y=py*Wd-oy;if(x<-pad||y<-pad||x>w+pad||y>h+pad)continue;draw.push([p,x,y])}
   /* Polaris and the picked aircraft last, so they are never covered by the others */
@@ -5540,10 +5314,10 @@ function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c)return;const cv=$("#map
   const mpp=Math.pow(2,z)*TS/(40075016.7*Math.cos(MAP.c.lat*Math.PI/180));
   for(const [p,x,y] of draw){let s=(p.pol||p.c===sel?1:s0)*(p.g<50?.8:1);const col=p.pol?C.pol:p.g<50?C.gnd:C.ac;
     if(z>=12.5){const real=vsSpan(p)*mpp/18;if(real>s)s=Math.min(9,real)}p._s=s;
-    if(s>1.3&&VS_GLYPH){const r=p.h*Math.PI/180,co=Math.cos(r)*s*dpr,si=Math.sin(r)*s*dpr;g.setTransform(co,si,-si,co,x*dpr,y*dpr);g.globalAlpha=rmA(p);g.lineJoin="round";
+    if(s>1.3&&VS_GLYPH){const r=p.h*Math.PI/180,co=Math.cos(r)*s*dpr,si=Math.sin(r)*s*dpr;g.setTransform(co,si,-si,co,x*dpr,y*dpr);g.globalAlpha=1;g.lineJoin="round";
       g.fillStyle=col;g.strokeStyle=C.halo;g.lineWidth=1.6/s;g.stroke(VS_GLYPH);g.fill(VS_GLYPH);g.setTransform(1,0,0,1,0,0);VS.scr.push([x,y,p.c]);if(p.c===sel)selXY=[x,y];continue}
     const sp=vsSprite(col,C.halo,s,dpr);
-    if(sp){const k=Math.round((((p.h%360)+360)%360)/VS_STEP)%VS_ROT;g.globalAlpha=(p.g<50?.92:1)*rmA(p);g.drawImage(sp.cv,k*sp.S,0,sp.S,sp.S,x*dpr-sp.R,y*dpr-sp.R,sp.S,sp.S)}
+    if(sp){const k=Math.round((((p.h%360)+360)%360)/VS_STEP)%VS_ROT;g.globalAlpha=p.g<50?.92:1;g.drawImage(sp.cv,k*sp.S,0,sp.S,sp.S,x*dpr-sp.R,y*dpr-sp.R,sp.S,sp.S)}
     VS.scr.push([x,y,p.c]);if(p.c===sel)selXY=[x,y]}
   g.globalAlpha=1;g.setTransform(dpr,0,0,dpr,0,0);
   if(selXY){const sp0=(vsFind(sel)||{})._s||1;g.strokeStyle=C.ink;g.lineWidth=1.8;g.beginPath();g.arc(selXY[0],selXY[1],Math.max(15,11*sp0),0,6.2832);g.stroke()}
@@ -5563,7 +5337,7 @@ function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c)return;const cv=$("#map
     for(const [p,x,y] of L){const l2=two?(p.g<5?"GND":vsAlt(p.a)+" "+Math.round(p.g)+"kt"):"",tw=Math.max(p.c.length,l2.length)*6.6,lx=x+Math.max(12,9*(p._s||1)+4),ly=y-Math.max(9,6*(p._s||1));
       const must=p.c===sel||p.pol,box=[lx-2,ly-7,lx+tw+2,ly+(two?18:6)];
       if(!must&&(ovUnder(lx+tw/2,ly+(two?6:0),4)||hit(box,prev.has(p.c)?0:5)))continue;
-      R.push(box);shown.add(p.c);g.globalAlpha=rmA(p);g.fillStyle=p.pol?C.pol:p.g<50?C.gnd:C.ac;g.strokeText(p.c,lx,ly);g.fillText(p.c,lx,ly);
+      R.push(box);shown.add(p.c);g.fillStyle=p.pol?C.pol:p.g<50?C.gnd:C.ac;g.strokeText(p.c,lx,ly);g.fillText(p.c,lx,ly);
       if(two){g.font=`500 9.5px ${C.mono}`;g.strokeText(l2,lx,ly+12);g.fillText(l2,lx,ly+12);g.font=`700 10.5px ${C.mono}`}}
     VS.lbl=shown}else VS.lbl=null;
   g.restore()}
@@ -7657,20 +7431,20 @@ function sigCols(){if(SIGC.col&&Date.now()-SIGC.at<4000)return SIGC.col;const cs
   SIGC.col={ts:v("--red")||"#E0342B",tb:v("--amber")||"#F2A33A",ic:v("--cyan")||"#2BB3C8",va:v("--magenta")||"#C2185B",ifr:v("--label")||"#556",ot:v("--label")||"#556",halo:v("--map-sea")||"#fff"};SIGC.at=Date.now();return SIGC.col}
 function sigDraw(P,w,h,z){const cv=$("#sigCv");SIGC.polys=[];if(!cv)return;const dpr=Math.min(2,window.devicePixelRatio||1),W=Math.round(w*dpr),H=Math.round(h*dpr);
   if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}cv.style.transform="";const g=cv.getContext("2d");g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);
-  if(!(ML.sig&&SIG.list&&SIG.list.length))return;g.setTransform(dpr,0,0,dpr,0,0);const C=sigCols(),labels=[],corF=corSigF()/* COR */;
+  if(!(ML.sig&&SIG.list&&SIG.list.length))return;g.setTransform(dpr,0,0,dpr,0,0);const C=sigCols(),labels=[];
   /* each area's corners, unwrapped across the date line, are worked out once per list */
   if(SIGC.list!==SIG.list){SIGC.list=SIG.list;SIGC.uw=SIG.list.map(s0=>{const co=s0&&s0.coords;if(!co||co.length<3)return null;let pl=null,ml=0;const uw=co.map(q=>{let lo=+q[1];if(pl!=null){while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360}pl=lo;ml+=lo;return[+q[0],lo]});return{uw,ml:ml/uw.length}})}
   SIG.list.forEach((s0,i)=>{const U=SIGC.uw[i];if(!U)return;const uw=U.uw,ml=U.ml;let sh=0;while(ml+sh-MAP.c.lon>180)sh-=360;while(ml+sh-MAP.c.lon<-180)sh+=360;
     let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,sx=0,sy=0;const pts=uw.map(q=>{const p=P(q[0],q[1]+sh);if(p[0]<x0)x0=p[0];if(p[0]>x1)x1=p[0];if(p[1]<y0)y0=p[1];if(p[1]>y1)y1=p[1];sx+=p[0];sy+=p[1];return p});
     if(x1<0||x0>w||y1<0||y0>h)return;
-    const k=HZ(s0.hazard),col=C[k]||C.ot,air=/AIRMET|CWA/.test(s0.kind),sel=MAP.sel&&MAP.sel.t==="sig"&&MAP.sel.i===i,cf=sel||!corF?1:corF[i]/* COR: faded off the corridor */;
+    const k=HZ(s0.hazard),col=C[k]||C.ot,air=/AIRMET|CWA/.test(s0.kind),sel=MAP.sel&&MAP.sel.t==="sig"&&MAP.sel.i===i;
     g.beginPath();pts.forEach((p,n)=>n?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();
-    g.globalAlpha=(sel?.28:air?.05:z<3.5?.06:.12)*cf;g.fillStyle=col;g.fill();
-    g.globalAlpha=cf;g.strokeStyle=col;g.lineWidth=sel?2.4:(z<3.5?1:1.6);g.setLineDash(air?[6,4]:[]);if(k!=="va"||sel)g.stroke();g.setLineDash([]);
+    g.globalAlpha=sel?.28:air?.05:z<3.5?.06:.12;g.fillStyle=col;g.fill();
+    g.globalAlpha=1;g.strokeStyle=col;g.lineWidth=sel?2.4:(z<3.5?1:1.6);g.setLineDash(air?[6,4]:[]);if(k!=="va"||sel)g.stroke();g.setLineDash([]);
     SIGC.polys.push({i,pts,b:[x0,y0,x1,y1]});
-    g.globalAlpha=1;if(z>=4)labels.push({x:sx/pts.length,y:sy/pts.length,t:String(s0.hazard||s0.kind||"").toUpperCase(),col,a:cf})});
+    if(z>=4)labels.push({x:sx/pts.length,y:sy/pts.length,t:String(s0.hazard||s0.kind||"").toUpperCase(),col})});
   if(labels.length){if(!SIGC.ff||SIGC.ffAt!==SIGC.at){SIGC.ff=getComputedStyle(cv).fontFamily;SIGC.ffAt=SIGC.at}g.font="700 10.5px "+SIGC.ff;g.textAlign="center";g.lineJoin="round";g.lineWidth=3;g.strokeStyle=C.halo;
-    labels.forEach(l=>{g.globalAlpha=l.a;g.strokeText(l.t,l.x,l.y);g.fillStyle=l.col;g.fillText(l.t,l.x,l.y)});g.globalAlpha=1}}
+    labels.forEach(l=>{g.strokeText(l.t,l.x,l.y);g.fillStyle=l.col;g.fillText(l.t,l.x,l.y)})}}
 /* the area under a tap (the smallest one when they overlap); the canvas may be moved by a gesture in progress */
 function sigPick(cx,cy){const cv=$("#sigCv");if(!cv||!SIGC.polys.length)return -1;const r=cv.getBoundingClientRect(),m=new DOMMatrix(getComputedStyle(cv).transform==="none"?undefined:getComputedStyle(cv).transform),k=m.a||1;
   const x=(cx-r.left)/k,y=(cy-r.top)/k;let best=-1,ba=Infinity;
@@ -7700,7 +7474,7 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   vecEnsure();
   if(geo&&!vecReady()){s+=`<path class="land" d="${geoFill(geo.land,P,V,K,w,h)}"/><path class="bord" d="${geoLine(geo.bord,P,V,K,w,h,false)}"/>`}
   if(ML.tiles&&!MAP.tileFail){const sty=isDark()?"dark_all":"light_all";s+=tileLayer((zt,x,y)=>`https://${"abcd"[(x+y)%4]}.basemaps.cartocdn.com/${sty}/${zt}/${x}/${y}.png`,"tile",z,ox,oy,w,h,18)}
-  if(ML.radar&&RADAR.path&&!RADAR.err&&radarHostOk(RADAR.host)&&radarPathOk(RADAR.path))s+=corRadar(tileLayer((zt,x,y)=>`${RADAR.host}${RADAR.path}/256/${zt}/${x}/${y}/2/1_1.png`,"radar",z,ox,oy,w,h,7),P,z,w,h)/* COR: dimmed off the corridor */;
+  if(ML.radar&&RADAR.path&&!RADAR.err&&radarHostOk(RADAR.host)&&radarPathOk(RADAR.path))s+=tileLayer((zt,x,y)=>`${RADAR.host}${RADAR.path}/256/${zt}/${x}/${y}/2/1_1.png`,"radar",z,ox,oy,w,h,7);
   const sBase=s;s="";
   if(ML.fir&&FIR.data&&!vecFirLn())s+=mapLayer("fir",()=>{let s="";let a="",o="",lb="";const seen=new Set(),occ=[];const fs=z<3?11:z<5?12.5:13.5;
     {const rp=routePts();rp.pts.filter(q=>q.apt).concat(rp.altn?[rp.altn]:[]).forEach(q=>{const [X,Y]=P(q.lat,q.lon);occ.push([X-14,Y-14,X+100,Y+14])})}
@@ -7721,8 +7495,7 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   const step=z<3?20:z<4.5?10:z<6?5:z<7.5?2:z<10?1:z<12?.5:z<14?.1:.05;
   /* the latitude/longitude grid: drawn on the map canvas (gratDraw) */
   const _rp=routePts(),{pts,altn}=_rp;const wxm={};wxFor(O()).forEach(a=>{const m=decodeMetar(a[3]);if(m)wxm[S(a[2].icao_code)]=m.cat});
-  /* RTM */const _rm=typeof rmOn==="function"&&rmOn();
-  if(pts.length>1){const _pp=pts.map(q=>P(q.lat,q.lon).join(",")).join(" ");/* RTM: a casing under the route keeps it readable on every base map */if(_rm)s+=`<polyline class="rte-case${z>=12?" thin":""}" points="${_pp}"/>`;s+=`<polyline class="rte${z>=12?" thin":""}${_rp.edited?" mod":""}" points="${_pp}"/>`}
+  if(pts.length>1)s+=`<polyline class="rte${z>=12?" thin":""}${_rp.edited?" mod":""}" points="${pts.map(q=>P(q.lat,q.lon).join(",")).join(" ")}"/>`;
   s+=aptLabels;
   if(altn&&pts.length){const d=pts[pts.length-1],a=P(d.lat,d.lon),b=P(altn.lat,altn.lon);s+=`<line class="altn" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`}
   /* Declutter: airports always, labels placed where they don't collide; waypoints only when zoomed in and spaced out. */
@@ -7730,16 +7503,16 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   const place=(X,Y,wd,ht,gap,force)=>{const c=[[X+gap,Y-ht/2,"start"],[X-gap-wd,Y-ht/2,"end"],[X-wd/2,Y-gap-ht,"middle"],[X-wd/2,Y+gap,"middle"]];
     for(const q of c){const r=[q[0],q[1],q[0]+wd,q[1]+ht];if(!hit(r)){take(r);return q}}if(force){take([c[0][0],c[0][1],c[0][0]+wd,c[0][1]+ht]);return c[0]}return null};
   const tx=(q,cls,X,Y,wd,ht,body)=>{const tx0=q[2]==="start"?q[0]:q[2]==="end"?q[0]+wd:q[0]+wd/2;return `<text class="${cls}" x="${tx0.toFixed(1)}" y="${(q[1]+ht-4).toFixed(1)}" text-anchor="${q[2]}">${body}</text>`};
-  const apts=pts.filter(q=>q.apt).concat(altn?[Object.assign({alt:1},altn)]:[]);/* RTM: every alternate of the OFP (destination, take-off, en route) */if(_rm)rmAltsExtra(pts,altn).forEach(q=>apts.push(q));
+  const apts=pts.filter(q=>q.apt).concat(altn?[Object.assign({alt:1},altn)]:[]);
   const aptXY=apts.map(q=>{const [X,Y]=P(q.lat,q.lon);boxes.push([X-8,Y-8,X+8,Y+8]);return{q,X,Y}});
   let marks="",labs="";
-  aptXY.forEach(({q,X,Y})=>{const cat=ML.wx?wxm[q.n]:null,cls=q.alt?"alt":"";marks+=`${_rm?`<circle class="rm-ring${q.alt?" alt":""}" cx="${X}" cy="${Y}" r="${q.alt?11:13}"/>`:""}${cat?`<circle class="wxr wx-${cat}" cx="${X}" cy="${Y}" r="10"/>`:""}<circle class="apt ${cls}" cx="${X}" cy="${Y}" r="${_rm?(q.alt?6.5:7.5):5.5}"/><circle class="apthit" data-apt="${esc(q.n)}" cx="${X}" cy="${Y}" r="18" fill="transparent"/>`;
+  aptXY.forEach(({q,X,Y})=>{const cat=ML.wx?wxm[q.n]:null,cls=q.alt?"alt":"";marks+=`${cat?`<circle class="wxr wx-${cat}" cx="${X}" cy="${Y}" r="10"/>`:""}<circle class="apt ${cls}" cx="${X}" cy="${Y}" r="5.5"/><circle class="apthit" data-apt="${esc(q.n)}" cx="${X}" cy="${Y}" r="18" fill="transparent"/>`;
     const wd=q.n.length*8.4+(cat?6+cat.length*8.4:0)+2,p=place(X,Y,wd,17,13,true);labs+=tx(p,"lbl1 "+(q.alt?"altl":"aptl"),X,Y,wd,17,esc(q.n)+(cat?`<tspan class="wx-${cat}" dx="5">${cat}</tspan>`:""))});
   mapLayer("metar",()=>{const sk=new Set(apts.map(q=>q.n));const mt=mtDraw(P,z,w,h,V,sk,hit,take,place,tx);marks+=mt.marks;labs+=mt.labs});
   const showFix=z>=5||RE.on;
   if(showFix){const shown=aptXY.map(a=>[a.X,a.Y]);
     pts.filter(q=>!q.apt).forEach(q=>{const [X,Y]=P(q.lat,q.lon);if(X<-20||Y<-20||X>w+20||Y>h+20)return;
-      const near=shown.some(o=>Math.hypot(o[0]-X,o[1]-Y)<(q.toc?18:_rm?(z<6?46:z<8?34:26):24));/* RTM: route mode thins the waypoints more when zoomed out */if(near&&!RE.on)return;shown.push([X,Y]);
+      const near=shown.some(o=>Math.hypot(o[0]-X,o[1]-Y)<(q.toc?18:24));if(near&&!RE.on)return;shown.push([X,Y]);
       if(q.toc)marks+=`<circle class="toc" cx="${X}" cy="${Y}" r="3.5"/>`;else if(q.u)marks+=`<rect class="ufix" x="${X-4.5}" y="${Y-4.5}" width="9" height="9" transform="rotate(45 ${X} ${Y})"/>`;else marks+=`<path class="fix" d="M${X} ${Y-5}l4.5 8h-9z"/>`;
       boxes.push([X-6,Y-6,X+6,Y+6]);
       if(z>=6||RE.on){const wd=q.n.length*7.4+2,p=place(X,Y,wd,15,8,false);if(p)labs+=tx(p,q.toc?"tocl":"fixl",X,Y,wd,15,esc(q.n))}})}
@@ -7847,135 +7620,10 @@ function updMapNote(){const n=$("#mapNote");if(!n)return;n.hidden=true;mlStatus(
     if(ML.apt&&MAP.z>=11&&Object.keys(TX.data).length)at.push('Airports © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)');a.innerHTML=at.join(" · ")}}
 V.map=()=>{const x=O(),{pts}=routePts();const L=[["apt","Taxiways"],["apts","Airports"],["wx","METAR"],["fir","FIR boundaries"],["oaip","openAIP airspace"],["cna","AIP airspace: China, Japan"],["radar","Radar"],["sig","SIGMET / AIRMET / CWA"],["traffic","Polaris traffic"],["vatsim","VATSIM traffic"],["vec","Detail map"]];
   return `<div class="mapwrap"><svg id="mapBase" class="mapsvg mapbase" aria-hidden="true"></svg><canvas id="atcCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="sigCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="mapCv" class="mapcv" aria-hidden="true"></canvas><canvas id="atcTop" class="mapcv sigcv" aria-hidden="true"></canvas><svg id="mapSvg" class="mapsvg" role="img" aria-label="Route map"></svg>
-   <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button>${/* RTM */rmBtnHtml()}<button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
+   <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button><button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
    <div class="ovpanel" id="ovPanel" hidden></div><div class="ovbar" id="ovBar" hidden></div><section class="assheet" id="asSheet" aria-label="Airport" hidden></section>
    <div class="maplayers" id="mlPanel" role="group" aria-label="Map layers" hidden><span class="ml-h">Base map</span><div class="ml-base" role="group" aria-label="Base map">${[["map","Map"],["sat","Satellite"],["ifrh","IFR High"],["ifrl","IFR Low"],["vfr","VFR"],["faah","FAA High"],["faal","FAA Low"],["faav","FAA VFR"]].map(b=>`<button data-mlbase="${b[0]}" aria-pressed="${(ML.base||"map")===b[0]}">${b[1]}</button>`).join("")}</div><button class="ml-row ml-auto" data-mlauto aria-pressed="${!!ML.ifrAuto}"><span>Automatic IFR High/Low<small class="ml-s" data-mls="ifrauto"></small></span><i></i></button><span class="ml-h">Map layers</span>${L.filter(l=>!["apt","wx","radar","sig"].includes(l[0])).map(l=>`<button class="ml-row" data-ml="${l[0]}" aria-pressed="${!!ML[l[0]]}"><span>${l[1]}<small class="ml-s" data-mls="${l[0]}"></small></span><i></i></button>`).join("")}</div><div class="maplayers wxpanel" id="wxPanel" role="group" aria-label="Weather" hidden><span class="ml-h">Weather</span>${L.filter(l=>["radar","wx","sig"].includes(l[0])).map(l=>`<button class="ml-row" data-ml="${l[0]}" aria-pressed="${!!ML[l[0]]}"><span>${l[1]}<small class="ml-s" data-mls="${l[0]}"></small></span><i></i></button>`).join("")}<span class="ml-h">Winds aloft <small class="ml-s" data-mls="wind"></small></span><div class="ml-base ml-wind" role="group" aria-label="Winds aloft level">${[["off","Off"],["auto","Plan"],["100","FL100"],["180","FL180"],["240","FL240"],["300","FL300"],["340","FL340"],["390","FL390"]].map(b=>`<button data-mlwind="${b[0]}" aria-pressed="${String(ML.wind==null||ML.wind===false?"off":ML.wind)===b[0]}">${b[1]}</button>`).join("")}</div><span class="ml-h">PIREPs <small class="ml-s" data-mls="pirep"></small></span><div class="ml-base ml-pr" role="group" aria-label="PIREPs">${[["off","Off"],["all","All"],["rte","Near route"]].map(b=>`<button data-mlpr="${b[0]}" aria-pressed="${(ML.pirep||"off")===b[0]}">${b[1]}</button>`).join("")}</div><span class="ml-h">Model weather <small class="ml-s" data-mls="gwx"></small></span><div class="ml-base ml-gwx" role="group" aria-label="Weather layer">${GWX_FIELDS.map(b=>`<button data-mlgwx="${b[0]}" aria-pressed="${(ML.gwx||"off")===b[0]}">${b[1]}</button>`).join("")}</div><div class="ml-base ml-gwxlv" role="group" aria-label="Level"${GWX_LVF.includes(ML.gwx)?"":" hidden"}>${GWX_LVS.map(b=>`<button data-mlgwxlv="${b[0]}" aria-pressed="${(+ML.gwxLv||250)===b[0]}">${b[1]}</button>`).join("")}</div></div>
    <div class="radarbar" id="radarBar" hidden></div><div class="mapnote" id="mapNote" hidden></div><section class="panel mapinfo" id="mapInfo" hidden></section><button class="mapattr-i" id="mapAttrI" type="button" aria-label="Map credits" aria-expanded="false">i</button><div class="mapattr" id="mapAttr"></div></div>`};
-
-/* ---------- Route mode (RTM) ----------
-   One tap in the control rail (ROUTE, above FIT) makes the route the protagonist, as a professional EFB shows it: the
-   route line strong and cased (it reads on the light, dark, satellite and chart base maps alike), waypoint labels
-   thinned out by zoom, your own aircraft and the departure, destination and alternate airports (every alternate in the
-   OFP: destination, take-off and en route) highlighted; everything else is faded to about 30 %: VATSIM and Polaris
-   traffic but your own, FIR lines, airspace, airports not on the plan, ATC areas and the IFR/VFR chart overlays.
-   Weather is not faded here (the corridor code, COR, fades it outside the route corridor).
-   On by default once a plan is loaded; the choice is kept. Hidden with no plan. Turning it on, and FIT, fly the map
-   to the whole route (about 0.6 to 0.9 s, ease-in-out, zoom and centre together like a flight; a jump with reduced
-   motion); a touch, a drag, the wheel or a zoom button stops the flight where it is.
-   Contract (shared with COR): RM.on is the pilot's choice, rmOn() is true when route mode is in effect (on, and a
-   plan with route points is loaded); a change redraws the map and sends document "pefb:routemode" {detail:{on}}. */
-const RM={on:store.get("rmOn",true)!==false,fade:.3,last:null,vecM:null,vecDone:new Map(),flown:0};
-/* a plan with route points is loaded (worked out again only when the plan changes) */
-function rmHas(){if(RM._o!==ofp){RM._o=ofp;let n=0;try{n=ofp&&!ofp._sample?routePts0().pts.length:0}catch(e){n=0}RM._has=n>1}return RM._has}
-function rmOn(){return !!RM.on&&rmHas()}
-/* every alternate the OFP names: destination alternate(s), take-off alternate, en-route alternates */
-function rmAlts(){if(RM._ao===ofp)return RM._alts;RM._ao=ofp;const L=[],seen=new Set();
-  const add=a=>{if(!a||typeof a!=="object")return;const n=S(a.icao_code).toUpperCase(),la=N(a.pos_lat),lo=N(a.pos_long);if(!n||la==null||lo==null||seen.has(n))return;seen.add(n);L.push({n,lat:la,lon:lo})};
-  try{if(ofp&&!ofp._sample)["alternate","takeoff_altn","enroute_altn"].forEach(k=>{const v=ofp[k];(Array.isArray(v)?v:[v]).forEach(add)})}catch(e){}
-  return RM._alts=L}
-/* the alternates the route drawing doesn't already show, unwrapped next to the destination */
-function rmAltsExtra(pts,altn){const have=new Set(pts.filter(q=>q.apt).map(q=>q.n));if(altn)have.add(altn.n);const ref=pts.length?pts[pts.length-1].lon:0;
-  return rmAlts().filter(a=>!have.has(a.n)).map(a=>{let lo=a.lon;while(lo-ref>180)lo-=360;while(lo-ref<-180)lo+=360;return{n:a.n,lat:a.lat,lon:lo,alt:1}})}
-function rmPlanIcaos(){const x=O(),s=new Set([S(x.o.icao_code),S(x.d.icao_code)].map(v=>v.toUpperCase()).filter(Boolean));rmAlts().forEach(a=>s.add(a.n));return[...s]}
-function rmBtnHtml(){const has=rmHas();return `<button class="btn ic" id="rmBtn" aria-pressed="${rmOn()}" aria-label="Route mode" title="Route mode: the route stands out, the rest fades"${has?"":" hidden disabled"}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="18.5" r="2.3"/><circle cx="19" cy="5.5" r="2.3"/><path d="M6.9 17.1 10.6 13l3.1 2.1 3.7-7.6"/></svg><span>ROUTE</span></button>`}
-/* MapLibre layers faded in route mode (their own opacity, times RM.fade; airports of the plan stay full) */
-const RM_VEC=/^(fir-|oaip-|cna-|apt-pt$|apt-name$|ifr-|vfr-(?!hill$|rw$))/;
-const RM_PROPS={line:["line-opacity"],fill:["fill-opacity"],symbol:["text-opacity","icon-opacity"],circle:["circle-opacity","circle-stroke-opacity"],raster:["raster-opacity"]};
-/* an opacity times f: a zoom curve keeps its stops (MapLibre allows "zoom" only at the top of the expression) */
-function rmMul(e,f){if(e==null)return f;if(typeof e==="number")return typeof f==="number"?+(e*f).toFixed(3):["*",e,f];if(!Array.isArray(e))return null;
-  const zi=(e[0]==="interpolate"||e[0]==="interpolate-hcl"||e[0]==="interpolate-lab")&&Array.isArray(e[2])&&e[2][0]==="zoom",zs=e[0]==="step"&&Array.isArray(e[1])&&e[1][0]==="zoom";
-  if(zi){const o=e.slice(0,3);for(let i=3;i+1<e.length;i+=2)o.push(e[i],rmMul(e[i+1],f));return o}
-  if(zs){const o=[e[0],e[1],rmMul(e[2],f)];for(let i=3;i+1<e.length;i+=2)o.push(e[i],rmMul(e[i+1],f));return o}
-  return["*",e,f]}
-/* (not gated on isStyleLoaded(): that stays false while any tile is still coming in; a style still loading refuses
-   the change, which is then simply tried again at the next full draw) */
-function rmVec(on){const m=typeof VEC!=="undefined"&&VEC.map;if(!m||!VEC.ready)return;
-  if(RM.vecM!==m){RM.vecM=m;RM.vecDone=new Map()}
-  const put=(id,p,v)=>{try{m.setPaintProperty(id,p,v);return true}catch(e){return false}};
-  if(!on){RM.vecDone.forEach((r,id)=>{let L=null;try{L=m.getLayer(id)}catch(e){}if(!L||L!==r.L||(RM_PROPS[L.type]||[]).every((p,i)=>put(id,p,r.orig[i])))RM.vecDone.delete(id)});return}
-  let ids=m.style&&m.style._order;if(!Array.isArray(ids))try{ids=m.getStyle().layers.map(l=>l.id)}catch(e){ids=[]}
-  const plan=rmPlanIcaos(),key=plan.join(",");
-  for(const id of ids){if(!RM_VEC.test(id))continue;let L=null;try{L=m.getLayer(id)}catch(e){}if(!L)continue;const props=RM_PROPS[L.type];if(!props)continue;
-    const r=RM.vecDone.get(id);if(r&&r.L===L&&r.k===key)continue;
-    const orig=r&&r.L===L?r.orig:props.map(p=>{try{return m.getPaintProperty(id,p)}catch(e){return undefined}});
-    const f=id==="apt-pt"?["case",["in",["get","c"],["literal",plan]],1,RM.fade]:id==="apt-name"?["case",["in",["get","icao"],["literal",plan]],1,RM.fade]:RM.fade;
-    const nv=orig.map(o=>rmMul(o,f));if(nv.some(v=>v==null))continue;
-    if(props.every((p,i)=>put(id,p,nv[i])))RM.vecDone.set(id,{L,orig,k:key});else props.forEach((p,i)=>put(id,p,orig[i]))}}
-/* the class on the map, the button, and the event when route mode comes into or out of effect */
-function rmSync(){const on=rmOn(),w=document.querySelector(".mapwrap");if(w&&w.classList.contains("rm-on")!==on)w.classList.toggle("rm-on",on);
-  const b=document.getElementById("rmBtn");if(b){const has=rmHas();if(b.hidden===has){b.hidden=!has;b.disabled=!has}const p=String(on);if(b.getAttribute("aria-pressed")!==p)b.setAttribute("aria-pressed",p)}
-  if(RM.last!==on){RM.last=on;queueMicrotask(()=>{try{document.dispatchEvent(new CustomEvent("pefb:routemode",{detail:{on}}))}catch(e){}})}}
-function rmSet(on){RM.on=!!on;store.set("rmOn",RM.on);rmSync();if(cur!=="map")return;drawMap();if(rmOn())rmFlyFit()}
-document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("#rmBtn");if(!b||b.disabled)return;rmSet(!RM.on)});
-{const _d=drawMap0;drawMap0=function(){try{rmSync()}catch(e){}const r=_d.apply(this,arguments);try{rmVec(rmOn())}catch(e){}return r}}
-
-/* ---------- the flight to the route (route mode on, and FIT) ----------
-   Centre and zoom move together on the van Wijk–Nuij curve (MapLibre's flyTo): out a little on a long trip, across, then
-   in, with an ease-in-out over 0.6–0.9 s. Each frame moves every layer at once (mapFast: the SVG, the canvases and the
-   MapLibre detail map), so they stay together. Anything else that moves the map (a touch, the wheel, + / −, an airport
-   search, a chart flight) ends the flight where it is. */
-const RMF={raf:0,set:null};
-function rmFlyStop(redraw){if(!RMF.raf)return;cancelAnimationFrame(RMF.raf);RMF.raf=0;RMF.set=null;if(redraw!==false&&cur==="map")try{drawMap();updMapNote()}catch(e){}}
-function rmFitTarget(){const c0=MAP.c,z0=MAP.z;try{MAP.c=null;mapFit();return{lat:MAP.c.lat,lon:MAP.c.lon,z:Math.max(mapMinZ(),Math.min(ZMAX,MAP.z))}}finally{MAP.c=c0;MAP.z=z0}}
-function rmFlyFit(){mapFollowSet(false);rmFly(rmFitTarget())}
-function rmFly(t){rmFlyStop(false);if(typeof inrStop==="function")inrStop();if(typeof OVF!=="undefined"&&OVF.raf)ovFlyStop();if(typeof ZM!=="undefined"&&ZM.raf){cancelAnimationFrame(ZM.raf);ZM.raf=0;ZM.t=null}
-  const {w,h}=mapSize(),jump=()=>{MAP.c={lat:t.lat,lon:t.lon};MAP.z=t.z;drawMap();updMapNote()};
-  if(!MAP.c||!w||!h||document.hidden||reduced())return jump();
-  let lon1=t.lon;while(lon1-MAP.c.lon>180)lon1-=360;while(lon1-MAP.c.lon<-180)lon1+=360;
-  const z0=MAP.z,z1=t.z,a=mpx(MAP.c.lat,MAP.c.lon,z0),b=mpx(t.lat,lon1,z0);
-  const rho=1.42,rho2=rho*rho,w0=Math.max(w,h),w1=w0/Math.pow(2,z1-z0),u1=Math.hypot(b[0]-a[0],b[1]-a[1]);
-  let S0,W,U;
-  if(u1<.5){if(Math.abs(z1-z0)<.002)return jump();const k=w1<w0?-1:1;S0=Math.abs(Math.log(w1/w0))/rho;W=s=>Math.exp(k*rho*s);U=()=>0}
-  else{const r=i=>{const q=(w1*w1-w0*w0+(i?-1:1)*rho2*rho2*u1*u1)/(2*(i?w1:w0)*rho2*u1);return Math.log(Math.sqrt(q*q+1)-q)},r0=r(0);
-    S0=(r(1)-r0)/rho;W=s=>Math.cosh(r0)/Math.cosh(r0+rho*s);U=s=>w0*((Math.cosh(r0)*Math.tanh(r0+rho*s)-Math.sinh(r0))/rho2)/u1}
-  if(!isFinite(S0))return jump();
-  const dur=Math.round(Math.max(600,Math.min(900,600+S0*110))),t0=performance.now(),ease=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;RMF.dur=dur;
-  const step=now=>{RMF.raf=0;if(cur!=="map"){RMF.set=null;return}
-    /* someone else moved the map since the last frame: the flight ends there */
-    if(RMF.set&&(MAP.c!==RMF.set.c||MAP.z!==RMF.set.z)){RMF.set=null;return}
-    const u=Math.min(1,(now-t0)/dur),s=ease(u)*S0;let lat,lon,z;
-    if(u>=1){lat=t.lat;lon=lon1;z=z1}else{const k=U(s),ll=munpx(a[0]+(b[0]-a[0])*k,a[1]+(b[1]-a[1])*k,z0);lat=ll[0];lon=ll[1];z=z0+Math.log2(1/W(s))}
-    MAP.c={lat:Math.max(-85,Math.min(85,lat)),lon};MAP.z=Math.max(mapMinZ(),Math.min(ZMAX,z));
-    if(u>=1){RMF.set=null;RM.flown++;drawMap();updMapNote();return}
-    /* this frame, all layers together (not a frame later through mapSched). The quick path only stretches the last
-       drawing, which holds what was on the screen then: once the view has drifted well away from it (more than a third
-       of a zoom level, or a quarter of the screen) the map is drawn again in full, at most about ten times a second */
-    if(mapRaf){cancelAnimationFrame(mapRaf);mapRaf=0}
-    const d=mapDrawn;let full=false;if(d&&now-d.at>90){if(Math.abs(MAP.z-d.z)>.33)full=true;else{const q=mpx(MAP.c.lat,MAP.c.lon,d.z);full=Math.hypot(q[0]-d.cx,q[1]-d.cy)>.25*Math.min(w,h)}}
-    try{if(full)drawMap();else mapFast()}catch(e){mapSched()}
-    RMF.set={c:MAP.c,z:MAP.z};RMF.raf=requestAnimationFrame(step)};
-  RMF.set=null;RMF.raf=requestAnimationFrame(step)}
-/* the pilot's hand wins: a touch or the wheel on the map, or + / − / ME, stop the flight */
-["pointerdown","wheel"].forEach(ev=>document.addEventListener(ev,e=>{if(!RMF.raf||cur!=="map")return;const t=e.target;if((typeof inrOnMap==="function"&&inrOnMap(e))||(t&&t.closest&&t.closest("#mapIn,#mapOut,#mapMe")))rmFlyStop()},{passive:true,capture:true}));
-{const _z=mapZoomSmooth;mapZoomSmooth=function(){rmFlyStop(false);return _z.apply(this,arguments)}}
-{const _f=ovFly;ovFly=function(){rmFlyStop(false);return _f.apply(this,arguments)}}
-document.head.insertAdjacentHTML("beforeend",`<style>/* RTM */
-:root{--rm-rte:#D0139F;--rm-case:#FFFFFF;--rm-lab:#6E0C55}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}}
-:root[data-theme="dark"]{--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}
-.screen[data-app="map"] .mapctl #rmBtn:not([hidden]){display:flex;flex-direction:column;gap:1px;align-items:center;font:700 8.5px var(--f-ui)!important;letter-spacing:.06em}
-.screen[data-app="map"] .mapctl #rmBtn svg{width:19px;height:19px}
-.screen[data-app="map"] .mapctl #rmBtn svg circle{fill:currentColor;stroke:none}
-.screen[data-app="map"] .mapctl #rmBtn[hidden]{display:none!important}
-@media (pointer:coarse){.screen[data-app="map"] .mapctl .btn#rmBtn:not([hidden]){border-top:3px solid var(--line)!important}.screen[data-app="map"] .mapctl #rmBtn:not([hidden])+#mapFit{border-top:0!important}}
-.rte-case{fill:none;stroke:var(--rm-case);stroke-width:10;stroke-linejoin:round;stroke-linecap:round;opacity:.9}
-.rte-case.thin{stroke-width:7.5}
-.mapwrap.rm-on .rte{stroke:var(--rm-rte);stroke-width:5;opacity:1}
-.mapwrap.rm-on .rte.thin{stroke-width:3.6}
-.mapwrap.rm-on .altn{stroke-width:2.8}
-.rm-ring{fill:none;stroke:var(--rm-rte);stroke-width:3;opacity:.95}
-.rm-ring.alt{stroke:var(--bronze);stroke-dasharray:4 3}
-.mapwrap.rm-on .apt{stroke:var(--rm-rte);stroke-width:2.6}
-.mapwrap.rm-on .apt.alt{stroke:var(--bronze)}
-.mapwrap.rm-on .lbl1{font-size:14.5px;stroke:var(--rm-case);stroke-width:4px}
-.mapwrap.rm-on .fix{stroke:var(--rm-rte);stroke-width:2}
-.mapwrap.rm-on :is(.fixl,.tocl){fill:var(--rm-lab);font-weight:700;stroke:var(--rm-case)}
-.mapwrap.rm-on .toc{fill:var(--rm-rte)}
-.mapwrap :is(.fir,.firl,g.ac,.acl,#atcCv,#atcTop){transition:opacity .25s}
-.mapwrap.rm-on :is(.fir,.firl,g.ac:not(.mine),.acl:not(.mine),#atcCv,#atcTop){opacity:.3}
-@media (prefers-reduced-motion:reduce){.mapwrap :is(.fir,.firl,g.ac,.acl,#atcCv,#atcTop){transition:none}}
-</style>`);
-window.__efbRm={get on(){return rmOn()},get choice(){return RM.on},get flying(){return !!RMF.raf},get dur(){return RMF.dur},get flown(){return RM.flown},get c(){return MAP.c},get z(){return MAP.z},get vec(){return[...RM.vecDone.keys()]},get vecView(){try{const m=VEC.map;if(!m)return null;const c=m.getCenter();return{lat:c.lat,lon:c.lng,z:m.getZoom()+1}}catch(e){return null}}};
 
 /* ---------- vAMSYS connection (through the Polaris EFB Worker, which keeps the API key) ---------- */
 /* Hosted on koz8738.com for now: use its EFB server unless one is set in Settings */
@@ -8254,7 +7902,7 @@ document.addEventListener("click",async e=>{
   if(t.id==="chInv"){CH.invert=!CH.invert;store.set("chInvert",CH.invert);render();return}
   if(t.id==="chBack"){CH.sel=null;chDrop();render();return}
   if(t.id==="mapIn"||t.id==="mapOut"){mapZoomSmooth(t.id==="mapIn"?1:-1);return}
-  if(t.id==="mapFit"){MAP.follow=false;/* RTM: a smooth flight to the whole route */rmFlyFit();const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","false");return}
+  if(t.id==="mapFit"){MAP.c=null;MAP.follow=false;mapFit();drawMap();const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","false");return}
   if(t.id==="mapMe"){const me=mapMine();if(!me)return;mapFollowSet(!MAP.follow);if(MAP.follow){MAP.z=Math.max(MAP.z,me.groundspeed<60?15:9);mapFollow()}drawMap();updMapNote();return}
   
   if(t.dataset.ml){const k=t.dataset.ml;ML[k]=!ML[k];store.set("mapL",ML);if(k==="tiles")MAP.tileFail=false;t.setAttribute("aria-pressed",String(ML[k]));if(MAP.sel&&((k==="traffic"&&MAP.sel.t==="ac")||(k==="sig"&&MAP.sel.t==="sig"))){MAP.sel=null;mapInfo()}mapLoadAll();drawMap();updMapNote();return}
@@ -10566,9 +10214,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 @container screen (min-width:761px){.screen .chwrap.split.split{grid-template-columns:var(--sdw) minmax(0,1fr)}}
 @media (min-width:821px){.screen .kb.kb{grid-template-columns:var(--sdw) 1fr}}
 /* the tab bar: a light grey by day, so it reads as a bar under the white panels */
-/* MUI: by day only. Automatic with a dark system keeps the dark bar (before, it got this grey under the night ink) */
-:root[data-theme="light"] .screen{--ft-bg:#E6EBEC}
-@media not all and (prefers-color-scheme:dark){:root:not([data-theme="dark"]) .screen{--ft-bg:#E6EBEC}}
+:root:not([data-theme="dark"]) .screen{--ft-bg:#E6EBEC}
 /* the OFP's cover in Documents: its first page */
 .dk-ofp{position:absolute;inset:0;width:100%;height:100%;background:#fff;display:block}
 .dk-ofp text{font-family:ui-monospace,Menlo,Consolas,"Courier New",monospace;font-size:13px;fill:#111;white-space:pre}
@@ -10814,26 +10460,18 @@ document.head.insertAdjacentHTML("beforeend",`<style>
    A bar the width of the Map in place of the small player: Layers, the layer's name and frame, the frame's time; the
    colour scale; then play, NOW, back, a timeline of the frames to tap or drag along, and forward. The Map's panels
    and notes sit above it (--mb). */
-/* MUI: shown only while the Radar layer is on, and then as a small chip by the (i) button (play, the frame's time):
-   the full timeline and colour scale open from the chip and fold back into it, and only the full one takes room at
-   the Map's bottom edge (--rbh). The map itself always fills the view under it, so nothing needs resizing. The
-   choice is kept (rbFull). */
-const RBX={drag:false,full:store.get("rbFull",false)};
+const RBX={drag:false};
 const rbZ=t=>{const d=new Date(t*1000);return pad(d.getUTCHours())+pad(d.getUTCMinutes())+"Z"};
 radarBar=function(){const el=$("#radarBar");if(!el)return;const wrap=el.parentElement,off=!ML.radar||!RADAR.frames.length||RADAR.err;
-  if(wrap)wrap.classList.toggle("rb-on",!off&&RBX.full);/* set only when it changes: showing it plays its opening animation */
-  if(off){if(!el.hidden)el.hidden=true;return}if(el.hidden)el.hidden=false;el.classList.toggle("rbx",RBX.full);el.classList.toggle("rbm",!RBX.full);el.classList.remove("rb-c");
+  if(wrap)wrap.classList.toggle("rb-on",!off);/* set only when it changes: showing it plays its opening animation */
+  if(off){if(!el.hidden)el.hidden=true;return}if(el.hidden)el.hidden=false;el.classList.add("rbx");el.classList.remove("rb-c");
   const F=RADAR.frames,n=F.length,i=Math.max(0,Math.min(n-1,RADAR.i==null?n-1:RADAR.i)),f=F[i],ago=Math.max(0,Math.round((Date.now()/1000-f.time)/60)),live=i===n-1;
-  const playB=`<button type="button" class="rbx-ic" data-rb="play" aria-label="${RADAR.play?"Pause":"Play"} radar loop">${RADAR.play?'<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'}</button>`;
-  /* MUI: the chip */
-  if(!RBX.full){const h=`<div class="rbm-in">${playB}<button type="button" class="rbm-t${live?" live":""}" data-rb="full" aria-expanded="false" aria-label="Radar ${rbZ(f.time)}, ${live?"latest":ago+" min ago"}. Show radar timeline"><svg viewBox="0 0 24 24" aria-hidden="true" class="rd"><path d="M12 12 19 5"/><path d="M5.6 5.6a9 9 0 1 0 12.8 0M8.5 8.5a5 5 0 1 0 7 0"/><circle cx="12" cy="12" r="1.3"/></svg><b>${rbZ(f.time)}</b><span>${live?"Latest":ago+" min"}</span><svg viewBox="0 0 24 24" aria-hidden="true" class="cv"><path d="M6 15l6-6 6 6"/></svg></button></div>`;
-    if(el._rbh!==h){const fk=el.contains(document.activeElement)&&document.activeElement.dataset.rb;el._rbh=h;el.innerHTML=h;if(fk){const q=el.querySelector(`[data-rb="${fk}"]`);if(q)q.focus()}}return}
   /* a label under the half hours; under every frame when there are few */
   const lab=k=>n<=7||new Date(F[k].time*1000).getUTCMinutes()%30===0;
   /* asked for at every frame of a pan: only rewritten when it changes, so a press on a button is not lost */
   const html=`<div class="rbx-top"><button type="button" class="rbx-btn" data-rb="layers">Layers</button>
       <div class="rbx-t"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12 19 5M12 12a0 0 0 0 0 0 0"/><path d="M5.6 5.6a9 9 0 1 0 12.8 0M8.5 8.5a5 5 0 1 0 7 0"/><circle cx="12" cy="12" r="1.3"/></svg><b>Radar</b><span class="rbx-n">${i+1}/${n}</span></div>
-      <div class="rbx-end"><span class="rbx-now${live?" live":""}"><b>${rbZ(f.time)}</b>${live?"Latest":ago+" min ago"}</span><button type="button" class="rbx-btn rbx-min" data-rb="min" aria-expanded="true" aria-label="Hide radar timeline"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button></div></div>
+      <span class="rbx-now${live?" live":""}"><b>${rbZ(f.time)}</b>${live?"Latest":ago+" min ago"}</span></div>
     <div class="rbx-leg" aria-hidden="true"><i></i><div><span>Light</span><span>Moderate</span><span>Heavy</span><span>Extreme</span></div></div>
     <div class="rbx-row"><button type="button" class="rbx-ic" data-rb="play" aria-label="${RADAR.play?"Pause":"Play"} radar loop">${RADAR.play?'<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'}</button>
       <button type="button" class="rbx-ic rbx-nowb" data-rb="now" aria-label="Latest frame"${live?" disabled":""}>NOW</button>
@@ -10841,14 +10479,10 @@ radarBar=function(){const el=$("#radarBar");if(!el)return;const wrap=el.parentEl
       <div class="rbx-track" data-rbtrack role="slider" tabindex="0" aria-label="Radar frame" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="${i+1}" aria-valuetext="${rbZ(f.time)}">
         ${F.map((q,k)=>`<i class="${k<i?"p":k===i?"c":""}${lab(k)?" l":""}">${lab(k)?`<span>${rbZ(q.time)}</span>`:""}</i>`).join("")}<em style="left:${((i+.5)/n*100).toFixed(2)}%"></em></div>
       <button type="button" class="rbx-ic" data-rb="next" aria-label="Later frame"><svg viewBox="0 0 24 24" class="s"><path d="M9 5l7 7-7 7"/></svg></button></div>`;
-  if(el._rbh!==html){const fk=el.contains(document.activeElement)&&document.activeElement.dataset.rb;/* MUI: keep the focus on the pressed button */
-    el._rbh=html;el.innerHTML=html;if(fk){const q=el.querySelector(`[data-rb="${fk}"]`);if(q)q.focus()}}};
-/* MUI: open the timeline from the chip, fold it back; the focus goes to the button that does the opposite */
-function rbFull(on){RBX.full=!!on;store.set("rbFull",RBX.full);radarBar();const q=document.querySelector(`#radarBar [data-rb="${on?"min":"full"}"]`);if(q)q.focus()}
+  if(el._rbh!==html){el._rbh=html;el.innerHTML=html}};
 function rbAt(x){const t=document.querySelector("#radarBar [data-rbtrack]");if(!t||!RADAR.frames.length)return;const r=t.getBoundingClientRect(),n=RADAR.frames.length,k=Math.max(0,Math.min(n-1,Math.floor((x-r.left)/r.width*n)));if(k!==RADAR.i){radarPlay(false);radarSet(k)}}
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-rb]");if(!t||t.disabled)return;const v=t.dataset.rb,n=RADAR.frames.length;
   if(v==="layers"){try{wxPanelSet(true)}catch(er){}}
-  else if(v==="full"||v==="min")rbFull(v==="full");/* MUI */
   else if(v==="play")radarPlay(!RADAR.play);
   else if(v==="now"){radarPlay(false);radarSet(n-1)}
   else if(v==="prev"){radarPlay(false);radarSet(Math.max(0,RADAR.i-1))}
@@ -10899,18 +10533,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
   .rbx-t{font-size:13px}.rbx-now{padding:10px 8px 0}
   .rbx-track i span{font-size:9.5px}}
 @media (prefers-reduced-motion:reduce){.rbx-track em{transition:none}}
-/* MUI: the timeline's fold button, and the chip it folds into (bottom right, beside the (i) button, above the pinned charts) */
-.rbx-end{justify-self:end;display:flex;align-items:center;gap:6px}
-.rbx-min{display:grid;place-items:center;padding:0;width:36px}.rbx-min svg,.rbm-t svg.cv{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
-.screen.screen.screen[data-app="map"] .mapwrap .radarbar.rbm{left:auto!important;right:calc(max(8px,env(safe-area-inset-right,0px)) + 34px)!important;top:auto!important;bottom:calc(var(--pinh,0px) + 8px)!important;
-  width:auto!important;height:auto;padding:0!important;gap:0;border-radius:4px;background:transparent;border:0;box-shadow:0 8px 22px -14px var(--shadow);z-index:6;font-family:var(--f-ui)}
-.rbm-in{display:flex;align-items:stretch;height:36px}
-.rbm-in .rbx-ic{border-radius:4px 0 0 4px;margin:0}
-.rbm-t{display:flex;align-items:center;gap:7px;height:36px;box-sizing:border-box;margin-left:-1px;padding:0 9px 0 10px;border:1px solid var(--line);border-radius:0 4px 4px 0;background:var(--panel);color:var(--label);font:500 11.5px var(--f-ui);white-space:nowrap;cursor:pointer}
-.rbm-t b{font:600 12.5px var(--f-mono);color:var(--ink);letter-spacing:.03em}
-.rbm-t.live span{color:var(--green);font-weight:600}
-.rbm-t svg.rd{width:17px;height:17px;fill:none;stroke:var(--ink);stroke-width:1.6;stroke-linecap:round}
-.rbm-t:active{background:var(--line)}
 /* the pinned charts: in the middle of the Map's free width and on its bottom edge (on top of the radar timeline when
    it is open); when a panel opens on the left (Airports, NRST, the flight plan) they slide to the middle of what is left */
 @container screen (min-width:641px){
@@ -11397,11 +11019,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
    held sideways, up to 88 / 40 / 16 px on a large monitor */
 .screen{--ft-h:clamp(68px,calc(2.2cqw + 46px),88px);--ft-icn:clamp(28px,calc(.9cqw + 20px),40px);--ft-fs:clamp(12px,calc(.3cqw + 9.5px),16px);--ft-utc:clamp(20px,calc(.7cqw + 14px),30px);--ft-bg:var(--panel);--ft-ink:var(--ink);--ft-dim:var(--label);--ft-on:var(--brand);--ft-line:var(--line)}
 :root[data-theme="dark"] .screen{--ft-bg:#050506;--ft-ink:#F1F2F2;--ft-dim:#A1A4A6;--ft-on:#7CC2C9;--ft-line:#232326}
-/* MUI: Automatic with a dark system gets Night's colours, here and in the rules that had only the Night form */
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .screen{--ft-bg:#050506;--ft-ink:#F1F2F2;--ft-dim:#A1A4A6;--ft-on:#7CC2C9;--ft-line:#232326}
-  :root:not([data-theme="light"]) .fd-ic,:root:not([data-theme="light"]) .fm .fm-ic,:root:not([data-theme="light"]) .mc-row.on{color:var(--accent)}
-  :root:not([data-theme="light"]) .as-flb.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent)}
-  :root:not([data-theme="light"]) .vev-ap{color:#6FB6E8}:root:not([data-theme="light"]) .theme-btn .glow{opacity:0}}
 .ftabs{display:none}
 .screen.ft-on .appwin{grid-template-rows:var(--sbh) auto minmax(0,1fr) auto auto}
 .screen.ft-on .appwin>main{grid-row:3/4!important}
@@ -11518,41 +11135,6 @@ document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;
   if(cur!=="map"||e.defaultPrevented||document.getElementById("cxPick")||(typeof CV!=="undefined"&&CV.open))return;
   if(e.target&&/INPUT|TEXTAREA|SELECT/.test(e.target.tagName||""))return;
   for(const [open,close] of MAP_ESC){let on=false;try{on=open()}catch(x){}if(!on)continue;e.preventDefault();e.stopPropagation();try{close()}catch(x){}return}},true);
-/* MUI: the Map's pop-overs (Layers, Weather, the ⋯ menu) are one at a time. Opening one closes the others, however it
-   was opened (a tap, the keyboard, the radar timeline's Layers button); a tap or click anywhere else, the focus moving
-   elsewhere, or Esc closes it, and after Esc the focus goes back to what opened it. Opened from the keyboard, the
-   focus moves into it (the panels come later in the page than their buttons); ↑ ↓ move along the ⋯ menu. */
-const MPOP={ml:["#mlPanel","#mlBtn"],wx:["#wxPanel","#wxBtn"],mc:["#mcMenu","#mcMore"],from:{}};
-function mpIsOpen(k){const p=document.querySelector(MPOP[k][0]);return!!(p&&!p.hidden)}
-function mpClose(k){if(!mpIsOpen(k))return;
-  if(k==="mc")mcMenu(false);else if(k==="wx")wxPanelSet(false);
-  else{const p=$("#mlPanel"),b=$("#mlBtn");p.hidden=true;if(b)b.setAttribute("aria-expanded","false")}}
-function mpOthers(k){for(const o of["ml","wx","mc"])if(o!==k)mpClose(o)}
-function mpFirst(k){const p=document.querySelector(MPOP[k][0]);if(!p)return;
-  const q=[...p.querySelectorAll('button:not([disabled]),[href],input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])')].find(x=>x.offsetParent);if(q)q.focus()}
-{const _w=wxPanelSet;wxPanelSet=function(open){if(open){if(!mpIsOpen("wx"))MPOP.from.wx=document.activeElement;mpOthers("wx")}return _w.apply(this,arguments)}}
-{const _m=mcMenu;mcMenu=function(on){if(on){if(!mpIsOpen("mc"))MPOP.from.mc=document.activeElement;mpOthers("mc")}return _m.apply(this,arguments)}}
-/* outside: a click that came without a pointer press first (the keyboard, an assistive tool); a press is handled by each pop-over's own pointerdown */
-document.addEventListener("click",e=>{if(cur!=="map"||!e.target.closest)return;
-  for(const k of["ml","wx","mc"])if(mpIsOpen(k)&&!e.target.closest(MPOP[k].join(",")))mpClose(k)},true);
-document.addEventListener("click",e=>{if(cur!=="map"||!e.target.closest)return;const kb=e.detail===0;
-  if(e.target.closest("#mlBtn")&&mpIsOpen("ml")){MPOP.from.ml=e.target.closest("#mlBtn");mpOthers("ml");if(kb)mpFirst("ml")}
-  else if(kb&&e.target.closest("#wxBtn,[data-rb=layers]")&&mpIsOpen("wx"))mpFirst("wx");
-  else if(kb&&e.target.closest("#mcMore")&&mpIsOpen("mc"))mpFirst("mc");
-  /* a ⋯ row pressed a hidden button: the focus goes back to ⋯ */
-  else if(e.target.closest(".mcmenu [data-mc]")&&!mpIsOpen("mc"))setTimeout(()=>{const a=document.activeElement;if(!a||a===document.body||!a.isConnected||!a.offsetParent||a.closest(".mcmenu")){const b=$("#mcMore");if(b)b.focus()}},0)});
-function mpFocusOut(t){if(cur!=="map"||!t||!t.closest||t===document.body)return;for(const k of["ml","wx","mc"])if(mpIsOpen(k)&&!t.closest(MPOP[k].join(",")))mpClose(k)}
-document.addEventListener("focusin",e=>mpFocusOut(e.target));
-document.addEventListener("keydown",e=>{if(e.key==="Tab")setTimeout(()=>mpFocusOut(document.activeElement),0)});/* also when the window itself is not focused */
-/* Esc, before the Map's own Esc (which closes one thing at a time): every open pop-over, the focus back to its opener */
-window.addEventListener("keydown",e=>{if(e.key!=="Escape"||cur!=="map"||e.defaultPrevented)return;
-  if(document.getElementById("cxPick")||(typeof CV!=="undefined"&&CV.open))return;
-  const open=["mc","ml","wx"].filter(mpIsOpen);if(!open.length)return;e.preventDefault();e.stopPropagation();
-  const k=open[0],f=MPOP.from[k],ret=f&&f.isConnected&&f.offsetParent&&f!==document.body?f:document.querySelector(MPOP[k][1]);
-  open.forEach(mpClose);if(ret)try{ret.focus()}catch(x){}},true);
-document.addEventListener("keydown",e=>{if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;const m=document.getElementById("mcMenu");if(!m||!e.target.closest||!e.target.closest("#mcMenu,#mcMore"))return;
-  const it=[...m.querySelectorAll("button:not([disabled])")];if(!it.length)return;e.preventDefault();const i=it.indexOf(document.activeElement);
-  it[i<0?(e.key==="ArrowDown"?0:it.length-1):(i+(e.key==="ArrowDown"?1:it.length-1))%it.length].focus()});
 {const _u=updBar;updBar=function(){const r=_u.apply(this,arguments);mcPlace();return r}}
 {const _u=asUi;asUi=function(){const r=_u.apply(this,arguments);mcPlace();return r}}
 {const _f=fpUi;fpUi=function(){const r=_f.apply(this,arguments);mcPlace();return r}}
@@ -14957,11 +14539,11 @@ const WK_NM=["","","Heavy","Super"];
 setInterval(()=>{if(typeof VS==="undefined"||!VS.list||VS.upd===WK.upd)return;WK.upd=VS.upd;const t=VS.t0||Date.now(),seen=new Set();
   for(const p of VS.list){seen.add(p.c);let h=WK.hist.get(p.c);if(!h){h=[];WK.hist.set(p.c,h)}const l=h[h.length-1];if(!l||l[0]!==p.la||l[1]!==p.lo)h.push([p.la,p.lo,t]);while(h.length&&t-h[0][2]>300000)h.shift()}
   for(const k of WK.hist.keys())if(!seen.has(k))WK.hist.delete(k)},2000);
-function wkDraw(c,P,z,w,h){if(typeof ML==="undefined"||!ML.vatsim||z<5||!VS.list)return;c.save();c.lineWidth=1.6;c.lineCap="round";/* RTM */if(typeof rmOn==="function"&&rmOn())c.globalAlpha=RM.fade;
+function wkDraw(c,P,z,w,h){if(typeof ML==="undefined"||!ML.vatsim||z<5||!VS.list)return;c.save();c.lineWidth=1.6;c.lineCap="round";
   const me=wkMe();for(const p of VS.list){if(me&&p.c===me)continue;const H=WK.hist.get(p.c);if(!H||H.length<2)continue;const pts=H.map(q=>P(q[0],q[1]));if(!pts.some(q=>q[0]>-50&&q[1]>-50&&q[0]<w+50&&q[1]<h+50))continue;
     for(let i=1;i<pts.length;i++){c.strokeStyle=`rgba(${p.pol?"226,160,74":"90,200,250"},${(.15+.55*i/pts.length).toFixed(2)})`;c.beginPath();c.moveTo(pts[i-1][0],pts[i-1][1]);c.lineTo(pts[i][0],pts[i][1]);c.stroke()}}
   c.restore()}
-if(typeof OW!=="undefined"){OW.extra.push(wkDraw);OW.xkey.push(()=>typeof ML!=="undefined"&&ML.vatsim?String(WK.upd):"");/* RTM */OW.xkey.push(()=>typeof rmOn==="function"&&rmOn()?"rm":"")}
+if(typeof OW!=="undefined"){OW.extra.push(wkDraw);OW.xkey.push(()=>typeof ML!=="undefined"&&ML.vatsim?String(WK.upd):"")}
 /* wake: once a second, from the simulator's frames */
 function wkFrame(f){if(BP.set.wake===false||!bpWant()||!f||f.g||f.la==null||f.gs<100)return;const now=Date.now();if(now-WK.last<1000)return;WK.last=now;
   if(typeof VS==="undefined")return;if(!VS.loading&&!document.hidden&&Date.now()>=(VS.next||VS.at+20000))try{vsLoad()}catch(e){}if(!VS.list)return;
@@ -17771,7 +17353,7 @@ function pwxDraw(c,o){if(!PWX.on)return;PWX.o=o;pwxBand(o.R);const W0=pwxWant(o.
   for(let i=0;i<nc;i++)pts.push(trAlong(o.R.L,o.d0+o.vis*(i+.5)/nc));
   /* SIGMETs, faint, beneath the model layers */
   pwxSig(o);for(const x of PWX.sb){const x0=o.X(x.d0),x1=o.X(x.d1),y0=o.Y(x.t==null?o.top*1.02:Math.min(x.t,o.top*1.02)),y1=o.Y(x.b==null?0:x.b);if(y1-y0<1)continue;
-    const cf=x.rel===false?COR.FADE:1/* COR: off the plan in level or time, faded */;c.save();c.globalAlpha=(x.air?.08:.14)*(x.rel?1.6:1)*cf;c.fillStyle=x.col;c.fillRect(x0,y0,x1-x0,y1-y0);c.globalAlpha=.9*cf;c.strokeStyle=x.col;c.lineWidth=1.4;c.setLineDash(x.air?[5,4]:[]);
+    c.save();c.globalAlpha=x.air?.08:.14;c.fillStyle=x.col;c.fillRect(x0,y0,x1-x0,y1-y0);c.globalAlpha=.9;c.strokeStyle=x.col;c.lineWidth=1.4;c.setLineDash(x.air?[5,4]:[]);
     c.beginPath();c.moveTo(x0,y1);c.lineTo(x0,y0);if(x.t!=null)c.lineTo(x1,y0);else c.moveTo(x1,y0);c.lineTo(x1,y1);c.stroke();c.restore()}
   if(PWX.L.cld){const cl=o.dk?[205,214,228,.3]:[96,112,134,.36];
     pwxPaint(c,o,"cld",pts.map(p=>lv.map(q=>pwxAt(pwxF("TCDC",q),p))),lvA,v=>v==null||v<15?null:[cl[0],cl[1],cl[2],Math.min(1,(v-15)/85)*cl[3]])}
@@ -17785,7 +17367,7 @@ function pwxTop(c,o){if(!PWX.on)return;const ff=typeof bpFont!=="undefined"&&bpF
   c.save();c.font="700 9px "+ff;c.textAlign="left";c.textBaseline="top";const box=[];
   for(const x of PWX.sb){const x0=Math.max(o.ml+2,o.X(x.d0)+3),x1=o.X(x.d1)-3,y0=Math.max(o.mt+2,o.Y(x.t==null?o.top:Math.min(x.t,o.top))+3);if(x1-x0<24)continue;
     let t=x.lab+" "+pwxLvl(x.b)+"–"+(x.t==null?"?":pwxLvl(x.t));if(c.measureText(t).width>x1-x0){t=x.lab;if(c.measureText(t).width>x1-x0)continue}
-    const tw=c.measureText(t).width;if(box.some(r=>x0<r[2]&&x0+tw>r[0]&&y0<r[3]&&y0+11>r[1]))continue;box.push([x0-2,y0-2,x0+tw+2,y0+12]);c.globalAlpha=x.rel===false?.5:1/* COR */;c.fillStyle=x.col;halo(t,x0,y0);c.globalAlpha=1}
+    const tw=c.measureText(t).width;if(box.some(r=>x0<r[2]&&x0+tw>r[0]&&y0<r[3]&&y0+11>r[1]))continue;box.push([x0-2,y0-2,x0+tw+2,y0+12]);c.fillStyle=x.col;halo(t,x0,y0)}
   /* the wind: a small arrow the way the air moves along the route (the route runs left to right) and the knots */
   if(PWX.L.wind){const pw=o.W-o.ml-o.mr,nw=Math.max(2,Math.min(12,Math.floor(pw/130)));c.font="600 9.5px "+ff;c.textAlign="left";c.textBaseline="middle";
     const lv=PWX_LV.filter(p=>p<=850&&PWX_A[p]<o.top-500).reverse(),tl=o.dk?"#5EE08A":"#15803D",hd=o.dk?"#FDBA74":"#C2410C",lo=o.dk?"rgba(220,220,225,.75)":"rgba(70,70,80,.8)";

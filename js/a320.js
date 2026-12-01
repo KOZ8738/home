@@ -24,10 +24,12 @@
         if (A.mcdu) A.mcdu.reset(name);
         A.sys.step(0.02);
         A.sys.refresh();
-        A.ecam.render(true);
-        A.fcu.renderSlow();
+        // 先清掉上一輪的聲音和 FWC／ECP 狀態：ecam.render(true) 會叫 sop.tick(true)，SOP 要看到的是新情境的狀態，
+        // 檢查表朗讀的第一句也不能被 snd.reset() 取消
         if (A.snd) A.snd.reset();
         A.fault.reset();
+        A.ecam.render(true);
+        A.fcu.renderSlow();
         if (!quiet) A.toast(INTRO[name]);
     }
 
@@ -65,9 +67,11 @@
         const ck = $('paneFcu');
         const row = $('ckStageRow');
         const show = (i, focus) => {
+            // 手機：「頂板」分頁按鈕藏起來了，只是滑到頂板畫面，選中的分頁還是「駕駛艙」
+            const sel = L.phone() && i === 1 ? 0 : i;
             tabs.forEach((t, j) => {
-                t.setAttribute('aria-selected', String(i === j));
-                t.tabIndex = i === j ? 0 : -1;
+                t.setAttribute('aria-selected', String(sel === j));
+                t.tabIndex = sel === j ? 0 : -1;
             });
             row.hidden = i === 2;
             $('paneFlt').hidden = i !== 2;
@@ -76,16 +80,20 @@
                 if (i === 1) L.goSlide('頂板');
             } else {
                 ck.dataset.view = i === 1 ? 'oh' : 'fcu';
+                // 頂板原本藏著（沒縮放過）：先讓它照現在的寬度縮好，L.fit() 量到的才是對的高度
+                if (i === 1 && A.sys.fitOverhead) A.sys.fitOverhead();
             }
-            if (focus) tabs[i].focus();
+            if (focus) tabs[sel].focus();
             try { localStorage.setItem('a320-tab', String(i)); } catch (e) { /* 無痕模式等情況，忽略 */ }
             L.fit();
         };
+        // 方向鍵：手機跳過藏起來的「頂板」
+        const next = (i, d) => { let j = i; do { j = (j + d + tabs.length) % tabs.length; } while (L.phone() && j === 1); return j; };
         tabs.forEach((t, i) => {
             t.addEventListener('click', () => show(i));
             t.addEventListener('keydown', (e) => {
-                if (e.key === 'ArrowRight') { e.preventDefault(); show((i + 1) % tabs.length, true); }
-                else if (e.key === 'ArrowLeft') { e.preventDefault(); show((i + tabs.length - 1) % tabs.length, true); }
+                if (e.key === 'ArrowRight') { e.preventDefault(); show(next(i, 1), true); }
+                else if (e.key === 'ArrowLeft') { e.preventDefault(); show(next(i, -1), true); }
             });
         });
         let saved = null;
@@ -116,7 +124,9 @@
                 row.classList.remove('ck-docked');
                 row.style.removeProperty('--ck-h');
                 A.ui.zoom = 1;
-                return syncHeight();
+                syncHeight();
+                A.emit('fit');
+                return;
             }
             ck.style.zoom = '1';
             const w = ck.offsetWidth, h = ck.offsetHeight;
@@ -133,6 +143,8 @@
             ck.style.zoom = z.toFixed(4);
             row.style.setProperty('--ck-h', Math.round(h * z) + 'px');
             A.ui.zoom = z;
+            // PFD／ND 畫布的像素大小跟著 zoom 重量（容器的版面大小沒變，ResizeObserver 不會通知）
+            A.emit('fit');
         }
 
         // ---------- 手機：左右滑動的畫面 ----------
@@ -164,8 +176,10 @@
             }, { passive: true });
             if (root.ResizeObserver) { ro = new ResizeObserver(() => syncHeight()); slideEls.forEach((s) => ro.observe(s)); }
             let saved = 0;
-            try { saved = Number(localStorage.getItem('a320-slide')) || 0; } catch (e) { saved = 0; }
+            try { saved = parseInt(localStorage.getItem('a320-slide'), 10) || 0; } catch (e) { saved = 0; }
             setActive(Math.max(0, Math.min(slideEls.length - 1, saved)), true);
+            // 手機：真的捲到記住的畫面（不然看到的是 PFD，切換列卻標著別的畫面）
+            if (phone() && active > 0) slides.scrollLeft = active * slides.clientWidth;
         }
         function setActive(i, noSave) {
             active = i;
@@ -199,6 +213,7 @@
             const box = $('ckEfisBox');
             if (!box) return;
             const home = phone() ? $('ckEfisHome') : $('ckGs');
+            if (!home) return;
             if (phone()) { if (box.parentNode !== home) home.append(box); }
             else if (box.parentNode !== home) home.insertBefore(box, home.querySelector('.ck-glare'));
         }
@@ -209,6 +224,13 @@
             const ohTab = $('tabOh');
             if (phone() && ck.dataset.view === 'oh') { ck.dataset.view = 'fcu'; goSlide('頂板'); }
             else if (!phone() && ohTab && ohTab.getAttribute('aria-selected') === 'true') ck.dataset.view = 'oh';
+            // 手機的「頂板」分頁按鈕是藏起來的：選中狀態和 Tab 鍵的停點交給「駕駛艙」
+            const fcuTab = $('tabFcu');
+            if (phone() && ohTab && fcuTab && ohTab.getAttribute('aria-selected') === 'true') {
+                ohTab.setAttribute('aria-selected', 'false'); ohTab.tabIndex = -1;
+                fcuTab.setAttribute('aria-selected', 'true'); fcuTab.tabIndex = 0;
+                if (document.activeElement === ohTab) fcuTab.focus();
+            }
             if (phone()) goSlide(active);
             fit();
         }
@@ -224,6 +246,7 @@
             if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
             // 手機：畫面切換列黏在迷你 FCU 下面，要知道 FCU 列有多高
             const gs = $('ckGs'), ck = $('paneFcu');
+            if (!gs || !ck) return;
             const gsH = () => ck.style.setProperty('--gs-h', gs.offsetHeight + 'px');
             if (root.ResizeObserver) new ResizeObserver(gsH).observe(gs);
             gsH();
@@ -250,7 +273,14 @@
         const LIGHTS = [['oh', 'OVHD INTEG LT（頂板字燈）'], ['main', 'INTEG LT MAIN PNL & PED（主面板、中央座字燈）'], ['gs', 'GLARESHIELD INTEG LT（遮光板字燈）'],
             ['fmain', 'FLOOD LT MAIN PNL（主面板泛光燈）'], ['fped', 'FLOOD LT PED（中央座泛光燈）']];
         const lt = { amb: 'day', oh: 0.7, main: 0.7, gs: 0.7, fmain: 0.35, fped: 0.35 };
-        try { Object.assign(lt, JSON.parse(localStorage.getItem('a320-light') || '{}')); } catch (e) { /* 忽略 */ }
+        // 記住的設定：只收合法的值（壞掉的資料會寫進 CSS 變數，讓面板照明失效）
+        try {
+            const sv = JSON.parse(localStorage.getItem('a320-light') || '{}');
+            if (sv && typeof sv === 'object' && !Array.isArray(sv)) {
+                if (sv.amb === 'day' || sv.amb === 'night') lt.amb = sv.amb;
+                LIGHTS.forEach(([k]) => { const v = sv[k]; if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1) lt[k] = v; });
+            }
+        } catch (e) { /* 忽略 */ }
         const applyLt = () => {
             ck.dataset.light = lt.amb === 'night' ? 'night' : 'day';
             LIGHTS.forEach(([k]) => ck.style.setProperty('--lt-' + k, String(lt[k])));
@@ -301,8 +331,16 @@
             L.fit();
         };
         fsBtn.addEventListener('click', () => setFs(!html.classList.contains('ck-fs')));
+        // 網站的手機選單（site.js）也用 Esc 關，但不會 preventDefault：在捕獲階段記下選單是不是開著，同一次 Esc 不要再關別的
+        let navEsc = false;
+        document.addEventListener('keydown', (e) => { navEsc = e.key === 'Escape' && !!document.querySelector('#nav-panel.is-open'); }, true);
+        const TEXTISH = /^(text|search|number|email|url|tel|password|date|time|datetime-local|month|week)$/;
         document.addEventListener('keydown', (e) => {
-            if (e.key !== 'Escape' || e.defaultPrevented) return;
+            if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || navEsc) return;
+            // 在下拉選單、文字／數字欄位裡按 Esc 是取消輸入，不是離開全螢幕（照明面板裡的滑桿除外：照樣關面板）
+            const tg = e.target;
+            const field = tg && (tg.isContentEditable || /^(SELECT|TEXTAREA)$/.test(tg.tagName) || (tg.tagName === 'INPUT' && TEXTISH.test(tg.type)));
+            if (field) return;
             if (light.close()) { e.preventDefault(); return; }
             if (html.classList.contains('ck-fs')) { e.preventDefault(); setFs(false); fsBtn.focus(); }
         });

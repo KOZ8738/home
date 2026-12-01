@@ -792,7 +792,8 @@
         if (f.phase === 'AIR' && R.tdAb !== undefined) R.tdAb = undefined;
         if (R.apuAtTo === undefined && (ev('toThr') || f.phase === 'TO')) R.apuAtTo = s.apu.s === 'run' || !!s.pb.apubleed;
         // 所有流程的判斷都跑一次：裡面的 latch 才會在沒顯示的時候也記下來
-        FLOWS.forEach((fl, fi) => { if (!R.snap[fl.id]) fl.items.forEach((x, i) => itemState(fl, i)); void fi; });
+        // （頂板掃描那一項沒有 latch，又要掃整片頂板：只在顯示時才算）
+        FLOWS.forEach((fl) => { if (!R.snap[fl.id]) fl.items.forEach((x, i) => { if (!x.scan) itemState(fl, i); }); });
     }
 
     // ---------- 畫面 ----------
@@ -892,7 +893,7 @@
         if (!r.list.length) return h + '<p class="sop-clean">頂板在正常位置（暗艙），沒有偏差。</p>';
         h += `<p class="sop-bad-n">${r.list.length} 個偏差</p><ul class="sop-list sop-scan">`;
         r.list.forEach((d) => {
-            h += `<li class="sop-it st-bad"><div class="sop-row"><span class="sop-mk"></span><span class="sop-tx"><span class="sop-pn">${esc(d.panel)}</span> ${dotsLine(d.label, d.want)}</span><span class="sop-who sop-now">${esc(d.now)}</span></div>` +
+            h += `<li class="sop-it st-bad"><div class="sop-row"><span class="sop-mk" aria-hidden="true"></span><span class="sop-tx"><span class="sop-pn">${esc(d.panel)}</span> ${dotsLine(d.label, d.want)}</span><span class="sop-who sop-now">${esc(d.now)}</span></div>` +
                 (tut() && d.h ? `<p class="sop-sub caption-5"><span class="sop-hint">${esc(d.h)}</span></p>` : '') + '</li>';
         });
         return h + '</ul>';
@@ -902,22 +903,30 @@
         if (!body || !S()) return;
         const html = ui.tab === 'flow' ? flowHtml() : ui.tab === 'cl' ? clHtml() : scanHtml();
         const key = ui.tab + (A.realistic ? 'R' : 'T');
-        if (force || lastHtml[key] !== html || lastHtml.tab !== key) {
-            // 保留捲動位置（流程按鈕列）
+        if (lastHtml[key] !== html || lastHtml.tab !== key) {
+            // 保留捲動位置（流程按鈕列）和鍵盤焦點（重建後找回同一個按鈕）
             const chips = body.querySelector('.sop-chips');
             const sl = chips ? chips.scrollLeft : 0;
+            const fe = document.activeElement;
+            let fsel = '';
+            if (fe && fe !== body && body.contains(fe) && fe.dataset && fe.dataset.act) {
+                fsel = `[data-act="${fe.dataset.act}"]`;
+                if (fe.dataset.i !== undefined) fsel += `[data-i="${fe.dataset.i}"]`;
+                if (fe.dataset.cl !== undefined) fsel += `[data-cl="${fe.dataset.cl}"]`;
+            }
             body.innerHTML = html;
             lastHtml[key] = html; lastHtml.tab = key;
+            if (fsel) { const nf = body.querySelector(fsel); if (nf) nf.focus({ preventScroll: true }); }
             const c2 = body.querySelector('.sop-chips');
-            if (c2) {
-                c2.scrollLeft = sl;
-                if (force) {
-                    const on = c2.querySelector('.on');
-                    if (on) {
-                        const a = on.getBoundingClientRect(), b = c2.getBoundingClientRect();
-                        if (a.left < b.left || a.right > b.right) c2.scrollLeft += a.left - b.left - 8;
-                    }
-                }
+            if (c2) c2.scrollLeft = sl;
+        }
+        if (force) {
+            // 換了流程／檢查表：選中的按鈕捲進看得到的範圍
+            const c2 = body.querySelector('.sop-chips');
+            const on = c2 && c2.querySelector('.on');
+            if (on) {
+                const a = on.getBoundingClientRect(), b = c2.getBoundingClientRect();
+                if (a.left < b.left || a.right > b.right) c2.scrollLeft += a.left - b.left - 8;
             }
         }
         host.querySelectorAll('.sop-tab').forEach((b) => {

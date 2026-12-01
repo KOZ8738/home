@@ -337,6 +337,7 @@
         F.power = A.sys.power();
         F.trail = [];
         fmaPrev = null;   // EFI：換情境不要把所有 FMA 模式都框起來
+        for (const k2 in fmaBoxT) delete fmaBoxT[k2];   // 上一個情境還在框的 10 秒也不要帶過來
         fcu.invalidate();
     };
 
@@ -2008,6 +2009,9 @@
         const lw = s.host.offsetWidth || w;
         if (s.kind === 'pfd' && fmaHost && lw > 0) fmaHost.style.setProperty('--efi-fma-fs', Math.max(7, lw * 0.034).toFixed(1) + 'px');
     }
+    // 每幀只在還沒量過或 devicePixelRatio 變了（換到另一個螢幕）才量；藏起來（0×0）時不要每幀強迫排版，
+    // 等 ResizeObserver／resize／版面縮放（A320 'fit' 事件）再量
+    const needFit = (s) => !s.dpr || clamp(root.devicePixelRatio || 1, 1, 3) !== s.dpr;
     function watchScreens() {
         // 不在 ResizeObserver 的回呼裡改版面（FMA 的字變大會讓 PFD 容器變矮，會觸發「ResizeObserver loop」錯誤）：排到下一輪再做
         let refitT = 0;
@@ -2017,6 +2021,8 @@
         };
         if (root.ResizeObserver) { const ro = new ResizeObserver(refit); screens.forEach((s) => ro.observe(s.host)); }
         root.addEventListener('resize', refit);
+        // 駕駛艙的 CSS zoom 改了（全螢幕、教學／擬真、字型載入）：容器的版面大小沒變，ResizeObserver 不會通知
+        if (A.on) A.on('fit', refit);
         if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => screens.forEach(readStyle)).catch(() => { /* 沒有字型 API */ });
     }
     function beginFrame(s) {
@@ -2123,6 +2129,16 @@
         out.push({ x: -11, y: 0, n: 'CF' + rw }, { x: -6, y: 0, n: 'FF' + rw });
         return out;
     }
+    // ND 每幀要用、但變得慢的資料（飛行計畫、調到的台、機場和航點）：每 0.1 秒（renderSlow）或換情境才重算
+    let ndSlow = null;
+    function ndData() {
+        const st = A.sys.state;
+        if (!ndSlow || ndSlow.st !== st) ndSlow = { st, fp: fcu.api.plan(), tuned: {}, apts: null, wpts: null };
+        return ndSlow;
+    }
+    const ndTuned = (kind, i) => { const d = ndData(), k2 = kind + i; return d.tuned[k2] || (d.tuned[k2] = tuned(kind, i)); };
+    const ndApts = () => { const d = ndData(); return d.apts || (d.apts = airports()); };
+    const ndWpts = () => { const d = ndData(); return d.wpts || (d.wpts = allWpts()); };
 
     // ---------- PFD ----------
     // 版面（設計座標）：姿態球中心 (CX, CY)，速度帶在左、高度帶和 V/S 在右、航向帶在下，左下是 ILS 資料、高度帶下面是氣壓基準。
@@ -2157,7 +2173,7 @@
         const on = F.power && A.sys.dispPower('pfd1');
         s.host.classList.toggle('off', !on);
         if (!on) return;
-        if (!s.w) fitScreen(s);
+        if (needFit(s)) fitScreen(s);
         if (!s.w || !s.h) return;
         drawPFD(beginFrame(s), s);
         endFrame(s);
@@ -2565,7 +2581,7 @@
         const on = F.power && A.sys.dispPower('nd1');
         s.host.classList.toggle('off', !on);
         if (!on) return;
-        if (!s.w) fitScreen(s);
+        if (needFit(s)) fitScreen(s);
         if (!s.w || !s.h) return;
         drawND(beginFrame(s), s);
         endFrame(s);
@@ -2675,7 +2691,7 @@
         const sc = g.R / (arc ? range : range / 2);     // 每海里幾個單位
         const air = F.phase === 'AIR';
         const hReal = toReal(F.hdg);
-        const fp = fcu.api.plan();
+        const fp = ndData().fp;
         const mrp = plan ? planCentre(fp) : null;
         const c0 = mrp && mrp.p ? { x: mrp.p.x, y: mrp.p.y } : { x: F.x, y: F.y };
         const rot = (plan ? (F.off || 0) : -F.hdg) * D2R;
@@ -2722,12 +2738,12 @@
             c.clip();
             const fpNames = new Set(fp.map((p) => p.n));
             // 選項圖層（洋紅色；一次一個）：WPT 不在計畫裡的航點、VOR.D、NDB、ARPT；CSTR：這個模擬器的飛行計畫沒有限制，不畫
-            if (efis.opt === 'WPT') allWpts().filter((w) => !fpNames.has(w.n)).forEach((w) => { const q = P(w.x, w.y); navSym(c, s, q[0], q[1], 'WPT', COL.m); txt(c, s, w.n, q[0] + 10, q[1] + 5, 13, COL.m); });
-            if (efis.opt === 'VORD' || efis.opt === 'NDB') NAVAIDS.filter((n) => n.type === (efis.opt === 'VORD' ? 'VOR' : 'NDB') && !(n.type === 'VOR' && [0, 1].some((i) => tuned('VOR', i).id === n.id))).forEach((n) => { const q = P(n.x, n.y); navSym(c, s, q[0], q[1], n.type, COL.m); txt(c, s, n.id, q[0] + 10, q[1] + 15, 13, COL.m); });
-            if (efis.opt === 'ARPT') airports().forEach((ap) => { const q = P(ap.x, ap.y); navSym(c, s, q[0], q[1], 'ARPT', COL.m); txt(c, s, ap.id, q[0] + 11, q[1] + 15, 13, COL.m); });
+            if (efis.opt === 'WPT') ndWpts().filter((w) => !fpNames.has(w.n)).forEach((w) => { const q = P(w.x, w.y); navSym(c, s, q[0], q[1], 'WPT', COL.m); txt(c, s, w.n, q[0] + 10, q[1] + 5, 13, COL.m); });
+            if (efis.opt === 'VORD' || efis.opt === 'NDB') NAVAIDS.filter((n) => n.type === (efis.opt === 'VORD' ? 'VOR' : 'NDB') && !(n.type === 'VOR' && [0, 1].some((i) => ndTuned('VOR', i).id === n.id))).forEach((n) => { const q = P(n.x, n.y); navSym(c, s, q[0], q[1], n.type, COL.m); txt(c, s, n.id, q[0] + 10, q[1] + 15, 13, COL.m); });
+            if (efis.opt === 'ARPT') ndApts().forEach((ap) => { const q = P(ap.x, ap.y); navSym(c, s, q[0], q[1], 'ARPT', COL.m); txt(c, s, ap.id, q[0] + 11, q[1] + 15, 13, COL.m); });
             // 調好的 VOR：一直是青色，畫在選項圖層上面（洋紅色只給只有選項才顯示的台）（DSC-31-45 NAVAIDS）
             [0, 1].forEach((i) => {
-                const n = tuned('VOR', i);
+                const n = ndTuned('VOR', i);
                 if (!n || n.x === null || n.x === undefined) return;
                 const q = P(n.x, n.y);
                 navSym(c, s, q[0], q[1], 'VOR', COL.c); txt(c, s, n.id, q[0] + 10, q[1] + 15, 13, COL.c);
@@ -2817,7 +2833,7 @@
                 if (ils && F.locOK && ilsValid()) devDots = clamp(locDots(), -2.3, 2.3);
                 rawInfo = { lab: 'ILS2', freq: ILS_AID.freq.toFixed(2), crs: crsReal, id: ils && F.locOK && slant(ILS_AID.dme.x, ILS_AID.dme.y) < 25 ? ILS_AID.id : '', col: COL.m, idCol: COL.m, freqCol: COL.m, how: '' };
             } else {
-                const n = tuned('VOR', 0);
+                const n = ndTuned('VOR', 0);
                 crsReal = Number(radNav('crs1')) || runway().hdg;
                 if (received(n)) {
                     const ci = toInt(crsReal) * D2R;
@@ -2860,7 +2876,7 @@
             const sel = efis.nav[i];
             if (sel === 'OFF') return null;
             const kind = sel === 'VOR' ? 'VOR' : 'NDB';
-            const n = tuned(kind, i);
+            const n = ndTuned(kind, i);
             const rx = received(n);
             return { i, n, rx, adf: kind === 'NDB', dme: rx && n.dme ? slant(n.x, n.y) : null, rel: rx ? relOf(brgTo(n.x, n.y)) : null };
         });
@@ -3288,7 +3304,8 @@
             if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
             const tg = e.target;
             if (tg && (tg.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(tg.tagName) || (tg.closest && tg.closest('.mc-unit')))) return;
-            if (host.closest('[hidden]')) return;
+            // 操縱桿看不到時（故障分頁、桌機的頂板視角用 CSS 藏起中央座）不要動它們
+            if (host.closest('[hidden]') || !host.getClientRects().length) return;
             const sh = e.shiftKey;
             const say = (t) => { lev.live.textContent = t; };
             if (e.code === 'KeyT') { lv.stepTla(sh ? -1 : 1, null); say('推力桿 ' + (fcu.tlaDetent(0) || Math.round(F.tla[0]) + '°')); }
@@ -3417,6 +3434,7 @@
 
     fcu.renderFast = function () { renderPFD(); renderND(); levRender(false); };
     fcu.renderSlow = function () {
+        ndSlow = null;   // ND 的慢資料下一幀重算
         renderPanel();
         renderFMA();
         renderEfis();   // EFI

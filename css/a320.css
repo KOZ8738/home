@@ -897,6 +897,24 @@
 .ck-flt-t.a { color: #b87500; }
 .ck-flt-s { margin: var(--space-25) 0 var(--space-100); color: var(--ink-muted); }
 .ck-flt-none { color: var(--ink-muted); }
+/* 故障分頁的處置程序（a320-fault.js procHtml()）：已做完的變淡打勾，下一步反白 */
+.ck-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-50); }
+.ck-steps li {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: var(--space-100);
+    align-items: start;
+    padding: var(--space-75) var(--space-100);
+    border-radius: var(--radius-md);
+    color: var(--ink);
+}
+.ck-steps li.done { color: var(--ink-muted); }
+.ck-steps li.next { background-color: var(--accent); color: var(--dark-2); }
+.ck-mark { width: 16px; height: 16px; margin-top: 3px; border: 2px solid currentColor; border-radius: 50%; }
+.ck-steps li.done .ck-mark { position: relative; background-color: var(--ink-muted); border-color: var(--ink-muted); }
+.ck-steps li.done .ck-mark::after { content: ""; position: absolute; left: 3px; top: 0; width: 4px; height: 8px; border: solid var(--surface); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.ck-step-t { font-size: 0.9rem; line-height: 1.3rem; }
+.ck-step-w { grid-column: 2; opacity: 0.75; }
 
 /* ---------- 響應式 ---------- */
 @media (max-width: 1100px) {

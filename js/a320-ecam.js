@@ -24,8 +24,10 @@
     let allTimer = 0;
     let lastSd = '', lastEwd = '';
     // 給顯示用的小狀態：F.USED、AVAIL（沒有 ENG 的 sys.engAvail 時自己算）、CABIN READY、連續點火、APU／ENG 頁自動出現的計時
-    const mem = { simT: 0, fused: [0, 0], runAt: [null, null], prevS: ['off', 'off'], signsAt: null, ignGnd: false, prevMode: 'NORM',
-        apuRunAt: null, modeNormAt: null, prevFlap: null, prevSlat: null, flapMoveAt: -99, cabAltPrev: null, cabVs: 0, idleAt: null };
+    const freshMem = () => ({ simT: 0, fused: [0, 0], runAt: [null, null], prevS: ['off', 'off'], signsAt: null, ignGnd: false, prevMode: 'NORM',
+        apuRunAt: null, modeNormAt: null, prevFlap: null, prevSlat: null, flapMoveAt: -99, cabAltPrev: null, cabVs: 0, idleAt: null });
+    const mem = freshMem();
+    let memSt = null;   // 這些小狀態屬於哪一個 sys.state（換情境＝新的物件）
 
     const S = () => A.sys.state;
     const Fs = () => (A.fcu && A.fcu.state) || {};
@@ -132,8 +134,16 @@
     const parkBrk = () => { const v = field(['parkBrk', 'parkBrake']); return typeof v === 'boolean' ? v : null; };
 
     // ---------- 每次更新的小狀態 ----------
+    // 換情境（sys.state 是新的物件）：手動選的 SD 頁、ALL 輪播和所有小狀態都重來
+    function newRun() {
+        const s = S();
+        if (memSt === s) return;
+        if (memSt) { manual = null; allIdx = null; clearInterval(allTimer); Object.assign(mem, freshMem()); }
+        memSt = s;
+    }
     function track() {
         const s = S(), f = Fs();
+        newRun();
         const dt = s.t - mem.simT;
         if (dt < 0 || s.t < 0.05) { mem.fused = [0, 0]; mem.runAt = [null, null]; mem.signsAt = null; mem.apuRunAt = null; mem.cabAltPrev = null; mem.idleAt = null; }
         else if (dt > 0 && dt < 5) {
@@ -703,8 +713,8 @@
         buildEcp(h.pages);
     };
     // 手動叫出一頁（例如其他模組要顯示某一頁）
-    ecam.setPage = (p) => { if (KEYS.includes(p)) { manual = p; ecam.render(true); } };
-    ecam.page = () => (S() && A.fault ? sdPage(A.fault.ecp.view()) : '');
+    ecam.setPage = (p) => { if (KEYS.includes(p) && S()) { newRun(); manual = p; ecam.render(true); } };
+    ecam.page = () => { if (!S() || !A.fault) return ''; newRun(); return sdPage(A.fault.ecp.view()); };
 
     ecam.render = function (force) {
         if (!hosts || !S() || !A.fault || !A.fault.ecp) return;

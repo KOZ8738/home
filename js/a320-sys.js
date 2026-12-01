@@ -1319,6 +1319,7 @@
         if (root.ResizeObserver) new ResizeObserver(fit).observe(wrap);
         else root.addEventListener('resize', fit);
         fit();
+        sys.fitOverhead = fit;   // a320.js：切到頂板視角時先縮好，再量整個駕駛艙
     }
 
     sys.build = build;

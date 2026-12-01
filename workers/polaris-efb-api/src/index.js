@@ -17,6 +17,8 @@
  *   GET /api/efb/airport-layout?icao=   -> runways, taxiways, stands and holds from OpenStreetMap (&warm=1: build it ahead, small answer);
  *                                          any ICAO code, new maps limited per client (429), Polaris's airports kept ready hourly
  *   GET /api/efb/fir                    -> FIR / ARTCC boundaries (VATSpy Data Project, CC BY-SA 4.0), simplified
+ *   GET /api/efb/aero?set=nav|cell=     -> the Map's Aeronautical layer: navaids of the world, runway ends of an 8-degree cell
+ *                                          (OurAirports, public domain; see aero.js)
  *   GET /api/efb/radar                  -> RainViewer radar frame list (tiles are loaded straight from RainViewer)
  *   GET /api/efb/vatsim                 -> every VATSIM pilot, slimmed (about a tenth of the network feed); ?cs= one pilot's route
  *   GET /api/efb/vatsim-atc             -> VATSIM controllers online and the areas they cover: centres, approaches, the airports'
@@ -96,6 +98,7 @@ import { camPublic } from './cam.js';
 import { pfdRoute } from './pfd.js';
 import { shareRoute } from './share.js';
 import { navRoute } from './nav.js';
+import { aeroRoute } from './aero.js';
 import { officialFirs, trimShared } from './fir.js';
 import { atcOnline, atcOpen } from './vatspy.js';
 import { navdataAdmin, navCron } from './navdata.js';
@@ -2054,6 +2057,7 @@ export default {
         case '/api/efb/apts': return await aptsRoute(url, env, ctx, h);
         case '/api/efb/awy': return await awyRoute(url, ctx, h);
         case '/api/efb/ifr': return await ifrRoute(url, ctx, h);
+        case '/api/efb/aero': return await aeroRoute(url, env, ctx, h, { fetchT, HttpError });
         case '/api/efb/vfr': return await vfrRoute(url, ctx, h);
         case '/api/efb/fc': return await fcRoute(url, ctx, h);
         case '/api/efb/tz': return await tzRoute(url, ctx, h);

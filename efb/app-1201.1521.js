@@ -979,7 +979,7 @@ function vecEnsure(){const wrap=document.querySelector(".mapwrap");if(!wrap)retu
   if(!VEC.el){VEC.el=document.createElement("div");VEC.el.className="mapvec";VEC.el.setAttribute("aria-hidden","true")}
   if(VEC.el.parentNode!==wrap){wrap.insertBefore(VEC.el,wrap.firstChild);if(VEC.map)try{VEC.map.resize()}catch(e){}}
   VEC.el.hidden=!vecOn();if(!vecOn())return;
-  oaipCheck();const key=(isDark()?"d":"l")+baseKey()+(oaipOn()?"+oaip":"")+cnaKey()+(ML.apts!==false&&vam.url?"+apts":"");
+  oaipCheck();const key=(isDark()?"d":"l")+baseKey()+(oaipOn()?"+oaip":"")+cnaKey()+(ML.apts!==false&&vam.url?"+apts":"")+/* AERO */(typeof aeroKey==="function"?aeroKey():"");
   if(!VEC.map){if(VEC.t0)return;VEC.t0=Date.now();vecLib().then(lib=>{
       /* the map can fail to start (no WebGL, out of memory): the simple map shows, and it is tried again later (30 s, doubling to 5 min) */
       try{VEC.map=new lib.Map({container:VEC.el,style:vecStyle(key[0]==="d"),interactive:false,attributionControl:false,center:[MAP.c?MAP.c.lon:0,MAP.c?MAP.c.lat:0],zoom:Math.max(0,(MAP.z||5)-1),fadeDuration:300,maxZoom:19.5,maxTileCacheSize:VEC_TILE_CACHE,pixelRatio:Math.min(2,window.devicePixelRatio||1)})}catch(e){try{if(VEC.map)VEC.map.remove()}catch(x){}VEC.map=null;VEC.ready=false;VEC.t0=0;try{VEC.el.textContent=""}catch(x){}
@@ -1191,6 +1191,223 @@ function aptsTick(){const m=VEC.map;if(!m||!VEC.ready||!aptsOn())return;aptsLoad
   if(!m._aptImg){m._aptImg=true;m.on("styleimagemissing",e=>{if(/^apt-\d-[dl]$/.test(e.id)&&!m.hasImage(e.id))try{m.addImage(e.id,aptsIcon(e.id),{pixelRatio:2})}catch(er){}})}
   if(APTS.ver!==APTS.setVer&&!mapBusy()){const s=m.getSource("apts");if(s){APTS.setVer=APTS.ver;try{s.setData(aptsFC())}catch(e){}}}}
 {const _vs=vecSync;vecSync=function(){_vs.apply(this,arguments);try{aptsTick()}catch(e){}}}
+/* AERO ---------- Aeronautical overlay (Dec 2026) ----------
+   Airways, fixes, navaids and extended runway centrelines on any base map (Map, Satellite, the dark map), as a
+   professional EFB shows them: on by default in route mode, and a switch in Map layers (Aeronautical). Detail comes
+   with zoom (MapLibre zoom, the EFB's own minus one):
+     4.3+  high airways (J, Q, upper ATS routes) and the navaids of the high airways, ident only
+     6.3+  low airways (V, T, lower ATS routes), every VOR and NDB; 7.3+ fixes; 7.5+ DMEs; 8+ navaid name and frequency
+     7+    extended centrelines (10 NM, a tick each NM, longer at 5 and 10) of the plan's departure, destination and
+           alternates, the planned runways in the route colour; 9.5+ those of every runway of 5000 ft and more
+     8+    the terminal fixes around the plan's airports (their eAIP's or AIP's named points, and the fixes of the SIDs,
+           STARs and approaches read from the pilot's simulator by Polaris Navdata)
+     terminal and controlled airspace (class B/C/D, CTR, TMA) and reporting points are openAIP's layers ("openAIP
+     airspace") and the AIP airspace of China and Japan, as before; with this on, route mode fades them only a little.
+   Sources, best first, each where it has data:
+     airways and fixes  FAA AIS for the US (/api/efb/ifr), AIP China and Japan for signed-in pilots (/api/efb/aip/ifr),
+                        nothing elsewhere (no open data set has them): the loaded route's own airways are always labelled
+                        from the plan
+     navaids            the same, then OurAirports for the whole world (/api/efb/aero?set=nav; openAIP's navaid layer steps
+                        aside so they are not drawn twice)
+     runway ends        OurAirports (/api/efb/aero?cell=), else the runways read from the simulator (Polaris Navdata)
+   Route mode: the route's airways and the navaids on it are drawn in the route colour, its fixes are left to the route
+   drawing (no second label); everything else stays at 75 % (never faded out). On the IFR, VFR and FAA chart base maps,
+   which draw their own, only the route's airways and the centrelines are added. Same colours as the IFR layers. */
+const AERO={nav:null,navV:"",navBusy:false,navFails:0,navNext:0,rw:{},rwBusy:{},rwQ:0,fx:{},fxBusy:{},ver:0,setKey:"",setAt:0,tickAt:0,err:null,rteKey:"",ix:null,ixK:""};
+/* where the FAA's airways are (the 50 states, Puerto Rico, Guam): cells outside are not asked for */
+const AERO_US=[[24,-126,50,-66],[51,-180,72,-129],[18,-161,23,-154],[17,-68,19,-64],[13,144,16,146]];
+const AERO_RW=8,AERO_MINZ={H:4.3,L:6.3};
+function aeroOn(){if(!vam.url||!vecOn())return false;if(ML.aero===true)return true;if(ML.aero===false)return false;return typeof rmOn==="function"&&rmOn()}
+const aeroFull=()=>{const k=baseKey();return k==="map"||k==="sat"};
+const aeroRm=()=>typeof rmOn==="function"&&rmOn();
+function aeroKey(){return aeroOn()?"+aero"+(aeroFull()?"f":"")+(aeroRm()?"r":""):""}
+const aeroWrap=lo=>((lo+540)%360+360)%360-180;
+/* the plan's airports: departure and destination with their planned runways, then every alternate */
+function aeroPlan(){if(typeof bpPlanOk!=="function"||!bpPlanOk())return[];const x=O(),L=[];
+  const add=(n,la,lo,rw,role)=>{n=S(n).toUpperCase();if(n&&la!=null&&lo!=null&&!L.some(q=>q.n===n))L.push({n,lat:la,lon:aeroWrap(lo),rw:S(rw).toUpperCase().replace(/^RW/,""),role})};
+  add(x.o.icao_code,N(x.o.pos_lat),N(x.o.pos_long),x.o.plan_rwy,"dep");add(x.d.icao_code,N(x.d.pos_lat),N(x.d.pos_long),x.d.plan_rwy,"arr");
+  try{rmAlts().forEach(a=>add(a.n,a.lat,a.lon,"","altn"))}catch(e){}return L}
+/* grid cells of size sz over the view, nearest the middle first, at most cap */
+function aeroCells(sz,b,c,cap){const keys=[],la1=Math.max(-88,Math.floor(b.s/sz)*sz),la2=Math.min(88-sz,Math.floor(b.n/sz)*sz);
+  for(let la=la1;la<=la2;la+=sz)for(let lo=Math.floor(b.w/sz)*sz;lo<=b.e&&keys.length<120;lo+=sz){const k=la+","+aeroWrap(lo);if(!keys.includes(k))keys.push(k)}
+  const d=k=>{const p=k.split(",").map(Number);return Math.hypot(p[0]+sz/2-c.lat,aeroWrap(p[1]+sz/2-c.lng))};return keys.sort((a,b2)=>d(a)-d(b2)).slice(0,cap)}
+const aeroBoxIn=(B,la0,lo0,la1,lo1)=>B.some(x=>!(la1<=x[0]||la0>=x[2]||lo1<=x[1]||lo0>=x[3]));
+function aeroIfrIn(lv,key){const p=String(key).split(",").map(Number),sz=IFR_SZ[lv];if(aeroBoxIn(AERO_US,p[0],p[1],p[0]+sz,p[1]+sz))return true;try{return cnCellIn(lv,key)&&cnAuthed()}catch(e){return false}}
+const aeroRwKey=(la,lo)=>Math.floor(la/AERO_RW)*AERO_RW+","+Math.floor(aeroWrap(lo)/AERO_RW)*AERO_RW;
+/* ---- loading ---- */
+function aeroNavLoad(){if(!vam.url||AERO.nav||AERO.navBusy||Date.now()<AERO.navNext)return;AERO.navBusy=true;
+  vamGet("/api/efb/aero?set=nav",45000).then(j=>{if(!j||!Array.isArray(j.nav))throw new Error((j&&j.error)||"No data");AERO.nav=j.nav;AERO.navV=j.v||"";AERO.navFails=0;AERO.err=null;AERO.ver++})
+    .catch(e=>{AERO.err=e.message||"Couldn’t load";AERO.navFails++;AERO.navNext=Date.now()+Math.min(300000,30000*Math.pow(2,AERO.navFails-1))})
+    .finally(()=>{AERO.navBusy=false;if(cur==="map"){mapSched();updMapNote()}})}
+function aeroRwLoad(key){if(!vam.url||AERO.rwBusy[key]||AERO.rwQ>=2)return;const c=AERO.rw[key];if(c&&(!c.fail||Date.now()-c.at<60000))return;
+  AERO.rwBusy[key]=true;AERO.rwQ++;
+  vamGet("/api/efb/aero?cell="+key,30000).then(j=>{if(!j||!Array.isArray(j.rwy))throw new Error((j&&j.error)||"No data");AERO.rw[key]={at:Date.now(),rows:j.rwy};AERO.ver++})
+    .catch(()=>{AERO.rw[key]={at:Date.now(),fail:true,rows:c&&c.rows||null}})
+    .finally(()=>{AERO.rwBusy[key]=false;AERO.rwQ--;if(cur==="map")mapSched()})}
+/* the named points around a plan airport, as the chart overlay reads them (eAIP for Taiwan, Hong Kong and others; AIP
+   China and Japan signed in); none for the US, where the FAA's fixes are drawn */
+function aeroFixLoad(p){if(!vam.url||/^(K|P[AHGF]|TJ)/.test(p.n)||AERO.fxBusy[p.n])return;const c=AERO.fx[p.n];if(c&&Date.now()-c.at<(c.retry?600000:6*3600000))return;
+  AERO.fxBusy[p.n]=true;
+  vamGet("/api/efb/chart-fixes?icao="+encodeURIComponent(p.n)+"&lat="+p.lat.toFixed(4)+"&lon="+p.lon.toFixed(4),20000).then(j=>{const pts=(j&&Array.isArray(j.pts)?j.pts:[]).filter(q=>Array.isArray(q)&&/^[A-Z0-9]{2,5}$/.test(S(q[0]))&&isFinite(q[1])&&isFinite(q[2]));
+      AERO.fx[p.n]={at:Date.now(),pts,retry:!!(j&&j.signin)};AERO.ver++})
+    .catch(()=>{AERO.fx[p.n]={at:Date.now(),pts:c?c.pts:[],retry:true}})
+    .finally(()=>{AERO.fxBusy[p.n]=false;if(cur==="map")mapSched()})}
+/* ---- geometry (plain functions: the tests run them) ---- */
+function aeroDest(la,lo,brg,nm){const R=Math.PI/180,d=nm/3440.065,a=la*R,t=brg*R,b=Math.asin(Math.sin(a)*Math.cos(d)+Math.cos(a)*Math.sin(d)*Math.cos(t));
+  return[+(lo+Math.atan2(Math.sin(t)*Math.sin(d)*Math.cos(a),Math.cos(d)-Math.sin(a)*Math.sin(b))/R).toFixed(6),+(b/R).toFixed(6)]}
+function aeroBrg(la1,lo1,la2,lo2){const R=Math.PI/180,y=Math.sin((lo2-lo1)*R)*Math.cos(la2*R),x=Math.cos(la1*R)*Math.sin(la2*R)-Math.sin(la1*R)*Math.cos(la2*R)*Math.cos((lo2-lo1)*R);return(Math.atan2(y,x)/R+360)%360}
+/* an extended centreline from a threshold outward: the line, and a tick across it each NM (longer at 5 and 10) */
+function aeroCl(la,lo,out,nm){const n=nm||10,end=aeroDest(la,lo,out,n),ticks=[];
+  for(let i=1;i<=n;i++){const c=aeroDest(la,lo,out,i),h=i%5===0?.5:.25;ticks.push([aeroDest(c[1],c[0],out+90,h),aeroDest(c[1],c[0],out-90,h)])}
+  return{line:[[+lo.toFixed(6),+la.toFixed(6)],end],ticks}}
+/* a runway [apt, le, lela, lelo, he, hela, helo, len] -> both ends: { id, la, lo, out } (out: the bearing away from the runway) */
+function aeroRwEnds(r){return[{id:r[1],la:r[2],lo:r[3],out:aeroBrg(r[5],r[6],r[2],r[3])},{id:r[4],la:r[5],lo:r[6],out:aeroBrg(r[2],r[3],r[5],r[6])}]}
+const aeroRwN=s=>{const m=S(s).toUpperCase().replace(/^RW/,"").match(/^(\d{1,2})([LRC]?)$/);return m?String(+m[1]).padStart(2,"0")+m[2]:S(s).toUpperCase()};
+/* the plan's airways, from its navigation log: one line per run of legs on the same airway (not SIDs, STARs or directs) */
+function aeroRteLegs(fixes,o){const F=[];let prev=null,grp=null,plo=null;const uw=lo=>{if(plo!=null){while(lo-plo>180)lo-=360;while(lo-plo<-180)lo+=360}plo=lo;return lo};
+  if(o){const la=N(o.pos_lat),lo=N(o.pos_long);if(la!=null&&lo!=null)prev=[uw(lo),la]}
+  /* a SID's or STAR's name (UBM7W) can follow its last fix without the flag: such names are never airways */
+  const proc=new Set((fixes||[]).filter(f=>S(f.is_sid_star)==="1").map(f=>S(f.via_airway).toUpperCase()));
+  (fixes||[]).forEach(f=>{const la=N(f.pos_lat),lo=N(f.pos_long);if(la==null||lo==null)return;const p=[uw(lo),la],via=S(f.via_airway).toUpperCase();
+    const awy=/^[A-Z]{1,2}\d{1,4}[A-Z]?$/.test(via)&&S(f.is_sid_star)!=="1"&&!proc.has(via);
+    if(awy&&prev){if(grp&&grp.i===via)grp.c.push(p);else{grp={i:via,c:[prev,p]};F.push(grp)}}else grp=null;prev=p});
+  return F}
+/* the route's points, on a 0.1-degree grid, for "is this on the route" */
+function aeroRteIdx(){const e=typeof reGet==="function"?reGet():null,k=(ofp&&ofp._sample?"":O().id)+"|"+(e?e.length+":"+(e[0]&&e[0].n)+(e[e.length-1]&&e[e.length-1].n):"")+"|"+aeroRm();
+  if(AERO.ixK===k&&AERO.ix)return AERO.ix;AERO.ixK=k;const M=new Map();
+  if(aeroRm())try{routePts().pts.forEach(q=>{if(q.apt||q.toc)return;const lo=aeroWrap(q.lon),key=Math.round(q.lat*10)+","+Math.round(lo*10);let L=M.get(key);if(!L)M.set(key,L=[]);L.push({n:S(q.n).toUpperCase(),la:q.lat,lo})})}catch(e){}
+  return AERO.ix={M,k}}
+function aeroNearRte(ix,la,lo,id){if(!ix||!ix.M.size)return false;const a=Math.round(la*10),b=Math.round(aeroWrap(lo)*10),dl=.03/Math.max(.2,Math.cos(la*Math.PI/180));
+  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++){const L=ix.M.get((a+i)+","+(b+j));if(L)for(const p of L)if(Math.abs(p.la-la)<.03&&Math.abs(aeroWrap(p.lo-lo))<dl&&(!id||p.n===id))return true}return false}
+/* ---- the data set MapLibre draws ---- */
+function aeroDataKey(){let np="";try{if(typeof NP!=="undefined")aeroPlan().forEach(p=>{const d=NP.data[p.n];np+=d?d.at||1:0})}catch(e){}
+  return [IFR.ver,AERO.ver,aeroFull()&&!ifrLv()?1:0,aeroRteIdx().k,np].join("|")}
+function aeroNpProc(d){const out=[];if(!d)return out;const legs=L=>(L||[]).forEach(g=>{if(g&&g.f&&g.la!=null&&g.lo!=null)out.push([S(g.f).toUpperCase(),+g.la,+g.lo])});
+  (d.dep||[]).concat(d.arr||[]).forEach(p=>{legs(p.c);Object.values(p.rt||{}).forEach(legs);Object.values(p.et||{}).forEach(legs)});
+  (d.apr||[]).forEach(p=>{legs(p.f);Object.values(p.tr||{}).forEach(legs)});return out}
+function aeroFC(){const F=[],full=aeroFull()&&!ifrLv(),ix=aeroRteIdx(),navIx=new Map(),fixIx=new Map();
+  const put=(M,id,la,lo)=>{let L=M.get(id);if(!L)M.set(id,L=[]);L.push([la,lo])};
+  const near=(M,id,la,lo,d)=>{const L=M.get(id);return !!L&&L.some(p=>Math.abs(p[0]-la)<d&&Math.abs(aeroWrap(p[1]-lo))<d/Math.max(.2,Math.cos(la*Math.PI/180)))};
+  if(full){const seenR=new Set(),seenF=new Set(),seenN=new Set();
+    Object.keys(IFR.cells).forEach(k=>{const lv=k[0],c=IFR.cells[k];if(!c||!c.d||(lv!=="H"&&lv!=="L"))return;const d=c.d;
+      (d.routes||[]).forEach(r=>{const rk=r[0]+"|"+r[1];if(seenR.has(rk))return;seenR.add(rk);const id=S(r[1]),rn=/^[TQ]\d/.test(id)||/RNAV/i.test(r[2])?1:0;
+        (r[9]||[]).forEach(g=>{if(!g||g.length<2)return;const a=g[0],b=g[g.length-1],rt=aeroNearRte(ix,a[1],a[0])&&aeroNearRte(ix,b[1],b[0])?1:0;
+          F.push({type:"Feature",geometry:{type:"LineString",coordinates:g},properties:{t:"awy",lv,i:id,rn,rt}})})});
+      (d.navs||[]).forEach(n=>{const id=S(n[1]).toUpperCase(),nk=id+"|"+(+n[4]).toFixed(2)+","+(+n[5]).toFixed(2);if(seenN.has(nk))return;seenN.add(nk);put(navIx,id,n[5],n[4]);
+        const ndb=/NDB/i.test(n[3])&&!/VOR|TAC/i.test(n[3]),fq=S(n[6]);
+        F.push({type:"Feature",geometry:{type:"Point",coordinates:[n[4],n[5]]},properties:{t:"nav",k:ndb?"N":"V",hi:lv==="H"?1:0,i:id,lbl:(S(n[2])?S(n[2])+"\n":"")+(fq?fq+" ":"")+id,rt:aeroNearRte(ix,n[5],n[4],id)?1:0}})});
+      (d.fixes||[]).forEach(f=>{const id=S(f[1]).toUpperCase(),fk=id+"|"+(+f[2]).toFixed(3)+","+(+f[3]).toFixed(3);if(seenF.has(fk))return;seenF.add(fk);put(fixIx,id,f[3],f[2]);
+        F.push({type:"Feature",geometry:{type:"Point",coordinates:[f[2],f[3]]},properties:{t:"fix",lv,i:id,c:f[4]?1:0,rt:aeroNearRte(ix,f[3],f[2],id)?1:0}})})});
+    /* the world's navaids where the FAA or an AIP hasn't drawn the same one */
+    /* (their features are made once per data set and route: some 11 000 of them) */
+    if(AERO.navF&&(AERO.navF.nav!==AERO.nav||AERO.navF.k!==ix.k))AERO.navF=null;
+    /* a VOR and the DME beside it under one ident are one navaid: the VOR is kept */
+    if(!AERO.navF&&AERO.nav){const M=new Map(),rk={V:0,T:0,N:1,D:2},f=[];
+      AERO.nav.slice().sort((a,b)=>(rk[a[2]]||0)-(rk[b[2]]||0)).forEach(n=>{const id=n[0],la=n[4],lo=n[5],fq=S(n[3]),k=n[2]==="T"?"V":n[2];if(near(M,id,la,lo,.05))return;put(M,id,la,lo);
+        f.push({type:"Feature",geometry:{type:"Point",coordinates:[lo,la]},properties:{t:"nav",k,hi:n[6]?1:0,i:id,lbl:(n[1]?String(n[1]).toUpperCase()+"\n":"")+(fq?fq+" ":"")+id,rt:aeroNearRte(ix,la,lo,id)?1:0}})});
+      AERO.navF={nav:AERO.nav,k:ix.k,f,ix:M}}
+    if(AERO.navF){AERO.navF.f.forEach(f=>{const id=f.properties.i,c=f.geometry.coordinates;if(navIx.size&&near(navIx,id,c[1],c[0],.05))return;F.push(f)})}
+    const oaNav=AERO.navF&&AERO.navF.ix;
+    /* terminal fixes around the plan's airports */
+    const tf=[];aeroPlan().forEach(p=>{const x=AERO.fx[p.n];if(x&&x.pts)x.pts.forEach(q=>tf.push([S(q[0]).toUpperCase(),+q[1],+q[2]]));
+      try{if(typeof NP!=="undefined"){const d=NP.data[p.n]||(typeof npLocal==="function"?npLocal(p.n):null);aeroNpProc(d).forEach(q=>tf.push(q))}}catch(e){}});
+    tf.forEach(q=>{const [id,la,lo]=q;if(!isFinite(la)||!isFinite(lo)||near(fixIx,id,la,lo,.02)||near(navIx,id,la,lo,.05)||(oaNav&&near(oaNav,id,la,lo,.05)))return;put(fixIx,id,la,lo);
+      F.push({type:"Feature",geometry:{type:"Point",coordinates:[lo,la]},properties:{t:"fix",lv:"T",i:id,c:0,rt:aeroNearRte(ix,la,lo,id)?1:0}})})}
+  /* extended centrelines: the plan's airports (their planned runways in the route colour), then every long runway nearby */
+  const plan=aeroPlan(),pn=new Map(plan.map(p=>[p.n,p])),done=new Set();
+  const cl=(e,p)=>{const g=aeroCl(e.la,e.lo,e.out,10);F.push({type:"Feature",geometry:{type:"LineString",coordinates:g.line},properties:{t:"cl",m:0,p}},{type:"Feature",geometry:{type:"MultiLineString",coordinates:g.ticks},properties:{t:"cl",m:1,p}})};
+  /* departure: the climb-out beyond the far end of the planned runway; arrival: the approach to its threshold */
+  const pl=(ap,ends)=>{const rw=aeroRwN(ap.rw);ends.forEach((e,i)=>{const other=ends[i^1],mine=rw&&aeroRwN(e.id)===rw,far=rw&&other&&aeroRwN(other.id)===rw;cl(e,(ap.role==="arr"&&mine)||(ap.role==="dep"&&far)?2:1)})};
+  Object.keys(AERO.rw).forEach(k=>{const c=AERO.rw[k];(c&&c.rows||[]).forEach(r=>{const ap=pn.get(r[0]);if(ap){done.add(ap.n);pl(ap,aeroRwEnds(r))}else if(r[7]>=5000)aeroRwEnds(r).forEach(e=>cl(e,0))})});
+  /* a plan airport OurAirports has no runway ends for: the runways the simulator gave (Polaris Navdata), one per end */
+  plan.forEach(ap=>{if(done.has(ap.n)||typeof NP==="undefined")return;let d=null;try{d=NP.data[ap.n]||(typeof npLocal==="function"?npLocal(ap.n):null)}catch(e){}
+    const rw=d&&Array.isArray(d.rw)?d.rw.filter(x=>isFinite(x.la)&&isFinite(x.lo)&&isFinite(x.h)):[];
+    rw.forEach(x=>{const e={id:x.n,la:+x.la,lo:+x.lo,out:((+x.h+180)%360)},mine=aeroRwN(ap.rw)&&aeroRwN(x.n)===aeroRwN(ap.rw);cl(e,ap.role==="arr"&&mine?2:1)})});
+  return{type:"FeatureCollection",features:F}}
+function aeroRteFC(){const F=[];if(aeroRm()&&!(typeof reGet==="function"&&reGet())){const x=O();aeroRteLegs(x.fixes,x.o).forEach(g=>F.push({type:"Feature",geometry:{type:"LineString",coordinates:g.c},properties:{i:g.i}}))}
+  return{type:"FeatureCollection",features:F}}
+/* icons not in the IFR set: DME (a square) and the terminal fix (a small open triangle) */
+function aeroIcon(id){const dark=/-d$/.test(id),ink=dark?"#D7E0E8":"#24323D",blue=dark?"#8DBAFF":"#1D4E9E",bg=dark?"#05080A":"#FFFFFF",s=40,c=document.createElement("canvas");c.width=c.height=s;const x=c.getContext("2d");x.lineJoin="round";
+  if(/^aero-dme/.test(id)){x.fillStyle=bg;x.fillRect(10,10,20,20);x.lineWidth=3;x.strokeStyle=blue;x.strokeRect(10,10,20,20);x.beginPath();x.arc(20,20,2.4,0,7);x.fillStyle=blue;x.fill()}
+  else{x.beginPath();x.moveTo(20,9);x.lineTo(30,27);x.lineTo(10,27);x.closePath();x.fillStyle=bg;x.fill();x.lineWidth=2.6;x.strokeStyle=ink;x.stroke()}
+  return{width:s,height:s,data:new Uint8Array(x.getImageData(0,0,s,s).data.buffer)}}
+/* the layers: lines under the base map's names, symbols over them (under the airports) */
+function aeroLayers(dark,sat,rm,full){const D=dark||sat,t=D?"-d":"-l",F=["Noto Sans Regular"],FB=["Noto Sans Bold"];
+  const C=D?{conv:"#C9D3DC",rnav:"#8DBAFF",txt:"#E8EEF2",sub:"#AEB9C2",halo:"#05080A",nav:"#8DBAFF",ndb:"#E0A36B",fix:"#D7E0E8",cl:"#C9D3DC"}:{conv:"#33424E",rnav:"#1D4E9E",txt:"#14202A",sub:"#43525E",halo:"#FFFFFF",nav:"#1D4E9E",ndb:"#8A4F1D",fix:"#24323D",cl:"#3F4C57"};
+  /* the route colour (as --rm-rte / --rm-lab) */
+  const RT=D?"#FF5AD9":"#D0139F",RL=D?"#FFC4F0":"#6E0C55",K=rm?.75:1,isRt=["==",["get","rt"],1],T=(k,v)=>["==",["get",k],v];
+  const op=(a)=>["case",isRt,1,+(a*K).toFixed(3)];
+  const lines=[
+   {id:"aero-cl-o",type:"line",source:"aero",minzoom:9.5,filter:["all",T("t","cl"),T("m",0),T("p",0)],layout:{"line-cap":"butt"},paint:{"line-color":C.cl,"line-width":1.1,"line-dasharray":[5,4],"line-opacity":+(.7*K).toFixed(3)}},
+   {id:"aero-clt-o",type:"line",source:"aero",minzoom:9.5,filter:["all",T("t","cl"),T("m",1),T("p",0)],paint:{"line-color":C.cl,"line-width":1.1,"line-opacity":+(.7*K).toFixed(3)}}];
+  if(full)lines.push(
+   {id:"aero-awy-l",type:"line",source:"aero",minzoom:AERO_MINZ.L,filter:["all",T("t","awy"),T("lv","L")],layout:{"line-cap":"round","line-join":"round"},paint:{"line-color":["case",isRt,RT,["==",["get","rn"],1],C.rnav,C.conv],"line-width":["interpolate",["linear"],["zoom"],6.3,.6,9,1.3,12,2],"line-opacity":["interpolate",["linear"],["zoom"],6.3,op(.6),7.3,op(.85)]}},
+   {id:"aero-awy-h",type:"line",source:"aero",minzoom:AERO_MINZ.H,filter:["all",T("t","awy"),T("lv","H")],layout:{"line-cap":"round","line-join":"round"},paint:{"line-color":["case",isRt,RT,["==",["get","rn"],1],C.rnav,C.conv],"line-width":["interpolate",["linear"],["zoom"],4.5,.7,8,1.5,11,2],"line-opacity":["interpolate",["linear"],["zoom"],4.3,op(.6),5,op(.9),7.2,op(.9),8.2,op(.5)]}});
+  lines.push(
+   {id:"aero-cl-p",type:"line",source:"aero",minzoom:7,filter:["all",T("t","cl"),T("m",0),[">=",["get","p"],1]],layout:{"line-cap":"butt"},paint:{"line-color":["case",T("p",2),RT,C.cl],"line-width":["interpolate",["linear"],["zoom"],7,1,12,1.8],"line-dasharray":[5,4],"line-opacity":.9}},
+   {id:"aero-clt-p",type:"line",source:"aero",minzoom:7.6,filter:["all",T("t","cl"),T("m",1),[">=",["get","p"],1]],paint:{"line-color":["case",T("p",2),RT,C.cl],"line-width":["interpolate",["linear"],["zoom"],7.6,.8,12,1.6],"line-opacity":.9}});
+  /* a navaid on the route: a ring in the route colour round its symbol */
+  if(full)lines.push({id:"aero-nav-rt",type:"circle",source:"aero",minzoom:AERO_MINZ.H,filter:["all",T("t","nav"),isRt],paint:{"circle-radius":["interpolate",["linear"],["zoom"],4.3,7,9,11],"circle-color":"rgba(0,0,0,0)","circle-stroke-color":RT,"circle-stroke-width":1.8}});
+  const navTxt=lb=>["step",["zoom"],["case",isRt,"",["get","i"]],lb,["case",isRt,"",["get","lbl"]]];
+  const navCol=["match",["get","k"],"N",C.ndb,C.nav];
+  const navIcon=["match",["get","k"],"N","ifr-ndb"+t,"D","aero-dme"+t,"ifr-vor"+t];
+  const sym=(o)=>Object.assign({type:"symbol",source:"aero"},o);
+  const syms=[];
+  if(full)syms.push(
+   sym({id:"aero-dme",minzoom:7.5,filter:["all",T("t","nav"),T("k","D")],layout:{"icon-image":navIcon,"icon-size":["interpolate",["linear"],["zoom"],7.5,.5,11,.75],"icon-padding":1,"text-field":navTxt(9),"text-font":FB,"text-size":9.5,"text-offset":[0,1],"text-anchor":"top","text-optional":true,"text-line-height":1.15},paint:{"text-color":navCol,"text-halo-color":C.halo,"text-halo-width":1.6,"icon-opacity":op(1),"text-opacity":op(1)}}),
+   sym({id:"aero-tfix",minzoom:8,filter:["all",T("t","fix"),T("lv","T"),["!",isRt]],layout:{"icon-image":"aero-tfix"+t,"icon-size":["interpolate",["linear"],["zoom"],8,.5,12,.72],"icon-padding":1,"text-field":["step",["zoom"],"",8.6,["get","i"]],"text-font":F,"text-size":9.5,"text-offset":[0,.8],"text-anchor":"top","text-optional":true},paint:{"text-color":C.fix,"text-halo-color":C.halo,"text-halo-width":1.5,"icon-opacity":K,"text-opacity":K}}),
+   sym({id:"aero-awy-id-l",minzoom:AERO_MINZ.L+1,filter:["all",T("t","awy"),T("lv","L"),["!",isRt]],layout:{"symbol-placement":"line-center","text-field":["get","i"],"text-font":FB,"text-size":10.5,"text-offset":[0,-.85],"text-keep-upright":true,"text-max-angle":40,"text-padding":2},paint:{"text-color":["case",["==",["get","rn"],1],C.rnav,C.txt],"text-halo-color":C.halo,"text-halo-width":2.2,"text-opacity":K}}),
+   sym({id:"aero-fix",minzoom:7.3,filter:["all",T("t","fix"),["!=",["get","lv"],"T"],["!",isRt]],layout:{"icon-image":["case",["==",["get","c"],1],"ifr-fixc"+t,"ifr-fix"+t],"icon-size":["interpolate",["linear"],["zoom"],7.3,.45,11,.72],"icon-padding":1,"text-field":["step",["zoom"],"",8,["get","i"]],"text-font":F,"text-size":9.5,"text-offset":[0,.85],"text-anchor":"top","text-optional":true},paint:{"text-color":C.fix,"text-halo-color":C.halo,"text-halo-width":1.5,"icon-opacity":K,"text-opacity":K}}),
+   sym({id:"aero-awy-id-h",minzoom:AERO_MINZ.H+1,filter:["all",T("t","awy"),T("lv","H"),["!",isRt]],layout:{"symbol-placement":"line-center","text-field":["get","i"],"text-font":FB,"text-size":11,"text-offset":[0,-.85],"text-keep-upright":true,"text-max-angle":40,"text-padding":2},paint:{"text-color":["case",["==",["get","rn"],1],C.rnav,C.txt],"text-halo-color":C.halo,"text-halo-width":2.2,"text-opacity":K}}),
+   sym({id:"aero-nav",minzoom:AERO_MINZ.L,filter:["all",T("t","nav"),T("hi",0),["!=",["get","k"],"D"]],layout:{"icon-image":navIcon,"icon-size":["interpolate",["linear"],["zoom"],6.3,.6,11,.95],"icon-padding":1,"text-field":navTxt(8),"text-font":FB,"text-size":["interpolate",["linear"],["zoom"],6.3,9.5,10,11],"text-offset":[0,1.1],"text-anchor":"top","text-optional":true,"text-line-height":1.15},paint:{"text-color":navCol,"text-halo-color":C.halo,"text-halo-width":1.8,"icon-opacity":op(1),"text-opacity":op(1)}}),
+   sym({id:"aero-nav-hi",minzoom:AERO_MINZ.H,filter:["all",T("t","nav"),T("hi",1),["!=",["get","k"],"D"]],layout:{"symbol-sort-key":["case",isRt,0,1],"icon-image":navIcon,"icon-size":["interpolate",["linear"],["zoom"],4.3,.62,9,1],"icon-padding":2,"text-field":navTxt(8),"text-font":FB,"text-size":["interpolate",["linear"],["zoom"],4.3,9.5,9,11],"text-offset":[0,1.15],"text-anchor":"top","text-optional":true,"text-line-height":1.15},paint:{"text-color":navCol,"text-halo-color":C.halo,"text-halo-width":1.8,"icon-opacity":op(1),"text-opacity":op(1)}}));
+  /* the route's airways, labelled in the route colour on every base map; placed first, so they win a collision */
+  syms.push({id:"aero-rte-id",type:"symbol",source:"aerorte",minzoom:3.6,layout:{"symbol-placement":"line-center","text-field":["get","i"],"text-font":FB,"text-size":11.5,"text-offset":[0,-.9],"text-keep-upright":true,"text-max-angle":45,"text-padding":3},paint:{"text-color":RL,"text-halo-color":C.halo,"text-halo-width":2.4}});
+  return{lines,syms}}
+/* style hook: the overlay's sources and layers; openAIP's navaids step aside for the overlay's own */
+{const _vp=vecPreset;vecPreset=function(st,dark){st=_vp(st,dark);if(!aeroOn())return st;const full=aeroFull()&&!ifrLv();
+  st.sources.aero={type:"geojson",data:aeroFC(),buffer:64,tolerance:.4};st.sources.aerorte={type:"geojson",data:aeroRteFC(),buffer:64,tolerance:.4};AERO.setKey=aeroDataKey();AERO.rteKey=aeroRteKey();
+  if(full)st.layers=st.layers.filter(l=>!/^oaip-nav/.test(l.id));
+  const L=aeroLayers(dark,baseKey()==="sat",aeroRm(),full);
+  {const i=st.layers.findIndex(l=>/^(water-name|apt-name|place-)/.test(l.id));if(i<0)st.layers=st.layers.concat(L.lines);else st.layers.splice(i,0,...L.lines)}
+  {const i=st.layers.findIndex(l=>l.id==="apt-pt");if(i<0)st.layers=st.layers.concat(L.syms);else st.layers.splice(i,0,...L.syms)}
+  return st}}
+function aeroRteKey(){return aeroRteIdx().k+"|"+(typeof reGet==="function"&&reGet()?1:0)}
+/* keep the data in step with the view (asked from vecSync, every frame: cheap until something is due) */
+function aeroTick(){const m=VEC.map;if(!m||!VEC.ready||!aeroOn())return;
+  if(!m._aeroImg){m._aeroImg=true;m.on("styleimagemissing",e=>{const id=e.id;try{if(m.hasImage(id))return;if(/^ifr-/.test(id))m.addImage(id,ifrIcon(id),{pixelRatio:2});else if(/^aero-/.test(id))m.addImage(id,aeroIcon(id),{pixelRatio:2})}catch(er){}})}
+  const now=Date.now();
+  /* a new data set is cut into tiles again by MapLibre: never in the middle of a pan or pinch, at most about 3 times a second */
+  if(!mapBusy()&&now-AERO.setAt>350){const k=aeroDataKey();if(k!==AERO.setKey){const s=m.getSource("aero");if(s){AERO.setKey=k;AERO.setAt=now;try{s.setData(aeroFC())}catch(e){}}}
+    const rk=aeroRteKey();if(rk!==AERO.rteKey){const s=m.getSource("aerorte");if(s){AERO.rteKey=rk;try{s.setData(aeroRteFC())}catch(e){}}}}
+  if(now-AERO.tickAt<300)return;AERO.tickAt=now;
+  const z=m.getZoom();let bb,c;try{bb=m.getBounds();c=m.getCenter()}catch(e){return}const b={s:bb.getSouth(),w:bb.getWest(),n:bb.getNorth(),e:bb.getEast()};
+  const full=aeroFull()&&!ifrLv(),plan=aeroPlan();
+  if(full&&z>=4){aeroNavLoad();
+    if(z>=AERO_MINZ.H)aeroCells(IFR_SZ.H,b,c,12).filter(k=>aeroIfrIn("H",k)).forEach(k=>ifrLoad("H",k));
+    if(z>=AERO_MINZ.L)aeroCells(IFR_SZ.L,b,c,16).filter(k=>aeroIfrIn("L",k)).forEach(k=>ifrLoad("L",k));
+    if(z>=5)plan.forEach(aeroFixLoad)}
+  plan.forEach(p=>aeroRwLoad(aeroRwKey(p.lat,p.lon)));
+  if(z>=9)aeroCells(AERO_RW,b,c,4).forEach(aeroRwLoad)}
+{const _vs=vecSync;vecSync=function(){_vs.apply(this,arguments);try{aeroTick()}catch(e){}}}
+/* the Map layers row: on, off, or (never set) on in route mode */
+document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest('[data-ml="aero"]');if(!t)return;e.stopPropagation();e.preventDefault();
+  ML.aero=!aeroOn();store.set("mapL",ML);t.setAttribute("aria-pressed",String(aeroOn()));if(cur==="map"){drawMap();updMapNote()}},true);
+function aeroStat(){if(!vam.url)return{t:"Set the EFB server in Settings",err:true};
+  if(!aeroOn())return{t:ML.aero===undefined?"On in route mode":""};
+  if(!aeroFull()||ifrLv())return{t:"This base map draws its own; the route’s airways and runway centrelines are added"};
+  const z=VEC.map?VEC.map.getZoom():MAP.z-1;if(z<4)return{t:"Zoom in to see airways and navaids"};
+  if(AERO.err&&!AERO.nav)return{t:"Navaids: "+AERO.err+", trying again soon",err:true};
+  const ld=AERO.navBusy||Object.keys(IFR.loading).some(k=>IFR.loading[k])||AERO.rwQ>0;return{t:ld?"Loading…":""}}
+{const _ms=mlStatus;mlStatus=function(){const r=_ms.apply(this,arguments);try{const s=aeroStat(),el=document.querySelector('[data-mls="aero"]');if(el){el.textContent=s.t;el.classList.toggle("err",!!s.err)}
+    const b=document.querySelector('[data-ml="aero"]');if(b){const p=String(aeroOn());if(b.getAttribute("aria-pressed")!==p)b.setAttribute("aria-pressed",p)}
+    if(s.err&&aeroOn()){const mb=$("#mlBtn");if(mb)mb.classList.add("warn")}}catch(e){}return r}}
+{const _va=vecAttr;vecAttr=function(){const a=_va.apply(this,arguments);if(!aeroOn()||!aeroFull()||ifrLv())return a;
+  const us=Object.keys(IFR.cells).some(k=>{const c=IFR.cells[k];return c&&c.d&&c.d.routes&&c.d.routes.length&&!cnCellIn(k[0],k.slice(1))});
+  return 'Navaids, runways <a href="https://ourairports.com/data/" target="_blank" rel="noopener">OurAirports</a> · '+(us&&!BASES[baseKey()].us?'Airways <a href="https://www.faa.gov/air_traffic/flight_info/aeronav/" target="_blank" rel="noopener">FAA AIS</a> · ':"")+a}}
+/* route mode fades openAIP's and the AIP's airspace to 30 %; with the overlay on it is part of it, so only to 70 % */
+function aeroRmF(id){return aeroOn()&&/^(oaip-(?!nav)|cna-)/.test(id)?.7:0}
+try{window.__efbAero={AERO,aeroFC,aeroRteFC,aeroLayers,aeroCl,aeroRwEnds,aeroRteLegs,aeroOn,aeroStat}}catch(e){}
 /* A typed airport code: four characters are an ICAO code as they stand. Three letters are looked up as an IATA code in
    the airport list (HKG -> VHHH, NRT -> RJAA, SFO -> KSFO); a code the list doesn't know is taken as a US FAA code (K + code).
    Used by the map's ICAO box, the airport sheet search, the chart overlay and the Charts app. */
@@ -7860,7 +8077,7 @@ function updMapNote(){const n=$("#mapNote");if(!n)return;n.hidden=true;mlStatus(
     if(ML.radar&&RADAR.path&&!RADAR.err)at.push('Radar <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>'+(RADAR.time?" "+tz2(RADAR.time):""));
     if(ML.sig&&SIG.list)at.push('SIGMET <a href="https://aviationweather.gov/" target="_blank" rel="noopener">AWC</a>');
     if(ML.apt&&MAP.z>=11&&Object.keys(TX.data).length)at.push('Airports © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)');a.innerHTML=at.join(" · ")}}
-V.map=()=>{const x=O(),{pts}=routePts();const L=[["apt","Taxiways"],["apts","Airports"],["wx","METAR"],["fir","FIR boundaries"],["oaip","openAIP airspace"],["cna","AIP airspace: China, Japan"],["radar","Radar"],["sig","SIGMET / AIRMET / CWA"],["traffic","Polaris traffic"],["vatsim","VATSIM traffic"],["vec","Detail map"]];
+V.map=()=>{const x=O(),{pts}=routePts();const L=[["apt","Taxiways"],["apts","Airports"],["wx","METAR"],["fir","FIR boundaries"],/* AERO */["aero","Aeronautical"],["oaip","openAIP airspace"],["cna","AIP airspace: China, Japan"],["radar","Radar"],["sig","SIGMET / AIRMET / CWA"],["traffic","Polaris traffic"],["vatsim","VATSIM traffic"],["vec","Detail map"]];
   return `<div class="mapwrap"><svg id="mapBase" class="mapsvg mapbase" aria-hidden="true"></svg><canvas id="atcCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="sigCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="mapCv" class="mapcv" aria-hidden="true"></canvas><canvas id="atcTop" class="mapcv sigcv" aria-hidden="true"></canvas><svg id="mapSvg" class="mapsvg" role="img" aria-label="Route map"></svg>
    <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button>${/* RTM */rmBtnHtml()}<button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
    <div class="ovpanel" id="ovPanel" hidden></div><div class="ovbar" id="ovBar" hidden></div><section class="assheet" id="asSheet" aria-label="Airport" hidden></section>
@@ -7915,14 +8132,14 @@ function rmVec(on){const m=typeof VEC!=="undefined"&&VEC.map;if(!m||!VEC.ready)r
   if(!on){RM.vecDone.forEach((r,id)=>{let L=null;try{L=m.getLayer(id)}catch(e){}
     if(!L||L!==r.L||(RM_PROPS[L.type]||[]).every((p,i)=>{let c;try{c=m.getPaintProperty(id,p)}catch(e){return true}return rmJ(c)!==rmJ(r.set[i])||put(id,p,r.orig[i])}))RM.vecDone.delete(id)});return}
   let ids=m.style&&m.style._order;if(!Array.isArray(ids))try{ids=m.getStyle().layers.map(l=>l.id)}catch(e){ids=[]}
-  const plan=rmPlanIcaos(),key=plan.join(",");
+  const plan=rmPlanIcaos(),key=plan.join(",")+/* AERO */(typeof aeroOn==="function"&&aeroOn()?"+aero":"");
   for(const id of ids){if(!RM_VEC.test(id))continue;let L=null;try{L=m.getLayer(id)}catch(e){}if(!L)continue;const props=RM_PROPS[L.type];if(!props)continue;
     /* still showing what was set here: nothing to do (or only the plan's airports changed); a layer the style put back
        (setStyle keeps unchanged layers and resets their paint) starts again from what it shows now */
     const cur=props.map(p=>{try{return m.getPaintProperty(id,p)}catch(e){return undefined}}),r0=RM.vecDone.get(id),r=r0&&r0.L===L&&cur.every((c,i)=>rmJ(c)===rmJ(r0.set[i]))?r0:null;
     if(r&&r.k===key)continue;
     const orig=r?r.orig:cur;
-    const f=id==="apt-pt"?["case",["in",["get","c"],["literal",plan]],1,RM.fade]:id==="apt-name"?["case",["in",["get","icao"],["literal",plan]],1,RM.fade]:RM.fade;
+    const f=id==="apt-pt"?["case",["in",["get","c"],["literal",plan]],1,RM.fade]:id==="apt-name"?["case",["in",["get","icao"],["literal",plan]],1,RM.fade]:(/* AERO */typeof aeroRmF==="function"&&aeroRmF(id))||RM.fade;
     const nv=orig.map(o=>rmMul(o,f));if(nv.some(v=>v==null))continue;
     if(props.every((p,i)=>put(id,p,nv[i])))RM.vecDone.set(id,{L,orig,set:nv,k:key});else props.forEach((p,i)=>put(id,p,orig[i]))}}
 /* OVT runs once a frame from the chart painter: route mode steps back before it fades, and comes back after it restores */
@@ -10379,7 +10596,8 @@ async function pinView(p){if(CV.open)return pinOpen(p);const{cyc,pdf}=await pinR
    Layers that other parts switch on and off themselves (worldwide weather, the logbook track, the 3D view) are left
    alone. */
 const OVT={on:false,done:false,rec:{},hooked:null,cov:null};
-const OVT_HIDE=/^(water-name|apt-name|apt-pt|place-|ifr-|fir-|oaip-|cna-|vfr-)/,OVT_FADE=/^(lc-green|lu-urban|park|bld|rail|road-|bord|ifr-|fir-|oaip-|cna-|vfr-(?!rw|hill))/;
+/* AERO: the Aeronautical overlay steps aside like the IFR layers (aero-) */
+const OVT_HIDE=/^(water-name|apt-name|apt-pt|place-|ifr-|aero-|fir-|oaip-|cna-|vfr-)/,OVT_FADE=/^(lc-green|lu-urban|park|bld|rail|road-|bord|ifr-|aero-|fir-|oaip-|cna-|vfr-(?!rw|hill))/;
 const OVT_SOFT=/^(apt-pt|vfr-apt)$/,OVT_P={line:[["line-opacity",.16]],fill:[["fill-opacity",.1]],circle:[["circle-opacity",.15],["circle-stroke-opacity",.15]],soft:[["text-opacity",0],["icon-opacity",.35]]};
 const ovtActive=()=>!!(typeof OV!=="undefined"&&OV.sel&&OV.img&&OV.geo&&!OV.pending);
 function ovtIds(m){try{if(typeof m.getLayersOrder==="function")return m.getLayersOrder()}catch(e){}try{if(m.style&&Array.isArray(m.style._order))return m.style._order.slice()}catch(e){}

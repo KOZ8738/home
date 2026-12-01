@@ -27,6 +27,8 @@ const cell=(k,v,cls)=>`<div class="cell"><span class="k">${k}</span><span class=
 /* theme */
 function isDark(){const t=store.get("theme","auto");return t==="night"||(t==="auto"&&matchMedia("(prefers-color-scheme: dark)").matches)}
 function applyTheme(){const t=store.get("theme","auto");if(t==="auto")root.removeAttribute("data-theme");else root.setAttribute("data-theme",t==="night"?"dark":"light");
+  /* MUI: the classes some drawings and styles ask for (:root.dark, :root:not(.light)), set only while a theme is forced */
+  root.classList.toggle("dark",t==="night");root.classList.toggle("light",t==="day");
 }
 applyTheme();
 
@@ -214,7 +216,7 @@ function goPage(i){const pg=$("#pages");pg.scrollTo({left:i*pg.clientWidth,behav
 const V={};
 /* ===== Checklists, adapted from the Polaris A321 SOP (A320-family SOP, common to the A321) =====
    Normal checklist: challenge (PM reads) / response (PF answers after checking). Items marked co:1 are company (SOP) additions.
-   Responses can be functions that fill in values from this flight (OFP, METAR, Loadsheet, Performance). */
+   Responses can be functions that fill in values from this flight (OFP, METAR, the loadsheet and performance sums). */
 /* Which aircraft the checklists are for: manual choice, else live vAMSYS flight, else current vAMSYS booking, else the OFP. */
 const AC_NAMES={A319:"A319",A320:"A320",A321:"A321",A19N:"A319neo",A20N:"A320neo",A21N:"A321neo",A359:"A350-900",A35K:"A350-1000"};
 function acFam(code){code=String(code||"").toUpperCase().replace(/[^A-Z0-9]/g,"");if(/^A35|^A350/.test(code))return "A350";if(/^A3(19|20|21)|^A(19|20|21)N|^A32/.test(code))return "A320";return null}
@@ -1818,6 +1820,8 @@ function prRteNm(la,lo,pts){let best=1e9;const R=3440.065,rad=Math.PI/180;
   return best}
 function prCruise(){try{const f=Math.round(N(O().g.initial_altitude)/100);return f>0?f:null}catch(e){return null}}
 function prFilter(list){if(prMode()!=="rte")return list;let pts=[];try{pts=routePts().pts||[]}catch(e){}if(pts.length<2)return list;const cf=prCruise();
+  /* COR: in route mode, the corridor width each side and the planned level where the report is (climb and descent too) */
+  if(corOn())return list.filter(r=>{const q=corNearC(r.la,r.lo);return q.in&&r.fl!=null&&q.alt!=null&&Math.abs(r.fl*100-q.alt)<=6000});
   return list.filter(r=>(cf==null||(r.fl!=null&&Math.abs(r.fl-cf)<=60))&&prRteNm(r.la,r.lo,pts)<=50)}
 /* turbulence: the chart "tent" (two for severe). icing: the cup with a stem (two stems for severe). */
 function prSym(r,X,Y){const k=[];const tb=r.tb>=2,ic=r.ic>=2,dx=tb&&ic?7:0;
@@ -1828,7 +1832,7 @@ function prDraw(P,z,w,h,V){PR.list=[];PR.shown=0;if(!prMode()||z<3||!MAP.c)retur
   /* reports are scattered, so no cell can be skipped. "Near route": only cells that can hold a report within 50 NM of the
      route (a cell's centre is at most ~430 NM from its corners), those the route crosses first; otherwise nearest the middle */
   let rk=null;if(prMode()==="rte"){let pts=[];try{pts=routePts().pts||[]}catch(e){}if(pts.length>1)rk=(la,lo)=>prRteNm(la,lo,pts)}
-  const keys=wxCells(V,10,36,rk,rk?480:null);
+  const keys=wxCells(V,10,36,rk,rk?430+(corOn()?COR.nm:50)/* COR */:null),cOut=prMode()==="all"&&corOn()?r=>{const q=corNearC(r.la,r.lo);return!q.in||(r.fl!=null&&q.alt!=null&&Math.abs(r.fl*100-q.alt)>6000)}:null/* COR: "All" fades the reports off the corridor or its level */;
   keys.forEach(prLoad);const seen={};let all=[];
   keys.forEach(k=>{const c=PR.cells[k];if(c)c.reps.forEach(r=>{const id=prId(r);if(seen[id])return;seen[id]=1;const a=prAge(r);if(a!=null&&a>180)return;all.push(r)})});
   all=prFilter(all).sort((a,b)=>Math.max(b.tb,b.ic)-Math.max(a.tb,a.ic)||(prT(b)||0)-(prT(a)||0));
@@ -1836,7 +1840,7 @@ function prDraw(P,z,w,h,V){PR.list=[];PR.shown=0;if(!prMode()||z<3||!MAP.c)retur
   all.forEach(r=>{let lo=r.lo;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;const [X,Y]=P(r.la,lo);if(X<-10||Y<-10||X>w+10||Y>h+10)return;
     if(occ.some(o=>Math.abs(o[0]-X)<gap&&Math.abs(o[1]-Y)<gap))return;occ.push([X,Y]);const i=PR.list.length;PR.list.push(r);
     const sel=MAP.sel&&MAP.sel.t==="pr"&&MAP.sel.id===prId(r),a=prAge(r);if(sel)MAP.sel.i=i;
-    s+=`<g class="pr${a!=null&&a>90?" old":""}${sel?" sel":""}" data-pr="${i}"><circle class="prh" cx="${X}" cy="${Y}" r="13"/>${prSym(r,X,Y)}${z>=5&&r.fl!=null?`<text class="prl" x="${X+(r.tb>=2&&r.ic>=2?16:11)}" y="${Y+4}">${esc(String(r.fl).padStart(3,"0"))}</text>`:""}</g>`});
+    s+=`<g class="pr${a!=null&&a>90?" old":""}${sel?" sel":""}${!sel&&cOut&&cOut(r)?" cor-out":""}" data-pr="${i}"><circle class="prh" cx="${X}" cy="${Y}" r="13"/>${prSym(r,X,Y)}${z>=5&&r.fl!=null?`<text class="prl" x="${X+(r.tb>=2&&r.ic>=2?16:11)}" y="${Y+4}">${esc(String(r.fl).padStart(3,"0"))}</text>`:""}</g>`});
   PR.shown=PR.list.length;return `<g class="prg">${s}</g>`}
 function prStat(){const m=prMode();if(!m)return"";if(!vam.url)return"Set the EFB server in Settings";if(PR.err&&!Object.values(PR.cells).some(c=>!c.fail))return"PIREPs: "+PR.err;
   if(MAP.z<3)return"Zoom in";const ld=Object.values(PR.loading).some(Boolean);
@@ -1850,6 +1854,242 @@ const PR_W=["","Light","Moderate","Severe","Extreme"];
   return _mi.apply(this,arguments)}}
 document.addEventListener("click",e=>{const t=e.target.closest("[data-mlpr]");if(!t)return;const v=t.dataset.mlpr;ML.pirep=v==="off"?null:v;store.set("mapL",ML);
   document.querySelectorAll("[data-mlpr]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.mlpr===v)));if(!ML.pirep&&MAP.sel&&MAP.sel.t==="pr"){MAP.sel=null;mapInfo()}drawMap();if(typeof mlStatus==="function")mlStatus()});
+
+/* ---------- COR: corridor weather in route mode (Dec 2026) ----------
+   With route mode on (rmOn(), the route-mode toggle) and a plan loaded, the weather that matters to the flight is
+   drawn as usual and the rest is faded (drawn at COR.FADE opacity, never hidden):
+   - the corridor: COR.nm each side of the route (25 NM by default, the FAA's "pertinent weather"; 25, 50 or 100 NM in
+     the Weather panel), along the great circle of each leg, and on to the alternate. Its round ends make the same ring
+     round the departure, destination and alternate. Every point of it has the plan's time (takeoff from the OFP plus
+     the nav log's time_total) and level (the nav log's altitude_feet: climb, cruise and descent);
+   - SIGMET, AIRMET, G-AIRMET and CWA areas (and international SIGMETs) count when they reach the corridor AND their
+     base to top takes in the planned level there AND they are valid while the aircraft is there (the times of the
+     part inside, 30 minutes more at the departure and arrival ends);
+   - METAR stations in the corridor (and the plan's airports) stay as they are, the others fade; the TAF in the
+     airport sheet shows the part in force at the plan's ETA there;
+   - radar and the model weather picture are dimmed outside the corridor (an SVG mask, a canvas mask in the worker);
+   - PIREPs "Near route" use the corridor width and the planned level at the report; "All" fades the ones outside;
+   - Map › Profile: SIGMET boxes within the corridor (faded when off in level or time) and the model's moderate or
+     worse turbulence and icing where the planned path goes through it.
+   When the plan's times have passed (an old plan), the times count from now. */
+const COR={PF:{tb:10,ic:.5},nm:[25,50,100].includes(+store.get("corNm",25))?+store.get("corNm",25):25,FADE:.3,ver:0,key:"",ok:false,L:[],apts:[],shift:false,
+  build:()=>corBuild(),near:(la,lo)=>corNear(la,lo),hitPoly:(ring,b,t,f,to)=>corHit(ring,b,t,f,to).hit,hit:(ring,b,t,f,to)=>corHit(ring,b,t,f,to),mask:(ctx,P,fade)=>corMask(ctx,P,fade)};
+/* until the route-mode toggle is in this build: on whenever a plan is loaded */
+function corRmStub(){return !ofp._sample&&store.get("corRmStub",true)!==false}
+function corOn(){let on=false;try{on=typeof rmOn==="function"?!!rmOn():typeof rmOn==="undefined"?corRmStub():false}catch(e){on=false}
+  on=on&&corGet();const st=on?COR.ver:-1;if(st!==COR.lastSt){COR.lastSt=st;corInval()}return on}
+/* everything drawn from the corridor is redrawn: the model picture, the profile, the SIGMET and station caches */
+function corInval(){COR.sig=null;COR.nc=new Map();COR._rk=null;COR._mk0=null;COR._md=null;try{if(typeof GWX!=="undefined"){GWX.drawnBox=null;GWX.tick=0;setTimeout(()=>{try{GWX.tick=0;gwxTick()}catch(e){}},0)}}catch(e){}
+  try{if(typeof TR!=="undefined")TR.pkey=""}catch(e){}}
+const corZ=s=>{if(s==null||!isFinite(s))return"—";const d=new Date(s*1000);return String(d.getUTCHours()).padStart(2,"0")+String(d.getUTCMinutes()).padStart(2,"0")+"Z"};
+const corLv=a=>a==null?"—":a<=50?"SFC":a>=18000?"FL"+String(Math.round(a/100)).padStart(3,"0"):fmt(Math.round(a/100)*100)+" ft";
+const corLvR=(a,b)=>{const x=corLv(a),y=corLv(b);return x===y?x:x+"–"+y};
+/* a SIGMET level in feet: the lists give feet; "FL240" and SFC are read as such; a top of 1 to 600 can only be a flight
+   level, and then its base is one too (corFtB) */
+const corFt=(v,fl)=>{if(v==null||v==="")return null;const s=String(v).trim().toUpperCase();if(/^(SFC|GND|MSL)$/.test(s))return 0;const m=s.match(/^FL\s*(\d+)$/);if(m)return +m[1]*100;
+  const n=+s;if(!isFinite(n))return null;return fl&&n>0&&n<=600?n*100:n};
+const corFlTop=t=>t!=null&&t!==""&&isFinite(+t)&&+t>0&&+t<=600;
+const corFtB=(base,top)=>corFt(base,corFlTop(top));
+function corGet(){/* asked once per SIGMET, station and report: the plan is read again at most every 100 ms, at once for a new plan or route edit */
+  const nw=performance.now(),rc=typeof RE!=="undefined"?RE.cache:null;if(COR._gO===ofp&&COR._gR===rc&&nw-(COR._gAt||0)<100)return COR.ok;COR._gO=ofp;COR._gR=rc;COR._gAt=nw;
+  let rp;try{rp=routePts()}catch(e){return false}const pts=rp.pts||[];let cs=0;for(const q of pts)cs+=q.lat*7.13+q.lon*3.71;const tm=ofp.times||{};
+  const k=[O().id,pts.length,cs.toFixed(4),rp.altn?rp.altn.lat+","+rp.altn.lon:"",tm.est_off,tm.sched_off,COR.shift?Math.floor(Date.now()/300000):""].join("|");
+  if(k!==COR.key){COR.key=k;try{corBuild()}catch(e){COR.ok=false;COR.err=String(e&&e.message||e)}COR.ver++}return COR.ok}
+/* the corridor's centre line: points at most 20 NM apart along the great circle of each leg, each with distance, time and level */
+function corBuild(){const x=O(),rp=routePts(),pts=rp.pts||[];COR.L=[];COR.apts=[];COR.ok=false;COR.shift=false;if(ofp._sample||pts.length<2)return false;
+  const cruise=N(x.g.initial_altitude)||35000,gs=msGs()||420,R=Math.PI/180;
+  /* the plan's profile by nav-log distance: time from takeoff and level */
+  const pr=[{d:0,t:0,a:N(x.o.elevation)||0}];let cum=0;
+  (x.fixes||[]).forEach(f=>{cum+=N(f.distance)||0;const tt=N(f.time_total),aa=N(f.altitude_feet);pr.push({d:cum,t:tt!=null?tt:cum/gs*3600,a:aa!=null?aa:cruise})});
+  if(pr.length>1&&S((x.fixes||[]).slice(-1)[0].ident)===S(x.d.icao_code))pr[pr.length-1].a=N(x.d.elevation)||0;
+  const Dp=cum||1,prAt=dd=>{for(let i=1;i<pr.length;i++)if(pr[i].d>=dd){const a=pr[i-1],b=pr[i],f=(dd-a.d)/((b.d-a.d)||1);return{t:a.t+(b.t-a.t)*f,a:a.a+(b.a-a.a)*f}}const z=pr[pr.length-1];return{t:z.t,a:z.a}};
+  /* takeoff: the OFP's estimate; a plan whose arrival is over 30 minutes gone is counted from now */
+  const tm=ofp.times||{},now=Date.now()/1000,ete=N(tm.est_time_enroute)||pr[pr.length-1].t,out=N(tm.est_out)||N(tm.sched_out);
+  let T0=N(tm.est_off)||N(tm.sched_off)||(out?out+(N(tm.taxi_out)||0):null);if(!T0||T0+ete<now-1800){T0=now;COR.shift=true}COR.t0=T0;
+  const raw=[];let dr=0;pts.forEach((q,i)=>{if(i)dr+=msDist(pts[i-1],q);raw.push({la:q.lat,lo:q.lon,d:dr})});const Dr=dr||1,ks=rp.edited&&cum>0?Dr/Dp:1;
+  /* a nav log without fixes or leg distances: climb and descend at 300 ft per NM to the plan's cruise level, the plan's time en route (or the ground speed) */
+  if(cum<=0){const eo=N(x.o.elevation)||0,ed=N(x.d.elevation)||0,cl=Math.min(Dr/2,cruise/300),T=N(tm.est_time_enroute)||Dr/gs*3600;pr.length=0;
+    [[0,eo],[cl,cruise],[Dr-cl,cruise],[Dr,ed]].forEach(([d,a])=>pr.push({d:d*Dp/Dr,t:T*d/Dr,a}))}
+  const mk=(la,lo,d)=>{const v=prAt(d*Dp/Dr);return{la,lo,d,t:T0+v.t*ks,a:v.a}};
+  const dens=(A,B,d0,seg,out,f)=>{const n=Math.ceil(seg/20);if(n<2)return;const g=msGc({lat:A.la,lon:A.lo},{lat:B.la,lon:B.lo},n);
+    for(let k=1;k<n;k++){let lo=g[k].lon;const pl=out[out.length-1].lo;while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360;out.push(f(g[k].lat,lo,d0+seg*k/n))}};
+  const Sm=[];raw.forEach((q,i)=>{if(i){const p=raw[i-1];dens(p,q,p.d,q.d-p.d,Sm,mk)}Sm.push(mk(q.la,q.lo,q.d))});
+  COR.L.push({role:"route",S:Sm});const dep=Sm[0],arr=Sm[Sm.length-1];
+  COR.apts.push({n:S(pts[0].n),la:dep.la,lo:dep.lo,t:T0,role:"dep"},{n:S(pts[pts.length-1].n),la:arr.la,lo:arr.lo,t:arr.t,role:"dest"});
+  const al=rp.altn;if(al&&isFinite(al.lat)&&isFinite(al.lon)){const Da=msDist({lat:arr.la,lon:arr.lo},al)||1,ca=N(x.a.cruise_altitude)||Math.min(cruise,25000),eteA=N(x.a.ete)||Da/(N(x.a.gs)||300)*3600;
+    const mkA=(la,lo,d)=>({la,lo,d,t:arr.t+eteA*d/Da,a:Math.min(ca,300*Math.min(d,Da-d))});const Sa=[mkA(arr.la,arr.lo,0)];let lo=al.lon;while(lo-arr.lo>180)lo-=360;while(lo-arr.lo<-180)lo+=360;
+    dens(Sa[0],{la:al.lat,lo},0,Da,Sa,mkA);Sa.push(mkA(al.lat,lo,Da));COR.L.push({role:"altn",S:Sa});COR.apts.push({n:S(al.n),la:al.lat,lo,t:arr.t+eteA,role:"altn"})}
+  COR.ok=true;return true}
+/* nearest point of the corridor's centre line: {in, dNm, eta (ms), alt (ft)} */
+function corNear(lat,lon){const o={in:false,dNm:Infinity,eta:null,alt:null,role:null};lat=lat==null||lat===""?NaN:+lat;lon=lon==null||lon===""?NaN:+lon;if(!isFinite(lat)||!isFinite(lon)||!corGet())return o;const R=Math.PI/180;
+  const nl=q=>{let d=q-lon;while(d>180)d-=360;while(d<-180)d+=360;return d};
+  for(const L of COR.L){const Sx=L.S;for(let i=0;i+1<Sx.length;i++){const A=Sx[i],B=Sx[i+1],cl=Math.cos((A.la+B.la)/2*R);
+    const al=nl(A.lo);let dl=B.lo-A.lo;while(dl>180)dl-=360;while(dl<-180)dl+=360;/* B taken from A, not wrapped on its own: a leg never runs round the far side of the world */
+    const ax=al*cl,ay=A.la-lat,bx=(al+dl)*cl,by=B.la-lat,dx=bx-ax,dy=by-ay,L2=dx*dx+dy*dy;let t=L2?-(ax*dx+ay*dy)/L2:0;t=Math.max(0,Math.min(1,t));
+    const d=Math.hypot(ax+t*dx,ay+t*dy)*60;if(d<o.dNm){o.dNm=d;o.eta=(A.t+(B.t-A.t)*t)*1000;o.alt=A.a+(B.a-A.a)*t;o.role=L.role}}}
+  o.in=o.dNm<=COR.nm;return o}
+/* the same, kept per place until the corridor changes (stations and reports are asked about at every redraw) */
+function corNearC(lat,lon){lat=lat==null||lat===""?NaN:+lat;lon=lon==null||lon===""?NaN:+lon;if(!isFinite(lat)||!isFinite(lon))return{in:false,dNm:Infinity,eta:null,alt:null,role:null};if(!COR.nc)COR.nc=new Map();const k=lat.toFixed(3)+","+lon.toFixed(3);let v=COR.nc.get(k);if(!v){v=corNear(lat,lon);COR.nc.set(k,v)}return v}
+/* an area's corners made continuous across 180°, with its box */
+const COR_PC=new WeakMap();
+function corPoly(ring){if(!Array.isArray(ring)||ring.length<3)return null;let c=COR_PC.get(ring);if(c)return c;let pl=null;
+  const p=ring.map(q=>{let lo=+q[1];if(pl!=null){while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360}pl=lo;return[+q[0],lo]});
+  let a=90,b=-90,x0=1e9,x1=-1e9;p.forEach(q=>{if(q[0]<a)a=q[0];if(q[0]>b)b=q[0];if(q[1]<x0)x0=q[1];if(q[1]>x1)x1=q[1]});c={p,la0:a,la1:b,lo0:x0,lo1:x1};COR_PC.set(ring,c);return c}
+function corPip(la,lo,p){let ins=false;for(let i=0,j=p.length-1;i<p.length;j=i++){const ya=p[i][0],xa=p[i][1],yb=p[j][0],xb=p[j][1];if((ya>la)!==(yb>la)&&lo<(xb-xa)*(la-ya)/((yb-ya)||1e-9)+xa)ins=!ins}return ins}
+/* distance between two segments on a flat local plane (0 when they cross) */
+function corSS(ax,ay,bx,by,cx,cy,dx,dy){const cr=(px,py,qx,qy,rx,ry)=>(qx-px)*(ry-py)-(qy-py)*(rx-px);
+  const d1=cr(ax,ay,bx,by,cx,cy),d2=cr(ax,ay,bx,by,dx,dy),d3=cr(cx,cy,dx,dy,ax,ay),d4=cr(cx,cy,dx,dy,bx,by);if(((d1>0)!==(d2>0))&&((d3>0)!==(d4>0)))return 0;
+  const ps=(px,py,x1,y1,x2,y2)=>{const vx=x2-x1,vy=y2-y1,L=vx*vx+vy*vy;let t=L?((px-x1)*vx+(py-y1)*vy)/L:0;t=Math.max(0,Math.min(1,t));return Math.hypot(x1+t*vx-px,y1+t*vy-py)};
+  return Math.min(ps(ax,ay,cx,cy,dx,dy),ps(bx,by,cx,cy,dx,dy),ps(cx,cy,ax,ay,bx,by),ps(dx,dy,ax,ay,bx,by))}
+/* does the leg A-B come within nm of the area (shifted k degrees east)? */
+function corSegHit(A,B,P,k,nm){const R=Math.PI/180,ml=nm/60,cl=Math.max(.05,Math.cos((A.la+B.la)/2*R)),mo=ml/cl;
+  if(Math.max(A.la,B.la)+ml<P.la0||Math.min(A.la,B.la)-ml>P.la1||Math.max(A.lo,B.lo)+mo<P.lo0+k||Math.min(A.lo,B.lo)-mo>P.lo1+k)return false;
+  if(corPip(A.la,A.lo-k,P.p)||corPip(B.la,B.lo-k,P.p))return true;
+  const X=lo=>(lo-A.lo)*cl*60,Y=la=>(la-A.la)*60,bx=X(B.lo),by=Y(B.la),p=P.p;
+  for(let i=0,j=p.length-1;i<p.length;j=i++){const cx=X(p[j][1]+k),cy=Y(p[j][0]),dx=X(p[i][1]+k),dy=Y(p[i][0]);if(corSS(0,0,bx,by,cx,cy,dx,dy)<=nm)return true}return false}
+/* an area against the corridor: in reach, at the planned level, and valid while the aircraft is there */
+function corHit(ring,base,top,from,to){const r={hit:false,horiz:false,runs:[],why:""};if(!corGet())return r;const P=corPoly(ring);if(!P)return r;const nm=COR.nm;
+  const b=corFtB(base,top),tp=corFt(top,true),bb=b==null?0:b,tt=tp==null?99900:tp,vf=brSec(from),vt=brSec(to);
+  for(const L of COR.L){const Sx=L.S;let lo0=1e9,lo1=-1e9,mla=0;Sx.forEach(q=>{if(q.lo<lo0)lo0=q.lo;if(q.lo>lo1)lo1=q.lo;if(Math.abs(q.la)>mla)mla=Math.abs(q.la)});const mo=nm/(60*Math.max(.05,Math.cos(mla*Math.PI/180)))+.5,ks=[-720,-360,0,360,720].filter(k=>P.lo0+k<=lo1+mo&&P.lo1+k>=lo0-mo);if(!ks.length)continue;
+    let run=null;const fin=()=>{if(!run)return;let a0=1e9,a1=-1e9;for(let i=run.i0;i<=run.i1+1;i++){a0=Math.min(a0,Sx[i].a);a1=Math.max(a1,Sx[i].a)}
+      let t0=Sx[run.i0].t,t1=Sx[run.i1+1].t;if(L.role==="route"&&run.i0===0)t0-=1800;if(run.i1+1===Sx.length-1)t1+=1800;
+      const altOk=a0<=tt&&a1>=bb,timeOk=(vf==null||vf<=t1)&&(vt==null||vt>=t0);
+      /* level and time on the same leg: not at its levels on one leg and inside its time on another */
+      let both=null;for(let i=run.i0;i<=run.i1&&!both;i++){const A=Sx[i],B=Sx[i+1],s0=A.t-(L.role==="route"&&i===0?1800:0),s1=B.t+(i+1===Sx.length-1?1800:0);
+        if(Math.min(A.a,B.a)<=tt&&Math.max(A.a,B.a)>=bb&&(vf==null||vf<=s1)&&(vt==null||vt>=s0))both=1}
+      r.runs.push({role:L.role,a0,a1,t0,t1,altOk,timeOk,both:!!both,d0:Sx[run.i0].d,d1:Sx[run.i1+1].d});run=null};
+    for(let i=0;i+1<Sx.length;i++){if(ks.some(k=>corSegHit(Sx[i],Sx[i+1],P,k,nm))){if(!run)run={i0:i,i1:i};else run.i1=i}else fin()}fin()}
+  r.horiz=r.runs.length>0;const rel=r.runs.find(q=>q.both);r.hit=!!rel;const alt=q=>q.role==="altn"?" (to the alternate)":"";
+  if(rel)r.why=`On route ${corZ(rel.t0)}–${corZ(rel.t1)}, ${corLvR(rel.a0,rel.a1)}${alt(rel)}`;
+  else if(r.horiz){const q=r.runs[0],why=[];if(!q.altOk)why.push(q.a1<bb?`below its base ${corLv(bb)}`:`above its top ${corLv(tt)}`);
+    if(!q.timeOk)why.push(vf!=null&&vf>q.t1?`it starts ${corZ(vf)}, after you pass`:`it ends ${corZ(vt)}, before you get there`);
+    if(q.altOk&&q.timeOk)why.push(`you are not at its levels while it is valid (${corZ(vf)}–${corZ(vt)})`);
+    r.why=`Near route ${corZ(q.t0)}–${corZ(q.t1)} at ${corLvR(q.a0,q.a1)}${alt(q)}, but ${why.join(" and ")}`}
+  else r.why=`More than ${nm} NM from the route`;
+  return r}
+/* every SIGMET of the list against the corridor, once per list and corridor; the fade for each */
+function corSigs(){if(!corOn()||!SIG.list)return null;if(COR.sig&&COR.sig.list===SIG.list&&COR.sig.ver===COR.ver)return COR.sig.h;
+  const h=SIG.list.map(s=>{try{return corHit(s.coords,s.base,s.top,s.from,s.to)}catch(e){return null}});COR.sig={list:SIG.list,ver:COR.ver,h};return h}
+function corSigF(){const h=corSigs();return h?h.map(x=>x&&x.hit?1:COR.FADE):null}
+/* ---- the mask: the corridor painted solid on a faded field (lines as [lat, lon, lat, lon, ...]) ---- */
+function corMaskData(){if(COR._md&&COR._md.ver===COR.ver&&COR._md.nm===COR.nm)return COR._md;
+  COR._md={ver:COR.ver,nm:COR.nm,fade:COR.FADE,K:[-360,0,360],L:COR.L.map(L=>{const a=[];L.S.forEach(q=>{a.push(+q.la.toFixed(4),+q.lo.toFixed(4))});return a})};return COR._md}
+/* paints the mask on a 2D context whose transform tf takes (longitude, Mercator latitude in degrees) to pixels; also runs in the weather worker */
+function corMaskPaint(g,m,tf,fade){const W=g.canvas.width,H=g.canvas.height,R=Math.PI/180,mv=la=>Math.log(Math.tan(Math.PI/4+Math.max(-85,Math.min(85,la))*R/2))/R;
+  g.save();g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation="source-over";g.clearRect(0,0,W,H);g.fillStyle="rgba(0,0,0,"+fade+")";g.fillRect(0,0,W,H);
+  g.setTransform(tf[0],0,0,tf[1],tf[2],tf[3]);g.strokeStyle="#000";g.lineCap="round";g.lineJoin="round";
+  for(const k of m.K)for(const L of m.L)for(let i=0;i+3<L.length;i+=2){const cl=Math.max(.05,Math.cos((L[i]+L[i+2])/2*R));g.lineWidth=2*m.nm/(60*cl);g.beginPath();g.moveTo(L[i+1]+k,mv(L[i]));g.lineTo(L[i+3]+k,mv(L[i+2]));g.stroke()}
+  g.restore()}
+const corMv=la=>{const R=Math.PI/180;return Math.log(Math.tan(Math.PI/4+la*R/2))/R};
+/* COR.mask(ctx, P): dims what is already on a canvas outside the corridor. P(lat, lon) gives the canvas's CSS pixels (Web
+   Mercator, as the map's), the canvas's own transform (device pixels) is taken into account. The mask is repainted only
+   when the corridor or the view changes. */
+function corMask(ctx,P,fade){if(!corOn())return false;const cv=ctx.canvas,T=ctx.getTransform(),p0=P(0,0),p1=P(0,1),p2=P(10,0),v2=corMv(10);
+  const tf=[T.a*(p1[0]-p0[0]),T.d*(p2[1]-p0[1])/v2,T.a*p0[0]+T.e,T.d*p0[1]+T.f],f=fade==null?COR.FADE:fade,k=[COR.ver,COR.nm,cv.width,cv.height,f,...tf.map(v=>v.toFixed(2))].join("|");
+  let mk=COR._mk;if(!mk)mk=COR._mk=document.createElement("canvas");if(COR._mk0!==k){if(mk.width!==cv.width||mk.height!==cv.height){mk.width=cv.width;mk.height=cv.height}corMaskPaint(mk.getContext("2d"),corMaskData(),tf,f);COR._mk0=k}
+  ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalCompositeOperation="destination-in";ctx.drawImage(mk,0,0);ctx.restore();return true}
+/* radar: its tiles under an SVG mask, the corridor's path worked out once per view */
+function corRadar(html,P,z,w,h){if(!html||!corOn())return html;const p0=P(0,0),k=[COR.ver,COR.nm,z,p0.join(","),w,h].join("|");
+  if(COR._rk!==k){COR._rk=k;const kpx=TS*Math.pow(2,z)/21600,R=Math.PI/180,m=corMaskData();let s="";
+    for(const k2 of m.K)for(const L of m.L){let d="",q0=null;const flush=()=>{if(d)s+=`<path d="${d}" stroke-width="${q0}"/>`;d=""};let last=null;
+      for(let i=0;i+3<L.length;i+=2){const a=P(L[i],L[i+1]+k2),b=P(L[i+2],L[i+3]+k2),wd=+Math.min(1e5,2*m.nm*kpx/Math.max(.05,Math.cos((L[i]+L[i+2])/2*R))).toFixed(1),hw=wd/2;
+        if(Math.max(a[0],b[0])+hw<-w||Math.min(a[0],b[0])-hw>2*w||Math.max(a[1],b[1])+hw<-h||Math.min(a[1],b[1])-hw>2*h){flush();last=null;continue}
+        if(q0==null||Math.abs(wd-q0)>q0*.04){flush();q0=wd;last=null}
+        if(!last||last[0]!==a[0]||last[1]!==a[1])d+=`M${a[0]} ${a[1]}`;d+=`L${b[0]} ${b[1]}`;last=b}flush()}
+    COR._rm=`<mask id="corRM" maskUnits="userSpaceOnUse" x="${-w}" y="${-h}" width="${3*w}" height="${3*h}"><rect x="${-w}" y="${-h}" width="${3*w}" height="${3*h}" fill="#fff" fill-opacity="${COR.FADE}"/><g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">${s}</g></mask>`}
+  return `<defs>${COR._rm}</defs><g mask="url(#corRM)">${html}</g>`}
+/* the model picture: painted in the worker, the mask goes with the request; without a worker it is applied here */
+{const _src=gwwSrc;gwwSrc=function(){return _src()+"\n"+corMaskPaint.toString()+"\n"+`const _corOM=onmessage;onmessage=async e=>{const q=e.data;if(!(q&&q.t==="draw"&&q.mask))return _corOM(e);
+  try{const cv=wImage(q.f,q.lv,q.w,q.s,q.e,q.n);if(cv){const R=Math.PI/180,mv=la=>Math.log(Math.tan(Math.PI/4+la*R/2))/R,ny=mv(q.n),sy=mv(q.s),W=cv.width,H=cv.height,mk=new OffscreenCanvas(W,H);
+      corMaskPaint(mk.getContext("2d"),q.mask,[W/(q.e-q.w),H/(sy-ny),-q.w*W/(q.e-q.w),-ny*H/(sy-ny)],q.mask.fade);const g=cv.getContext("2d");g.globalCompositeOperation="destination-in";g.drawImage(mk,0,0);g.globalCompositeOperation="source-over"}
+    const blob=cv?await cv.convertToBlob({type:"image/png"}):null;postMessage({id:q.id,blob,features:gwxContours(q.f,q.lv,q.w,q.s,q.e,q.n).concat(gwxPoints(q.f,q.lv,q.w,q.s,q.e,q.n))})}catch(err){postMessage({id:q.id,err:String(err&&err.message||err)})}}`}}
+{const _c=gwwCall;gwwCall=function(msg,tr){try{if(msg&&msg.t==="draw"&&corOn())msg.mask=corMaskData()}catch(e){}return _c.apply(this,arguments)}}
+{const _gi=gwxImage;gwxImage=function(f,lv,w,s,e,n){const u=_gi.apply(this,arguments);try{if(u&&corOn()&&GWX.img){const cv=GWX.img,W=cv.width,H=cv.height,ny=corMv(n),sy=corMv(s),mk=document.createElement("canvas");mk.width=W;mk.height=H;
+    corMaskPaint(mk.getContext("2d"),corMaskData(),[W/(e-w),H/(sy-ny),-w*W/(e-w),-ny*H/(sy-ny)],COR.FADE);const g=cv.getContext("2d");g.save();g.globalCompositeOperation="destination-in";g.drawImage(mk,0,0);g.restore();return cv.toDataURL("image/png")}}catch(er){}return u}}
+/* ---- METAR: station dots along the route (route mode only, zoomed out of the airport view) and the airport chip ---- */
+function corMtDots(P,z,w,h,V,skip){const keys=wxCells(V,10,12);keys.forEach(k=>mtLoad("10:"+k));const seen=new Set(),st=[];
+  keys.map(k=>"10:"+k).forEach(k=>{const c=MT.cells[k];if(!c)return;(c.st||[]).forEach(s=>{if(seen.has(s.i)||skip.has(s.i))return;seen.add(s.i);let lo=s.lo;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;
+    const p=P(s.la,lo);if(p[0]<-10||p[1]<-10||p[0]>w+10||p[1]>h+10)return;st.push({s,p,c:corNearC(s.la,s.lo)})})});
+  st.sort((a,b)=>(b.c.in-a.c.in)||a.c.dNm-b.c.dNm);const gap=z<6?14:z<8?11:9,occ=new Map(),r=z<7?4:5;let o="";
+  for(const q of st){const gx=Math.floor(q.p[0]/gap),gy=Math.floor(q.p[1]/gap);let hit=false;for(let i=-1;i<=1&&!hit;i++)for(let j=-1;j<=1&&!hit;j++){const v=occ.get((gx+i)+":"+(gy+j));if(v&&Math.hypot(v[0]-q.p[0],v[1]-q.p[1])<gap)hit=true}if(hit)continue;occ.set(gx+":"+gy,q.p);
+    o+=`<g class="cor-mt${q.c.in?"":" cor-out"}"><circle class="cor-mtd wx-${/^(VFR|MVFR|IFR|LIFR)$/.test(q.s.c)?q.s.c:"NA"}" cx="${q.p[0]}" cy="${q.p[1]}" r="${r}"/><circle class="cor-mth" data-apt="${esc(q.s.i)}" data-aptab="wx" cx="${q.p[0]}" cy="${q.p[1]}" r="10"/>${z>=8&&q.c.in?`<text class="cor-mtl" x="${q.p[0]+7}" y="${q.p[1]+4}">${esc(q.s.i)}</text>`:""}</g>`}
+  COR.mtN=st.length;return o}
+{const _mt=mtDraw;mtDraw=function(P,z,w,h,V,skip){const r=_mt.apply(this,arguments);try{if(ML.wx&&z>=5&&z<11&&MAP.c&&r&&corOn())r.marks=corMtDots(P,z,w,h,V,skip||new Set())+r.marks}catch(e){MAP._drawErr="corridor METAR: "+mapErrText(e)}return r}}
+{const _mc=mtChip;mtChip=function(st){const r=_mc.apply(this,arguments);try{const el=document.getElementById("mtChip");if(el){const out=!!(st&&corOn()&&!COR.apts.some(a=>a.n===st.i)&&!corNearC(st.la,st.lo).in);if(el.classList.contains("cor-out")!==out)el.classList.toggle("cor-out",out)}}catch(e){}return r}}
+/* the plan's time at an airport: its own for the plan's airports, the corridor's for a station in it */
+function corEta(icao){if(!corOn())return null;const a=COR.apts.find(q=>q.n===icao);if(a)return{t:a.t*1000,role:a.role};
+  let s=null;for(const k in MT.cells){const f=(MT.cells[k].st||[]).find(q=>q.i===icao);if(f){s=f;break}}
+  const j=typeof AS!=="undefined"&&AS.data[icao],ap=j&&j.airport;if(!s&&ap&&ap.lat!=null&&ap.lat!==""&&ap.lon!=null&&ap.lon!==""&&isFinite(+ap.lat)&&isFinite(+ap.lon))s={la:+ap.lat,lo:+ap.lon};if(!s)return null;
+  const q=corNearC(s.la,s.lo);return q.in&&q.eta?{t:q.eta,role:"route"}:null}
+/* TAF in the airport sheet: the groups in force at the ETA marked, and what they give */
+function corTaf(raw,eta){const T=tafParse(raw);if(!T)return null;const R=S(raw).replace(/\s+/g," ").replace(/=$/,"").trim(),fr=new Date(T.from);
+  const at=(dd,hh,mm)=>{let t=Date.UTC(fr.getUTCFullYear(),fr.getUTCMonth(),dd,hh,mm||0);if(t<T.from-2*86400000)t=Date.UTC(fr.getUTCFullYear(),fr.getUTCMonth()+1,dd,hh,mm||0);return t};
+  const parts=[];R.split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|INTER\s|PROB\d{2}\s)/).forEach(p=>{if(parts.length&&/^PROB\d{2}$/.test(parts[parts.length-1])&&/^(TEMPO|INTER)\s/.test(p))parts[parts.length-1]+=" "+p;else parts.push(p)});const fm=[];parts.forEach((p,i)=>{const m=p.match(/^FM(\d{2})(\d{2})(\d{2})/);if(m)fm.push({i,s:at(+m[1],+m[2],+m[3])})});
+  let base=0;fm.forEach(f=>{if(f.s<=eta)base=f.i});
+  const lines=parts.map((p,i)=>{let on=false;const m=p.match(/^(?:BECMG|TEMPO|INTER|PROB\d{2}(?:\s(?:TEMPO|INTER))?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/);
+    if(m){const s=at(+m[1],+m[2]),e=at(+m[3],+m[4]);on=/^BECMG/.test(p)?s<=eta&&i>base:s<=eta&&eta<e}else on=i===base;return{p,on:on&&eta>=T.from&&eta<T.to}});
+  return{T,lines,at:tafAt(T,eta)}}
+{const _aw=asWx;asWx=function(icao){const s=_aw.apply(this,arguments);try{const j=AS.data[icao],e=j&&j.taf&&j.taf.raw?corEta(icao):null;if(!e)return s;const x=corTaf(j.taf.raw,e.t);if(!x)return s;
+    const lbl={dep:"ETD",dest:"ETA",altn:"ETA alternate",route:"Overhead"}[e.role]||"ETA",z=corZ(e.t/1000),a=x.at;
+    const head=a?`<div class="cor-taf"><b>${lbl} ${z}</b> <i class="as-cat wx-${esc(a.cat)}">${esc(a.cat)}</i>${a.tempo?` <span>TEMPO ${esc(a.tempo)}</span>`:""}${COR.shift?" <small>times from now</small>":""}</div>`:`<div class="cor-taf"><b>${lbl} ${z}</b> <span>is outside this TAF</span></div>`;
+    const body=x.lines.map(l=>l.on?`<mark class="cor-on">${esc(l.p)}</mark>`:esc(l.p)).join("<br>");
+    return s.replace(/(<div class="as-wx"><div class="as-wxh"><span>TAF<\/span><\/div>)<p class="mono">[\s\S]*?<\/p>/,(m0,h)=>h+head+`<p class="mono">${body}</p>`)}catch(e){return s}}}
+/* ---- a SIGMET's pop-up: why it counts or not ---- */
+{const _mi=mapInfo;mapInfo=function(){const r=_mi.apply(this,arguments);try{const S2=MAP.sel,box=$("#mapInfo");if(box&&!box.hidden&&S2&&S2.t==="sig"&&SIG.list&&SIG.list[S2.i]&&!box.querySelector(".cor-why")){const h=corSigs();const x=h&&h[S2.i];
+    const at=box.querySelector(".cells");if(x)(at||box).insertAdjacentHTML(at?"afterend":"beforeend",`<div class="cor-why ${x.hit?"rel":"out"}"><b>${x.hit?"Pertinent":"Not on your flight"}</b><span>${esc(x.why)}${COR.shift?" · times from now":""}</span></div>`)}}catch(e){}return r}}
+/* ---- Map › Profile: SIGMETs within the corridor, and model turbulence and icing on the planned path ---- */
+function corPtPoly(la,lo,P,nm){const mo=nm/(60*Math.max(.05,Math.cos(la*Math.PI/180)))+.5;for(const k of [-720,-360,0,360,720]){if(lo-k<P.lo0-mo||lo-k>P.lo1+mo)continue;if(corPip(la,lo-k,P.p))return true;const R=Math.PI/180,cl=Math.max(.05,Math.cos(la*R)),p=P.p;
+    for(let i=0,j=p.length-1;i<p.length;j=i++){const cx=(p[j][1]+k-lo)*cl*60,cy=(p[j][0]-la)*60,dx=(p[i][1]+k-lo)*cl*60,dy=(p[i][0]-la)*60,vx=dx-cx,vy=dy-cy,L=vx*vx+vy*vy;let t=L?-(cx*vx+cy*vy)/L:0;t=Math.max(0,Math.min(1,t));if(Math.hypot(cx+t*vx,cy+t*vy)<=nm)return true}}return false}
+{const _ps=pwxSig;pwxSig=function(o){if(!corOn()||o.R.ahead||(typeof NR!=="undefined"&&NR.div))return _ps.apply(this,arguments);PWX.sb=[];PWX.sn=0;if(!PWX.L.sig||typeof SIG==="undefined")return;try{loadSig()}catch(e){}if(!SIG.list)return;
+  const h=corSigs();if(!h)return;const pw=o.W-o.ml-o.mr,ns=Math.max(40,Math.min(400,Math.round(pw/2))),P=[];for(let i=0;i<=ns;i++){const dd=o.d0+o.vis*i/ns;P.push(Object.assign({dd},trAlong(o.R.L,dd)))}
+  const C=sigCols(),now=Date.now()/1000,seen=new Set();
+  SIG.list.forEach((s,i)=>{const x=h[i];if(!x||!x.horiz)return;const te=brSec(s.to);if(te&&te<now)return;const Pp=corPoly(s.coords);if(!Pp)return;let st=null;const runs=[];
+    P.forEach((p,j)=>{const In=corPtPoly(p.la,p.lo,Pp,COR.nm);if(In&&st==null)st=j;if((!In||j===P.length-1)&&st!=null){runs.push([P[st].dd,P[In?j:j-1].dd]);st=null}});if(!runs.length)return;
+    const k=HZ(s.hazard),hz=String(s.hazard||s.kind||"").replace(/_/g," ").toUpperCase(),air=/AIRMET|CWA/i.test(s.kind||""),b=corFtB(s.base,s.top),t=corFt(s.top,true);
+    const id=[s.kind,s.fir,hz,b,t,runs[0][0].toFixed(1)].join("|");if(seen.has(id))return;seen.add(id);PWX.sn++;const rel=x.hit?x.runs.find(q=>q.both):null;
+    runs.forEach(r=>PWX.sb.push({d0:r[0],d1:Math.max(r[1],r[0]+o.vis/ns),b,t,col:C[k]||C.ot,air,rel:!!x.hit,why:x.why,
+      lab:(air?(/CWA/i.test(s.kind)?"CWA ":"AIRMET "):"")+(s.qualifier?String(s.qualifier).toUpperCase()+" ":"")+hz+(rel?" · "+corZ(rel.t0)+"–"+corZ(rel.t1):"")}))})}}
+/* the planned level along the profile: moderate or worse turbulence (Ellrod index 10+) or icing (0.5+) there is drawn on the line (COR.PF) */
+{const _pt=pwxTop;pwxTop=function(c,o){_pt.apply(this,arguments);try{if(!PWX.on||!corOn()||o.R.ahead||(typeof NR!=="undefined"&&NR.div))return;const plan=trPlanAlt();if(plan.length<2)return;
+  const planAt=dd=>{for(let i=1;i<plan.length;i++)if(plan[i].d>=dd){const a=plan[i-1],b=plan[i],x=(dd-a.d)/((b.d-a.d)||1);return a.a+(b.a-a.a)*x}return plan[plan.length-1].a};
+  const lv=pwxWant(o.top).lv,lvA=lv.map(p=>PWX_A[p]),TG={};lv.forEach(q=>{TG[q]=PWX.L.turb&&PWX_NB[q]?pwxTurbG(q):null});const pw=o.W-o.ml-o.mr,nc=Math.max(20,Math.min(300,Math.round(pw/4)));
+  const at=(a,f)=>{for(let j=0;j+1<lvA.length;j++)if(a>=lvA[j]&&a<=lvA[j+1]){const u=f(lv[j]),v=f(lv[j+1]),x=(a-lvA[j])/(lvA[j+1]-lvA[j]);return u!=null&&v!=null?u+(v-u)*x:u!=null&&x<.5?u:v!=null&&x>=.5?v:null}return null};
+  const seg={tb:[],ic:[]};COR.pfMax={};for(let i=0;i<nc;i++){const dd=o.d0+o.vis*(i+.5)/nc,a=planAt(dd);if(a<1000)continue;const p=trAlong(o.R.L,dd);
+    const tb=PWX.L.turb?at(a,q=>TG[q]?gribAt(TG[q],p.la,p.lo):null):null,ic=PWX.L.ice?at(a,q=>q<400?null:pwxIce(pwxK(pwxAt(pwxF("TMP",q),p)),pwxAt(pwxF("CLMR",q),p),pwxAt(pwxF("TCDC",q),p))):null;
+    if(tb!=null&&tb>(COR.pfMax.tb||0))COR.pfMax.tb=tb;if(ic!=null&&ic>(COR.pfMax.ic||0))COR.pfMax.ic=ic;if(tb!=null&&tb>=COR.PF.tb)seg.tb.push([dd,tb]);if(ic!=null&&ic>=COR.PF.ic)seg.ic.push([dd,ic])}
+  const step=o.vis/nc,ff=typeof bpFont!=="undefined"&&bpFont?bpFont:"ui-monospace,monospace";c.save();c.lineCap="round";COR.pfx={tb:0,ic:0};
+  [["tb","rgb(245,140,40)","TURB"],["ic","rgb(70,150,255)","ICE"]].forEach(([k,col,lab],n)=>{let r0=null,prev=null;const runs=[];seg[k].forEach(([dd])=>{if(prev!=null&&dd-prev>step*1.5){runs.push([r0,prev]);r0=null}if(r0==null)r0=dd;prev=dd});if(r0!=null)runs.push([r0,prev]);COR.pfx[k]=runs.length;
+    runs.forEach(([a,b])=>{const x0=o.X(a-step/2),x1=o.X(b+step/2);c.strokeStyle=col;c.globalAlpha=.6;c.lineWidth=8;c.beginPath();for(let x=x0;x<=x1+.1;x+=2){const dd=o.d0+(x-o.ml)/(o.W-o.ml-o.mr)*o.vis,y=o.Y(planAt(dd))+(n?5:-5);x===x0?c.moveTo(x,y):c.lineTo(x,y)}c.stroke();
+      c.globalAlpha=1;if(x1-x0>26){c.font="700 9px "+ff;c.fillStyle=col;c.textAlign="left";c.textBaseline=n?"top":"bottom";c.fillText(lab,x0+2,o.Y(planAt(a))+(n?11:-11))}})});c.restore()}catch(e){COR.pfErr=String(e&&e.message||e)}}}
+{const _k=pwxKey;pwxKey=function(){let on=false;try{on=corOn()}catch(e){}return _k()+(on?",c"+COR.ver+"/"+COR.nm:"")}}
+/* ---- the width in the Weather panel (with a plan loaded) ---- */
+function corUi(){const p=document.getElementById("wxPanel");if(!p)return;let avail=false;try{avail=!ofp._sample&&routePts().pts.length>1}catch(e){}
+  let sec=p.querySelector(".cor-sec");if(!sec){p.querySelector(".ml-h").insertAdjacentHTML("afterend",`<div class="cor-sec"><span class="ml-h">Route corridor <small class="ml-s" data-mls="cor"></small></span><div class="ml-base ml-cor" role="group" aria-label="Corridor width each side of the route">${[25,50,100].map(n=>`<button data-cornm="${n}" aria-pressed="${COR.nm===n}">${n} NM</button>`).join("")}</div></div>`);sec=p.querySelector(".cor-sec")}
+  sec.hidden=!avail;const on=avail&&corOn(),st=sec.querySelector('[data-mls="cor"]');
+  if(st){let t="";if(avail){if(!on)t="Route mode off";else{const h=corSigs(),n=h?h.filter(x=>x&&x.hit).length:0;t="Each side"+(ML.sig&&h?" · "+n+" SIGMET"+(n===1?"":"s")+" on route":"")+(COR.shift?" · times from now":"")}}if(st.textContent!==t)st.textContent=t}
+  sec.querySelectorAll("[data-cornm]").forEach(b=>{const v=String(+b.dataset.cornm===COR.nm);if(b.getAttribute("aria-pressed")!==v)b.setAttribute("aria-pressed",v)})}
+{const _ms=mlStatus;mlStatus=function(){const r=_ms.apply(this,arguments);try{corUi()}catch(e){}return r}}
+document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-cornm]");if(!t)return;const n=+t.dataset.cornm;if(![25,50,100].includes(n)||n===COR.nm)return;
+  COR.nm=n;store.set("corNm",n);COR.ver++;corInval();corUi();if(cur==="map"){drawMap();try{mapInfo()}catch(er){}}});
+document.addEventListener("pefb:routemode",()=>{corInval();COR.lastSt=null;try{corUi()}catch(e){}if(cur==="map"){drawMap();try{mapInfo()}catch(er){}}});
+document.head.insertAdjacentHTML("beforeend",`<style>
+/* COR: corridor weather */
+.mapsvg g.pr.cor-out{opacity:.3}
+.mtchip.cor-out{opacity:.45}
+.mapsvg .cor-mt.cor-out{opacity:.3}
+.mapsvg .cor-mtd{stroke:var(--map-sea,#fff);stroke-width:1.2}
+.mapsvg .cor-mtd.wx-VFR{fill:var(--green,#30B455)}.mapsvg .cor-mtd.wx-MVFR{fill:var(--cyan,#2BB3C8)}.mapsvg .cor-mtd.wx-IFR{fill:var(--red,#E0342B)}.mapsvg .cor-mtd.wx-LIFR{fill:var(--magenta,#C2185B)}.mapsvg .cor-mtd.wx-NA{fill:var(--label,#888)}
+.mapsvg .cor-mth{fill:transparent;cursor:pointer}
+.mapsvg .cor-mtl{font:600 10px var(--f-ui);fill:var(--ink);paint-order:stroke;stroke:var(--map-sea,#fff);stroke-width:3px;stroke-linejoin:round}
+.mapinfo .cor-why{display:flex;flex-direction:column;gap:2px;padding:10px 14px;border-top:1px solid var(--line);font:400 12.5px var(--f-ui);color:var(--ink)}
+.mapinfo .cor-why b{font:600 11px var(--f-ui);letter-spacing:.08em;text-transform:uppercase;color:var(--label)}
+.mapinfo .cor-why.rel b{color:var(--red,#E0342B)}
+.as-wx .cor-taf{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:-2px 0 6px;font:500 12px var(--f-ui);color:var(--label)}
+.as-wx .cor-taf b{color:var(--ink)}
+.as-wx mark.cor-on{background:rgba(242,163,58,.22);color:inherit;border-radius:3px;padding:0 2px}
+#wxPanel .cor-sec[hidden]{display:none}
+</style>`);
+try{window.__efbCor={COR,corOn,corNear,corNearC,corTaf,corHit,corSigs,corGet,store,SIG:()=>SIG,MAP:()=>MAP,ML:()=>ML,PR:()=>PR,MT:()=>MT,drawMap:()=>drawMap(),mapInfo:()=>mapInfo(),asOpen:(i,t)=>asOpen(i,t),corRadar,corMask,PWX:()=>PWX,TR:()=>TR,GWX:()=>GWX,mapLoadAll:()=>mapLoadAll()}}catch(e){}
 
 /* Route edit, stage 1: change the plan's route on the map. The edited route is kept per OFP (store "rte:<id>"),
    the OFP itself is never changed. Added points are plain coordinates (or snap to an airport the map knows). */
@@ -1941,7 +2181,7 @@ function reToggle(on){if(on&&ofp._sample){toast("Load an OFP to edit its route")
 document.addEventListener("click",e=>{if(e.target.closest("#reBtn")){reToggle();return}const t=e.target.closest("[data-re]");if(!t)return;const a=t.dataset.re;
   if(a==="open"){if(cur!=="map"){location.hash="map";setTimeout(()=>reToggle(true),300)}else reToggle(true);return}
   if(a==="done"){reToggle(false);return}
-  if(a==="revert"){store.set("rte:"+O().id,null);store.set("rteproc:"+O().id,null);RE.rp=null;RE.cache=null;RE.cacheId=O().id;RE.sel=null;RE.dct=null;toast("Route reverted to the OFP");if(cur==="map"){reUi();drawMap()}else if(cur==="ofp"&&V.ofp)render();return}
+  if(a==="revert"){store.set("rte:"+O().id,null);store.set("rteproc:"+O().id,null);RE.rp=null;RE.cache=null;RE.cacheId=O().id;RE.sel=null;RE.dct=null;toast("Route reverted to the OFP");if(cur==="map"){reUi();drawMap()}return}
   if(a==="desel"){RE.sel=null;RE.awy=null}
   else if(a==="awy"&&RE.sel!=null){const q=rePts()[RE.sel];RE.awy=RE.awy&&RE.awy.i===RE.sel?null:{i:RE.sel,n:q.n,lat:q.lat,lon:q.lon};if(RE.awy)awyAt(q.lat,q.lon)}
   else if(a==="awyback"&&RE.awy){RE.awy.id=null}
@@ -2104,7 +2344,7 @@ const AS={open:false,icao:null,tab:store.get("asTab","charts"),cat:store.get("as
 const AS_CATS=[["STAR","Arrivals"],["APP","Approaches"],["TAXI","Airport diagram,Hot spots,LAHSO"],["SID","Departures"],["REF","Minimums,Other"]];
 const asCatOf=g=>{for(const c of AS_CATS)if(c[1].split(",").includes(g))return c[0];return"REF"};
 function asOpen(icao,tab){if(icao)AS.icao=String(icao).toUpperCase();if(!AS.icao){const a=chApts()[0];AS.icao=a?a[1]:"KSFO"}if(tab){AS.tab=tab;store.set("asTab",tab)}AS.view="apt";AS.open=true;
-  const lp=$("#mlPanel");if(lp)lp.hidden=true;asLoad(AS.icao);if(typeof ovLoad==="function")ovLoad(AS.icao);asUi()}
+  const lp=$("#mlPanel");if(lp){lp.hidden=true;const lb=$("#mlBtn");if(lb)lb.setAttribute("aria-expanded","false")/* MUI */}asLoad(AS.icao);if(typeof ovLoad==="function")ovLoad(AS.icao);asUi()}
 function asLoad(icao,n){if(!vam.url||!icao||AS.data[icao]||AS.loading[icao])return;AS.loading[icao]=true;delete AS.err[icao];
   vamGet("/api/efb/airport?icao="+encodeURIComponent(icao),25000).then(j=>{if(j&&j.error&&!j.airport&&!j.notFound)throw new Error(j.error);AS.data[icao]=j})
     .catch(e=>{if(!n){setTimeout(()=>{AS.loading[icao]=false;asLoad(icao,1)},1500);return"retry"}AS.err[icao]=e.message})
@@ -2770,18 +3010,11 @@ const ring=(d,t)=>{const f=t?d/t:0,c=2*Math.PI*12;return `<svg class="ring${t&&d
 const ROSE_SVG='';
 const sampleNote=()=>ofp._sample?`<div class="notice"><b>No flight plan</b><span>Fetch your SimBrief OFP in Flight › Download to see it here.</span><a class="btn pri" href="#simbrief">Open Download</a></div>`:"";
 
-/* ===== Flight Plan ===== */
+/* ===== Flight Plan sections (Nov 2026: shown in Download; the Flight Plan view and its address #ofp go there) ===== */
 let ofpTab=store.get("ofpTab","sum");if(!["sum","fuel","route","navlog","oooi"].includes(ofpTab))ofpTab="sum";
 const OO=["OUT","OFF","ON","IN"],OOL={OUT:"Pushback",OFF:"Takeoff",ON:"Touchdown",IN:"On blocks"};
 function oooiSummary(o){const m=t=>{if(!t)return null;const[a,b]=t.split(":").map(Number);return a*60+b};const d=(a,b)=>{if(a==null||b==null)return null;let x=b-a;if(x<0)x+=1440;return x};
   const f=v=>v==null?"--:--":`${Math.floor(v/60)}:${pad(v%60)}`;return{blk:f(d(m(o.OUT),m(o.IN))),air:f(d(m(o.OFF),m(o.ON)))}}
-function ofpSide(){const x=O(),tm=ofp.times||{},o=store.get("oooi:"+x.id,{});const next=OO.find(k=>!o[k]);
-  const items=[["sum","doc","Overview",""],["fuel","fuel","Fuel & weights",fmt(N((ofp.fuel||{}).plan_ramp))],["route","route","Route",fmt(N(x.g.route_distance)||N(x.g.air_distance))+" NM"],["navlog","list","Nav log",x.fixes.length+" fixes"],["oooi","clock","Block times",next?"Next "+next:"Done"]];
-  return `<div class="ticket"><div class="th"><div><b>${esc(x.flight)}</b>${ofp._sample?"":ftTag(x.flight,S(x.o.icao_code),S(x.d.icao_code))}</div><span>${esc(S(x.ac.icaocode))} · ${esc(S(x.ac.reg))}</span></div>
-   <div class="tb"><div><b>${esc(S(x.o.icao_code))}</b><small>${utcHM(N(tm.sched_out))} · ${esc(S(x.o.plan_rwy)||"—")}</small></div>${plane}<div class="r"><b>${esc(S(x.d.icao_code))}</b><small>${utcHM(N(tm.sched_in))} · ${esc(S(x.d.plan_rwy)||"—")}</small></div></div>
-   <div class="tf"><div><span>ETE</span><b>${hhmm(N(tm.est_time_enroute))}</b></div><div><span>Altn</span><b>${esc(S(x.a.icao_code)||"—")}</b></div><div><span>Block</span><b>${fmt(N((ofp.fuel||{}).plan_ramp))}</b></div></div></div>
-   <div class="slabel">Plan</div><nav class="snav" aria-label="Flight plan sections">${items.map(i=>navBtn(`data-tab="${i[0]}"`,ofpTab===i[0],ico(i[1]),i[2],i[3])).join("")}</nav>
-   <div class="sfoot">${ofp._sample?"No plan · load yours in Flight › Download":"SimBrief OFP "+esc(x.id)}</div>`}
 function ofpSummary(){const x=O(),wt=ofp.weights||{},tm=ofp.times||{};const dist=N(x.g.route_distance)||N(x.g.air_distance);
   const st=(k,v)=>`<div><dt>${k}</dt><dd>${v}</dd></div>`;
   return `${sampleNote()}
@@ -2848,7 +3081,6 @@ function ofpTimes(){const x=O(),o=store.get("oooi:"+x.id,{}),s=oooiSummary(o);co
    ${next?`<div class="card-b"><button class="btn pri stamp" id="ooStamp">Stamp ${next} now <small>· ${OOL[next]}</small></button></div>`:""}
    <dl class="stats big"><div><dt>Block time</dt><dd>${s.blk}</dd></div><div><dt>Air time</dt><dd>${s.air}</dd></div></dl></section>
   ${next?`<p class="note">Tap Stamp at each event. To correct a time, type it as HHMM.</p>`:`<section class="card">${cardH("Save to logbook","Add this flight to your logbook")}<div class="card-b" style="display:grid;gap:14px"><div class="fields"><label class="f">Touchdown FPM<input type="number" id="ooFpm" placeholder="-140"></label><label class="f" style="grid-column:span 2">Remarks<input type="text" id="ooRmk" placeholder="ILS 16R, light rain"></label></div><div class="row"><button class="btn pri" id="ooSave">Save to logbook</button></div></div></section>`}`}
-V.ofp=()=>ofp._sample?`<div style="padding:24px 16px;max-width:760px;margin:0 auto">${sampleNote()}</div>`:split(ofpSide(),ofpTab==="navlog"?ofpNavlog():ofpTab==="oooi"?ofpTimes():ofpTab==="fuel"?ofpFuel():ofpTab==="route"?ofpRoute():ofpSummary(),"",tabbar([["sum","doc","Overview"],["fuel","fuel","Fuel"],["route","route","Route"],["navlog","list","Nav log"],["oooi","clock","Block"]].map(t=>[`data-tab="${t[0]}"`,ofpTab===t[0],ico(t[1]),t[2]])));
 
 /* ===== Weather ===== */
 let wxSel=store.get("wxSel","DEST");
@@ -3026,33 +3258,6 @@ function nnView(){if(nnIdx>=NN.length)nnIdx=0;const st=store.get("nn2:"+O().id,{
 V.checklist=()=>clMode==="nn"?nnView():clNormal();
 function filterNN(q){q=q.trim().toLowerCase();document.querySelectorAll(".nnlist [data-nn]").forEach(b=>{b.hidden=!!q&&!b.dataset.q.includes(q)});document.querySelectorAll(".nnlist .nn-cat").forEach(c=>{c.hidden=!!q})}
 
-/* ===== Calculators ===== */
-const stepper=(id,val,step,label)=>`<label class="f">${label}<div class="stepper"><button type="button" data-step="${id}:${-step}" aria-label="Decrease">−</button><input type="number" id="${id}" value="${val}"><button type="button" data-step="${id}:${step}" aria-label="Increase">+</button></div></label>`;
-let pfDs=store.get("pfDs",false)===true;
-V.descent=()=>`<div class="calc"><section class="card">${cardH("Inputs","Descent planning")}<div class="card-b" style="display:grid;gap:16px">
-   ${stepper("dsA",N(O().g.initial_altitude)||36000,1000,"Current altitude · FT")}${stepper("dsT",3000,500,"Target altitude · FT")}${stepper("dsG",450,10,"Ground speed · KT")}</div>
-   <div class="card-f">3:1 rule on a 3° path. Vertical speed ≈ ground speed × 5. Add about 10 NM to slow to 250 KT below FL100.</div></section>
-  <section class="card feat">${cardH("Result","Top of descent")}<div class="big3" id="dsOut"></div><div class="card-b" style="border-top:1px solid var(--line)" id="dsSvg"></div></section></div>`;
-const UC={kglb:["Weight","KG","LB",v=>v*2.20462],lbkg:["Weight","LB","KG",v=>v/2.20462],hpain:["Pressure","HPA","INHG",v=>v/33.8639],inhpa:["Pressure","INHG","HPA",v=>v*33.8639],cf:["Temperature","°C","°F",v=>v*9/5+32],fc:["Temperature","°F","°C",v=>(v-32)*5/9],mft:["Length","M","FT",v=>v*3.28084],ftm:["Length","FT","M",v=>v/3.28084],kgL:["Fuel","KG","L (0.8)",v=>v/0.8],Lkg:["Fuel","L (0.8)","KG",v=>v*0.8]};
-const UC_SWAP={kglb:"lbkg",lbkg:"kglb",hpain:"inhpa",inhpa:"hpain",cf:"fc",fc:"cf",mft:"ftm",ftm:"mft",kgL:"Lkg",Lkg:"kgL"};
-let ucMode=store.get("ucMode","kglb");if(!UC[ucMode])ucMode="kglb";
-V.convert=()=>{const u=UC[ucMode];const cats=[["kglb","Weight"],["hpain","Pressure"],["cf","Temperature"],["mft","Length"],["kgL","Fuel"]];
-  return `<section class="card">${cardH("Unit converter",esc(u[0]))}<div class="card-b" style="display:grid;gap:20px">
-   <div class="chips" role="group" aria-label="Category">${cats.map(c=>`<button data-uc="${c[0]}" aria-pressed="${UC[ucMode][0]===c[1]}">${c[1]}</button>`).join("")}</div>
-   <div class="conv"><div class="cside"><span>${esc(u[1])}</span><input type="number" id="ucV" value="${store.get("ucV",1000)}" aria-label="Value in ${esc(u[1])}"></div><button class="swap" data-ucswap="1" aria-label="Swap units"><svg viewBox="0 0 24 24"><path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/></svg></button><div class="cside"><span>${esc(u[2])}</span><output id="ucOut">—</output></div></div></div></section>
-  <section class="card">${cardH("Reference","Quick values")}<dl class="stats">${[["1 inHg","33.86 hPa"],["1013.25 hPa","29.92 inHg"],["1 kg","2.2046 lb"],["1 m","3.2808 ft"],["1 NM","1.852 km"],["Jet A-1","≈ 0.8 kg/L"]].map(r=>`<div><dt>${r[0]}</dt><dd>${r[1]}</dd></div>`).join("")}</dl></section>`};
-function calcTools(){
-  const v=id=>parseFloat(($("#"+id)||{}).value);const b3=(a)=>a.map(x=>`<div><span>${x[0]}</span><b class="${x[3]||""}">${x[1]}<small>${x[2]}</small></b></div>`).join("");
-  if($("#dsOut")){const A=v("dsA"),T=v("dsT"),G=v("dsG");const nm=Math.max(0,A-T)/1000*3;const vs=G*5;const min=G?nm/G*60:NaN;
-    $("#dsOut").innerHTML=b3([["Start descent",isFinite(nm)?nm.toFixed(0):"—","NM"],["Vertical speed",isFinite(vs)?"−"+fmt(vs):"—","FPM"],["Time",isFinite(min)?min.toFixed(0):"—","MIN"]]);
-    if(isFinite(nm)&&A>T){const W=560,H=200,L=20,R=20,top=30,bot=160;const X=d=>L+(1-d/Math.max(nm*1.25,1))*(W-L-R),Y=a=>bot-(a/Math.max(A,1))*(bot-top);
-      $("#dsSvg").innerHTML=`<svg class="dprof" viewBox="0 0 ${W} ${H}" role="img" aria-label="Descent profile"><rect class="dp-gnd" x="0" y="${bot}" width="${W}" height="${H-bot}"/>
-       <line class="dp-dash" x1="${L}" x2="${X(nm)}" y1="${Y(A)}" y2="${Y(A)}"/><path class="dp-path" d="M${L} ${Y(A)}H${X(nm)}L${X(0)} ${Y(T)}"/><circle cx="${X(nm)}" cy="${Y(A)}" r="6" fill="var(--bronze)"/><circle cx="${X(0)}" cy="${Y(T)}" r="5" fill="var(--brand)"/>
-       <text class="dp-sub" x="${X(nm)}" y="${Y(A)-14}" text-anchor="middle">TOP OF DESCENT</text><text class="dp-lab" x="${X(nm)}" y="${Y(A)+22}" text-anchor="middle">${nm.toFixed(0)} NM</text>
-       <text class="dp-lab" x="${L}" y="${Y(A)-8}">${A>=18000?"FL"+Math.round(A/100):fmt(A)}</text><text class="dp-lab" x="${X(0)-6}" y="${Math.min(Y(T)+17,H-8)}" text-anchor="end">${fmt(T)} FT</text><text class="dp-sub" x="${(X(nm)+X(0))/2+14}" y="${(Y(A)+Y(T))/2}" >3°</text></svg>`}
-    else $("#dsSvg").innerHTML=`<p class="note">Target altitude must be below the current altitude.</p>`}
-  if($("#ucOut")){const x=v("ucV"),r=UC[ucMode][3](x);$("#ucOut").textContent=isFinite(r)?(Math.abs(r)<100?r.toFixed(2):fmt(r)):"—";if(isFinite(x))store.set("ucV",x)}
-}
 
 /* ===== Logbook ===== */
 let pendingDel=null,pendingReset=null,lgTab=store.get("lgTab","");
@@ -4907,7 +5112,6 @@ function ucTables(){const t=UCT[ucT]||UCT.alt;
    <div class="chips" role="group" aria-label="Table">${Object.keys(UCT).map(k=>`<button data-uct="${k}" aria-pressed="${ucT===k}">${UCT[k].name}</button>`).join("")}</div>
    <div class="uct-w"><table class="uct-t"><thead><tr>${t.head.map(h=>`<th>${h}</th>`).join("")}</tr></thead><tbody>${t.rows().map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
    <p class="wi-note">${t.note}</p></div></section>`}
-{const _vc=V.convert;V.convert=()=>_vc()+ucTables()}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-uct]");if(!b)return;ucT=b.dataset.uct;store.set("ucT",ucT);render()});
 
 /* ===== Music (Polaris Sound) =====
@@ -5340,6 +5544,7 @@ function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c)return;const cv=$("#map
   const g=cv.getContext("2d"),dpr=Math.min(2,window.devicePixelRatio||1),z=MAP.z,Wd=TS*Math.pow(2,z),c=mpx(MAP.c.lat,MAP.c.lon,z),ox=c[0]-w/2,oy=c[1]-h/2,C=vsColors();
   const skip=new Set(ML.traffic&&MAP.live?MAP.live.map(f=>String(f.callsign||"").toUpperCase()):[]);
   const sel=MAP.sel&&MAP.sel.t==="vs"?MAP.sel.id:null,ground=z>=9,s0=z<3.5?.5:z<5?.6:z<7?.72:.85,pad=14,now=Date.now(),dt=vsDt(now);let selXY=null;vsAnimAt=now;
+  /* RTM */const rmF=typeof rmOn==="function"&&rmOn()?RM.fade:1,rmMe=rmF<1&&typeof vsMe==="function"?(vsMe()||{}).c:null,rmA=p=>p.c===rmMe||p.c===sel?1:rmF;
   const draw=[];for(const p of VS.list){if(skip.has(p.c))continue;if(!ground&&p.g<50&&p.c!==sel)continue;
     const of=vsOff(p,now),px=p.x+p.vx*dt+of[0],py=p.y+p.vy*dt+of[1];const wrap=Math.round(c[0]/Wd-px),x=(px+wrap)*Wd-ox,y=py*Wd-oy;if(x<-pad||y<-pad||x>w+pad||y>h+pad)continue;draw.push([p,x,y])}
   /* Polaris and the picked aircraft last, so they are never covered by the others */
@@ -5350,10 +5555,10 @@ function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c)return;const cv=$("#map
   const mpp=Math.pow(2,z)*TS/(40075016.7*Math.cos(MAP.c.lat*Math.PI/180));
   for(const [p,x,y] of draw){let s=(p.pol||p.c===sel?1:s0)*(p.g<50?.8:1);const col=p.pol?C.pol:p.g<50?C.gnd:C.ac;
     if(z>=12.5){const real=vsSpan(p)*mpp/18;if(real>s)s=Math.min(9,real)}p._s=s;
-    if(s>1.3&&VS_GLYPH){const r=p.h*Math.PI/180,co=Math.cos(r)*s*dpr,si=Math.sin(r)*s*dpr;g.setTransform(co,si,-si,co,x*dpr,y*dpr);g.globalAlpha=1;g.lineJoin="round";
+    if(s>1.3&&VS_GLYPH){const r=p.h*Math.PI/180,co=Math.cos(r)*s*dpr,si=Math.sin(r)*s*dpr;g.setTransform(co,si,-si,co,x*dpr,y*dpr);g.globalAlpha=rmA(p);g.lineJoin="round";
       g.fillStyle=col;g.strokeStyle=C.halo;g.lineWidth=1.6/s;g.stroke(VS_GLYPH);g.fill(VS_GLYPH);g.setTransform(1,0,0,1,0,0);VS.scr.push([x,y,p.c]);if(p.c===sel)selXY=[x,y];continue}
     const sp=vsSprite(col,C.halo,s,dpr);
-    if(sp){const k=Math.round((((p.h%360)+360)%360)/VS_STEP)%VS_ROT;g.globalAlpha=p.g<50?.92:1;g.drawImage(sp.cv,k*sp.S,0,sp.S,sp.S,x*dpr-sp.R,y*dpr-sp.R,sp.S,sp.S)}
+    if(sp){const k=Math.round((((p.h%360)+360)%360)/VS_STEP)%VS_ROT;g.globalAlpha=(p.g<50?.92:1)*rmA(p);g.drawImage(sp.cv,k*sp.S,0,sp.S,sp.S,x*dpr-sp.R,y*dpr-sp.R,sp.S,sp.S)}
     VS.scr.push([x,y,p.c]);if(p.c===sel)selXY=[x,y]}
   g.globalAlpha=1;g.setTransform(dpr,0,0,dpr,0,0);
   if(selXY){const sp0=(vsFind(sel)||{})._s||1;g.strokeStyle=C.ink;g.lineWidth=1.8;g.beginPath();g.arc(selXY[0],selXY[1],Math.max(15,11*sp0),0,6.2832);g.stroke()}
@@ -5373,7 +5578,7 @@ function vsDraw(){VS.scr=[];if(!vsOn()||!VS.list||!MAP.c)return;const cv=$("#map
     for(const [p,x,y] of L){const l2=two?(p.g<5?"GND":vsAlt(p.a)+" "+Math.round(p.g)+"kt"):"",tw=Math.max(p.c.length,l2.length)*6.6,lx=x+Math.max(12,9*(p._s||1)+4),ly=y-Math.max(9,6*(p._s||1));
       const must=p.c===sel||p.pol,box=[lx-2,ly-7,lx+tw+2,ly+(two?18:6)];
       if(!must&&(ovUnder(lx+tw/2,ly+(two?6:0),4)||hit(box,prev.has(p.c)?0:5)))continue;
-      R.push(box);shown.add(p.c);g.fillStyle=p.pol?C.pol:p.g<50?C.gnd:C.ac;g.strokeText(p.c,lx,ly);g.fillText(p.c,lx,ly);
+      R.push(box);shown.add(p.c);g.globalAlpha=rmA(p);g.fillStyle=p.pol?C.pol:p.g<50?C.gnd:C.ac;g.strokeText(p.c,lx,ly);g.fillText(p.c,lx,ly);
       if(two){g.font=`500 9.5px ${C.mono}`;g.strokeText(l2,lx,ly+12);g.fillText(l2,lx,ly+12);g.font=`700 10.5px ${C.mono}`}}
     VS.lbl=shown}else VS.lbl=null;
   g.restore()}
@@ -6572,7 +6777,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-nightlt]")
 
 /* --- Accessibility: larger text (zooms the reading apps only; the map, charts and the pen-on-OFP keep 1:1 so touch and
    drawing stay exact), bold text, more contrast, less motion */
-const A11Y_APPS=["ofp","wx","checklist","winter","convert","perf","load","logbook","simbrief","prefs","mail","_navlog","_oooi"];
+const A11Y_APPS=["wx","checklist","winter","convert","logbook","simbrief","prefs","mail","_navlog","_oooi"];
 function a11yApply(){const h=document.documentElement,ts=store.get("textSize","m");h.dataset.ts=ts;h.classList.toggle("a11y-bold",store.get("boldText",false)===true);
   h.classList.toggle("a11y-hc",store.get("hiContrast",false)===true);h.classList.toggle("a11y-rm",store.get("lessMotion",false)===true);
   screenEl.dataset.zoomok=A11Y_APPS.includes(cur)?"1":"0"}
@@ -6656,9 +6861,9 @@ html.a11y-rm *:not(.ck-h),html.a11y-rm *::before,html.a11y-rm *::after{animation
 .st-warn{background:color-mix(in srgb,#FF9F0A 14%,var(--panel))}
 </style>`);
 
-/* ===== Loadsheet, second edition: planned (OFP) against actual for every load, last-minute-change (LMC) limits, an
-   airline-style loadsheet document with edition numbers, a load-and-trim chart drawn like a real one (index scale with
-   slanted %MAC lines, separate ZFW and take-off limits), an aircraft-shaped seat map, and tank capacities with fuel SG. */
+/* ===== Loadsheet model, second edition: the loads the OFP planned, and a balance model with separate ZFW and take-off
+   limits. There is no Loadsheet app any more (Nov 2026); the model feeds the checklists, the Backup PFD, the Scratch Pad,
+   GSX's final weights and the check-in post. */
 
 /* airframe extras: overall length, wing / tailplane outline (x in metres from the nose: root LE, root TE, tip LE, tip
    chord), engine x, ZFW limits, index constants (reference at 25 % MAC), crew, LMC limit */
@@ -6688,7 +6893,6 @@ function ldLim(){const a=ACDB[acType()];if(!a||!a._b)return;const w=ofp.weights|
 /* type from the OFP: A35x -> A350-900; A319 / A320 (ceo and neo) -> A320; anything else -> A321neo */
 acType=function(){const c=S(O().ac.icaocode).toUpperCase();if(/^A35/.test(c))return"A359";if(/^A3(19|20)|^A(19|20)N/.test(c))return"A320";return"A21N"};
 AC=function(){ldX();return ACDB[acType()]};
-const ldCap=ac=>(ldX(),0)+ac.tanks.wing*2+ac.tanks.ctr;
 const ldTrip=()=>toKg(N((ofp.fuel||{}).enroute_burn)||0);
 function inEnvP(env,cg,w){const half=env.length/2,fwd=env.slice(0,half),aft=env.slice(half).reverse();
   const lim=(arr,w)=>{for(let i=0;i<arr.length-1;i++){const [c1,w1]=arr[i],[c2,w2]=arr[i+1];if(w>=Math.min(w1,w2)&&w<=Math.max(w1,w2))return c1+(c2-c1)*(w-w1)/((w2-w1)||1)}return null};
@@ -6709,153 +6913,14 @@ function ldPlanned(){ldX();const x=O(),ac=AC(),wt=ofp.weights||{};const pax=Math
   const nb=(v,m)=>Math.round(v)<=m,cl=(v,m)=>Math.min(v,m);L.zOk=inEnvP(ac.envZ,L.zcg,cl(L.zfw,ac.mzfw))&&nb(L.zfw,ac.mzfw);L.tOk=inEnvP(ac.env,L.tcg,cl(L.tow,ac.mtow))&&nb(L.tow,ac.mtow);L.lOk=inEnvP(ac.env,L.lcg,cl(L.lw,ac.mlw))&&nb(L.lw,ac.mlw);
   L.cgBad=(L.zfw<=ac.mzfw&&!inEnvP(ac.envZ,L.zcg,L.zfw))||(L.tow<=ac.mtow&&!inEnvP(ac.env,L.tcg,L.tow))||(L.lw<=ac.mlw&&!inEnvP(ac.env,L.lcg,L.lw));L.paxKg=L.pax*toKg(L.s.pw);L.dow=L.zfw-L.paxKg-L.cargo;return L}}
 
-/* what changed against a reference (the OFP, or the loadsheet last issued), and whether it is within LMC limits */
-function ldDiff(L,ref,refL){const ac=L.ac,s=L.s,lim=ac.lmc;const d={J:s.J-ref.J,Y:s.Y-ref.Y,pw:toKg(s.pw)-toKg(ref.pw),fwd:toKg(s.fwd||0)-toKg(ref.fwd||0),aft:toKg(s.aft||0)-toKg(ref.aft||0),bulk:toKg(s.bulk||0)-toKg(ref.bulk||0),fuel:toKg(s.fuel)-toKg(ref.fuel)};
-  d.zfw=L.zfw-refL.zfw;d.tow=L.tow-refL.tow;d.any=Object.keys(d).some(k=>Math.abs(d[k])>0.5);d.ok=Math.abs(d.zfw)<=lim&&Math.abs(d.tow)<=lim&&L.zOk&&L.tOk&&L.lOk&&L.under>=0;return d}
-const sgn=(v,unit)=>{const r=Math.round(fromKg(v));return(r>0?"+":r<0?"−":"±")+fmt(Math.abs(r))+(unit?" "+unit:"")};
-const sgnN=v=>(v>0?"+":v<0?"−":"±")+Math.abs(v);
-
-/* ---------- the loadsheet document ---------- */
-const LS_W=40,lsPad=(a,b,w=LS_W)=>{a=String(a);b=String(b);return a+" ".repeat(Math.max(1,w-a.length-b.length))+b};
-function lsText(L,iss,lmcRows){const x=O(),ac=L.ac,u=x.unit==="LB"?"LB":"KG",n=v=>fmt(Math.round(fromKg(v)));const t=new Date(iss.t),z=pad(t.getUTCHours())+pad(t.getUTCMinutes())+"Z";
-  const mon=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"][t.getUTCMonth()],s=L.s;
-  const lines=[lsPad("LOADSHEET FINAL "+z,"EDNO "+String(iss.ed).padStart(2,"0")),"",
-    lsPad(`${x.flight}/${pad(t.getUTCDate())}${mon}${String(t.getUTCFullYear()).slice(2)}`,`${S(x.o.icao_code)} ${S(x.d.icao_code)}`),
-    lsPad(`${ac.name.toUpperCase()} ${S(x.ac.reg)||"-"}`,`CREW ${ac.crew}`),lsPad("ALL WEIGHTS IN "+u,""),"",
-    lsPad("LOAD IN COMPARTMENTS",n(L.cargo)),`  FWD/${n(toKg(s.fwd||0))} AFT/${n(toKg(s.aft||0))} BULK/${n(toKg(s.bulk||0))}`,
-    lsPad("PASSENGER/CABIN BAG",n(L.paxKg)),`  ${s.J}/${s.Y}  TTL ${L.pax}  @${(+(+s.pw).toFixed(1))}`,
-    lsPad("TOTAL TRAFFIC LOAD",n(L.cargo+L.paxKg)),lsPad("DRY OPERATING WEIGHT",n(L.dow)),"",
-    lsPad("ZERO FUEL WEIGHT ACTUAL",n(L.zfw)),lsPad("  MAX "+n(ac.mzfw),L.limit==="Z"?"L":"",LS_W),
-    lsPad("TAKE OFF FUEL",n(L.tof)),"",lsPad("TAKE OFF WEIGHT ACTUAL",n(L.tow)),lsPad("  MAX "+n(ac.mtow),L.limit==="T"?"L":"",LS_W),
-    lsPad("TRIP FUEL",n(L.trip)),"",lsPad("LANDING WEIGHT ACTUAL",n(L.lw)),lsPad("  MAX "+n(ac.mlw),L.limit==="L"?"L":"",LS_W),"",
-    lsPad("UNDERLOAD BEFORE LMC",n(Math.max(0,L.under))),L.under<0?"  *** OVERLOAD "+n(-L.under)+" ***":"","",
-    "BALANCE AND SEATING CONDITIONS",lsPad("MACZFW "+L.zcg.toFixed(1),"MACTOW "+L.tcg.toFixed(1)),lsPad("MACLAW "+L.lcg.toFixed(1),"STAB TO "+thsTxt(L.tcg)),
-    lsPad("SEATING CONDITION","J"+s.J+" Y"+s.Y),""];
-  if(lmcRows&&lmcRows.length){lines.push("LMC","DEST  SPEC          CL/CPT  + -  WEIGHT");lmcRows.forEach(r=>lines.push(r));lines.push("");}
-  lines.push(lsPad("PREPARED BY",(vam.user||"POLARIS EFB").toUpperCase()),"SIMULATOR USE ONLY","END");
-  return lines.filter((l,i,a)=>!(l===""&&a[i-1]==="")).join("\n")}
-/* LMC lines for changes since the issued loadsheet, inside the limit */
-function lsLmc(L,d){const x=O(),dst=S(x.d.icao_code),n=v=>fmt(Math.abs(Math.round(fromKg(v))));const rows=[];const pk=toKg(L.s.pw);
-  const row=(spec,cl,v)=>rows.push(`${dst.padEnd(6)}${spec.padEnd(14)}${cl.padEnd(8)}${v>=0?"+":"-"}    ${n(v)}`);
-  if(d.J)row("PAX","J",d.J*pk);if(d.Y)row("PAX","Y",d.Y*pk);if(Math.abs(d.fwd)>.5)row("CARGO","FWD",d.fwd);if(Math.abs(d.aft)>.5)row("CARGO","AFT",d.aft);if(Math.abs(d.bulk)>.5)row("CARGO","BULK",d.bulk);if(Math.abs(d.fuel)>.5)row("FUEL","",d.fuel);
-  if(rows.length){rows.push(lsPad("LMC TOTAL "+(d.tow>=0?"+":"-"),n(d.tow)));rows.push(lsPad("MACZFW "+L.zcg.toFixed(1),"MACTOW "+L.tcg.toFixed(1)))}return rows}
-
+/* a loadsheet text in a sheet: the logbook's Loadsheet button (loadsheets issued in earlier builds) */
 function lsModal(text,title){let m=$("#lsModal");if(!m){m=document.createElement("div");m.id="lsModal";m.className="ls-modal";screenEl.appendChild(m)}
   m.innerHTML=`<div class="ls-sheet" role="dialog" aria-label="${esc(title)}"><div class="ls-mh"><b>${esc(title)}</b><span><button class="btn sm" data-lscopy>Copy</button><button class="btn sm" data-lsclose>Close</button></span></div><pre class="ls-pre">${esc(text)}</pre></div>`;m.hidden=false;m._text=text}
 document.addEventListener("click",e=>{const m=$("#lsModal");if(!m||m.hidden)return;if(e.target.closest("[data-lsclose]")||e.target===m){m.hidden=true;return}
   if(e.target.closest("[data-lscopy]")){(navigator.clipboard?navigator.clipboard.writeText(m._text):Promise.reject()).then(()=>toast("Loadsheet copied"),()=>toast("Copy isn’t allowed here; select the text instead"))}});
 
-/* ---------- load-and-trim chart: weight against index, with slanted %MAC lines ---------- */
-envSvg=function(L){ldX();const ac=L.ac,W=440,H=360,l=44,r=16,t=26,b=34;const ix=(c,w)=>w*(ac.mac*(c-25)/100)/ac.ixC+ac.ixK;
-  const ixs=ac.env.concat(ac.envZ).map(p=>ix(p[0],p[1])),i0=Math.floor((Math.min(...ixs)-14)/10)*10,i1=Math.ceil((Math.max(...ixs)+14)/10)*10;
-  const X=i=>l+(i-i0)/(i1-i0)*(W-l-r),Y=w=>t+(1-(w-ac.wmin)/(ac.wmax-ac.wmin))*(H-t-b),P=(c,w)=>X(ix(c,w)).toFixed(1)+","+Y(w).toFixed(1);
-  const step=(ac.wmax-ac.wmin)>100000?20000:5000,uw=O().unit==="LB"?"LB":"KG";let g="",top="";
-  for(let w=Math.ceil(ac.wmin/step)*step;w<=ac.wmax;w+=step)g+=`<line class="ev-h" x1="${l}" x2="${W-r}" y1="${Y(w)}" y2="${Y(w)}"/><text class="env-ax" x="${l-5}" y="${Y(w)+3.5}" text-anchor="end">${Math.round(fromKg(w)/1000)}</text>`;
-  for(let i=Math.ceil(i0/20)*20;i<=i1;i+=20)g+=`<text class="env-ax" x="${X(i)}" y="${H-b+14}" text-anchor="middle">${i}</text>`;
-  const pxPer=(X(ix(ac.cmin+1,ac.wmax))-X(ix(ac.cmin,ac.wmax))),every=pxPer>=17?1:pxPer>=9?2:5;
-  for(let c=Math.ceil(ac.cmin);c<=ac.cmax;c++){const maj=c%5===0;g+=`<line class="ev-mac${maj?" maj":""}" x1="${X(ix(c,ac.wmin))}" y1="${Y(ac.wmin)}" x2="${X(ix(c,ac.wmax))}" y2="${Y(ac.wmax)}"/>`;
-    const xt=X(ix(c,ac.wmax));if(c%every===0&&xt>=l+20&&xt<=W-r-4)top+=`<text class="ev-macl" x="${xt}" y="${t-6}" text-anchor="middle">${c}</text>`}
-  /* envelope edges are straight in CG–weight terms, so they are sampled onto the index scale */
-  const path=env=>{const pts=[];for(let k=0;k<env.length;k++){const a=env[k],z=env[(k+1)%env.length];for(let s=0;s<12;s++){const f=s/12;pts.push(P(a[0]+(z[0]-a[0])*f,a[1]+(z[1]-a[1])*f))}}return pts.join(" ")};
-  const labY=[];const lim=(w,lab)=>{let ty=Y(w)-4;if(labY.some(v=>Math.abs(v-ty)<11))ty=Y(w)+11;labY.push(ty);return `<line class="env-lim" x1="${l}" x2="${W-r}" y1="${Y(w)}" y2="${Y(w)}"/><text class="env-lab" x="${l+6}" y="${ty}">${lab} = ${fmt(Math.round(fromKg(w)))} ${uw}</text>`};
-  const mk=(c,w,lab,cls,ok,dy)=>{const x=X(ix(Math.max(ac.cmin,Math.min(ac.cmax,c)),Math.max(ac.wmin,Math.min(ac.wmax,w)))),y=Y(Math.max(ac.wmin,Math.min(ac.wmax,w)));
-    return `<g class="ev-pt ${cls}${ok?"":" bad"}"><circle cx="${x}" cy="${y}" r="7.5"/><path d="M${x-7.5} ${y}H${x+7.5}M${x} ${y-7.5}V${y+7.5}"/><text x="${x+11}" y="${y+(dy||4)}">${lab}</text></g>`};
-  const tag=(a,z,txt,off)=>{const x1=X(ix(a[0],a[1])),y1=Y(a[1]),x2=X(ix(z[0],z[1])),y2=Y(z[1]);const ang=Math.atan2(y2-y1,x2-x1)*180/Math.PI,mx=(x1+x2)/2+off,my=(y1+y2)/2;return `<text class="ev-tag" x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" transform="rotate(${ang.toFixed(1)} ${mx.toFixed(1)} ${my.toFixed(1)})">${txt}</text>`};
-  return `<svg class="env" viewBox="0 0 ${W} ${H}" role="img" aria-label="Load and trim chart"><defs><clipPath id="evClip"><rect x="${l}" y="${t}" width="${W-l-r}" height="${H-t-b}"/></clipPath></defs>
-   <rect class="ev-frame" x="${l}" y="${t}" width="${W-l-r}" height="${H-t-b}"/><g clip-path="url(#evClip)">${g.replace(/<text class="env-ax"[^>]*>[^<]*<\/text>/g,"")}
-   <polygon class="ev-to" points="${path(ac.env)}"/><polygon class="ev-zf" points="${path(ac.envZ)}"/>
-   ${lim(ac.mtow,"MTOW")}${lim(ac.mlw,"MLW")}${lim(ac.mzfw,"MZFW")}
-   ${tag(ac.env[0],ac.env[1],"TAKE-OFF LIMITS",-9)}${tag(ac.envZ[0],ac.envZ[1],"ZFW LIMITS",11)}
-   <text class="ev-op" x="${X(ix(28,ac.wmin+(ac.mzfw-ac.wmin)*.3))}" y="${Y(ac.wmin+(ac.mzfw-ac.wmin)*.3)}" text-anchor="middle">OPERATIONAL LIMITS</text>
-   <polyline class="env-path" points="${P(L.zcg,L.zfw)} ${P(L.lcg,L.lw)} ${P(L.tcg,L.tow)}"/>
-   ${mk(L.lcg,L.lw,"LW","lw",L.lOk)}${mk(L.zcg,L.zfw,"ZFW","zf",L.zOk,14)}${mk(L.tcg,L.tow,"TOW","to",L.tOk,-6)}</g>
-   ${(g.match(/<text class="env-ax"[^>]*>[^<]*<\/text>/g)||[]).join("")}
-   ${top}<text class="ev-macl" x="${l-4}" y="${t-6}" text-anchor="end">%MAC</text>
-   <text class="env-ax" x="${(l+W-r)/2}" y="${H-4}" text-anchor="middle">INDEX</text><text class="env-ax" x="11" y="${(t+H-b)/2}" transform="rotate(-90 11 ${(t+H-b)/2})" text-anchor="middle">WEIGHT  ${O().unit==="LB"?"1000 LB":"T"}</text></svg>`};
-
-/* ---------- seat map in the shape of the aircraft, seen from above ---------- */
-seatSvg=function(L){ldX();const ac=L.ac,big=ac===ACDB.A359,W=660,len=ac.len,sx=W/len,fh=big?118:92,wl=big?70:56,H=fh+wl*2+8,cy=H/2,top=cy-fh/2,bot=cy+fh/2;
-  const maxN=Math.max(...[ac.J,ac.Y].map(d=>d.ab.reduce((a,b)=>a+b,0)+d.ab.length-1)),sh=fh*0.86/(maxN+1.2);
-  const X=m=>(m*sx).toFixed(1),nose=ac.cabin[0]*0.72*sx,tailS=(ac.cabin[1]+1.2)*sx,end=W-2;
-  const [wr0,wr1,wt0,wtc]=ac.wing,[sr0,sr1,st0,stc]=ac.stab,[e0,e1]=ac.eng;
-  const wingP=(sgn,root0,root1,tip0,tipc,span)=>{const y0=sgn<0?top+2:bot-2,y1=y0+sgn*span;return `${X(root0)},${y0} ${X(tip0)},${y1} ${X(tip0+tipc)},${y1} ${X(root1)},${y0}`};
-  let s=`<g class="ac-wing"><polygon points="${wingP(-1,wr0,wr1,wt0,wtc,wl)}"/><polygon points="${wingP(1,wr0,wr1,wt0,wtc,wl)}"/>
-    <polygon points="${wingP(-1,sr0,sr1,st0,stc,wl*.48)}"/><polygon points="${wingP(1,sr0,sr1,st0,stc,wl*.48)}"/></g>
-    <g class="ac-eng"><rect x="${X(e0)}" y="${(top-wl*.42-7).toFixed(1)}" width="${((e1-e0)*sx).toFixed(1)}" height="14" rx="6"/><rect x="${X(e0)}" y="${(bot+wl*.42-7).toFixed(1)}" width="${((e1-e0)*sx).toFixed(1)}" height="14" rx="6"/></g>
-    <path class="fus" d="M${nose} ${top}H${tailS}C${tailS+(end-tailS)*.55} ${top} ${end-6} ${cy-fh*.16} ${end} ${cy-2}V${cy+2}C${end-6} ${cy+fh*.16} ${tailS+(end-tailS)*.55} ${bot} ${tailS} ${bot}H${nose}C${nose*0.32} ${bot} 2 ${cy+fh*0.2} 2 ${cy}C2 ${cy-fh*0.2} ${nose*0.32} ${top} ${nose} ${top}Z"/>
-    <path class="ckpt" d="M${(nose*0.42).toFixed(1)} ${cy-fh*0.22}L${(nose*0.78).toFixed(1)} ${cy-fh*0.3}V${cy+fh*0.3}L${(nose*0.42).toFixed(1)} ${cy+fh*0.22}"/>
-    <path class="ac-fin" d="M${X(sr0-1.2)} ${cy}H${X(len-.6)}"/>`;
-  L.seats.forEach((q,i)=>{const def=q.c==="J"?ac.J:ac.Y,tot=q.n+def.ab.length-1,slot=q.col+q.g,y=cy-(tot*sh)/2+slot*sh;const w=(q.c==="J"?ac.J.pitch:1)*((ac.cabin[1]-ac.cabin[0])/(ac.J.rows*ac.J.pitch+ac.Y.rows))*sx*0.72;
-    s+=`<rect class="seat ${q.c}${L.fill.has(i)?" on":""}" x="${(q.x*sx-w/2).toFixed(1)}" y="${(y+sh*0.08).toFixed(1)}" width="${w.toFixed(1)}" height="${(sh*0.84).toFixed(1)}" rx="1.5"/>`});
-  return `<svg class="seats acmap" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cabin seat map, ${L.pax} passengers boarded">${s}</svg>`};
-
-/* ---------- the Loadsheet app ---------- */
-function ldRef(s){/* reference for changes: the issued loadsheet if there is one, otherwise the OFP */return s.iss?{ref:s.iss.snap,lab:"EDNO "+String(s.iss.ed).padStart(2,"0"),issued:true}:{ref:ldPlanned(),lab:"OFP",issued:false}}
-function ldLmcHtml(L){const s=L.s,{ref,lab,issued}=ldRef(s),RL=ldCalc(ref),d=ldDiff(L,ref,RL),u=O().unit==="LB"?"lb":"kg",lim=fmt(Math.round(fromKg(L.ac.lmc)));
-  const parts=[Math.abs(d.zfw)>.5?"ZFW "+sgn(d.zfw,u):"",Math.abs(d.tow)>.5?"TOW "+sgn(d.tow,u):""].filter(Boolean).join(" · ");
-  if(!L.zOk||!L.tOk||!L.lOk||L.under<0)return `<div class="ld-lmc bad"><b>Outside limits</b><span>${L.under<0?"Overload of "+fmt(Math.round(fromKg(-L.under)))+" "+u+" ("+{Z:"zero fuel",T:"take-off",L:"landing"}[L.limit]+" weight limit). ":""}${L.cgBad?"A centre of gravity is outside its envelope. ":""}Change the load before issuing a loadsheet.</span></div>`;
-  if(!d.any)return `<div class="ld-lmc ok"><b>${issued?"Matches loadsheet "+lab:"As planned in the OFP"}</b><span>${issued?"No changes since it was issued.":"The loads are the ones SimBrief planned."}</span></div>`;
-  if(d.ok)return `<div class="ld-lmc ok"><b>${parts} against ${lab}</b><span>Within last-minute-change limits (±${lim} ${u}).${issued?" The changes go on the loadsheet as LMC.":" The OFP performance figures still hold."}</span></div>`;
-  return `<div class="ld-lmc warn"><b>${parts} against ${lab}</b><span>More than the last-minute-change limit (±${lim} ${u}). ${issued?"Issue a new loadsheet, and ":""}<a href="#perf">recalculate take-off performance</a>.</span></div>`}
-function ldDocHtml(L){const s=L.s;if(!s.iss)return `<p class="ld-dn">No loadsheet issued for this flight yet.</p><div class="row"><button class="btn pri" data-lsact="issue"${!L.zOk||!L.tOk||!L.lOk||L.under<0?" disabled":""}>Issue loadsheet</button></div>`;
-  const {ref}=ldRef(s),d=ldDiff(L,ref,ldCalc(ref)),t=new Date(s.iss.t),z=pad(t.getUTCHours())+pad(t.getUTCMinutes())+"Z";
-  const stale=d.any&&!d.ok,lmc=d.any&&d.ok;
-  return `<p class="ld-dn"><b>EDNO ${String(s.iss.ed).padStart(2,"0")}</b> · issued ${z}${lmc?" · with LMC":""}${stale?' · <span class="c-amber">out of date</span>':""}</p>
-   <div class="row"><button class="btn${stale?" pri":""}" data-lsact="issue"${!L.zOk||!L.tOk||!L.lOk||L.under<0?" disabled":""}>${stale?"Issue new loadsheet":"Reissue"}</button><button class="btn${stale?"":" pri"}" data-lsact="view">View</button><button class="btn" data-lsact="copy">Copy</button><button class="btn" data-lsact="log">Save to logbook</button></div>`}
-function ldCurText(L){const s=L.s;if(!s.iss)return "";const {ref}=ldRef(s),d=ldDiff(L,ref,ldCalc(ref));
-  /* within LMC: the issued figures stand and the changes are listed; beyond it the text is the issued edition as it was */
-  if(d.any&&d.ok)return lsText(ldCalc(ref),s.iss,lsLmc(L,d));return s.iss.text}
-const ldRow=(k,label,plan,act,diff,extra)=>`<div class="pa-r" data-k="${k}"><span class="pa-l">${label}</span><span class="pa-p">${plan}</span><span class="pa-a">${act}</span><span class="pa-d" id="ldd-${k}">${diff||""}</span>${extra||""}</div>`;
-function ldDiffChip(v,isN){if(Math.abs(v)<.5)return "";return `<i class="${v>0?"up":"dn"}">${isN?sgnN(Math.round(v)):sgn(v)}</i>`}
-/* the first Loadsheet view is set further down the page; this one stays in its place */
-const ldView2=()=>{const L=ldCalc(),x=O(),u=x.unit,ac=L.ac,s=L.s;const capJ=L.seats.filter(q=>q.c==="J").length,capY=L.seats.length-capJ;const pl=ldPlanned(),uu=u==="LB"?"lb":"kg";
-  const pd=k=>ldDiffChip(k==="pw"?toKg(s.pw)-toKg(pl.pw):k==="J"||k==="Y"?s[k]-pl[k]:toKg(s[k]||0)-toKg(pl[k]||0),k==="J"||k==="Y",uu);
-  const num=(k,v,max,stepv)=>`<input type="number" min="0"${max!=null?` max="${max}"`:""}${stepv?` step="${stepv}"`:""} data-ld="${k}" value="${v}" aria-label="${k}">`;
-  const cap=ldCap(ac),sg=+s.sg||ac.sg,fuelOver=toKg(s.fuel)>cap;
-  return `<section class="panel"><div class="ph"><span>Passengers · capacity ${L.seats.length} ${capJ?`(${capJ} J / ${capY} Y)`:"economy"}</span><span id="ldPax">${ldPaxTxt(L)}</span></div>
-    <div class="pb seatbox" id="ldSeats">${seatSvg(L)}</div>
-    <div class="pa"><div class="pa-r pa-h"><span></span><span>Planned</span><span>Actual</span><span></span></div>
-     ${capJ?ldRow("J","Business",fmt(pl.J),num("J",s.J,capJ),pd("J")):""}${ldRow("Y","Economy",fmt(pl.Y),num("Y",s.Y,capY),pd("Y"))}
-     ${ldRow("pw","Weight each "+uu,(+(+pl.pw).toFixed(1)),num("pw",+(+s.pw).toFixed(1),null,"0.1"),pd("pw"))}
-     <div class="pa-btns"><button class="btn sm" data-ldact="board">Board as planned</button><button class="btn sm" data-ldact="empty">Deboard</button></div></div></section>
-  <div class="pf-grid">
-   <section class="panel"><div class="ph"><span>Load and trim</span><span>${esc(ac.name)} · ${esc(S(x.ac.reg))}</span></div><div class="pb envbox" id="ldEnv">${envSvg(L)}</div>
-    <div class="cells" id="ldCells">${ldCells(L)}</div><div class="pb" id="ldLmc">${ldLmcHtml(L)}</div><div class="pb note">Figures update live. Simplified balance model for simulator use only.</div></section>
-   <div class="pf-r">
-    <section class="panel"><div class="ph"><span>Cargo · capacity ${fmt(Math.round(fromKg(ac.holds.reduce((a,h)=>a+h[2],0))))} ${uu}</span><span>${u}</span></div>
-     <div class="pa"><div class="pa-r pa-h pa-hold"><span></span><span>Planned</span><span>Loaded</span><span></span></div>
-     ${ac.holds.map((h,i)=>{const k=["fwd","aft","bulk"][i],v=toKg(s[k]||0);return ldRow(k,`${h[0]} <small>/ ${fmt(Math.round(fromKg(h[2])))}</small>`,fmt(pl[k]||0),num(k,s[k]||0),pd(k),`<span class="hbar pa-bar"><i style="width:${Math.min(100,v/h[2]*100).toFixed(1)}%" class="${v>h[2]?"over":""}"></i></span>`)}).join("")}</div></section>
-    <section class="panel"><div class="ph"><span>Fuel · usable ${fmt(Math.round(fromKg(cap)))} ${uu}</span><span>SG ${sg.toFixed(3)}</span></div>
-     <div class="pa"><div class="pa-r pa-h"><span></span><span>Planned</span><span>In tanks</span><span></span></div>
-      ${ldRow("fuel","Take-off fuel",fmt(pl.fuel),num("fuel",s.fuel),pd("fuel"))}
-      ${ldRow("sg","Specific gravity",ac.sg.toFixed(3),num("sg",sg.toFixed(3),null,"0.001"),"")}
-      <p class="pa-note" id="ldFuelNote">${ldFuelNote(L)}</p></div>
-     <div class="pb" id="ldFuel">${fuelSvg(L)}</div></section>
-    <section class="panel"><div class="ph"><span>Loadsheet</span><span>${esc(x.flight)}</span></div><div class="pb" id="ldDoc">${ldDocHtml(L)}</div></section>
-    <div class="row"><button class="btn" data-ldact="reset">Reset to OFP</button><a class="btn pri" href="#perf">Performance ▶</a></div>
-   </div></div>`};
-Object.defineProperty(V,"load",{get(){return ldView2},set(v){},configurable:true,enumerable:true});
-function ldFuelNote(L){const ac=L.ac,s=L.s,sg=+s.sg||ac.sg,kg=L.tof,cap=ldCap(ac);const lt=kg/sg;
-  return `${fmt(Math.round(lt))} L · ${fmt(Math.round(lt/3.78541))} US gal · ${Math.round(kg/cap*100)}% of usable${kg>cap?' · <span class="c-red">more than the tanks hold</span>':""}`}
-ldCells=function(L){const ac=L.ac;const c=(k,v,lim)=>cell(k,fmt(fromKg(v)),lim!=null&&Math.round(v)>lim?"c-red":"");const cg=(k,v,ok)=>cell(k,v.toFixed(1),ok?"c-green":"c-red");
-  return c("ZFW",L.zfw,ac.mzfw)+cg("MACZFW %",L.zcg,L.zOk)+c("TOW",L.tow,ac.mtow)+cg("MACTOW %",L.tcg,L.tOk)+c("LW",L.lw,ac.mlw)+cg("MACLAW %",L.lcg,L.lOk)+cell("THS",thsTxt(L.tcg))+cell("Payload",fmt(fromKg(L.cargo+L.paxKg)))+cell("Underload",L.under<0?"−"+fmt(fromKg(-L.under)):fmt(fromKg(L.under)),L.under<0?"c-red":"")+cell("Limited by",{Z:"MZFW",T:"MTOW",L:"MLW"}[L.limit])};
-ldPaxTxt=function(L){return `<b>${L.pax}</b> boarded · planned ${fmt(N((ofp.weights||{}).pax_count))}`};
-ldRefresh=function(){const L=ldCalc(),pl=ldPlanned(),s=L.s,uu=O().unit==="LB"?"lb":"kg";
-  const set=(id,h)=>{const e=$("#"+id);if(e)e.innerHTML=h};set("ldEnv",envSvg(L));set("ldCells",ldCells(L));set("ldSeats",seatSvg(L));set("ldFuel",fuelSvg(L));set("ldPax",ldPaxTxt(L));set("ldLmc",ldLmcHtml(L));set("ldDoc",ldDocHtml(L));set("ldFuelNote",ldFuelNote(L));
-  ["J","Y"].forEach(k=>set("ldd-"+k,ldDiffChip(s[k]-pl[k],true)));set("ldd-pw",ldDiffChip(toKg(s.pw)-toKg(pl.pw),false,uu));
-  ["fwd","aft","bulk","fuel"].forEach(k=>set("ldd-"+k,ldDiffChip(toKg(s[k]||0)-toKg(pl[k]||0),false,uu)));
-  document.querySelectorAll('.pa-r[data-k] .pa-bar i').forEach(b=>{const k=b.closest(".pa-r").dataset.k,i=["fwd","aft","bulk"].indexOf(k),c=L.ac.holds[i][2],v=toKg(s[k]||0);b.style.width=Math.min(100,v/c*100).toFixed(1)+"%";b.className=v>c?"over":""})};
-
-/* issue, view, copy, and keep the loadsheet with the logbook entry for this flight */
+/* a loadsheet kept for a flight (by an earlier build) stays with the logbook entry for that flight */
 function lsPendKey(f,d,a){return [f,d,a].map(v=>String(v||"").toUpperCase()).join("|")}
-document.addEventListener("click",e=>{const b=e.target.closest("[data-lsact]");if(!b||cur!=="load")return;const x=O(),key="ld:"+x.id,s=ldState(),a=b.dataset.lsact;
-  if(a==="issue"){const L=ldCalc();const iss={ed:(s.ed||0)+1,t:Date.now(),snap:{J:s.J,Y:s.Y,pw:s.pw,fwd:s.fwd||0,aft:s.aft||0,bulk:s.bulk||0,fuel:s.fuel}};iss.text=lsText(L,iss,[]);s.ed=iss.ed;s.iss=iss;store.set(key,s);render();lsModal(iss.text,"Loadsheet EDNO "+String(iss.ed).padStart(2,"0"));return}
-  const L=ldCalc(),txt=ldCurText(L);if(!txt)return;
-  if(a==="view")lsModal(txt,"Loadsheet EDNO "+String(s.iss.ed).padStart(2,"0"));
-  else if(a==="copy")(navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast("Loadsheet copied"),()=>{lsModal(txt,"Loadsheet");toast("Select the text to copy it")});
-  else if(a==="log"){const log=store.get("log",[]),f=x.flight,d=S(x.o.icao_code),r=S(x.d.icao_code);const e2=log.slice().reverse().find(q=>lsPendKey(q.flight,q.dep,q.arr)===lsPendKey(f,d,r));
-    if(e2){e2.ls=txt;store.set("log",log);toast("Loadsheet added to your logbook entry")}
-    else{const p=store.get("lsPend",{});p[lsPendKey(f,d,r)]={text:txt,t:Date.now()};Object.keys(p).forEach(k=>{if(Date.now()-p[k].t>4*86400000)delete p[k]});store.set("lsPend",p);toast("Kept: it joins the logbook entry when you log this flight")}}});
 /* a new logbook entry picks up a loadsheet kept for the same flight */
 {const _set=store.set.bind(store);store.set=function(k,v){if(k==="log"&&Array.isArray(v)){const p=store.get("lsPend",{});let used=false;
   v.forEach(q=>{if(q.ls)return;const kk=lsPendKey(q.flight,q.dep,q.arr);if(p[kk]){q.ls=p[kk].text;delete p[kk];used=true}});if(used)_set("lsPend",p)}return _set(k,v)}}
@@ -6865,60 +6930,25 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-lsact]");i
 document.addEventListener("click",e=>{const b=e.target.closest("[data-lsview]");if(!b)return;const q=store.get("log",[]).find(z=>String(z.id)===b.dataset.lsview);if(q&&q.ls)lsModal(q.ls,"Loadsheet · "+(q.flight||""))});
 
 document.head.insertAdjacentHTML("beforeend",`<style>
-.pa{padding:6px 16px 14px;display:flex;flex-direction:column}
-.pa-r{display:grid;grid-template-columns:minmax(70px,1.2fr) minmax(44px,.7fr) minmax(84px,150px) minmax(58px,auto);gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line);position:relative}
-.pa-r:last-of-type{border-bottom:0}
-.pa-h{font:500 10px var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--label);padding:4px 0 6px}
-.pa-l{font:500 13.5px var(--f-ui);color:var(--ink);min-width:0}.pa-l small{color:var(--label);font:500 11px var(--f-mono);white-space:nowrap}
-.pa-p{font:500 14px var(--f-mono);color:var(--label)}
-.pa-a input{width:100%;box-sizing:border-box;padding-left:8px;padding-right:4px;font-size:14px;-moz-appearance:textfield;appearance:textfield}.pa-a input::-webkit-inner-spin-button,.pa-a input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
-.pa-d{text-align:right;white-space:nowrap}.pa-d i{font:600 11.5px var(--f-mono);font-style:normal;padding:3px 7px;border-radius:999px;background:color-mix(in srgb,var(--cyan) 14%,transparent);color:var(--cyan)}
-.pa-d i.dn{background:color-mix(in srgb,var(--amber) 14%,transparent);color:var(--amber)}
-.pa-bar{position:absolute;left:0;right:0;bottom:-1px;height:3px!important;border:0!important;border-radius:0!important;background:transparent!important}
-.pa-btns{display:flex;gap:8px;justify-content:flex-end;padding-top:10px}
-.pa-note{margin:8px 0 0;color:var(--label);font:500 12px var(--f-mono)}
-.ld-lmc{display:flex;flex-direction:column;gap:3px;padding:10px 14px;border-radius:8px;border-left:3px solid var(--green);background:color-mix(in srgb,var(--green) 9%,transparent);font-size:13px}
-.ld-lmc b{font:600 13.5px var(--f-ui)}.ld-lmc span{color:var(--label)}.ld-lmc a{color:var(--accent)}
-.ld-lmc.warn{border-color:var(--amber);background:color-mix(in srgb,var(--amber) 11%,transparent)}.ld-lmc.warn b{color:var(--amber)}
-.ld-lmc.bad{border-color:var(--red);background:color-mix(in srgb,var(--red) 10%,transparent)}.ld-lmc.bad b{color:var(--red)}
-.ld-dn{margin:0 0 10px;color:var(--label);font-size:13px}.ld-dn b{color:var(--ink);font-family:var(--f-mono)}
-#ldDoc .row{flex-wrap:wrap}
-svg.env{max-height:400px}
-.ev-frame{fill:none;stroke:var(--ink);stroke-opacity:.55;stroke-width:1.2}
-.ev-h{stroke:var(--line);stroke-width:.6}
-.ev-mac{stroke:var(--ink);stroke-opacity:.16;stroke-width:.7}.ev-mac.maj{stroke-opacity:.34}
-.ev-macl{fill:var(--label);font:600 9.5px var(--f-mono)}
-.ev-to{fill:none;stroke:var(--ink);stroke-width:1.5;stroke-dasharray:6 4;stroke-opacity:.8}
-.ev-zf{fill:color-mix(in srgb,var(--green) 9%,transparent);stroke:var(--green);stroke-width:1.6}
-.ev-tag{fill:var(--label);font:600 8.5px var(--f-ui);letter-spacing:.12em}
-.ev-op{fill:var(--label);font:600 10px var(--f-ui);letter-spacing:.14em;opacity:.75}
-.ev-pt circle{stroke:#fff;stroke-width:1.4}.ev-pt path{stroke:#fff;stroke-width:1.4}.ev-pt text{font:700 10.5px var(--f-mono);fill:var(--ink)}
-.ev-pt.zf circle{fill:var(--cyan)}.ev-pt.to circle{fill:var(--amber)}.ev-pt.lw circle{fill:var(--green)}
-.ev-pt.bad circle{fill:var(--red)}
-svg.seats.acmap{max-height:210px}
-.ac-wing polygon{fill:color-mix(in srgb,var(--panel-2) 70%,var(--line));stroke:var(--label);stroke-width:1}
-.ac-eng rect{fill:var(--panel-2);stroke:var(--label);stroke-width:1}
-.ac-fin{stroke:var(--label);stroke-width:2.2;stroke-linecap:round}
+.pa-h{font:500 10px var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--label);padding:4px 0 6px}.pa-h span{white-space:nowrap}
 .ls-modal{position:absolute;inset:0;z-index:60;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:20px}
 .ls-modal[hidden]{display:none}
 .ls-sheet{width:min(520px,100%);max-height:90%;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.45)}
 .ls-mh{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)}.ls-mh span{display:flex;gap:8px}
 .ls-pre{margin:0;padding:18px 20px;overflow:auto;font:500 12.5px/1.5 var(--f-mono);color:var(--ink);background:color-mix(in srgb,var(--panel-2) 60%,var(--panel));white-space:pre;user-select:text;-webkit-user-select:text}
-.pf-r .pa-r{grid-template-columns:minmax(56px,1fr) minmax(52px,auto) minmax(84px,110px) minmax(44px,auto);gap:8px}.pa-h span{white-space:nowrap}.pf-r .pa-h{letter-spacing:.08em;font-size:9.5px}
-@container screen (max-width:640px){.pa-r,.pf-r .pa-r{grid-template-columns:minmax(0,1.2fr) minmax(40px,.7fr) minmax(74px,1fr) 56px;gap:6px}.ls-pre{font-size:11px;padding:14px}}
+@container screen (max-width:640px){.ls-pre{font-size:11px;padding:14px}}
 </style>`);
 
 /* ===== Home screen: the apps in the order a flight uses them =====
    Dock: Flight (plan, map, charts, documents) → Weather → Checklist (cockpit) → Logbook (after landing).
-   Home page: Mail (company notices at sign-on) → Loadsheet → Performance → Winter Ops, then the tools: Convert, Clock,
-   Music, Settings. A phone shows the dock's four; its second page carries the rest of the flight in the same order,
-   its third page the tools. */
-/* Nov 2026: no Performance or Loadsheet app (their sums stay for the checklists, the Backup PFD and the Kneeboard) */
+   Home page: Mail (company notices at sign-on) → Winter Ops, then the tools: Convert, Clock, Music, Settings. A phone
+   shows the dock's four; its second page carries the rest of the flight in the same order, its third page the tools. */
+/* Nov 2026: no Performance or Loadsheet app (their sums stay for the checklists, the Backup PFD and the Scratch Pad) */
 delete APPS.perf;delete APPS.load;
 {const set=(arr,ids)=>{arr.splice(0,arr.length,...ids.filter(id=>APPS[id]))};
   set(DOCK,["flight","wx","checklist","logbook"]);
-  set(PAGE1,["mail","load","perf","winter","convert","timer","music","prefs"]);
-  set(PAGE2,["mail","load","perf","winter"]);
+  set(PAGE1,["mail","winter","convert","timer","music","prefs"]);
+  set(PAGE2,["mail","winter"]);
   set(PAGE3,["convert","timer","music","prefs"])}
 
 /* Live Clock app icon (iOS-style): local time, sweeping second hand */
@@ -7353,18 +7383,12 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-push],[dat
   if(b.dataset.pushTest!=null){pmPost("/api/efb/push/test",{}).then(j=>toast(j.devices?"Test sent · arrives in a few seconds":"This device isn’t registered yet")).catch(er=>toast(er.message));return}
   const k=b.dataset.pushcatMail!=null?"mail":"brief",v=(b.dataset.pushcatMail||b.dataset.pushcatBrief)==="1",c=new Set(pushCats());v?c.add(k):c.delete(k);store.set("pushCats",[...c]);render();pushSync()});
 
-/* ===== Roster: vAMSYS bookings as duty days, check-in, and the checked-in flight's briefing =====
-   Bookings come from vAMSYS (the signed-in pilot's own, /api/efb/bookings). Legs less than 10 hours apart make one
-   duty: report 60 minutes before the first departure, duty ends 30 minutes after the last arrival.
+/* ===== Bookings and check-in (vAMSYS) =====
+   Bookings come from vAMSYS (the signed-in pilot's own, /api/efb/bookings); Calendar shows them, Download checks in.
    Checking in (from 12 hours before departure) tells the EFB server which flight this is: it sends the check-in and,
    45 minutes before departure and 40 minutes before arrival, the weather at that end as push notifications, and it
-   records the flight's track from the vAMSYS flight map for the logbook. In the EFB the checked-in flight gets a
-   briefing: timeline, SimBrief plan check, and METAR, TAF and ATIS at both ends. */
-const RS={list:null,at:0,err:null,loading:false,ci:store.get("checkin",null),sel:null,busy:"",wx:{},atis:{}};
-APPS.roster={name:"Roster",bg:"linear-gradient(165deg,#4F8FB0,#1F4E6B)",fg:"#fff",g:'<rect x="3.5" y="5" width="17" height="15.5" rx="2.6" fill="none" stroke="#fff" stroke-width="1.7"/><path d="M3.5 9.6h17M8 3.2v3.6M16 3.2v3.6" stroke="#fff" stroke-width="1.7" stroke-linecap="round" fill="none"/><path d="M7.5 13.4h4M7.5 16.6h7" stroke="#fff" stroke-width="1.7" stroke-linecap="round" fill="none"/><circle cx="17" cy="14.6" r="1.5" fill="#fff" stroke="none"/>'};
-{const put=(arr,before)=>{if(arr.includes("roster"))return;const i=arr.indexOf(before);arr.splice(i<0?0:i,0,"roster")};put(PAGE1,"mail");put(PAGE2,"mail")}
-{const _ac=appChrome;appChrome=function(id){const r=_ac.apply(this,arguments);if(id==="roster")screenEl.dataset.layout="split";return r}}
-queueMicrotask(()=>{EYEBROW.roster=()=>vam.user?"vAMSYS · "+vam.user:"vAMSYS bookings"});
+   records the flight's track from the vAMSYS flight map for the logbook. (Nov 2026: the Roster app is gone.) */
+const RS={list:null,at:0,err:null,loading:false,ci:store.get("checkin",null),busy:"",wx:{},atis:{}};
 const rsZ=t=>t?new Date(t).toISOString().slice(11,16).replace(":","")+"Z":"—";
 const rsDay=t=>t?new Date(t).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",timeZone:"UTC"}):"Unscheduled";
 const rsDur=ms=>{if(ms==null)return "—";const m=Math.round(ms/60e3);return Math.floor(m/60)+":"+String(m%60).padStart(2,"0")};
@@ -7392,17 +7416,7 @@ function rsCalHtml(){const w=rsCalFlight();if(!w)return "";const f=w.f,x=O(),fu=
     :`<div class="ev alt"><b>${ac}</b><span>${w.ci?(ofp._sample?"No SimBrief plan yet":"SimBrief plan doesn’t match"):"Check in from Download"}</span></div>`;
   return `<a class="w w-m w-cal" href="#calendar"><div class="cal-l"><span class="cal-d">${d.toLocaleDateString("en-US",{weekday:"long",timeZone:"UTC"}).toUpperCase()}</span><span class="cal-n">${d.getUTCDate()}</span><span class="cal-ex${w.ci?" ci":""}">${w.ci?"Checked in":"Booked"}</span><span class="cal-due" id="wDue">${esc(rsDue(w))}</span></div>
     <div class="cal-r"><div class="ev"><b>${esc(f.callsign||f.flight)} · ${esc(f.from)} → ${esc(f.to)}${ftTag(f.flight||f.callsign,f.from,f.to)}</b><span>STD ${rsZ(f.std)} · STA ${rsZ(f.sta)}${f.std&&f.sta?" · "+rsDur(f.sta-f.std):""}</span></div>${alt}</div></a>`}
-/* home screen: a badge while a booked flight is open for check-in */
-{const _b=badge;badge=function(id){if(id==="roster"){const ci=RS.ci,now=Date.now(),n=(RS.list||[]).filter(l=>{const std=rsT(l.departureTime);return std&&std>now&&now>=std-12*3600e3&&!(ci&&String(ci.bookingId)===String(l.id))}).length;
-  return n?`<span class="badge" aria-label="${n} flight${n>1?"s":""} open for check-in">${n}</span>`:""}return _b.apply(this,arguments)}}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)rsLoad()});
-function rsDuties(L){const legs=L.map(b=>({...b,std:rsT(b.departureTime),sta:rsT(b.arrivalTime)})).sort((a,b)=>(a.std||9e15)-(b.std||9e15)),out=[];
-  for(const l of legs){const d=out[out.length-1],p=d&&d.legs[d.legs.length-1],pe=p&&(p.sta||p.std);
-    if(d&&l.std&&pe&&l.std-pe<10*3600e3&&l.std>=pe)d.legs.push(l);else out.push({legs:[l]})}
-  for(const d of out){const f=d.legs[0],z=d.legs[d.legs.length-1];d.id=String(f.id);d.report=f.std?f.std-3600e3:null;d.end=z.sta?z.sta+1800e3:null;
-    d.block=d.legs.every(l=>l.std&&l.sta)?d.legs.reduce((s,l)=>s+(l.sta-l.std),0):null;d.duty=d.report&&d.end?d.end-d.report:null}
-  return out}
-const rsOpen=l=>!l.std||Date.now()>=l.std-12*3600e3;
 /* SimBrief: open a new plan already filled in from the booking */
 function rsSbUrl(b){const p=new URLSearchParams(),m=String(b.flight||b.callsign||"").toUpperCase().match(/^([A-Z]{2,3})\s*(\d{1,4}[A-Z]?)$/);
   if(m){p.set("airline",m[1]);p.set("fltnum",m[2])}p.set("orig",b.from||"");p.set("dest",b.to||"");if(b.type)p.set("type",b.type);if(b.registration)p.set("reg",b.registration);
@@ -7422,67 +7436,12 @@ function dlLoad(){if(!vam.url||DL.loading||Date.now()-DL.at<60000)return;DL.load
 /* stations of one airport: callsign prefix is the ICAO code, or (US, Pacific, Canada) the three letters after K/P/C */
 function dlAt(icao){icao=String(icao||"").toUpperCase();const pre=new Set([icao]);if(/^[KPC][A-Z0-9]{3}$/.test(icao))pre.add(icao.slice(1));
   return (DL.list||[]).filter(x=>pre.has(x.cs.split("_")[0])||x.code===icao)}
-function dlRow(x){return `<div class="dl-r"><div class="dl-k">${x.kind.map(k=>`<span class="pill ${k==="CPDLC"?"c-blue":"c-green"}">${k==="DCL"?"DCL / PDC":k}</span>`).join("")}</div>
-  <div class="dl-m"><b>${esc(x.cs)}</b>${x.f&&x.f!=="199.998"?`<span>${esc(x.f)}</span>`:""}${x.code?`<span class="dl-c">Logon <b>${esc(x.code)}</b></span>`:`<span class="dl-c">No logon code given</span>`}<p>${esc(x.text)}</p></div></div>`}
-function dlHtml(ci){dlLoad();if(!DL.list)return `<div class="card-b"><p class="note">${DL.err?esc(DL.err):"Looking for datalink stations on VATSIM…"}</p></div>`;
-  const dep=dlAt(ci.from),arr=dlAt(ci.to),seen=new Set([...dep,...arr].map(x=>x.cs));
-  const enr=DL.list.filter(x=>!seen.has(x.cs)&&x.kind.includes("CPDLC")&&/^(CTR|FSS)$/.test(x.fac));
-  const grp=(t,L,none)=>`<div class="dl-g"><div class="dl-gh">${t}</div>${L.length?L.map(dlRow).join(""):`<p class="note">${none}</p>`}</div>`;
-  return grp("Departure · "+esc(ci.from),dep,"No datalink offered at "+esc(ci.from)+" right now. Request your clearance by voice.")
-    +grp("Arrival · "+esc(ci.to),arr,"No datalink offered at "+esc(ci.to)+" right now.")
-    +grp("CPDLC centres online",enr,"No centre is offering CPDLC right now.")
-    +`<p class="note dl-n">From the controllers’ own information on VATSIM. Datalink on VATSIM runs through Hoppie’s ACARS network: use your aircraft’s datalink (or a Hoppie client) with your own Hoppie logon code.</p>`}
 const RS_CAT={VFR:"c-green",MVFR:"c-blue",IFR:"c-red",LIFR:"c-red"};
 function rsWxHtml(icao,label){const w=RS.wx[icao]||{},a=RS.atis[icao]||{};rsWx(icao);
   const atis=(a.vatsim||[]).map(x=>`<div class="rs-atis"><b>VATSIM ${esc(x.cs)}${x.code?" · "+esc(x.code):""}</b><span>${esc(x.f||"")}</span><p>${esc(x.text||"")}</p></div>`).join("")+(a.real||[]).slice(0,1).map(x=>`<div class="rs-atis"><b>Real-world ATIS${x.code?" · "+esc(x.code):""}</b><p>${esc(x.datis)}</p></div>`).join("");
   return `<div class="rs-wx"><div class="rs-wxh"><span class="eyebrow">${label}</span><b>${esc(icao)}</b>${w.metar&&w.metar.cat?`<span class="pill ${RS_CAT[w.metar.cat]||""}">${esc(w.metar.cat)}</span>`:""}</div>
     ${w.metar?`<p class="rs-raw">${esc(w.metar.raw)}</p>`:`<p class="note">${w.loading||!w.at?"Loading weather…":esc(w.err||"No current METAR.")}</p>`}
     ${w.taf&&w.taf.raw?`<details class="rs-taf"><summary>TAF</summary><p class="rs-raw">${esc(w.taf.raw)}</p></details>`:""}${atis}</div>`}
-function rsBriefHtml(ci){const now=Date.now(),x=O(),match=!ofp._sample&&S(x.o.icao_code)===ci.from&&S(x.d.icao_code)===ci.to,sb=String(store.get("sbUser","")).trim();
-  const j=(ci.jobs||[]),dep=j.find(z=>z.at&&ci.std&&Math.abs(z.at-(ci.std-45*60e3))<120e3),arr=j.find(z=>z.at&&ci.sta&&Math.abs(z.at-(ci.sta-40*60e3))<120e3);
-  const step=(t,label,sub,done)=>`<li class="${done?"done":t&&t<=now+60e3?"now":""}"><span></span><div><b>${label}</b><small>${t?rsZ(t):"—"}${sub?" · "+sub:""}</small></div></li>`;
-  const tl=[step(ci.at,"Checked in",ci.at?rsDay(ci.at):"",true),
-    step(ci.std?ci.std-45*60e3:0,"Departure briefing","weather at "+esc(ci.from)+(dep?" · push scheduled":""),ci.std&&now>=ci.std-45*60e3),
-    step(ci.std,"Off-block",esc(ci.from),ci.std&&now>=ci.std),
-    step(ci.sta?ci.sta-40*60e3:0,"Arrival briefing","weather at "+esc(ci.to)+(arr?" · push scheduled":""),ci.sta&&now>=ci.sta-40*60e3),
-    step(ci.sta,"On-block",esc(ci.to),ci.sta&&now>=ci.sta)].join("");
-  const sbCard=match?`<div class="notice ok"><b>SimBrief plan matches</b><span>${esc(x.flight)} ${esc(ci.from)}–${esc(ci.to)} is loaded in Flight Plan.</span></div>`
-    :`<div class="notice"><b>${ofp._sample?"No SimBrief plan loaded":"Your SimBrief plan is for "+esc(S(x.o.icao_code))+"–"+esc(S(x.d.icao_code))}</b><span>Plan ${esc(ci.from)}–${esc(ci.to)} in SimBrief, then fetch it here.</span></div>`;
-  const push=!(typeof pushOn==="function"&&pushOn())?`<p class="note">Turn on push notifications in Settings › Notifications to get these briefings while the EFB is closed.</p>`:"";
-  return `<section class="card feat">${cardH("Checked in","Briefing · "+esc(ci.callsign||ci.flight),`<button class="btn sm" data-rsco style="color:#fff;border-color:rgba(255,255,255,.4)">Cancel check-in</button>`)}
-     <ol class="rs-tl">${tl}</ol>${push}</section>
-   <section class="card">${cardH("Flight plan","SimBrief")}<div class="card-b" style="display:grid;gap:12px">${sbCard}
-     <div class="row">${sb?`<button class="btn${match?"":" pri"}" data-rssb>Fetch latest from SimBrief</button>`:`<button class="btn" type="button" data-sbset>Set up SimBrief</button>`}<a class="btn${match?"":" pri"}" href="${esc(rsSbUrl(ci))}" target="_blank" rel="noopener">Plan in SimBrief ↗</a>${match?`<a class="btn" href="#ofp">Open Flight Plan</a>`:""}</div></div></section>
-   ${typeof dispHtml==="function"?dispHtml(ci):""}
-   <section class="card">${cardH("Datalink","DCL / PDC and CPDLC on VATSIM")}${dlHtml(ci)}</section>
-   <section class="card">${cardH("Weather","Departure and arrival",`<a class="btn sm" href="#wx">Weather app</a>`)}<div class="rs-wx2">${rsWxHtml(ci.from,"Departure")}${rsWxHtml(ci.to,"Arrival")}</div></section>`}
-V.roster=()=>{rsLoad();const ci=RS.ci,L=RS.list||[],D=rsDuties(L),now=Date.now();
-  if(!authOn())return `<section class="hero">${ROSE_SVG}<span class="eyebrow">Roster</span><h2>Sign in to see <em>your roster</em></h2><p>Your bookings come from vAMSYS.</p></section>`;
-  const ciDuty=ci&&D.find(d=>d.legs.some(l=>String(l.id)===String(ci.bookingId)));
-  if(!RS.sel||!D.some(d=>d.id===RS.sel))RS.sel=ciDuty?ciDuty.id:((D.find(d=>(d.end||d.report||9e15)>now)||D[0]||{}).id||null);
-  const d=D.find(z=>z.id===RS.sel);
-  const legsN=L.length,next=D.find(z=>z.report&&z.report>now);
-  const side=sideHead("vAMSYS · "+esc(vam.user||""),"Roster",RS.loading&&!RS.list?"Loading…":legsN?legsN+" booking"+(legsN>1?"s":"")+(next?" · next report "+rsZ(next.report):""):"No bookings")
-    +(ci&&!ciDuty?`<nav class="snav">${navBtn('data-rssel="ci"',RS.sel==="ci",ico("clock"),"Checked in",`<span class="pill c-green">${esc(ci.callsign||ci.flight)}</span>`,esc(ci.from)+" → "+esc(ci.to))}</nav>`:"")
-    +`<nav class="snav">${D.map(z=>{const f=z.legs[0],isCi=ci&&z.legs.some(l=>String(l.id)===String(ci.bookingId));
-      return navBtn(`data-rssel="${esc(z.id)}"`,RS.sel===z.id,null,rsDay(z.report||f.std),isCi?`<span class="pill c-green">Checked in</span>`:z.report?"Report "+rsZ(z.report):"",esc(z.legs.map(l=>l.flight||l.callsign).join(" · "))+" · "+esc([f.from,...z.legs.map(l=>l.to)].join("–")))}).join("")}</nav>`
-    +`<div class="rs-sf"><button class="btn sm" data-rsref${RS.loading?" disabled":""}>Refresh</button><a class="btn sm" href="https://vamsys.io/" target="_blank" rel="noopener">Book in vAMSYS ↗</a></div>`;
-  let main="";
-  if(RS.sel==="ci"&&ci)main=rsBriefHtml(ci);
-  else if(!RS.list)main=`<section class="card"><div class="empty">${RS.err?esc(RS.err):"Loading your bookings…"}</div></section>`;
-  else if(!d)main=`<section class="hero">${ROSE_SVG}<span class="eyebrow">Roster</span><h2>No flights <em>booked</em></h2><p>Book a flight in vAMSYS and it shows up here as a duty day, with check-in and the briefing.</p><div class="row" style="margin-top:16px"><a class="btn pri" href="https://vamsys.io/" target="_blank" rel="noopener">Open vAMSYS ↗</a></div></section>`;
-  else{const f=d.legs[0],z=d.legs[d.legs.length-1];
-    main=`<section class="card feat">${cardH("Duty · "+rsDay(d.report||f.std),esc([f.from,...d.legs.map(l=>l.to)].join(" – ")),RS.err?'<span class="pill c-amber">Offline</span>':"")}
-      <dl class="stats big"><div><dt>Report</dt><dd>${rsZ(d.report)}</dd></div><div><dt>Off-block</dt><dd>${rsZ(f.std)}</dd></div><div><dt>On-block</dt><dd>${rsZ(z.sta)}</dd></div><div><dt>Duty ends</dt><dd>${rsZ(d.end)}</dd></div></dl>
-      <dl class="stats"><div><dt>Block</dt><dd>${rsDur(d.block)}</dd></div><div><dt>Duty</dt><dd>${rsDur(d.duty)}</dd></div><div><dt>Legs</dt><dd>${d.legs.length}</dd></div></dl></section>
-     <section class="card">${cardH("Legs","Your flights this duty")}${d.legs.map((l,i)=>{const isCi=ci&&String(ci.bookingId)===String(l.id),open=rsOpen(l),nx=d.legs[i+1];
-       const btn=isCi?`<span class="pill c-green">Checked in</span>`:open?`<button class="btn sm pri" data-rsci="${esc(String(l.id))}"${RS.busy?" disabled":""}>${RS.busy===String(l.id)?"Checking in…":"Check in"}</button>`:`<span class="note">Check-in ${rsZ(l.std-12*3600e3)}</span>`;
-       return `<div class="rs-leg"><div class="rs-lt"><b>${esc(l.flight||l.callsign)}</b><span>${esc(l.callsign&&l.callsign!==l.flight?l.callsign:"")}</span></div>
-         <div class="rs-lr"><div class="rs-ap"><b>${esc(l.from)}</b><small>${rsZ(l.std)}</small></div>${plane}<div class="rs-ap"><b>${esc(l.to)}</b><small>${rsZ(l.sta)}</small></div></div>
-         <div class="rs-lm">${ftTag(l.flight||l.callsign,l.from,l.to)}<small>${esc(l.type)} ${esc(l.registration)}${l.altitude?" · FL"+Math.round(l.altitude/100):""}${l.costIndex!=null?" · CI "+esc(String(l.costIndex)):""}${l.network?" · "+esc(String(l.network)):""}${l.std&&l.sta?" · block "+rsDur(l.sta-l.std):""}</small></div>
-         <div class="rs-lb">${btn}</div></div>${nx&&nx.std&&l.sta?`<div class="rs-turn">Turnaround ${rsDur(nx.std-l.sta)} at ${esc(l.to)}</div>`:""}`}).join("")}</section>
-     ${ci&&d.legs.some(l=>String(l.id)===String(ci.bookingId))?rsBriefHtml(ci):""}`}
-  return split(side,main)};
 async function rsCheckin(id){if(RS.busy)return;RS.busy=id;render();
   try{/* the plan's alternate goes along when the loaded plan is this flight, so the server can watch its weather too */
     const bk=(RS.list||[]).find(x=>String(x.id)===String(id)),px=O(),altn=bk&&!ofp._sample&&S(px.d.icao_code)===bk.to&&S(px.o.icao_code)===bk.from?S(px.a.icao_code):"";
@@ -7493,14 +7452,7 @@ async function rsCheckin(id){if(RS.busy)return;RS.busy=id;render();
     rsLoad(true)}
   catch(e){toast(/fetch|network/i.test(e.message)?"Can’t reach the EFB server":e.message)}
   finally{RS.busy="";render()}}
-document.addEventListener("click",e=>{const t=e.target.closest("[data-rssel],[data-rsci],[data-rsco],[data-rssb],[data-rsref]");if(!t||cur!=="roster")return;const d=t.dataset;
-  if(d.rssel){RS.sel=d.rssel;render();const v=$("#view .detail");if(v)v.scrollTop=0}
-  else if(d.rsci)rsCheckin(d.rsci);
-  else if(d.rsco!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ciAt=Date.now();RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}
-  else if(d.rssb!=null)sbFetchQuiet(true).then(()=>{if(cur==="roster")render()});
-  else if(d.rsref!=null){rsLoad(true);RS.wx={};DL.at=0;render()}});
 document.head.insertAdjacentHTML("beforeend",`<style>
-.rs-sf{display:flex;gap:8px;flex-wrap:wrap;padding:12px 16px}
 .rs-tl{list-style:none;margin:0;padding:16px 20px 10px;display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
 .rs-tl li{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;font-size:12px}
 .rs-tl li::before{content:"";position:absolute;top:6px;left:-50%;right:50%;height:2px;background:var(--line)}.rs-tl li:first-child::before{display:none}
@@ -7509,37 +7461,21 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .rs-tl b{display:block;font:600 12.5px var(--f-ui);color:var(--ink)}.rs-tl small{display:block;color:var(--label);font:500 11.5px var(--f-mono);margin-top:2px}
 .rs-tl+.note{padding:0 20px 14px;margin:0}
 .rs-ic{display:grid;place-items:center;width:24px;height:24px;border-radius:6px;flex:none}.isx-ic .rs-ic{width:44px;height:44px;border-radius:11px}.rs-ic svg{width:72%;height:72%}
-.rs-leg{display:grid;grid-template-columns:110px minmax(0,1fr) auto;grid-template-areas:"t r b" "t m b";gap:4px 16px;align-items:center;padding:14px 20px;border-top:1px solid var(--line)}
-.rs-lt{grid-area:t}.rs-lt b{display:block;font:600 16px var(--f-mono)}.rs-lt span{font:500 12px var(--f-mono);color:var(--label)}
-.rs-lr{grid-area:r;display:flex;align-items:center;gap:12px}.rs-lr svg{width:18px;height:18px;color:var(--label);flex:none}
-.rs-ap b{display:block;font:400 22px/1.1 var(--f-disp);color:var(--ink)}.rs-ap small{font:500 12px var(--f-mono);color:var(--label)}
-.rs-lm{grid-area:m;color:var(--label)}.rs-lb{grid-area:b}
-.rs-turn{padding:6px 20px 6px 146px;font-size:12px;color:var(--label);border-top:1px dashed var(--line)}
 .rs-wx2{display:grid;grid-template-columns:1fr 1fr;gap:0}.rs-wx{padding:14px 20px 18px;min-width:0}.rs-wx+.rs-wx{border-left:1px solid var(--line)}
 .rs-wxh{display:flex;align-items:baseline;gap:10px;margin-bottom:8px}.rs-wxh b{font:400 22px var(--f-disp)}
 .rs-wxh .c-blue{color:#3F7FA0!important}
-.dl-g{padding:12px 20px 4px;border-top:1px solid var(--line)}.dl-g:first-child{border-top:0}
-.dl-gh{font:600 11px var(--f-ui);letter-spacing:.12em;text-transform:uppercase;color:var(--label);margin-bottom:8px}
-.dl-r{display:grid;grid-template-columns:110px minmax(0,1fr);gap:12px;padding:8px 0 12px}.dl-k{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
-.dl-m b{font:600 14px var(--f-mono);color:var(--ink)}.dl-m span{margin-left:10px;font:500 12.5px var(--f-mono);color:var(--label)}.dl-m .dl-c b{color:var(--accent);font-size:14px}
-.dl-m p{margin:4px 0 0;font-size:12.5px;line-height:1.45;color:var(--label);word-break:break-word}
-.dl-g .note{margin:0 0 10px}.dl-n{padding:6px 20px 14px;margin:0;font-size:12px}
-.dl-k .c-blue{color:#3F7FA0!important}
 .cal-ex.ci{color:#2C7A4B;border-color:color-mix(in srgb,#2C7A4B 55%,transparent)}
 .rs-raw{font:500 13px/1.55 var(--f-mono);margin:0;word-break:break-word;color:var(--ink)}
 .rs-taf summary{cursor:pointer;color:var(--accent);font:600 12px var(--f-ui);letter-spacing:.08em;margin-top:10px}.rs-taf p{margin-top:6px}
 .rs-atis{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}.rs-atis b{font:600 12px var(--f-ui);color:var(--accent);margin-right:8px}.rs-atis span{font:500 12px var(--f-mono);color:var(--label)}.rs-atis p{margin:4px 0 0;font:500 12.5px/1.5 var(--f-mono);color:var(--ink)}
-.notice.ok{border-color:color-mix(in srgb,#2C7A4B 45%,var(--line));background:color-mix(in srgb,#2C7A4B 10%,transparent)}
-@container screen (max-width:760px){.dl-r{grid-template-columns:1fr;gap:6px}.dl-k{flex-direction:row}.rs-tl{grid-template-columns:1fr;justify-items:start}.rs-tl li{flex-direction:row;text-align:left}.rs-tl li::before{display:none}
-  .rs-leg{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t b" "r r" "m m"}.rs-turn{padding-left:20px}.rs-wx2{grid-template-columns:1fr}.rs-wx+.rs-wx{border-left:0;border-top:1px solid var(--line)}}
+@container screen (max-width:760px){.rs-tl{grid-template-columns:1fr;justify-items:start}.rs-tl li{flex-direction:row;text-align:left}.rs-tl li::before{display:none}
+  .rs-wx2{grid-template-columns:1fr}.rs-wx+.rs-wx{border-left:0;border-top:1px solid var(--line)}}
 </style>`);
 
-/* Nov 2026: no Roster app (check-in is in Download, datalink in Messages, bookings in Calendar) */
-delete APPS.roster;{const rm=a=>{const i=a.indexOf("roster");if(i>=0)a.splice(i,1)};rm(PAGE1);rm(PAGE2);rm(PAGE3);rm(DOCK)}
 /* ===== Logbook: one PIREP with its flown track and altitude profile =====
    Tap a vAMSYS PIREP in Logbook › vAMSYS PIREPs. The EFB server returns the PIREP and its track: vAMSYS position
-   reports, or, if vAMSYS has none, the track it recorded from the flight map while the flight was checked in on the
-   Roster. The track is drawn on the same vector map as the Map app (light or dark), with the take-off and landing
+   reports, or, if vAMSYS has none, the track it recorded from the flight map while the flight was checked in. The
+   track is drawn on the same vector map as the Map app (light or dark), with the take-off and landing
    ends; the profile shows altitude (and ground speed when known) over the distance flown. */
 const LT={sel:null,data:{},err:{},loading:{},map:null,mapFor:null};
 {const _v=vamLogHtml;vamLogHtml=function(){if(LT.sel&&vamOn())return ltHtml(LT.sel);
@@ -7642,21 +7578,6 @@ function aptLayerSvg(d,P,k,z,w,h,fits){const Q=q=>{let lo=q[0];while(lo-MAP.c.lo
     TXB.push([x-wd/2,y-9,x+wd/2,y+9]);lab+=`<g class="tx-tlab"><rect x="${(x-wd/2).toFixed(1)}" y="${(y-9).toFixed(1)}" width="${wd}" height="18" rx="2"/><text x="${x}" y="${y+4.5}" text-anchor="middle">${esc(t.ref)}</text></g>`});
   return{base:s,labels:lab}}
 
-V.timer=()=>{let body="";
-  if(clockTab==="world")body=`<h2 class="ck-title">World Clock</h2><div id="wcList">${worldRows()}</div>`;
-  else if(clockTab==="sw"){const run=!!tmr.start,ms=swMs();
-    body=`<span class="sw-dig" id="swDig">${swFmt(ms)}</span><div class="ck-btns"><button class="cbtn grey" id="swLap"${!run&&!ms?" disabled":""}>${run||!ms?"Lap":"Reset"}</button><button class="cbtn ${run?"red":"green"}" id="swStart">${run?"Stop":"Start"}</button></div><div class="laps">${lapsHtml()}</div>`}
-  else{const active=cd.end!=null||cd.remain!=null;
-    if(!active){const h=Math.floor(cd.dur/3600),m=Math.floor(cd.dur%3600/60),sc=cd.dur%60;
-      body=`<div class="cd-pick"><label><input type="number" id="cdH" min="0" max="23" value="${h}" aria-label="Hours">hr</label><label><input type="number" id="cdM" min="0" max="59" value="${m}" aria-label="Minutes">min</label><label><input type="number" id="cdS" min="0" max="59" value="${sc}" aria-label="Seconds">sec</label></div>
-      <div class="cd-pre">${[1,3,5,10,20,30].map(n=>`<button data-preset="${n*60}">${n} min</button>`).join("")}</div>
-      <div class="ck-btns"><button class="cbtn grey" disabled>Cancel</button><button class="cbtn green" id="cdStart">Start</button></div>`}
-    else{const t=cdLeft(),run=cd.end!=null,endAt=new Date(Date.now()+t*1000);
-      body=`<div class="cd-ring"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="45" fill="none" stroke="var(--ck-line)" stroke-width="3"/><circle id="cdArc" cx="50" cy="50" r="45" fill="none" stroke="var(--ck-orange)" stroke-width="3" stroke-linecap="round" stroke-dasharray="283" stroke-dashoffset="${283*(1-t/Math.max(1,cd.total||cd.dur))}"/></svg>
-       <div class="in"><span class="cd-dig" id="cdDig">${cdFmt(t)}</span><span class="cd-end">${run?"Ends at "+pad(endAt.getHours())+":"+pad(endAt.getMinutes()):"Paused"}</span></div></div>
-       <div class="ck-btns"><button class="cbtn grey" id="cdCancel">Cancel</button><button class="cbtn ${run?"orange":"green"}" id="cdPause">${run?"Pause":"Resume"}</button></div>`}}
-  const tabs=[["world","World Clock",'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/>'],["sw","Stopwatch",'<circle cx="12" cy="13.5" r="8"/><path d="M12 9.5v4M10 2.5h4"/>'],["cd","Timer",'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>']];
-  return `<div class="clk"><div class="ck-body">${body}</div><nav class="ck-tabs" aria-label="Clock sections">${tabs.map(t=>`<button data-ctab="${t[0]}" aria-pressed="${clockTab===t[0]}"><svg viewBox="0 0 24 24" aria-hidden="true">${t[2]}</svg>${t[1]}</button>`).join("")}</nav></div>`};
 /* ---------- Map ---------- */
 const ML=Object.assign({vatsim:true,oaip:true,apts:true,vec:true,tiles:false,fir:true,radar:true,sig:true,traffic:true,wx:true,apt:true},store.get("mapL",{}),{apt:true});
 const MAP={z:5,c:null,tileFail:false,sel:null,live:null,liveAt:0,liveErr:null,loading:false,follow:false};
@@ -7751,20 +7672,20 @@ function sigCols(){if(SIGC.col&&Date.now()-SIGC.at<4000)return SIGC.col;const cs
   SIGC.col={ts:v("--red")||"#E0342B",tb:v("--amber")||"#F2A33A",ic:v("--cyan")||"#2BB3C8",va:v("--magenta")||"#C2185B",ifr:v("--label")||"#556",ot:v("--label")||"#556",halo:v("--map-sea")||"#fff"};SIGC.at=Date.now();return SIGC.col}
 function sigDraw(P,w,h,z){const cv=$("#sigCv");SIGC.polys=[];if(!cv)return;const dpr=Math.min(2,window.devicePixelRatio||1),W=Math.round(w*dpr),H=Math.round(h*dpr);
   if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}cv.style.transform="";const g=cv.getContext("2d");g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);
-  if(!(ML.sig&&SIG.list&&SIG.list.length))return;g.setTransform(dpr,0,0,dpr,0,0);const C=sigCols(),labels=[];
+  if(!(ML.sig&&SIG.list&&SIG.list.length))return;g.setTransform(dpr,0,0,dpr,0,0);const C=sigCols(),labels=[],corF=corSigF()/* COR */;
   /* each area's corners, unwrapped across the date line, are worked out once per list */
   if(SIGC.list!==SIG.list){SIGC.list=SIG.list;SIGC.uw=SIG.list.map(s0=>{const co=s0&&s0.coords;if(!co||co.length<3)return null;let pl=null,ml=0;const uw=co.map(q=>{let lo=+q[1];if(pl!=null){while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360}pl=lo;ml+=lo;return[+q[0],lo]});return{uw,ml:ml/uw.length}})}
   SIG.list.forEach((s0,i)=>{const U=SIGC.uw[i];if(!U)return;const uw=U.uw,ml=U.ml;let sh=0;while(ml+sh-MAP.c.lon>180)sh-=360;while(ml+sh-MAP.c.lon<-180)sh+=360;
     let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,sx=0,sy=0;const pts=uw.map(q=>{const p=P(q[0],q[1]+sh);if(p[0]<x0)x0=p[0];if(p[0]>x1)x1=p[0];if(p[1]<y0)y0=p[1];if(p[1]>y1)y1=p[1];sx+=p[0];sy+=p[1];return p});
     if(x1<0||x0>w||y1<0||y0>h)return;
-    const k=HZ(s0.hazard),col=C[k]||C.ot,air=/AIRMET|CWA/.test(s0.kind),sel=MAP.sel&&MAP.sel.t==="sig"&&MAP.sel.i===i;
+    const k=HZ(s0.hazard),col=C[k]||C.ot,air=/AIRMET|CWA/.test(s0.kind),sel=MAP.sel&&MAP.sel.t==="sig"&&MAP.sel.i===i,cf=sel||!corF?1:corF[i]/* COR: faded off the corridor */;
     g.beginPath();pts.forEach((p,n)=>n?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();
-    g.globalAlpha=sel?.28:air?.05:z<3.5?.06:.12;g.fillStyle=col;g.fill();
-    g.globalAlpha=1;g.strokeStyle=col;g.lineWidth=sel?2.4:(z<3.5?1:1.6);g.setLineDash(air?[6,4]:[]);if(k!=="va"||sel)g.stroke();g.setLineDash([]);
+    g.globalAlpha=(sel?.28:air?.05:z<3.5?.06:.12)*cf;g.fillStyle=col;g.fill();
+    g.globalAlpha=cf;g.strokeStyle=col;g.lineWidth=sel?2.4:(z<3.5?1:1.6);g.setLineDash(air?[6,4]:[]);if(k!=="va"||sel)g.stroke();g.setLineDash([]);
     SIGC.polys.push({i,pts,b:[x0,y0,x1,y1]});
-    if(z>=4)labels.push({x:sx/pts.length,y:sy/pts.length,t:String(s0.hazard||s0.kind||"").toUpperCase(),col})});
+    g.globalAlpha=1;if(z>=4)labels.push({x:sx/pts.length,y:sy/pts.length,t:String(s0.hazard||s0.kind||"").toUpperCase(),col,a:cf})});
   if(labels.length){if(!SIGC.ff||SIGC.ffAt!==SIGC.at){SIGC.ff=getComputedStyle(cv).fontFamily;SIGC.ffAt=SIGC.at}g.font="700 10.5px "+SIGC.ff;g.textAlign="center";g.lineJoin="round";g.lineWidth=3;g.strokeStyle=C.halo;
-    labels.forEach(l=>{g.strokeText(l.t,l.x,l.y);g.fillStyle=l.col;g.fillText(l.t,l.x,l.y)})}}
+    labels.forEach(l=>{g.globalAlpha=l.a;g.strokeText(l.t,l.x,l.y);g.fillStyle=l.col;g.fillText(l.t,l.x,l.y)});g.globalAlpha=1}}
 /* the area under a tap (the smallest one when they overlap); the canvas may be moved by a gesture in progress */
 function sigPick(cx,cy){const cv=$("#sigCv");if(!cv||!SIGC.polys.length)return -1;const r=cv.getBoundingClientRect(),m=new DOMMatrix(getComputedStyle(cv).transform==="none"?undefined:getComputedStyle(cv).transform),k=m.a||1;
   const x=(cx-r.left)/k,y=(cy-r.top)/k;let best=-1,ba=Infinity;
@@ -7794,7 +7715,7 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   vecEnsure();
   if(geo&&!vecReady()){s+=`<path class="land" d="${geoFill(geo.land,P,V,K,w,h)}"/><path class="bord" d="${geoLine(geo.bord,P,V,K,w,h,false)}"/>`}
   if(ML.tiles&&!MAP.tileFail){const sty=isDark()?"dark_all":"light_all";s+=tileLayer((zt,x,y)=>`https://${"abcd"[(x+y)%4]}.basemaps.cartocdn.com/${sty}/${zt}/${x}/${y}.png`,"tile",z,ox,oy,w,h,18)}
-  if(ML.radar&&RADAR.path&&!RADAR.err&&radarHostOk(RADAR.host)&&radarPathOk(RADAR.path))s+=tileLayer((zt,x,y)=>`${RADAR.host}${RADAR.path}/256/${zt}/${x}/${y}/2/1_1.png`,"radar",z,ox,oy,w,h,7);
+  if(ML.radar&&RADAR.path&&!RADAR.err&&radarHostOk(RADAR.host)&&radarPathOk(RADAR.path))s+=corRadar(tileLayer((zt,x,y)=>`${RADAR.host}${RADAR.path}/256/${zt}/${x}/${y}/2/1_1.png`,"radar",z,ox,oy,w,h,7),P,z,w,h)/* COR: dimmed off the corridor */;
   const sBase=s;s="";
   if(ML.fir&&FIR.data&&!vecFirLn())s+=mapLayer("fir",()=>{let s="";let a="",o="",lb="";const seen=new Set(),occ=[];const fs=z<3?11:z<5?12.5:13.5;
     {const rp=routePts();rp.pts.filter(q=>q.apt).concat(rp.altn?[rp.altn]:[]).forEach(q=>{const [X,Y]=P(q.lat,q.lon);occ.push([X-14,Y-14,X+100,Y+14])})}
@@ -7815,7 +7736,8 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   const step=z<3?20:z<4.5?10:z<6?5:z<7.5?2:z<10?1:z<12?.5:z<14?.1:.05;
   /* the latitude/longitude grid: drawn on the map canvas (gratDraw) */
   const _rp=routePts(),{pts,altn}=_rp;const wxm={};wxFor(O()).forEach(a=>{const m=decodeMetar(a[3]);if(m)wxm[S(a[2].icao_code)]=m.cat});
-  if(pts.length>1)s+=`<polyline class="rte${z>=12?" thin":""}${_rp.edited?" mod":""}" points="${pts.map(q=>P(q.lat,q.lon).join(",")).join(" ")}"/>`;
+  /* RTM */const _rm=typeof rmOn==="function"&&rmOn();
+  if(pts.length>1){const _pp=pts.map(q=>P(q.lat,q.lon).join(",")).join(" ");/* RTM: a casing under the route keeps it readable on every base map */if(_rm)s+=`<polyline class="rte-case${z>=12?" thin":""}" points="${_pp}"/>`;s+=`<polyline class="rte${z>=12?" thin":""}${_rp.edited?" mod":""}" points="${_pp}"/>`}
   s+=aptLabels;
   if(altn&&pts.length){const d=pts[pts.length-1],a=P(d.lat,d.lon),b=P(altn.lat,altn.lon);s+=`<line class="altn" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`}
   /* Declutter: airports always, labels placed where they don't collide; waypoints only when zoomed in and spaced out. */
@@ -7823,16 +7745,16 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   const place=(X,Y,wd,ht,gap,force)=>{const c=[[X+gap,Y-ht/2,"start"],[X-gap-wd,Y-ht/2,"end"],[X-wd/2,Y-gap-ht,"middle"],[X-wd/2,Y+gap,"middle"]];
     for(const q of c){const r=[q[0],q[1],q[0]+wd,q[1]+ht];if(!hit(r)){take(r);return q}}if(force){take([c[0][0],c[0][1],c[0][0]+wd,c[0][1]+ht]);return c[0]}return null};
   const tx=(q,cls,X,Y,wd,ht,body)=>{const tx0=q[2]==="start"?q[0]:q[2]==="end"?q[0]+wd:q[0]+wd/2;return `<text class="${cls}" x="${tx0.toFixed(1)}" y="${(q[1]+ht-4).toFixed(1)}" text-anchor="${q[2]}">${body}</text>`};
-  const apts=pts.filter(q=>q.apt).concat(altn?[Object.assign({alt:1},altn)]:[]);
+  const apts=pts.filter(q=>q.apt).concat(altn?[Object.assign({alt:1},altn)]:[]);/* RTM: every alternate of the OFP (destination, take-off, en route) */if(_rm)rmAltsExtra(pts,altn).forEach(q=>apts.push(q));
   const aptXY=apts.map(q=>{const [X,Y]=P(q.lat,q.lon);boxes.push([X-8,Y-8,X+8,Y+8]);return{q,X,Y}});
   let marks="",labs="";
-  aptXY.forEach(({q,X,Y})=>{const cat=ML.wx?wxm[q.n]:null,cls=q.alt?"alt":"";marks+=`${cat?`<circle class="wxr wx-${cat}" cx="${X}" cy="${Y}" r="10"/>`:""}<circle class="apt ${cls}" cx="${X}" cy="${Y}" r="5.5"/><circle class="apthit" data-apt="${esc(q.n)}" cx="${X}" cy="${Y}" r="18" fill="transparent"/>`;
+  aptXY.forEach(({q,X,Y})=>{const cat=ML.wx?wxm[q.n]:null,cls=q.alt?"alt":"";marks+=`${_rm?`<circle class="rm-ring${q.alt?" alt":""}" cx="${X}" cy="${Y}" r="${q.alt?11:13}"/>`:""}${cat?`<circle class="wxr wx-${cat}" cx="${X}" cy="${Y}" r="10"/>`:""}<circle class="apt ${cls}" cx="${X}" cy="${Y}" r="${_rm?(q.alt?6.5:7.5):5.5}"/><circle class="apthit" data-apt="${esc(q.n)}" cx="${X}" cy="${Y}" r="18" fill="transparent"/>`;
     const wd=q.n.length*8.4+(cat?6+cat.length*8.4:0)+2,p=place(X,Y,wd,17,13,true);labs+=tx(p,"lbl1 "+(q.alt?"altl":"aptl"),X,Y,wd,17,esc(q.n)+(cat?`<tspan class="wx-${cat}" dx="5">${cat}</tspan>`:""))});
   mapLayer("metar",()=>{const sk=new Set(apts.map(q=>q.n));const mt=mtDraw(P,z,w,h,V,sk,hit,take,place,tx);marks+=mt.marks;labs+=mt.labs});
   const showFix=z>=5||RE.on;
   if(showFix){const shown=aptXY.map(a=>[a.X,a.Y]);
     pts.filter(q=>!q.apt).forEach(q=>{const [X,Y]=P(q.lat,q.lon);if(X<-20||Y<-20||X>w+20||Y>h+20)return;
-      const near=shown.some(o=>Math.hypot(o[0]-X,o[1]-Y)<(q.toc?18:24));if(near&&!RE.on)return;shown.push([X,Y]);
+      const near=shown.some(o=>Math.hypot(o[0]-X,o[1]-Y)<(q.toc?18:_rm?(z<6?46:z<8?34:26):24));/* RTM: route mode thins the waypoints more when zoomed out */if(near&&!RE.on)return;shown.push([X,Y]);
       if(q.toc)marks+=`<circle class="toc" cx="${X}" cy="${Y}" r="3.5"/>`;else if(q.u)marks+=`<rect class="ufix" x="${X-4.5}" y="${Y-4.5}" width="9" height="9" transform="rotate(45 ${X} ${Y})"/>`;else marks+=`<path class="fix" d="M${X} ${Y-5}l4.5 8h-9z"/>`;
       boxes.push([X-6,Y-6,X+6,Y+6]);
       if(z>=6||RE.on){const wd=q.n.length*7.4+2,p=place(X,Y,wd,15,8,false);if(p)labs+=tx(p,q.toc?"tocl":"fixl",X,Y,wd,15,esc(q.n))}})}
@@ -7940,10 +7862,150 @@ function updMapNote(){const n=$("#mapNote");if(!n)return;n.hidden=true;mlStatus(
     if(ML.apt&&MAP.z>=11&&Object.keys(TX.data).length)at.push('Airports © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)');a.innerHTML=at.join(" · ")}}
 V.map=()=>{const x=O(),{pts}=routePts();const L=[["apt","Taxiways"],["apts","Airports"],["wx","METAR"],["fir","FIR boundaries"],["oaip","openAIP airspace"],["cna","AIP airspace: China, Japan"],["radar","Radar"],["sig","SIGMET / AIRMET / CWA"],["traffic","Polaris traffic"],["vatsim","VATSIM traffic"],["vec","Detail map"]];
   return `<div class="mapwrap"><svg id="mapBase" class="mapsvg mapbase" aria-hidden="true"></svg><canvas id="atcCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="sigCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="mapCv" class="mapcv" aria-hidden="true"></canvas><canvas id="atcTop" class="mapcv sigcv" aria-hidden="true"></canvas><svg id="mapSvg" class="mapsvg" role="img" aria-label="Route map"></svg>
-   <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button><button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
+   <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button>${/* RTM */rmBtnHtml()}<button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
    <div class="ovpanel" id="ovPanel" hidden></div><div class="ovbar" id="ovBar" hidden></div><section class="assheet" id="asSheet" aria-label="Airport" hidden></section>
    <div class="maplayers" id="mlPanel" role="group" aria-label="Map layers" hidden><span class="ml-h">Base map</span><div class="ml-base" role="group" aria-label="Base map">${[["map","Map"],["sat","Satellite"],["ifrh","IFR High"],["ifrl","IFR Low"],["vfr","VFR"],["faah","FAA High"],["faal","FAA Low"],["faav","FAA VFR"]].map(b=>`<button data-mlbase="${b[0]}" aria-pressed="${(ML.base||"map")===b[0]}">${b[1]}</button>`).join("")}</div><button class="ml-row ml-auto" data-mlauto aria-pressed="${!!ML.ifrAuto}"><span>Automatic IFR High/Low<small class="ml-s" data-mls="ifrauto"></small></span><i></i></button><span class="ml-h">Map layers</span>${L.filter(l=>!["apt","wx","radar","sig"].includes(l[0])).map(l=>`<button class="ml-row" data-ml="${l[0]}" aria-pressed="${!!ML[l[0]]}"><span>${l[1]}<small class="ml-s" data-mls="${l[0]}"></small></span><i></i></button>`).join("")}</div><div class="maplayers wxpanel" id="wxPanel" role="group" aria-label="Weather" hidden><span class="ml-h">Weather</span>${L.filter(l=>["radar","wx","sig"].includes(l[0])).map(l=>`<button class="ml-row" data-ml="${l[0]}" aria-pressed="${!!ML[l[0]]}"><span>${l[1]}<small class="ml-s" data-mls="${l[0]}"></small></span><i></i></button>`).join("")}<span class="ml-h">Winds aloft <small class="ml-s" data-mls="wind"></small></span><div class="ml-base ml-wind" role="group" aria-label="Winds aloft level">${[["off","Off"],["auto","Plan"],["100","FL100"],["180","FL180"],["240","FL240"],["300","FL300"],["340","FL340"],["390","FL390"]].map(b=>`<button data-mlwind="${b[0]}" aria-pressed="${String(ML.wind==null||ML.wind===false?"off":ML.wind)===b[0]}">${b[1]}</button>`).join("")}</div><span class="ml-h">PIREPs <small class="ml-s" data-mls="pirep"></small></span><div class="ml-base ml-pr" role="group" aria-label="PIREPs">${[["off","Off"],["all","All"],["rte","Near route"]].map(b=>`<button data-mlpr="${b[0]}" aria-pressed="${(ML.pirep||"off")===b[0]}">${b[1]}</button>`).join("")}</div><span class="ml-h">Model weather <small class="ml-s" data-mls="gwx"></small></span><div class="ml-base ml-gwx" role="group" aria-label="Weather layer">${GWX_FIELDS.map(b=>`<button data-mlgwx="${b[0]}" aria-pressed="${(ML.gwx||"off")===b[0]}">${b[1]}</button>`).join("")}</div><div class="ml-base ml-gwxlv" role="group" aria-label="Level"${GWX_LVF.includes(ML.gwx)?"":" hidden"}>${GWX_LVS.map(b=>`<button data-mlgwxlv="${b[0]}" aria-pressed="${(+ML.gwxLv||250)===b[0]}">${b[1]}</button>`).join("")}</div></div>
    <div class="radarbar" id="radarBar" hidden></div><div class="mapnote" id="mapNote" hidden></div><section class="panel mapinfo" id="mapInfo" hidden></section><button class="mapattr-i" id="mapAttrI" type="button" aria-label="Map credits" aria-expanded="false">i</button><div class="mapattr" id="mapAttr"></div></div>`};
+
+/* ---------- Route mode (RTM) ----------
+   One tap in the control rail (ROUTE, above FIT) makes the route the protagonist, as a professional EFB shows it: the
+   route line strong and cased (it reads on the light, dark, satellite and chart base maps alike), waypoint labels
+   thinned out by zoom, your own aircraft and the departure, destination and alternate airports (every alternate in the
+   OFP: destination, take-off and en route) highlighted; everything else is faded to about 30 %: VATSIM and Polaris
+   traffic but your own, FIR lines, airspace, airports not on the plan, ATC areas and the IFR/VFR chart overlays.
+   Weather is not faded here (the corridor code, COR, fades it outside the route corridor).
+   On by default once a plan is loaded; the choice is kept. Hidden with no plan. Turning it on, and FIT, fly the map
+   to the whole route (about 0.6 to 0.9 s, ease-in-out, zoom and centre together like a flight; a jump with reduced
+   motion); a touch, a drag, the wheel or a zoom button stops the flight where it is.
+   Contract (shared with COR): RM.on is the pilot's choice, rmOn() is true when route mode is in effect (on, and a
+   plan with route points is loaded); a change redraws the map and sends document "pefb:routemode" {detail:{on}}. */
+const RM={on:store.get("rmOn",true)!==false,fade:.3,last:null,vecM:null,vecDone:new Map(),flown:0};
+/* a plan with route points is loaded (worked out again only when the plan changes) */
+function rmHas(){if(RM._o!==ofp){RM._o=ofp;let n=0;try{n=ofp&&!ofp._sample?routePts0().pts.length:0}catch(e){n=0}RM._has=n>1}return RM._has}
+function rmOn(){return !!RM.on&&rmHas()}
+/* every alternate the OFP names: destination alternate(s), take-off alternate, en-route alternates */
+function rmAlts(){if(RM._ao===ofp)return RM._alts;RM._ao=ofp;const L=[],seen=new Set();
+  const add=a=>{if(!a||typeof a!=="object")return;const n=S(a.icao_code).toUpperCase(),la=N(a.pos_lat),lo=N(a.pos_long);if(!n||la==null||lo==null||seen.has(n))return;seen.add(n);L.push({n,lat:la,lon:lo})};
+  try{if(ofp&&!ofp._sample)["alternate","takeoff_altn","enroute_altn"].forEach(k=>{const v=ofp[k];(Array.isArray(v)?v:[v]).forEach(add)})}catch(e){}
+  return RM._alts=L}
+/* the alternates the route drawing doesn't already show, unwrapped next to the destination */
+function rmAltsExtra(pts,altn){const have=new Set(pts.filter(q=>q.apt).map(q=>q.n));if(altn)have.add(altn.n);const ref=pts.length?pts[pts.length-1].lon:0;
+  return rmAlts().filter(a=>!have.has(a.n)).map(a=>{let lo=a.lon;while(lo-ref>180)lo-=360;while(lo-ref<-180)lo+=360;return{n:a.n,lat:a.lat,lon:lo,alt:1}})}
+function rmPlanIcaos(){const x=O(),s=new Set([S(x.o.icao_code),S(x.d.icao_code)].map(v=>v.toUpperCase()).filter(Boolean));rmAlts().forEach(a=>s.add(a.n));return[...s]}
+function rmBtnHtml(){const has=rmHas();return `<button class="btn ic" id="rmBtn" aria-pressed="${rmOn()}" aria-label="Route mode" title="Route mode: the route stands out, the rest fades"${has?"":" hidden disabled"}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="18.5" r="2.3"/><circle cx="19" cy="5.5" r="2.3"/><path d="M6.9 17.1 10.6 13l3.1 2.1 3.7-7.6"/></svg><span>ROUTE</span></button>`}
+/* MapLibre layers faded in route mode (their own opacity, times RM.fade; airports of the plan stay full) */
+const RM_VEC=/^(fir-|oaip-|cna-|apt-pt$|apt-name$|ifr-|vfr-(?!hill$|rw$))/;
+const RM_PROPS={line:["line-opacity"],fill:["fill-opacity"],symbol:["text-opacity","icon-opacity"],circle:["circle-opacity","circle-stroke-opacity"],raster:["raster-opacity"]};
+/* an opacity times f: a zoom curve keeps its stops (MapLibre allows "zoom" only at the top of the expression) */
+function rmMul(e,f){if(e==null)return f;if(typeof e==="number")return typeof f==="number"?+(e*f).toFixed(3):["*",e,f];if(!Array.isArray(e))return null;
+  const zi=(e[0]==="interpolate"||e[0]==="interpolate-hcl"||e[0]==="interpolate-lab")&&Array.isArray(e[2])&&e[2][0]==="zoom",zs=e[0]==="step"&&Array.isArray(e[1])&&e[1][0]==="zoom";
+  if(zi){const o=e.slice(0,3);for(let i=3;i+1<e.length;i+=2)o.push(e[i],rmMul(e[i+1],f));return o}
+  if(zs){const o=[e[0],e[1],rmMul(e[2],f)];for(let i=3;i+1<e.length;i+=2)o.push(e[i],rmMul(e[i+1],f));return o}
+  return["*",e,f]}
+/* (not gated on isStyleLoaded(): that stays false while any tile is still coming in; a style still loading refuses
+   the change, which is then simply tried again at the next full draw) */
+/* A chart laid on the Map (OVT) fades and hides the same layers: while it lies there route mode gives its own fade
+   back first (so OVT keeps the true originals), and fades again once OVT has restored them. A layer is given back
+   only while it still shows what route mode set. A new style (base map or theme switch) is faded again once it is in. */
+const rmJ=v=>JSON.stringify(v===undefined?null:v);
+function rmVec(on){const m=typeof VEC!=="undefined"&&VEC.map;if(!m||!VEC.ready)return;
+  if(on&&typeof ovtActive==="function"&&ovtActive())on=false;
+  if(RM.vecM!==m){RM.vecM=m;RM.vecDone=new Map();try{m.on("styledata",()=>{if(RM.vecM!==m||RM.sdT)return;RM.sdT=setTimeout(()=>{RM.sdT=0;if(cur==="map")try{rmVec(rmOn())}catch(e){}},0)})}catch(e){}}
+  const put=(id,p,v)=>{try{m.setPaintProperty(id,p,v);return true}catch(e){return false}};
+  if(!on){RM.vecDone.forEach((r,id)=>{let L=null;try{L=m.getLayer(id)}catch(e){}
+    if(!L||L!==r.L||(RM_PROPS[L.type]||[]).every((p,i)=>{let c;try{c=m.getPaintProperty(id,p)}catch(e){return true}return rmJ(c)!==rmJ(r.set[i])||put(id,p,r.orig[i])}))RM.vecDone.delete(id)});return}
+  let ids=m.style&&m.style._order;if(!Array.isArray(ids))try{ids=m.getStyle().layers.map(l=>l.id)}catch(e){ids=[]}
+  const plan=rmPlanIcaos(),key=plan.join(",");
+  for(const id of ids){if(!RM_VEC.test(id))continue;let L=null;try{L=m.getLayer(id)}catch(e){}if(!L)continue;const props=RM_PROPS[L.type];if(!props)continue;
+    /* still showing what was set here: nothing to do (or only the plan's airports changed); a layer the style put back
+       (setStyle keeps unchanged layers and resets their paint) starts again from what it shows now */
+    const cur=props.map(p=>{try{return m.getPaintProperty(id,p)}catch(e){return undefined}}),r0=RM.vecDone.get(id),r=r0&&r0.L===L&&cur.every((c,i)=>rmJ(c)===rmJ(r0.set[i]))?r0:null;
+    if(r&&r.k===key)continue;
+    const orig=r?r.orig:cur;
+    const f=id==="apt-pt"?["case",["in",["get","c"],["literal",plan]],1,RM.fade]:id==="apt-name"?["case",["in",["get","icao"],["literal",plan]],1,RM.fade]:RM.fade;
+    const nv=orig.map(o=>rmMul(o,f));if(nv.some(v=>v==null))continue;
+    if(props.every((p,i)=>put(id,p,nv[i])))RM.vecDone.set(id,{L,orig,set:nv,k:key});else props.forEach((p,i)=>put(id,p,orig[i]))}}
+/* OVT runs once a frame from the chart painter: route mode steps back before it fades, and comes back after it restores */
+{const _s=ovtSync;ovtSync=function(){const ov=typeof ovtActive==="function"&&ovtActive(),was=typeof OVT!=="undefined"&&OVT.on;if(ov)try{rmVec(false)}catch(e){}
+  const r=_s.apply(this,arguments);if(!ov&&was&&!OVT.on)try{rmVec(rmOn())}catch(e){}return r}}
+/* the class on the map, the button, and the event when route mode comes into or out of effect */
+function rmSync(){const on=rmOn(),w=document.querySelector(".mapwrap");if(w&&w.classList.contains("rm-on")!==on)w.classList.toggle("rm-on",on);
+  const b=document.getElementById("rmBtn");if(b){const has=rmHas();if(b.hidden===has){b.hidden=!has;b.disabled=!has}const p=String(on);if(b.getAttribute("aria-pressed")!==p)b.setAttribute("aria-pressed",p)}
+  if(RM.last!==on){RM.last=on;queueMicrotask(()=>{try{document.dispatchEvent(new CustomEvent("pefb:routemode",{detail:{on}}))}catch(e){}})}}
+function rmSet(on){RM.on=!!on;store.set("rmOn",RM.on);rmSync();if(cur!=="map")return;drawMap();if(rmOn())rmFlyFit()}
+document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("#rmBtn");if(!b||b.disabled)return;rmSet(!RM.on)});
+{const _d=drawMap0;drawMap0=function(){try{rmSync()}catch(e){}const r=_d.apply(this,arguments);try{rmVec(rmOn())}catch(e){}return r}}
+
+/* ---------- the flight to the route (route mode on, and FIT) ----------
+   Centre and zoom move together on the van Wijk–Nuij curve (MapLibre's flyTo): out a little on a long trip, across, then
+   in, with an ease-in-out over 0.6–0.9 s. Each frame moves every layer at once (mapFast: the SVG, the canvases and the
+   MapLibre detail map), so they stay together. Anything else that moves the map (a touch, the wheel, + / −, an airport
+   search, a chart flight) ends the flight where it is. */
+const RMF={raf:0,set:null};
+function rmFlyStop(redraw){if(!RMF.raf)return;cancelAnimationFrame(RMF.raf);RMF.raf=0;RMF.set=null;if(redraw!==false&&cur==="map")try{drawMap();updMapNote()}catch(e){}}
+function rmFitTarget(){const c0=MAP.c,z0=MAP.z;try{MAP.c=null;mapFit();return{lat:MAP.c.lat,lon:MAP.c.lon,z:Math.max(mapMinZ(),Math.min(ZMAX,MAP.z))}}finally{MAP.c=c0;MAP.z=z0}}
+function rmFlyFit(){mapFollowSet(false);rmFly(rmFitTarget())}
+function rmFly(t){rmFlyStop(false);if(typeof inrStop==="function")inrStop();if(typeof OVF!=="undefined"&&OVF.raf)ovFlyStop();if(typeof ZM!=="undefined"&&ZM.raf){cancelAnimationFrame(ZM.raf);ZM.raf=0;ZM.t=null}
+  const {w,h}=mapSize(),jump=()=>{MAP.c={lat:t.lat,lon:t.lon};MAP.z=t.z;drawMap();updMapNote()};
+  if(!MAP.c||!w||!h||document.hidden||reduced())return jump();
+  /* the route is drawn on one copy of the world (its longitudes unwrapped from the departure, past 180° on a Pacific
+     crossing): the view is moved onto that copy first (the base map looks the same 360° on), and the flight lands on the
+     target's own longitude, so the route is on screen all the way and at the end */
+  {let lo=MAP.c.lon;while(lo-t.lon>180)lo-=360;while(lo-t.lon<-180)lo+=360;if(lo!==MAP.c.lon){MAP.c={lat:MAP.c.lat,lon:lo};drawMap()}}
+  const lon1=t.lon;
+  const z0=MAP.z,z1=t.z,a=mpx(MAP.c.lat,MAP.c.lon,z0),b=mpx(t.lat,lon1,z0);
+  const rho=1.42,rho2=rho*rho,w0=Math.max(w,h),w1=w0/Math.pow(2,z1-z0),u1=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  let S0,W,U;
+  if(u1<.5){if(Math.abs(z1-z0)<.002)return jump();const k=w1<w0?-1:1;S0=Math.abs(Math.log(w1/w0))/rho;W=s=>Math.exp(k*rho*s);U=()=>0}
+  else{const r=i=>{const q=(w1*w1-w0*w0+(i?-1:1)*rho2*rho2*u1*u1)/(2*(i?w1:w0)*rho2*u1);return Math.log(Math.sqrt(q*q+1)-q)},r0=r(0);
+    S0=(r(1)-r0)/rho;W=s=>Math.cosh(r0)/Math.cosh(r0+rho*s);U=s=>w0*((Math.cosh(r0)*Math.tanh(r0+rho*s)-Math.sinh(r0))/rho2)/u1}
+  if(!isFinite(S0))return jump();
+  const dur=Math.round(Math.max(600,Math.min(900,600+S0*110))),t0=performance.now(),ease=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;RMF.dur=dur;
+  const step=now=>{RMF.raf=0;if(cur!=="map"){RMF.set=null;return}
+    /* someone else moved the map since the last frame: the flight ends there */
+    if(RMF.set&&(MAP.c!==RMF.set.c||MAP.z!==RMF.set.z)){RMF.set=null;return}
+    const u=Math.max(0,Math.min(1,(now-t0)/dur)),s=ease(u)*S0;let lat,lon,z;
+    if(u>=1){lat=t.lat;lon=lon1;z=z1}else{const k=U(s),ll=munpx(a[0]+(b[0]-a[0])*k,a[1]+(b[1]-a[1])*k,z0);lat=ll[0];lon=ll[1];z=z0+Math.log2(1/W(s))}
+    MAP.c={lat:Math.max(-85,Math.min(85,lat)),lon};MAP.z=Math.max(mapMinZ(),Math.min(ZMAX,z));
+    if(u>=1){RMF.set=null;RM.flown++;drawMap();updMapNote();return}
+    /* this frame, all layers together (not a frame later through mapSched). The quick path only stretches the last
+       drawing, which holds what was on the screen then: once the view has drifted well away from it (more than a third
+       of a zoom level, or a quarter of the screen) the map is drawn again in full, at most about ten times a second */
+    if(mapRaf){cancelAnimationFrame(mapRaf);mapRaf=0}
+    const d=mapDrawn;let full=false;if(d&&now-d.at>90){if(Math.abs(MAP.z-d.z)>.33)full=true;else{const q=mpx(MAP.c.lat,MAP.c.lon,d.z);full=Math.hypot(q[0]-d.cx,q[1]-d.cy)>.25*Math.min(w,h)}}
+    try{if(full)drawMap();else mapFast()}catch(e){mapSched()}
+    RMF.set={c:MAP.c,z:MAP.z};RMF.raf=requestAnimationFrame(step)};
+  RMF.set=null;RMF.raf=requestAnimationFrame(step)}
+/* the pilot's hand wins: a touch or the wheel on the map, or + / − / ME, stop the flight */
+["pointerdown","wheel"].forEach(ev=>document.addEventListener(ev,e=>{if(!RMF.raf||cur!=="map")return;const t=e.target;if((typeof inrOnMap==="function"&&inrOnMap(e))||(t&&t.closest&&t.closest("#mapIn,#mapOut,#mapMe")))rmFlyStop()},{passive:true,capture:true}));
+{const _z=mapZoomSmooth;mapZoomSmooth=function(){rmFlyStop(false);return _z.apply(this,arguments)}}
+{const _f=ovFly;ovFly=function(){rmFlyStop(false);return _f.apply(this,arguments)}}
+document.head.insertAdjacentHTML("beforeend",`<style>/* RTM */
+:root{--rm-rte:#D0139F;--rm-case:#FFFFFF;--rm-lab:#6E0C55}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}}
+:root[data-theme="dark"]{--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}
+.screen[data-app="map"] .mapctl #rmBtn:not([hidden]){display:flex;flex-direction:column;gap:1px;align-items:center;font:700 8.5px var(--f-ui)!important;letter-spacing:.06em}
+.screen[data-app="map"] .mapctl #rmBtn svg{width:19px;height:19px}
+.screen[data-app="map"] .mapctl #rmBtn svg circle{fill:currentColor;stroke:none}
+.screen[data-app="map"] .mapctl #rmBtn[hidden]{display:none!important}
+@media (pointer:coarse){.screen[data-app="map"] .mapctl .btn#rmBtn:not([hidden]){border-top:3px solid var(--line)!important}.screen[data-app="map"] .mapctl #rmBtn:not([hidden])+#mapFit{border-top:0!important}}
+.rte-case{fill:none;stroke:var(--rm-case);stroke-width:10;stroke-linejoin:round;stroke-linecap:round;opacity:.9}
+.rte-case.thin{stroke-width:7.5}
+.mapwrap.rm-on .rte{stroke:var(--rm-rte);stroke-width:5;opacity:1}
+.mapwrap.rm-on .rte.thin{stroke-width:3.6}
+.mapwrap.rm-on .altn{stroke-width:2.8}
+.rm-ring{fill:none;stroke:var(--rm-rte);stroke-width:3;opacity:.95}
+.rm-ring.alt{stroke:var(--bronze);stroke-dasharray:4 3}
+.mapwrap.rm-on .apt{stroke:var(--rm-rte);stroke-width:2.6}
+.mapwrap.rm-on .apt.alt{stroke:var(--bronze)}
+.mapwrap.rm-on .lbl1{font-size:14.5px;stroke:var(--rm-case);stroke-width:4px}
+.mapwrap.rm-on .fix{stroke:var(--rm-rte);stroke-width:2}
+.mapwrap.rm-on :is(.fixl,.tocl){fill:var(--rm-lab);font-weight:700;stroke:var(--rm-case)}
+.mapwrap.rm-on .toc{fill:var(--rm-rte)}
+.mapwrap :is(.fir,.firl,g.ac,.acl,#atcCv,#atcTop){transition:opacity .25s}
+.mapwrap.rm-on :is(.fir,.firl,g.ac:not(.mine),.acl:not(.mine),#atcCv,#atcTop){opacity:.3}
+@media (prefers-reduced-motion:reduce){.mapwrap :is(.fir,.firl,g.ac,.acl,#atcCv,#atcTop){transition:none}}
+</style>`);
 
 /* ---------- vAMSYS connection (through the Polaris EFB Worker, which keeps the API key) ---------- */
 /* Hosted on koz8738.com for now: use its EFB server unless one is set in Settings */
@@ -7972,26 +8034,20 @@ document.addEventListener("visibilitychange",()=>{if(document.visibilityState===
 
 /* ---------- shell ---------- */
 let cur=null,openOrigin=null;
-const LAYOUT={ofpdoc:"full",ofp:"split",wx:"split",charts:"split",checklist:"split",logbook:"split",prefs:"split",map:"full",timer:"full"};
+const LAYOUT={ofpdoc:"full",wx:"split",charts:"split",checklist:"split",logbook:"split",prefs:"split",map:"full",timer:"full"};
 const EYEBROW={
- ofp:x=>`${x.flight} · ${S(x.o.icao_code)} → ${S(x.d.icao_code)}`,
  wx:x=>`${S(x.o.icao_code)} · ${S(x.d.icao_code)}${S(x.a.icao_code)?" · "+S(x.a.icao_code):""}`,
  charts:()=>"FAA terminal procedures",
  checklist:x=>{const t=clType();return `${t.name} · ${t.ref||x.flight}`},
- perf:x=>`${AC().name} · ${S(x.ac.reg)}`,
- load:x=>`${AC().name} · ${S(x.ac.reg)}`,
  map:x=>`${x.flight} · ${S(x.o.icao_code)} → ${S(x.d.icao_code)}`,
  timer:()=>"World clock · stopwatch · timer",
  logbook:()=>vamOn()?"vAMSYS · "+vam.user:"Pilot records",
  simbrief:()=>"SimBrief · vAMSYS",
- descent:()=>"Calculator",convert:()=>"Calculator",
+ convert:()=>"Calculator",
  prefs:()=>"Polaris EFB 2.0",
  music:()=>"Polaris Sound"};
 const TOOLS={
- checklist:()=>`<div class="seg" role="group" aria-label="Checklist type"><button data-clmode="normal" aria-pressed="${clMode==="normal"}">Normal</button><button data-clmode="nn" aria-pressed="${clMode==="nn"}">Non-normal</button></div>`,
- perf:()=>{const m=pfDs?"ds":pfState().mode;return `<div class="seg" role="group" aria-label="Performance"><button data-pfmode="to" aria-pressed="${m==="to"}">Takeoff</button><button data-pfmode="ld" aria-pressed="${m==="ld"}">Landing</button><button data-pfmode="ds" aria-pressed="${m==="ds"}">Descent</button></div>`},
- ofp:()=>ofp._sample?`<a class="btn sm hide-n" href="#simbrief">No plan · Load yours</a>`:(O().pdf?`<a class="btn sm hide-n" href="${esc(O().pdf)}" target="_blank" rel="noopener">OFP PDF ↗</a>`:""),
- load:()=>`<button class="btn sm" data-ldact="reset">Reset to OFP</button>`
+ checklist:()=>`<div class="seg" role="group" aria-label="Checklist type"><button data-clmode="normal" aria-pressed="${clMode==="normal"}">Normal</button><button data-clmode="nn" aria-pressed="${clMode==="nn"}">Non-normal</button></div>`
 };
 function appChrome(id){const fl=isFl(id),a=fl?APPS.flight:APPS[id];$("#appTitle").textContent=fl?FLV[id][0]:a.name;const ic=$("#navIc");ic.style.background=a.bg;ic.style.color=a.fg;ic.innerHTML=`<svg viewBox="0 0 24 24">${a.g}</svg>`;
   screenEl.dataset.app=id;screenEl.dataset.layout=LAYOUT[id]||"page";screenEl.classList.toggle("ft-on",fl);if(fl)store.set("ftLast",id)}
@@ -8003,7 +8059,7 @@ function tick(){const d=new Date();
   tickHome();cdCheck();if(cur==="timer")updateTimer();if(cur==="map")mapLoadAll()}
 function render(){
   renderHome();
-  if(cur){const sc=[...document.querySelectorAll("#view .side,#view .detail")].map(e=>e.scrollTop);$("#view").innerHTML=V[cur]();document.querySelectorAll("#view .side,#view .detail").forEach((e,i)=>{if(sc[i])e.scrollTop=sc[i]});if(["perf","convert"].includes(cur))calcTools();if(cur==="timer")updateTimer();
+  if(cur){const sc=[...document.querySelectorAll("#view .side,#view .detail")].map(e=>e.scrollTop);$("#view").innerHTML=V[cur]();document.querySelectorAll("#view .side,#view .detail").forEach((e,i)=>{if(sc[i])e.scrollTop=sc[i]});if(cur==="timer")updateTimer();
     if(cur==="map"){mapBind();requestAnimationFrame(()=>{drawMap();updMapNote();mapInfo()});mapLoadAll()}
     if(cur==="charts"&&CH.doc)requestAnimationFrame(chRender);}
   updBar();
@@ -8049,7 +8105,7 @@ $("#homeInd").addEventListener("click",goHome);
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&cur&&!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))goHome()});
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{applyTheme();render()});
 
-/* ===== Performance + Loadsheet (graphic pages, Fenix-style) ===== */
+/* ===== Performance + Loadsheet sums: aircraft data, runways, the balance and take-off / landing models (the apps are gone) ===== */
 const ACDB={
  A21N:{name:"A321neo",mtow:97000,mlw:79200,mzfw:75600,oew:50800,dowCg:27,mac:4.29,cabin:[6.2,38],
   J:{rows:5,ab:[2,2],pitch:1.55},Y:{rows:29,ab:[3,3]},holds:[["FWD",-7.4,5670],["AFT",6.3,7350],["BULK",9.6,1500]],
@@ -8112,59 +8168,7 @@ function ldCalc(){const x=O(),ac=AC(),s=ldState(),wt=ofp.weights||{};
   const tof=toKg(s.fuel),lf=toKg(N((ofp.fuel||{}).plan_landing)||Math.max(0,s.fuel-(N((ofp.fuel||{}).enroute_burn)||0)));
   const to=withFuel(tof),lw=withFuel(lf);
   return{ac,s,seats,fill,zfw,zcg,tow:to.w,tcg:to.cg,lw:lw.w,lcg:lw.cg,tof,cargo:toKg((s.fwd||0)+(s.aft||0)+(s.bulk||0)),pax:s.J+s.Y}}
-function inEnv(ac,cg,w){const e=ac.env;const half=e.length/2;const fwd=e.slice(0,half),aft=e.slice(half).reverse();
-  const lim=(arr,w)=>{for(let i=0;i<arr.length-1;i++){const [c1,w1]=arr[i],[c2,w2]=arr[i+1];if(w>=Math.min(w1,w2)&&w<=Math.max(w1,w2))return c1+(c2-c1)*(w-w1)/((w2-w1)||1)}return null};
-  const f=lim(fwd,w),a=lim(aft,w);return f!=null&&a!=null&&cg>=f&&cg<=a}
-function envSvg(L){const ac=L.ac,W=380,H=300,l=46,r=12,t=14,b=34;const X=c=>l+(c-ac.cmin)/(ac.cmax-ac.cmin)*(W-l-r),Y=w=>t+(1-(w-ac.wmin)/(ac.wmax-ac.wmin))*(H-t-b);
-  let g="";const step=(ac.wmax-ac.wmin)>100000?20000:10000;
-  for(let c=Math.ceil(ac.cmin/5)*5;c<=ac.cmax;c+=5)g+=`<line class="env-grid" x1="${X(c)}" x2="${X(c)}" y1="${t}" y2="${H-b}"/><text class="env-ax" x="${X(c)}" y="${H-b+14}" text-anchor="middle">${c}</text>`;
-  for(let w=Math.ceil(ac.wmin/step)*step;w<=ac.wmax;w+=step)g+=`<line class="env-grid" y1="${Y(w)}" y2="${Y(w)}" x1="${l}" x2="${W-r}"/><text class="env-ax" x="${l-5}" y="${Y(w)+3.5}" text-anchor="end">${Math.round(fromKg(w)/1000)}</text>`;
-  const poly=ac.env.map(p=>X(p[0])+","+Y(p[1])).join(" ");
-  const lim=(w,lab,cls)=>`<line class="env-lim ${cls}" x1="${l}" x2="${W-r}" y1="${Y(w)}" y2="${Y(w)}"/><text class="env-lab" x="${W-r-3}" y="${Y(w)-4}" text-anchor="end">${lab}</text>`;
-  const pt=(c,w,shape,lab,ok)=>{const px=X(Math.max(ac.cmin,Math.min(ac.cmax,c))),py=Y(Math.max(ac.wmin,Math.min(ac.wmax,w)));const cls="env-pt"+(ok?"":" bad");
-    const sh=shape==="o"?`<circle cx="${px}" cy="${py}" r="5.5"/>`:shape==="s"?`<rect x="${px-5}" y="${py-5}" width="10" height="10"/>`:`<path d="M${px} ${py-6.5}L${px+6} ${py+4.5}H${px-6}Z"/>`;
-    return `<g class="${cls}">${sh}<text x="${px+9}" y="${py+4}">${lab}</text></g>`};
-  const zOk=inEnv(ac,L.zcg,L.zfw)&&L.zfw<=ac.mzfw,tOk=inEnv(ac,L.tcg,L.tow)&&L.tow<=ac.mtow,lOk=inEnv(ac,L.lcg,L.lw)&&L.lw<=ac.mlw;
-  return `<svg class="env" viewBox="0 0 ${W} ${H}" role="img" aria-label="Centre of gravity envelope">${g}
-   <polygon class="env-poly" points="${poly}"/>${lim(ac.mtow,"MTOW","")}${lim(ac.mlw,"MLW","")}${lim(ac.mzfw,"MZFW","")}
-   <polyline class="env-path" points="${X(L.zcg)},${Y(L.zfw)} ${X(L.lcg)},${Y(L.lw)} ${X(L.tcg)},${Y(L.tow)}"/>
-   ${pt(L.zcg,L.zfw,"o","ZFW",zOk)}${pt(L.lcg,L.lw,"t","LW",lOk)}${pt(L.tcg,L.tow,"s","TOW",tOk)}
-   <text class="env-ax" x="${(l+W-r)/2}" y="${H-4}" text-anchor="middle">CG  %MAC</text><text class="env-ax" x="12" y="${(t+H-b)/2}" transform="rotate(-90 12 ${(t+H-b)/2})" text-anchor="middle">WEIGHT  ${O().unit==="LB"?"1000 LB":"T"}</text></svg>`}
-function seatSvg(L){const ac=L.ac,len=ac.cabin[1]+(ac===ACDB.A359?8:6.5),W=640,H=ac===ACDB.A359?150:120,sx=W/len,cy=H/2,maxN=Math.max(...[ac.J,ac.Y].map(d=>d.ab.reduce((a,b)=>a+b,0)+d.ab.length-1));
-  const fh=H*0.78,sh=fh/(maxN+1.2);const nose=ac.cabin[0]*sx*0.9;
-  let s=`<path class="fus" d="M${nose} ${cy-fh/2}H${W-46}Q${W-6} ${cy-fh/2+4} ${W-4} ${cy}Q${W-6} ${cy+fh/2-4} ${W-46} ${cy+fh/2}H${nose}C${nose*0.35} ${cy+fh/2} 2 ${cy+fh*0.18} 2 ${cy}C2 ${cy-fh*0.18} ${nose*0.35} ${cy-fh/2} ${nose} ${cy-fh/2}Z"/>`;
-  s+=`<path class="ckpt" d="M${nose*0.42} ${cy-fh*0.22}L${nose*0.75} ${cy-fh*0.3}V${cy+fh*0.3}L${nose*0.42} ${cy+fh*0.22}"/>`;
-  L.seats.forEach((q,i)=>{const def=q.c==="J"?ac.J:ac.Y;const tot=q.n+def.ab.length-1;const slot=q.col+q.g;const y=cy-(tot*sh)/2+slot*sh;const w=(q.c==="J"?ac.J.pitch:1)*((ac.cabin[1]-ac.cabin[0])/(ac.J.rows*ac.J.pitch+ac.Y.rows))*sx*0.72;
-    s+=`<rect class="seat ${q.c}${L.fill.has(i)?" on":""}" x="${(q.x*sx-w/2).toFixed(1)}" y="${(y+sh*0.08).toFixed(1)}" width="${w.toFixed(1)}" height="${(sh*0.84).toFixed(1)}" rx="1.5"/>`});
-  return `<svg class="seats" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cabin seat map, ${L.pax} passengers boarded">${s}</svg>`}
-function fuelSvg(L){const ac=L.ac,sp=fuelSplit(L.tof,ac);const fr=(v,c)=>Math.max(0,Math.min(1,v/c));
-  const tank=(id,pts,f,lab,v,x,y)=>`<defs><linearGradient id="${id}" x1="0" y1="1" x2="0" y2="0"><stop offset="${f}" class="fq-on"/><stop offset="${f}" class="fq-off"/></linearGradient></defs><polygon points="${pts}" fill="url(#${id})" class="tank"/><text class="tk-l" x="${x}" y="${y}" text-anchor="middle">${lab}</text><text class="tk-v" x="${x}" y="${y+15}" text-anchor="middle">${fmt(fromKg(v))}</text>`;
-  return `<svg class="fuel" viewBox="0 0 420 150" role="img" aria-label="Fuel tanks">
-   <rect class="fus2" x="188" y="10" width="44" height="130" rx="20"/>
-   ${tank("fqL","188,60 18,108 18,124 188,104",fr(sp.l,ac.tanks.wing),"LEFT",sp.l,110,92)}
-   ${tank("fqR","232,60 402,108 402,124 232,104",fr(sp.r,ac.tanks.wing),"RIGHT",sp.r,310,92)}
-   ${tank("fqC","190,62 230,62 230,102 190,102",fr(sp.c,ac.tanks.ctr),"CTR",sp.c,210,40)}</svg>`}
-V.load=()=>{const L=ldCalc(),x=O(),u=x.unit,ac=L.ac,s=L.s;const capJ=L.seats.filter(q=>q.c==="J").length,capY=L.seats.length-capJ;
-  return `<section class="panel"><div class="ph"><span>Cabin</span><span id="ldPax">${ldPaxTxt(L)}</span></div>
-    <div class="pb seatbox" id="ldSeats">${seatSvg(L)}</div>
-    <div class="pb cabrow"><label class="f"><span>Business <small>/ ${capJ}</small></span><input type="number" min="0" max="${capJ}" data-ld="J" value="${s.J}"></label><label class="f"><span>Economy <small>/ ${capY}</small></span><input type="number" min="0" max="${capY}" data-ld="Y" value="${s.Y}"></label><label class="f">Pax weight ${u}<input type="number" data-ld="pw" value="${s.pw}"></label>
-     <div class="row"><button class="btn" data-ldact="board">Board all</button><button class="btn" data-ldact="empty">Deboard</button></div></div></section>
-  <div class="pf-grid">
-   <section class="panel"><div class="ph"><span>Trim sheet</span><span>${esc(ac.name)} · ${esc(S(x.ac.reg))}</span></div><div class="pb envbox" id="ldEnv">${envSvg(L)}</div>
-    <div class="cells" id="ldCells">${ldCells(L)}</div><div class="pb note">Figures update live. Simplified balance model for simulator use only.</div></section>
-   <div class="pf-r">
-    <section class="panel"><div class="ph"><span>Cargo</span><span>${u}</span></div><div class="pb holds" id="ldHolds">${holdHtml(L)}</div></section>
-    <section class="panel"><div class="ph"><span>Fuel</span><span>${u}</span></div><div class="pb fields"><label class="f">Takeoff fuel<input type="number" data-ld="fuel" value="${s.fuel}"></label></div><div class="pb" id="ldFuel">${fuelSvg(L)}</div></section>
-    <div class="row"><button class="btn" data-ldact="reset">Reset to OFP</button><a class="btn pri" href="#perf">Performance ▶</a></div>
-   </div></div>`};
-function ldPaxTxt(L){return `<b>${L.pax}</b> boarded · planned ${fmt(N((ofp.weights||{}).pax_count))}`}
-function holdHtml(L){const ac=L.ac,s=L.s;return ac.holds.map((h,i)=>{const k=["fwd","aft","bulk"][i];const v=toKg(s[k]||0);const p=Math.min(100,v/h[2]*100);
-  return `<label class="hold"><span class="hk">${h[0]}</span><span class="hbar"><i style="width:${p.toFixed(1)}%" class="${v>h[2]?"over":""}"></i></span><input type="number" min="0" data-ld="${k}" value="${s[k]||0}"><span class="hc">/ ${fmt(fromKg(h[2]))}</span></label>`}).join("")}
-function ldCells(L){const ac=L.ac;const c=(k,v,lim)=>cell(k,fmt(fromKg(v)),lim!=null&&v>lim?"c-red":"");const cg=(k,v,w)=>cell(k,v.toFixed(1),inEnv(ac,v,w)?"c-green":"c-red");
-  return c("ZFW",L.zfw,ac.mzfw)+cg("ZFWCG %",L.zcg,L.zfw)+c("TOW",L.tow,ac.mtow)+cg("TOWCG %",L.tcg,L.tow)+c("LW",L.lw,ac.mlw)+cg("LWCG %",L.lcg,L.lw)+cell("THS",thsTxt(L.tcg))+cell("Payload",fmt(fromKg(L.cargo+L.pax*toKg(L.s.pw))))}
 function thsTxt(cg){const t=AC().ths;const v=t[0][1]+(t[1][1]-t[0][1])*(cg-t[0][0])/(t[1][0]-t[0][0]);const c=Math.max(-2.5,Math.min(3.5,v));return Math.abs(c)<0.05?"0.0":Math.abs(c).toFixed(1)+(c>=0?" UP":" DN")}
-function ldRefresh(){const L=ldCalc();$("#ldEnv").innerHTML=envSvg(L);$("#ldCells").innerHTML=ldCells(L);$("#ldSeats").innerHTML=seatSvg(L);$("#ldFuel").innerHTML=fuelSvg(L);
-  $("#ldPax").innerHTML=ldPaxTxt(L);document.querySelectorAll(".hold").forEach((h,i)=>{const k=["fwd","aft","bulk"][i],v=toKg(L.s[k]||0),c=L.ac.holds[i][2];const b=h.querySelector("i");b.style.width=Math.min(100,v/c*100).toFixed(1)+"%";b.className=v>c?"over":""})}
 
 /* ---------- Performance ---------- */
 /* A321 in-flight landing distance (no failure): a compact model fitted to Airbus in-flight landing data for
@@ -8222,74 +8226,6 @@ function pfCalc(){const s=pfState(),m=s.mode,st=s[m],ac=AC(),apt=pfApt(st.apt),i
     res.toga=toga;res.flex=flex;res.todr=tdr;res.asdr=tdr*(st.cc<6?1.08:1.03);res.v1=v1;res.vr=vr;res.v2=v2;res.ths=thsTxt(L.tcg);
     res.ok=len==null?null:st.cc===1?"no":toga>len?"no":tdr>len*0.98?"marg":"ok";res.over=Math.round(res.w)>ac.mtow}
   return res}
-function rwySvg(R){const H=580,top=78,bot=500,x0=72,x1=148,len=R.len||Math.max(R.m==="ld"?R.f115:R.asdr,6000);
-  const far=Math.max(len,R.m==="ld"?R.f115:R.asdr)*1.04;const sc=(bot-top)/far;const Y=d=>bot-d*sc;const yEnd=Y(len);
-  let s=`<rect class="rw-over" x="${x0}" y="${top}" width="${x1-x0}" height="${Math.max(0,yEnd-top)}"/>`;
-  s+=`<rect class="rw" x="${x0}" y="${yEnd}" width="${x1-x0}" height="${bot-yEnd}"/>`;
-  for(let i=0;i<8;i++)s+=`<rect class="rw-key" x="${x0+6+i*8.6}" y="${bot-34}" width="5" height="28"/>`;
-  s+=`<text class="rw-id" x="${(x0+x1)/2}" y="${bot-44}" text-anchor="middle">${esc(R.st.rwy||"—")}</text>`;
-  for(let y=bot-70;y>yEnd+14;y-=36)s+=`<rect class="rw-cl" x="${(x0+x1)/2-1.5}" y="${y-18}" width="3" height="18"/>`;
-  const step=len>9000?2000:1000;for(let d=0;d<=far;d+=step){const y=Y(d);s+=`<line class="rw-tick" x1="${x0-12}" x2="${x0-4}" y1="${y}" y2="${y}"/><text class="rw-tk" x="${x0-15}" y="${y+3.5}" text-anchor="end">${d/1000}k</text>`}
-  const col=R.ok==="no"?"red":R.ok==="marg"?"amber":"green";
-  const labs=[];const mark=(d,lab,cls)=>{const y=Y(d);labs.push({y,lab,cls});return `<line class="rw-m ${cls||""}" x1="${x0-2}" x2="${x1+10}" y1="${y}" y2="${y}"/>`};
-  if(R.m==="ld"){s+=`<rect class="rw-bar air" x="${x0+10}" y="${Y(R.air)}" width="${x1-x0-20}" height="${bot-Y(R.air)}"/><rect class="rw-bar ${col}" x="${x0+10}" y="${Y(R.ldr)}" width="${x1-x0-20}" height="${Y(R.air)-Y(R.ldr)}"/>`;
-    s+=mark(R.ldr,"LDR",col)+mark(R.f115,"×1.15",col+" dash")+mark(R.air,"TDZ","")}
-  else{s+=`<rect class="rw-bar ${col}" x="${x0+10}" y="${Y(R.todr)}" width="${x1-x0-20}" height="${bot-Y(R.todr)}"/>`;
-    const vd=v=>R.todr*0.78*Math.pow(v/R.v2,2);s+=mark(vd(R.v1),"V1","cyan")+mark(vd(R.vr),"VR","cyan")+mark(R.todr,"35 FT",col)+mark(R.asdr,"ASDR",col+" dash")}
-  /* labels that land on the same spot are spread out */
-  labs.sort((a,b)=>a.y-b.y);for(let i=1;i<labs.length;i++)if(labs[i].y-labs[i-1].y<11)labs[i].y=labs[i-1].y+11;
-  s+=labs.map(l=>`<text class="rw-ml ${l.cls||""}" x="${x1+13}" y="${l.y+4}">${l.lab}</text>`).join("");
-  if(R.len)s+=`<line class="rw-end" x1="${x0}" x2="${x1}" y1="${yEnd}" y2="${yEnd}"/>`;
-
-  const wa=Math.atan2(-R.xw,-R.hw)*180/Math.PI;const sp=Math.hypot(R.hw,R.xw);
-  s+=`<g transform="translate(${x0-6},32)"><circle class="wnd-c" r="18"/>${sp>0?`<path class="wnd-a" transform="rotate(${wa})" d="M0 -14V11M-5 5L0 12 5 5"/>`:""}</g><text class="rw-ml" x="${x0+20}" y="29">${R.hw>=0?"HW":"TW"} ${Math.abs(R.hw)} KT</text><text class="rw-ml" x="${x0+20}" y="43">XW ${Math.abs(R.xw)} KT ${R.xw>0?"R":R.xw<0?"L":""}</text>`;
-  return `<svg class="rwy" viewBox="0 0 230 ${H-50}" role="img" aria-label="Runway distance diagram">${s}</svg>`}
-function pfOut(R){const u=v=>v==null||!isFinite(v)?"—":fmt(v);const cls=R.ok==="no"?"c-red":R.ok==="marg"?"c-amber":R.ok==="ok"?"c-green":"";
-  const msg=R.ok==null?"Enter the runway length to check the distances.":R.m==="ld"?(R.ok==="ok"?"Factored distance fits the runway.":R.ok==="marg"?"Fits unfactored only. Check conditions and consider another runway.":"Landing distance exceeds the runway."):(R.ok==="ok"?(R.flex!=null?"FLEX takeoff available.":"TOGA required."):R.ok==="marg"?"TOGA required — little margin.":R.st.cc===1?"No takeoff on POOR runway.":"Runway too short at this weight.");
-  const warn=(R.over?`<div class="pb c-red" style="font-weight:700">Weight above ${R.m==="ld"?"MLW":"MTOW"}</div>`:"")+(R.xwOver?`<div class="pb c-red" style="font-weight:700">Crosswind ${Math.abs(R.xw)} kt above the ${R.xwMax} kt limit for runway code ${R.st.cc}</div>`:"");
-  const dist=R.m==="ld"?`<div class="cells dist">${cell("LDA FT",u(R.len))}${cell("LDR FT",u(R.ldr),cls)}${cell("1.15 LDR FT",u(R.f115),cls)}</div><div class="cells">${cell("VLS",R.vls)}${cell("VAPP",R.vapp+(R.cor!=null?` <small>+${R.cor}</small>`:""),"c-cyan")}${cell("Margin FT",R.len?u(R.len-R.f115):"—",cls)}</div>`
-   :`<div class="cells dist">${cell("TORA FT",u(R.len))}${cell("TODR FT",u(R.todr),cls)}${cell("ASDR FT",u(R.asdr),cls)}</div><div class="cells spd">${cell("FLEX",R.flex!=null?R.flex+"°":"TOGA","c-cyan")}${cell("V1",R.v1,"c-cyan")}${cell("VR",R.vr,"c-cyan")}${cell("V2",R.v2,"c-cyan")}${cell("THS",R.ths)}${cell("CONF",esc(R.st.flaps))}</div>`;
-  return `${rwySvg(R)}${dist}${warn}<div class="pb note ${cls}">${msg}</div>`}
-const tog=(k,opts,v)=>`<div class="seg tg">${opts.map(o=>`<button data-pfset="${k}:${o}" aria-pressed="${String(v)===String(o)}">${o}</button>`).join("")}</div>`;
-V.perf=()=>{if(pfDs)return V.descent();const s=pfState(),m=s.mode,st=s[m],R=pfCalc(),x=O(),u=x.unit,ac=R.ac;if(vam.url&&R.icao)txLoad(R.icao);
-  const rk=Object.keys(R.rws);const apts=m==="to"?["DEP"]:["DEST","ALTN"].filter(k=>S(pfApt(k).icao_code));
-  const metar=wxFor(x).find(a=>a[1]===st.apt);
-  return `<div class="pf-grid"><div class="pf-l">
-   <section class="panel"><div class="ph"><span>Runway</span><span>${apts.length>1?`<span class="seg">${apts.map(k=>`<button data-pfset="apt:${k}" aria-pressed="${st.apt===k}">${k} ${esc(S(pfApt(k).icao_code))}</button>`).join("")}</span>`:`<b>${esc(R.icao)}</b>`}</span></div>
-    <div class="pb fields"><label class="f">Runway${rk.length?`<select data-pf="rwy">${(rk.includes(st.rwy)?rk:[st.rwy||""].concat(rk)).map(k=>`<option ${k===st.rwy?"selected":""}>${esc(k)}</option>`).join("")}</select>`:`<input type="text" data-pf="rwy" value="${esc(st.rwy||"")}">`}</label>
-     <label class="f">${m==="to"?"TORA":"LDA"} FT<input type="number" data-pf="len" placeholder="${R.rws[st.rwy]?fmt(R.rws[st.rwy].len):"enter"}" value="${st.len||""}"></label>
-     <div class="f"><span>Source</span><b class="srcv">${esc(R.src||"none")}${R.rws[st.rwy]?" · "+R.rws[st.rwy].hdg+"°":""}</b></div></div>
-    <div class="rcc">${RCC.map(([n,l])=>`<button class="cc${n}" data-pfset="cc:${n}" aria-pressed="${st.cc===n}"><b>${n}</b>${l}</button>`).join("")}</div></section>
-   <section class="panel"><div class="ph"><span>Weather</span>${metar&&S(metar[3])?`<button class="btn sm" data-pfact="metar">Apply METAR</button>`:""}</div>
-    ${metar&&S(metar[3])?`<div class="raw">${esc(metar[3])}</div>`:""}
-    <div class="pb fields"><label class="f">Wind °<input type="number" data-pf="wd" value="${st.wd}"></label><label class="f">Wind KT<input type="number" data-pf="ws" value="${st.ws}"></label>${m==="ld"?`<label class="f">Gust KT<input type="number" data-pf="gust" value="${st.gust||""}"></label>`:""}<label class="f">OAT °C<input type="number" data-pf="oat" value="${st.oat}"></label><label class="f">QNH hPa<input type="number" data-pf="qnh" value="${st.qnh}"></label>${m==="ld"?`<label class="f">Slope % down<input type="number" step="0.1" data-pf="slope" value="${st.slope||""}" placeholder="0"></label>`:""}</div></section>
-   <section class="panel"><div class="ph"><span>Aircraft config</span><span>${esc(ac.name)}</span></div>
-    <div class="cfg">
-     <div class="cf"><span>${m==="to"?"TOW":"LDW"} ${u}</span><b class="${R.over?"c-red":""}">${fmt(fromKg(R.w))}</b><a href="#load" class="sm">Loadsheet ▶</a></div>
-     <div class="cf"><span>Flaps</span>${tog("flaps",m==="to"?ac.flaps:ac.ldFlaps,st.flaps)}</div>
-     ${m==="ld"?`<div class="cf"><span>Autobrake</span>${tog("abk",["LOW","MED","MAX"],st.abk)}</div><div class="cf"><span>Reversers</span>${tog("rev",["ON","IDLE"],st.rev)}</div><div class="cf"><span>Autoland</span>${tog("al",["OFF","ON"],st.al)}</div>`
-      :`<div class="cf"><span>Packs</span>${tog("packs",["ON","OFF"],st.packs)}</div>`}
-     <div class="cf"><span>Anti-ice</span>${tog("ai",["OFF","ON"],st.ai)}</div></div></section>
-   <p class="note">${m==="ld"&&ac===ACDB.A21N?"In-flight landing distance from a model fitted to Airbus A321 data (A321ceo for now), without margins; the factored value adds 15 %. VAPP = VLS + APPR COR. Runway code from the RCAM, with its crosswind limit.":`Simplified ${esc(ac.name)} model for simulator use. It is not certified data and does not model obstacles or climb limits.`} For simulator use only.</p>
-  </div>
-  <div class="pf-r"><section class="panel rwyp"><div class="ph"><span>${m==="to"?"Takeoff":"Landing"} distance</span><b>${esc(R.icao)} ${esc(st.rwy||"")}</b></div><div id="pfOut">${pfOut(R)}</div></section></div></div>`};
-function pfRefresh(){const o=$("#pfOut");if(o)o.innerHTML=pfOut(pfCalc())}
-document.addEventListener("click",e=>{const t=e.target.closest("button");if(!t)return;
-  if(t.dataset.pfmode){const md=t.dataset.pfmode;pfDs=md==="ds";store.set("pfDs",pfDs);if(!pfDs){const s=pfState();s.mode=md;pfSave(s)}render();return}
-  if(t.dataset.pfset){const s=pfState(),st=s[s.mode];let [k,v]=t.dataset.pfset.split(":");if(k==="cc")v=+v;st[k]=v;
-    if(k==="apt"){const a=pfApt(v);st.rwy=S(a.plan_rwy);st.len=null;pfApply(st,v)}pfSave(s);render();return}
-  if(t.dataset.pfact==="metar"){const s=pfState(),st=s[s.mode];if(pfApply(st,st.apt)){pfSave(s);toast("METAR applied");render()}return}
-  if(t.dataset.ldact){const x=O(),key="ld:"+x.id;let s=ldState();const seats=seatLayout(AC());const capJ=seats.filter(q=>q.c==="J").length;
-    if(t.dataset.ldact==="reset"){store.set(key,null);render();toast("Reset to OFP");return}
-    if(t.dataset.ldact==="board"){const pax=Math.round(N((ofp.weights||{}).pax_count)||0);s.J=Math.min(capJ,Math.round(pax*capJ/seats.length));s.Y=Math.min(seats.length-capJ,pax-s.J)}
-    if(t.dataset.ldact==="empty"){s.J=0;s.Y=0}store.set(key,s);render();return}
-});
-document.addEventListener("input",e=>{const t=e.target;
-  if(t.dataset.pf&&t.tagName==="INPUT"){const s=pfState(),st=s[s.mode];const k=t.dataset.pf;if(k==="rwy"){st.rwy=t.value.trim().toUpperCase()}else{const v=parseFloat(t.value);st[k]=isFinite(v)?v:(k==="len"?null:0)}pfSave(s);pfRefresh();return}
-  if(t.dataset.ld){const x=O(),s=ldState(),k=t.dataset.ld;let v=Math.max(0,parseFloat(t.value)||0);const seats=seatLayout(AC()),capJ=seats.filter(q=>q.c==="J").length;
-    if(k==="J")v=Math.min(capJ,Math.round(v));if(k==="Y")v=Math.min(seats.length-capJ,Math.round(v));s[k]=v;store.set("ld:"+x.id,s);ldRefresh()}
-});
-document.addEventListener("change",e=>{const t=e.target;if(t.tagName==="SELECT"&&t.dataset.pf==="rwy"){const s=pfState();s[s.mode].rwy=t.value;s[s.mode].len=null;pfSave(s);render()}});
 
 document.addEventListener("click",async e=>{
   const t=e.target.closest("button");if(!t||t.id==="homeBtn"||t.id==="homeInd")return;const x=O();
@@ -8298,9 +8234,6 @@ document.addEventListener("click",async e=>{
   if(t.dataset.wxsel){wxSel=t.dataset.wxsel;store.set("wxSel",wxSel);render();return}
   if(t.dataset.lgtab){lgTab=t.dataset.lgtab;store.set("lgTab",lgTab);pendingDel=null;render();return}
   if(t.dataset.psec){psec=t.dataset.psec;store.set("psec",psec);pendingReset=null;render();return}
-  if(t.dataset.step){const [id,d]=t.dataset.step.split(":");const el=$("#"+id);if(el){el.value=(parseFloat(el.value)||0)+ +d;calcTools()}return}
-  if(t.dataset.uc){ucMode=t.dataset.uc;store.set("ucMode",ucMode);render();return}
-  if(t.dataset.ucswap){const out=$("#ucOut").textContent.replace(/,/g,"");ucMode=UC_SWAP[ucMode];store.set("ucMode",ucMode);if(isFinite(parseFloat(out)))store.set("ucV",+parseFloat(out).toFixed(2));render();return}
   if(t.id==="rtCopy"){try{await navigator.clipboard.writeText($("#rtStr").textContent);toast("Route copied")}catch(err){toast("The browser blocked copying")}return}
   if(t.dataset.themeSet){store.set("theme",t.dataset.themeSet);applyTheme();render();return}
   if(t.dataset.wake){setWake(t.dataset.wake==="1");return}
@@ -8351,7 +8284,7 @@ document.addEventListener("click",async e=>{
   if(t.id==="chInv"){CH.invert=!CH.invert;store.set("chInvert",CH.invert);render();return}
   if(t.id==="chBack"){CH.sel=null;chDrop();render();return}
   if(t.id==="mapIn"||t.id==="mapOut"){mapZoomSmooth(t.id==="mapIn"?1:-1);return}
-  if(t.id==="mapFit"){MAP.c=null;MAP.follow=false;mapFit();drawMap();const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","false");return}
+  if(t.id==="mapFit"){MAP.follow=false;/* RTM: a smooth flight to the whole route */rmFlyFit();const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","false");return}
   if(t.id==="mapMe"){const me=mapMine();if(!me)return;mapFollowSet(!MAP.follow);if(MAP.follow){MAP.z=Math.max(MAP.z,me.groundspeed<60?15:9);mapFollow()}drawMap();updMapNote();return}
   
   if(t.dataset.ml){const k=t.dataset.ml;ML[k]=!ML[k];store.set("mapL",ML);if(k==="tiles")MAP.tileFail=false;t.setAttribute("aria-pressed",String(ML[k]));if(MAP.sel&&((k==="traffic"&&MAP.sel.t==="ac")||(k==="sig"&&MAP.sel.t==="sig"))){MAP.sel=null;mapInfo()}mapLoadAll();drawMap();updMapNote();return}
@@ -8379,7 +8312,6 @@ document.addEventListener("input",e=>{const t=e.target;
   if(t.id==="sbUser"&&$("#sbOpen"))$("#sbOpen").href=sbHref(t.value);
   if(t.id==="nnQ")filterNN(t.value);
   if(/^cd[HMS]$/.test(t.id)){const g=id=>Math.max(0,parseInt($("#"+id).value)||0);cd.dur=Math.min(86399,g("cdH")*3600+Math.min(59,g("cdM"))*60+Math.min(59,g("cdS")));store.set("cd",cd)}
-  if(["perf","convert"].includes(cur))calcTools();
 });
 document.addEventListener("change",e=>{if(e.target.dataset&&e.target.dataset.ot){const x=O(),key="oooi:"+x.id,o=store.get(key,{});const v=e.target.value.replace(/\D/g,"");
     if(!v)delete o[e.target.dataset.ot];else if(/^([01]\d|2[0-3])[0-5]\d$/.test(v))o[e.target.dataset.ot]=v.slice(0,2)+":"+v.slice(2);else toast("Use HHMM, e.g. 1342");store.set(key,o);render();return}
@@ -8590,8 +8522,7 @@ const EFB_BUILD=(document.querySelector('meta[name="efb-build"]')||{}).content||
 /* ===== Flight types =====
    Polaris flight numbers say what kind of flight it is (PAW1-8 international flagship, 11-98 international,
    101-198 domestic flagship, 301-398 training, 601-698 delivery (DF), 701-898 domestic, 901-998 extra callsign).
-   A tag with the type sits next to the flight number in the Roster, the calendar widget, Dispatch, Flight Plan and
-   Flight; a flight to or from Washington National (KDCA) also gets SFRA, the Special Flight Rules Area. */
+   A tag with the type sits next to the flight number in the calendar widget, Dispatch, Download and Flight; a flight to or from Washington National (KDCA) also gets SFRA, the Special Flight Rules Area. */
 const FT_LIST=[[1,8,"Intl Flagship","#A78970",1],[11,98,"International","#1A6772"],[101,198,"Domestic Flagship","#D9772E",1],[301,398,"Training","#C9533F"],
   [601,698,"Delivery","#B0679A",0,"DF"],[701,898,"Domestic","#D99A4E"],[901,998,"Extra Callsign","#3F8F98"]];
 const FT_SFRA=["KDCA"];
@@ -8611,7 +8542,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .ft svg,.route .mid .ft svg{width:10px;height:10px;max-width:none;flex:none}
 .ft .ft-k{font-style:normal;font-weight:700;padding-right:4px;margin-right:1px;border-right:1px solid currentColor}
 .ticket .th .fts{margin-left:0;margin-top:5px;display:flex}
-.rs-lm .fts{margin:0 8px 0 0}
 .hero .mid .fts{margin:6px 0 0}
 .ticket .th .ft:not(.flag){color:#fff;background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1px rgba(255,255,255,.4)}
 .w-cal .fts{margin-left:5px}.w-cal .ft{font-size:9px;padding:2px 5px}
@@ -8621,7 +8551,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
    Pages to write on during a flight: lined or grid paper, and forms for a clearance (CRAFT), ATIS, takeoff and
    landing data, a holding, a fuel and position log, and a PIREP. Type into the boxes and write over them with the same
    pens as the OFP (red, blue, green, black, highlighter, eraser), on day or night paper. Forms fill themselves from the
-   flight plan, the ATIS and Performance. Pages are grouped by flight.
+   flight plan, the ATIS and the performance sums. Pages are grouped by flight.
    Pages live on this device (IndexedDB) and, while signed in, on the EFB server too, so they follow the pilot to
    every device (Worker kb.js; only the pilot can read them). The newer copy of a page wins. */
 {const _ac=appChrome;appChrome=function(id){const r=_ac.apply(this,arguments);if(id==="kneeboard"){KB.fx="open";KB.sheet=false;KB.menu=false;screenEl.dataset.layout="full";setTimeout(()=>kbSync(),0)}return r}}
@@ -8718,7 +8648,7 @@ const KB_T={
   grid:{name:"Grid",d:"Squared paper for sketches"},
   craft:{name:"Clearance (CRAFT)",d:"Clearance limit, Route, Altitude, Frequency, Transponder",fill:"Fill from flight plan"},
   atis:{name:"ATIS",d:"Information, wind, visibility, clouds, QNH, runway",fill:"Fill from ATIS"},
-  told:{name:"Takeoff & Landing",d:"Runways, flaps, speeds and distances",fill:"Fill from Performance"},
+  told:{name:"Takeoff & Landing",d:"Runways, flaps, speeds and distances",fill:"Fill from the plan"},
   hold:{name:"Holding",d:"Fix, inbound course, turns, legs, EFC, with a picture"},
   fuel:{name:"Fuel & Position Log",d:"Waypoints with planned and actual times and fuel",fill:"Fill from flight plan"},
   pirep:{name:"PIREP",d:"Pilot weather report in the UA / UUA order",fill:"Fill time and aircraft"}};
@@ -9232,7 +9162,7 @@ document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest
   goApp(id)});
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-ftgo],[data-fdoc],[data-ftset]");if(!t||!isFl(cur))return;const d=t.dataset;
   if(d.ftgo){goApp(d.ftgo);return}
-  if(d.fdoc){if(d.fdoc==="ofpdoc"){goApp("ofpdoc");return}ofpTab=d.fdoc;store.set("ofpTab",d.fdoc);goApp("ofp");return}
+  if(d.fdoc){goApp("ofpdoc");return}
   if(d.ftset!=null)goApp("flset")});
 
 /* A pilot's own Home Screen from before: Flight takes the Dock place of the first app it took in (Flight Plan, Map,
@@ -9251,16 +9181,11 @@ EYEBROW.docs=x=>ofp._sample?"No plan loaded":`${x.flight} · ${S(x.o.icao_code)}
 EYEBROW.messages=()=>"ACARS";EYEBROW.more=()=>"Polaris EFB";
 
 /* ---------- Documents: the flight's papers ---------- */
-const FD_I={ofpdoc:FT_I.docs,sum:'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 12.5h8M8 16h5"/>',brief:'<path d="M7.5 18.5h10a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6-1.3 3.9 3.9 0 0 0-.8 8.3z"/>',
-  fuel:'<path d="M5 20.5V5.5a1.5 1.5 0 0 1 1.5-1.5h6A1.5 1.5 0 0 1 14 5.5v15M3.5 20.5h12M14 9h2.2l2.3 2.3V17a1.5 1.5 0 0 0 3 0V8.5L18.5 5.5"/><path d="M7.5 7.5h4v4h-4z"/>',
-  route:'<circle cx="6" cy="17.5" r="2.2"/><circle cx="18" cy="6.5" r="2.2"/><path d="M8 16.5c4-1 2-6 6-8l2.2-1"/>',navlog:'<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 7.6 1.9-3.2 1.9 3.2zM3.5 13.6l1.9-3.2 1.9 3.2zM3.5 19.6l1.9-3.2 1.9 3.2z"/>',
-  oooi:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/>',notam:'<path d="M12 3.5 21 19.5H3z"/><path d="M12 9.5v4.5M12 16.8v.1"/>'};
-const FD=[["ofpdoc","OFP","The operational flight plan, page by page as SimBrief prints it, with the pens"],["sum","Overview","Route, fuel, weights and times at a glance"],["brief","Briefing","The whole route on one page, with the weather"],
-  ["fuel","Fuel","Planned fuel, burn and reserves"],["route","Route","The route string and the airways"],["navlog","Nav Log","Waypoint by waypoint"],["oooi","Block Times","Out, off, on and in (OOOI)"],["notam","NOTAMs","For the airports of the flight"]];
+const FD_I={ofpdoc:FT_I.docs};
+const FD=[["ofpdoc","OFP","The operational flight plan, page by page as SimBrief prints it, with the pens"]];
 const fdRow=(attr,ic,t,sub)=>`<button type="button" class="fd-row" ${attr}><span class="fd-ic"><svg viewBox="0 0 24 24" aria-hidden="true">${ic}</svg></span><span class="fd-t"><b>${t}</b><small>${sub}</small></span><svg class="fd-ch" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>`;
 /* ---------- Documents, laid out like ForeFlight's (Nov 2026) ----------
-   Left, where documents come from. This Flight: the papers of the SimBrief plan (OFP, Overview, Briefing, Fuel, Route,
-   Nav Log, Block Times, NOTAMs), always on the iPad. Polaris Airways: the company's drive, with the manuals, SOPs and
+   Left, where documents come from. This Flight: the SimBrief plan's OFP, always on the iPad. Polaris Airways: the company's drive, with the manuals, SOPs and
    notices that staff publish on the admin's Documents tab, in folders. Right, their covers in a grid (or a list), a
    search, and a green tick for what is on this device. A Polaris document comes down the first time it is opened (or
    with Download All) and is kept in the browser's Cache Storage, so it opens offline; when staff replace it, the newer
@@ -9271,7 +9196,7 @@ const fdRow=(attr,ic,t,sub)=>`<button type="button" class="fd-row" ${attr}><span
 const DOC={src:store.get("docSrc","polaris")==="flight"?"flight":"polaris",dir:"",view:store.get("docView","grid")==="list"?"list":"grid",q:"",edit:false,
   list:store.get("docList",null),at:0,loading:null,err:"",dl:new Map(),queue:[],pumping:false,cov:new Map(),covBusy:new Set(),covFail:new Map(),have:new Set(),mem:new Map(),
   seen:store.get("docSeen",null),visit:store.get("docVisit",0)||0,fx:"",persist:false,warned:false,menu:false,armAll:false};
-const DOC_CACHE="pefb-docs-v1",DOC_FL=["ofpdoc","sum","brief","fuel","route","navlog","oooi","notam"];
+const DOC_CACHE="pefb-docs-v1";
 const docList=()=>(DOC.list&&Array.isArray(DOC.list.docs))?DOC.list.docs:[];
 const docFind=id=>docList().find(d=>d.id===id)||null;
 const docKey=(id,v,ext)=>location.origin+"/__pefb-docs/"+encodeURIComponent(id)+"/"+v+"."+(ext||"pdf");
@@ -9392,8 +9317,7 @@ const DK_I={
   toc:'<path d="M4 6h16M8 10.5h12M8 15h12M4 19.5h16"/>',
   moon:'<path d="M19.5 14.6A7.6 7.6 0 0 1 9.4 4.5a7.6 7.6 0 1 0 10.1 10.1z"/>'};
 const dkSvg=(k,cls)=>`<svg${cls?` class="${cls}"`:""} viewBox="0 0 24 24" aria-hidden="true">${DK_I[k]}</svg>`;
-const DKF={ofpdoc:["Operational Flight Plan","OFP"],sum:["Flight Summary","Overview"],brief:["Route Briefing","Briefing"],fuel:["Fuel Plan","Fuel"],
-  route:["Route and Airways","Route"],navlog:["Navigation Log","Nav Log"],oooi:["Block Times","OOOI"],notam:["Notices to Airmen","NOTAMs"]};
+const DKF={ofpdoc:["Operational Flight Plan","OFP"]};
 const DK_MON=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
 /* a printed cover for each of the flight's papers */
 function dkPaper(k,x){const f=DKF[k]||["",k],t=N(ofp.times&&ofp.times.sched_out)||N(ofp.params&&ofp.params.time_generated),dt=t?new Date(t*1000):null,ac=S(x.ac.icaocode)||S(x.ac.name);
@@ -9453,7 +9377,7 @@ function dkHead(){const pol=DOC.src==="polaris",x=O(),q=DOC.q.trim(),L=dkScope()
     else st=`<button type="button" class="dk-sync" data-dk="dlall" title="Download ${need.length} (${docFmt(need.reduce((s,d)=>s+(+d.size||0),0))})" aria-label="Download ${need.length} document${need.length===1?"":"s"}">${dkSvg("cloud")}<b>${need.length}</b></button>`}
   return `<div class="dk-head"><div class="dk-hl">${back}</div><h2 class="dk-t">${esc(title)}</h2><div class="dk-hr">${st}</div></div>`}
 function dkFlight(){if(ofp._sample)return dkEmpty(dkSvg("binder"),"No flight plan loaded","Fetch your SimBrief plan in Download and its OFP appears here, page by page as SimBrief prints it.",`<button type="button" class="dk-btn" data-ftgo="simbrief">Go to Download</button>`);
-  const q=DOC.q.trim().toLowerCase(),x=O(),L=FD.filter(([k,t,dd])=>k==="ofpdoc"&&(!q||(t+" "+dd+" "+(DKF[k]||[""])[0]).toLowerCase().includes(q)));if(!L.length)return dkNone();
+  const q=DOC.q.trim().toLowerCase(),x=O(),L=FD.filter(([k,t,dd])=>(!q||(t+" "+dd+" "+(DKF[k]||[""])[0]).toLowerCase().includes(q)));if(!L.length)return dkNone();
   const ok=`<span class="dk-st ok" title="On this device">${dkSvg("check")}</span>`;
   return DOC.view==="list"?`<div class="dk-list">${L.map(([k,t,dd],i)=>`<button type="button" class="dk-li" data-fdoc="${k}" style="--i:${i}"><span class="dk-lc">${dkPaper(k,x)}</span><span class="dk-lt"><b>${esc(t)}</b><small>${esc(dd)}</small></span>${ok}</button>`).join("")}</div>`
     :`<div class="dk-grid">${L.map(([k,t],i)=>`<button type="button" class="dk-tile" data-fdoc="${k}" style="--i:${i}"><span class="dk-cv">${dkPaper(k,x)}${ok}</span><span class="dk-cap"><b>${esc(t)}</b><small>${esc(x.flight)} · ${esc(S(x.o.icao_code))} → ${esc(S(x.d.icao_code))}</small></span></button>`).join("")}</div>`}
@@ -10653,8 +10577,8 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 
 /* the OFP's cover in Documents: the top of its first page, as SimBrief prints it (drawn as SVG text, so a browser's
    minimum type size cannot stretch it) */
-function dkOfpCover(){try{const h=odHtml();if(!h)return"";const d=document.createElement("div");d.innerHTML=h.replace(/<br\s*\/?>/gi,"\n").replace(/<\/(p|div|tr|h\d)>/gi,"\n");
-  let L=(d.textContent||"").replace(/\r/g,"").split("\n").map(x=>x.replace(/\s+$/,""));while(L.length&&!L[0].trim())L.shift();if(L.length<4)return"";
+function dkOfpCover(){try{const h=odHtml();if(!h)return"";/* the plan's text, read in an inert document (nothing in it loads or runs) */const d=new DOMParser().parseFromString(h.replace(/<br\s*\/?>/gi,"\n").replace(/<\/(p|div|tr|h\d)>/gi,"\n"),"text/html").body;
+  let L=((d&&d.textContent)||"").replace(/\r/g,"").split("\n").map(x=>x.replace(/\s+$/,""));while(L.length&&!L[0].trim())L.shift();if(L.length<4)return"";
   L=L.slice(0,58);const w=Math.max(60,...L.map(x=>x.length)),W=Math.round(w*7.82+56),H=Math.round(W*11/8.5);
   return `<svg class="dk-ofp" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMin slice" aria-hidden="true"><rect width="${W}" height="${H}" fill="#fff"/>${L.map((t,i)=>t?`<text x="28" y="${40+i*15.4}" xml:space="preserve">${esc(t)}</text>`:"").join("")}</svg>`}catch(e){return""}}
 {const _p=dkPaper;dkPaper=function(k,x){if(k==="ofpdoc"){const c=dkOfpCover();if(c)return c}return _p.apply(this,arguments)}}
@@ -10672,7 +10596,9 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 @container screen (min-width:761px){.screen .chwrap.split.split{grid-template-columns:var(--sdw) minmax(0,1fr)}}
 @media (min-width:821px){.screen .kb.kb{grid-template-columns:var(--sdw) 1fr}}
 /* the tab bar: a light grey by day, so it reads as a bar under the white panels */
-:root:not([data-theme="dark"]) .screen{--ft-bg:#E6EBEC}
+/* MUI: by day only. Automatic with a dark system keeps the dark bar (before, it got this grey under the night ink) */
+:root[data-theme="light"] .screen{--ft-bg:#E6EBEC}
+@media not all and (prefers-color-scheme:dark){:root:not([data-theme="dark"]) .screen{--ft-bg:#E6EBEC}}
 /* the OFP's cover in Documents: its first page */
 .dk-ofp{position:absolute;inset:0;width:100%;height:100%;background:#fff;display:block}
 .dk-ofp text{font-family:ui-monospace,Menlo,Consolas,"Courier New",monospace;font-size:13px;fill:#111;white-space:pre}
@@ -10918,18 +10844,26 @@ document.head.insertAdjacentHTML("beforeend",`<style>
    A bar the width of the Map in place of the small player: Layers, the layer's name and frame, the frame's time; the
    colour scale; then play, NOW, back, a timeline of the frames to tap or drag along, and forward. The Map's panels
    and notes sit above it (--mb). */
-const RBX={drag:false};
+/* MUI: shown only while the Radar layer is on, and then as a small chip by the (i) button (play, the frame's time):
+   the full timeline and colour scale open from the chip and fold back into it, and only the full one takes room at
+   the Map's bottom edge (--rbh). The map itself always fills the view under it, so nothing needs resizing. The
+   choice is kept (rbFull). */
+const RBX={drag:false,full:store.get("rbFull",false)};
 const rbZ=t=>{const d=new Date(t*1000);return pad(d.getUTCHours())+pad(d.getUTCMinutes())+"Z"};
 radarBar=function(){const el=$("#radarBar");if(!el)return;const wrap=el.parentElement,off=!ML.radar||!RADAR.frames.length||RADAR.err;
-  if(wrap)wrap.classList.toggle("rb-on",!off);/* set only when it changes: showing it plays its opening animation */
-  if(off){if(!el.hidden)el.hidden=true;return}if(el.hidden)el.hidden=false;el.classList.add("rbx");el.classList.remove("rb-c");
+  if(wrap)wrap.classList.toggle("rb-on",!off&&RBX.full);/* set only when it changes: showing it plays its opening animation */
+  if(off){if(!el.hidden)el.hidden=true;return}if(el.hidden)el.hidden=false;el.classList.toggle("rbx",RBX.full);el.classList.toggle("rbm",!RBX.full);el.classList.remove("rb-c");
   const F=RADAR.frames,n=F.length,i=Math.max(0,Math.min(n-1,RADAR.i==null?n-1:RADAR.i)),f=F[i],ago=Math.max(0,Math.round((Date.now()/1000-f.time)/60)),live=i===n-1;
+  const playB=`<button type="button" class="rbx-ic" data-rb="play" aria-label="${RADAR.play?"Pause":"Play"} radar loop">${RADAR.play?'<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'}</button>`;
+  /* MUI: the chip */
+  if(!RBX.full){const h=`<div class="rbm-in">${playB}<button type="button" class="rbm-t${live?" live":""}" data-rb="full" aria-expanded="false" aria-label="Radar ${rbZ(f.time)}, ${live?"latest":ago+" min ago"}. Show radar timeline"><svg viewBox="0 0 24 24" aria-hidden="true" class="rd"><path d="M12 12 19 5"/><path d="M5.6 5.6a9 9 0 1 0 12.8 0M8.5 8.5a5 5 0 1 0 7 0"/><circle cx="12" cy="12" r="1.3"/></svg><b>${rbZ(f.time)}</b><span>${live?"Latest":ago+" min"}</span><svg viewBox="0 0 24 24" aria-hidden="true" class="cv"><path d="M6 15l6-6 6 6"/></svg></button></div>`;
+    if(el._rbh!==h){const fk=rbFocusSel(el);el._rbh=h;el.innerHTML=h;if(fk){const q=el.querySelector(fk);if(q)q.focus()}}return}
   /* a label under the half hours; under every frame when there are few */
   const lab=k=>n<=7||new Date(F[k].time*1000).getUTCMinutes()%30===0;
   /* asked for at every frame of a pan: only rewritten when it changes, so a press on a button is not lost */
   const html=`<div class="rbx-top"><button type="button" class="rbx-btn" data-rb="layers">Layers</button>
       <div class="rbx-t"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12 19 5M12 12a0 0 0 0 0 0 0"/><path d="M5.6 5.6a9 9 0 1 0 12.8 0M8.5 8.5a5 5 0 1 0 7 0"/><circle cx="12" cy="12" r="1.3"/></svg><b>Radar</b><span class="rbx-n">${i+1}/${n}</span></div>
-      <span class="rbx-now${live?" live":""}"><b>${rbZ(f.time)}</b>${live?"Latest":ago+" min ago"}</span></div>
+      <div class="rbx-end"><span class="rbx-now${live?" live":""}"><b>${rbZ(f.time)}</b>${live?"Latest":ago+" min ago"}</span><button type="button" class="rbx-btn rbx-min" data-rb="min" aria-expanded="true" aria-label="Hide radar timeline"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button></div></div>
     <div class="rbx-leg" aria-hidden="true"><i></i><div><span>Light</span><span>Moderate</span><span>Heavy</span><span>Extreme</span></div></div>
     <div class="rbx-row"><button type="button" class="rbx-ic" data-rb="play" aria-label="${RADAR.play?"Pause":"Play"} radar loop">${RADAR.play?'<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'}</button>
       <button type="button" class="rbx-ic rbx-nowb" data-rb="now" aria-label="Latest frame"${live?" disabled":""}>NOW</button>
@@ -10937,10 +10871,16 @@ radarBar=function(){const el=$("#radarBar");if(!el)return;const wrap=el.parentEl
       <div class="rbx-track" data-rbtrack role="slider" tabindex="0" aria-label="Radar frame" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="${i+1}" aria-valuetext="${rbZ(f.time)}">
         ${F.map((q,k)=>`<i class="${k<i?"p":k===i?"c":""}${lab(k)?" l":""}">${lab(k)?`<span>${rbZ(q.time)}</span>`:""}</i>`).join("")}<em style="left:${((i+.5)/n*100).toFixed(2)}%"></em></div>
       <button type="button" class="rbx-ic" data-rb="next" aria-label="Later frame"><svg viewBox="0 0 24 24" class="s"><path d="M9 5l7 7-7 7"/></svg></button></div>`;
-  if(el._rbh!==html){el._rbh=html;el.innerHTML=html}};
+  if(el._rbh!==html){const fk=rbFocusSel(el);/* MUI: keep the focus on the pressed button or the timeline */
+    el._rbh=html;el.innerHTML=html;if(fk){const q=el.querySelector(fk);if(q)q.focus()}}};
+/* MUI: what in the radar strip has the focus (a button, or the timeline slider, which has no data-rb), to give it back after a redraw */
+function rbFocusSel(el){const a=document.activeElement;if(!a||!el.contains(a))return"";return a.dataset.rb?`[data-rb="${a.dataset.rb}"]`:a.hasAttribute("data-rbtrack")?"[data-rbtrack]":""}
+/* MUI: open the timeline from the chip, fold it back; the focus goes to the button that does the opposite */
+function rbFull(on){RBX.full=!!on;store.set("rbFull",RBX.full);radarBar();const q=document.querySelector(`#radarBar [data-rb="${on?"min":"full"}"]`);if(q)q.focus()}
 function rbAt(x){const t=document.querySelector("#radarBar [data-rbtrack]");if(!t||!RADAR.frames.length)return;const r=t.getBoundingClientRect(),n=RADAR.frames.length,k=Math.max(0,Math.min(n-1,Math.floor((x-r.left)/r.width*n)));if(k!==RADAR.i){radarPlay(false);radarSet(k)}}
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-rb]");if(!t||t.disabled)return;const v=t.dataset.rb,n=RADAR.frames.length;
   if(v==="layers"){try{wxPanelSet(true)}catch(er){}}
+  else if(v==="full"||v==="min")rbFull(v==="full");/* MUI */
   else if(v==="play")radarPlay(!RADAR.play);
   else if(v==="now"){radarPlay(false);radarSet(n-1)}
   else if(v==="prev"){radarPlay(false);radarSet(Math.max(0,RADAR.i-1))}
@@ -10991,6 +10931,18 @@ document.head.insertAdjacentHTML("beforeend",`<style>
   .rbx-t{font-size:13px}.rbx-now{padding:10px 8px 0}
   .rbx-track i span{font-size:9.5px}}
 @media (prefers-reduced-motion:reduce){.rbx-track em{transition:none}}
+/* MUI: the timeline's fold button, and the chip it folds into (bottom right, beside the (i) button, above the pinned charts) */
+.rbx-end{justify-self:end;display:flex;align-items:center;gap:6px}
+.rbx-min{display:grid;place-items:center;padding:0;width:36px}.rbx-min svg,.rbm-t svg.cv{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.screen.screen.screen[data-app="map"] .mapwrap .radarbar.rbm{left:auto!important;right:calc(max(8px,env(safe-area-inset-right,0px)) + 34px)!important;top:auto!important;bottom:calc(var(--pinh,0px) + 8px)!important;
+  width:auto!important;height:auto;padding:0!important;gap:0;border-radius:4px;background:transparent;border:0;box-shadow:0 8px 22px -14px var(--shadow);z-index:6;font-family:var(--f-ui)}
+.rbm-in{display:flex;align-items:stretch;height:36px}
+.rbm-in .rbx-ic{border-radius:4px 0 0 4px;margin:0}
+.rbm-t{display:flex;align-items:center;gap:7px;height:36px;box-sizing:border-box;margin-left:-1px;padding:0 9px 0 10px;border:1px solid var(--line);border-radius:0 4px 4px 0;background:var(--panel);color:var(--label);font:500 11.5px var(--f-ui);white-space:nowrap;cursor:pointer}
+.rbm-t b{font:600 12.5px var(--f-mono);color:var(--ink);letter-spacing:.03em}
+.rbm-t.live span{color:var(--green);font-weight:600}
+.rbm-t svg.rd{width:17px;height:17px;fill:none;stroke:var(--ink);stroke-width:1.6;stroke-linecap:round}
+.rbm-t:active{background:var(--line)}
 /* the pinned charts: in the middle of the Map's free width and on its bottom edge (on top of the radar timeline when
    it is open); when a panel opens on the left (Airports, NRST, the flight plan) they slide to the middle of what is left */
 @container screen (min-width:641px){
@@ -11389,8 +11341,8 @@ function wtGsx(){try{return gxPlan()?wtFin(wtPlan(),gxPaxAct()):null}catch(e){re
 /* where the passenger count of the final weights comes from */
 const wtLbl=F=>F?`PAX ${F.pax} · GSX boarded (plan ${F.planPax})`:"";
 /* the server's answer: the check (null while dispatch release is off), or why it could not be made (dispErr) */
-function dispGot(j){if(!j||!RS.ci)return;if(j.dispErr)DISP.err=j.dispErr;if(j.disp===undefined){if(j.dispErr&&(cur==="roster"||cur==="simbrief"))render();return}
-  RS.ci.disp=j.disp;store.set("checkin",RS.ci);if(cur==="roster"||cur==="simbrief")render()}
+function dispGot(j){if(!j||!RS.ci)return;if(j.dispErr)DISP.err=j.dispErr;if(j.disp===undefined){if(j.dispErr&&cur==="simbrief")render();return}
+  RS.ci.disp=j.disp;store.set("checkin",RS.ci);if(cur==="simbrief")render()}
 function ciOfpSync(force){try{
   const ci=RS.ci;if(!ci||!ci.bookingId||ofp._sample||typeof authOn!=="function"||!authOn()||!authSrv())return;
   /* by itself not later than an hour after STD once the plan has been checked; a flight late and never checked yet
@@ -11477,6 +11429,11 @@ document.head.insertAdjacentHTML("beforeend",`<style>
    held sideways, up to 88 / 40 / 16 px on a large monitor */
 .screen{--ft-h:clamp(68px,calc(2.2cqw + 46px),88px);--ft-icn:clamp(28px,calc(.9cqw + 20px),40px);--ft-fs:clamp(12px,calc(.3cqw + 9.5px),16px);--ft-utc:clamp(20px,calc(.7cqw + 14px),30px);--ft-bg:var(--panel);--ft-ink:var(--ink);--ft-dim:var(--label);--ft-on:var(--brand);--ft-line:var(--line)}
 :root[data-theme="dark"] .screen{--ft-bg:#050506;--ft-ink:#F1F2F2;--ft-dim:#A1A4A6;--ft-on:#7CC2C9;--ft-line:#232326}
+/* MUI: Automatic with a dark system gets Night's colours, here and in the rules that had only the Night form */
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .screen{--ft-bg:#050506;--ft-ink:#F1F2F2;--ft-dim:#A1A4A6;--ft-on:#7CC2C9;--ft-line:#232326}
+  :root:not([data-theme="light"]) .fd-ic,:root:not([data-theme="light"]) .fm .fm-ic,:root:not([data-theme="light"]) .mc-row.on{color:var(--accent)}
+  :root:not([data-theme="light"]) .as-flb.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+  :root:not([data-theme="light"]) .vev-ap{color:#6FB6E8}:root:not([data-theme="light"]) .theme-btn .glow{opacity:0}}
 .ftabs{display:none}
 .screen.ft-on .appwin{grid-template-rows:var(--sbh) auto minmax(0,1fr) auto auto}
 .screen.ft-on .appwin>main{grid-row:3/4!important}
@@ -11593,6 +11550,43 @@ document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;
   if(cur!=="map"||e.defaultPrevented||document.getElementById("cxPick")||(typeof CV!=="undefined"&&CV.open))return;
   if(e.target&&/INPUT|TEXTAREA|SELECT/.test(e.target.tagName||""))return;
   for(const [open,close] of MAP_ESC){let on=false;try{on=open()}catch(x){}if(!on)continue;e.preventDefault();e.stopPropagation();try{close()}catch(x){}return}},true);
+/* MUI: the Map's pop-overs (Layers, Weather, the ⋯ menu) are one at a time. Opening one closes the others, however it
+   was opened (a tap, the keyboard, the radar timeline's Layers button); a tap or click anywhere else, the focus moving
+   elsewhere, or Esc closes it, and after Esc the focus goes back to what opened it. Opened from the keyboard, the
+   focus moves into it (the panels come later in the page than their buttons); ↑ ↓ move along the ⋯ menu. */
+/* MUI: the radar strip's Layers button opens Weather too: counted as Weather's own, so the strip's redraw (which gives the
+   focus back to it at every frame while the loop plays) does not close the panel it just opened */
+const MPOP={ml:["#mlPanel","#mlBtn"],wx:["#wxPanel","#wxBtn",'[data-rb="layers"]'],mc:["#mcMenu","#mcMore"],from:{}};
+function mpIsOpen(k){const p=document.querySelector(MPOP[k][0]);return!!(p&&!p.hidden)}
+function mpClose(k){if(!mpIsOpen(k))return;
+  if(k==="mc")mcMenu(false);else if(k==="wx")wxPanelSet(false);
+  else{const p=$("#mlPanel"),b=$("#mlBtn");p.hidden=true;if(b)b.setAttribute("aria-expanded","false")}}
+function mpOthers(k){for(const o of["ml","wx","mc"])if(o!==k)mpClose(o)}
+function mpFirst(k){const p=document.querySelector(MPOP[k][0]);if(!p)return;
+  const q=[...p.querySelectorAll('button:not([disabled]),[href],input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])')].find(x=>x.offsetParent);if(q)q.focus()}
+{const _w=wxPanelSet;wxPanelSet=function(open){if(open){if(!mpIsOpen("wx"))MPOP.from.wx=document.activeElement;mpOthers("wx")}return _w.apply(this,arguments)}}
+{const _m=mcMenu;mcMenu=function(on){if(on){if(!mpIsOpen("mc"))MPOP.from.mc=document.activeElement;mpOthers("mc")}return _m.apply(this,arguments)}}
+/* outside: a click that came without a pointer press first (the keyboard, an assistive tool); a press is handled by each pop-over's own pointerdown */
+document.addEventListener("click",e=>{if(cur!=="map"||!e.target.closest)return;
+  for(const k of["ml","wx","mc"])if(mpIsOpen(k)&&!e.target.closest(MPOP[k].join(",")))mpClose(k)},true);
+document.addEventListener("click",e=>{if(cur!=="map"||!e.target.closest)return;const kb=e.detail===0;
+  if(e.target.closest("#mlBtn")&&mpIsOpen("ml")){MPOP.from.ml=e.target.closest("#mlBtn");mpOthers("ml");if(kb)mpFirst("ml")}
+  else if(kb&&e.target.closest("#wxBtn,[data-rb=layers]")&&mpIsOpen("wx"))mpFirst("wx");
+  else if(kb&&e.target.closest("#mcMore")&&mpIsOpen("mc"))mpFirst("mc");
+  /* a ⋯ row pressed a hidden button: the focus goes back to ⋯ */
+  else if(e.target.closest(".mcmenu [data-mc]")&&!mpIsOpen("mc"))setTimeout(()=>{const a=document.activeElement;if(!a||a===document.body||!a.isConnected||!a.offsetParent||a.closest(".mcmenu")){const b=$("#mcMore");if(b)b.focus()}},0)});
+function mpFocusOut(t){if(cur!=="map"||!t||!t.closest||t===document.body)return;for(const k of["ml","wx","mc"])if(mpIsOpen(k)&&!t.closest(MPOP[k].join(",")))mpClose(k)}
+document.addEventListener("focusin",e=>mpFocusOut(e.target));
+document.addEventListener("keydown",e=>{if(e.key==="Tab")setTimeout(()=>mpFocusOut(document.activeElement),0)});/* also when the window itself is not focused */
+/* Esc, before the Map's own Esc (which closes one thing at a time): every open pop-over, the focus back to its opener */
+window.addEventListener("keydown",e=>{if(e.key!=="Escape"||cur!=="map"||e.defaultPrevented)return;
+  if(document.getElementById("cxPick")||(typeof CV!=="undefined"&&CV.open))return;
+  const open=["mc","ml","wx"].filter(mpIsOpen);if(!open.length)return;e.preventDefault();e.stopPropagation();
+  const k=open[0],f=MPOP.from[k],ret=f&&f.isConnected&&f.offsetParent&&f!==document.body?f:document.querySelector(MPOP[k][1]);
+  open.forEach(mpClose);if(ret)try{ret.focus()}catch(x){}},true);
+document.addEventListener("keydown",e=>{if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;const m=document.getElementById("mcMenu");if(!m||!e.target.closest||!e.target.closest("#mcMenu,#mcMore"))return;
+  const it=[...m.querySelectorAll("button:not([disabled])")];if(!it.length)return;e.preventDefault();const i=it.indexOf(document.activeElement);
+  it[i<0?(e.key==="ArrowDown"?0:it.length-1):(i+(e.key==="ArrowDown"?1:it.length-1))%it.length].focus()});
 {const _u=updBar;updBar=function(){const r=_u.apply(this,arguments);mcPlace();return r}}
 {const _u=asUi;asUi=function(){const r=_u.apply(this,arguments);mcPlace();return r}}
 {const _f=fpUi;fpUi=function(){const r=_f.apply(this,arguments);mcPlace();return r}}
@@ -11746,7 +11740,7 @@ window.addEventListener("resize",()=>{const i=$("#ftabs .ft-ind");if(i)i._x=0;ft
 /* sections and tabs inside an app: the content cross-fades after the render the tap causes */
 let vwSwap=0;
 document.addEventListener("click",e=>{if(motionOff()||!e.target.closest)return;
-  const t=e.target.closest("[data-tab],[data-lgtab],[data-psec],[data-clmode],[data-cl],[data-mailbox],[data-chapt],[data-kbopen],[data-ntapt],[data-pfmode]");
+  const t=e.target.closest("[data-tab],[data-lgtab],[data-psec],[data-clmode],[data-cl],[data-mailbox],[data-chapt],[data-kbopen],[data-ntapt]");
   if(t&&t.closest("#view"))vwSwap=Date.now()},true);
 {const _u=updBar;updBar=function(){const r=_u.apply(this,arguments);
   if(vwSwap&&Date.now()-vwSwap<400){vwSwap=0;const el=$("#view .detail>.dwrap")||$("#view .detail")||($("#view")&&$("#view").firstElementChild);
@@ -12010,7 +12004,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 </style>`);
 
 /* ===== App Store =====
-   A pilot signing in for the first time starts with Roster, Mail, Flight and Clock (plus App Store and Settings);
+   A pilot signing in for the first time starts with Calendar, Mail, Flight and Clock (plus App Store and Settings);
    the rest are added from the App Store. All the code is already in the EFB, so "Get" unlocks an app with a short
    download animation. The installed list follows the pilot to every device (Worker /api/efb/apps). A device that was
    already in use before the App Store keeps every app. Removing an app takes it off the Home Screen; its data stays. */
@@ -12881,10 +12875,10 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 
 /* ===== Calendar, as on iPadOS 18 =====
    Day, Week, Month and Year, all in UTC (Z) like the rest of the flight deck. What it shows comes from three
-   calendars that can be switched on and off: Roster (the pilot's vAMSYS bookings and the checked-in flight), Flight
-   Plan (the loaded SimBrief plan, unless the Roster already has that flight) and Personal (events the pilot adds with
-   +, kept on this device). Search finds events by name or airport. Tap an event for its details; a booking opens the
-   Roster, the plan opens Flight Plan. */
+   calendars that can be switched on and off: Bookings (the pilot's vAMSYS bookings and the checked-in flight), Flight
+   Plan (the loaded SimBrief plan, unless the bookings already have that flight) and Personal (events the pilot adds with
+   +, kept on this device). Search finds events by name or airport. Tap an event for its details; a booking opens its
+   check-in in Download, the plan opens Download. */
 {const d=new Date();APPS.calendar={name:"Calendar",bg:"#FFFFFF",fg:"#1C1C1E",g:`<text x="12" y="8.2" text-anchor="middle" font-size="4.6" font-weight="600" fill="#FF3B30" stroke="none" font-family="-apple-system,system-ui,sans-serif" letter-spacing=".2">${d.toLocaleDateString("en-US",{weekday:"short"}).toUpperCase()}</text><text x="12" y="20" text-anchor="middle" font-size="12.5" font-weight="300" fill="#1C1C1E" stroke="none" font-family="-apple-system,system-ui,sans-serif">${d.getDate()}</text>`}}
 {const put=(a,after)=>{if(!a||a.includes("calendar"))return;const i=a.indexOf(after);a.splice(i<0?a.length:i+1,0,"calendar")};
   put(PAGE1,"roster");put(PAGE2,"roster");if(typeof HL!=="undefined"){put(HL.def.pad.p1,"roster");put(HL.def.phone.p2,"roster")}}
@@ -12926,7 +12920,9 @@ function calEvLoad(){const srv=(typeof vam!=="undefined"&&vam.url)||(typeof EFB_
   const cs=typeof msCs==="function"?msCs():"",url=signed?authSrv()+"/api/efb/cal"+(cs?"?cs="+encodeURIComponent(cs):""):srv.replace(/\/+$/,"")+"/api/site/events";
   fetch(url,{cache:"no-cache"}).then(r=>r.ok?r.json():Promise.reject(r.status)).then(j=>{if(signed){CALEV.list=j.vamsys||[];CALEV.pol=j.items||[];if(j.tasks!==undefined){CALEV.tasks=Array.isArray(j.tasks)?j.tasks:null;CALEV.tdept=j.dept||"";store.set("calTasks",CALEV.tasks?{t:CALEV.tasks,d:CALEV.tdept}:null)}}else{CALEV.list=[].concat(j.current||[],j.past||[]);CALEV.pol=null;CALEV.tasks=null}CALEV.at=Date.now();store.set("calPol",CALEV.pol)})
     .catch(()=>{CALEV.at=Date.now()-25*60000}).finally(()=>{CALEV.busy=false;if(cur==="calendar")render()})}
-const calTxt=h=>{const d=document.createElement("div");d.innerHTML=String(h||"");return(d.textContent||"").replace(/\s+/g," ").trim()};
+/* an event description (vAMSYS text, may hold HTML) as plain text. Parsed by DOMParser, an inert document: a <div> made
+   with createElement still loads <img src onerror=…> and runs the handler on this page */
+const calTxt=h=>{const d=new DOMParser().parseFromString(String(h||""),"text/html");return((d.body&&d.body.textContent)||"").replace(/\s+/g," ").trim()};
 const CAL_MON=["January","February","March","April","May","June","July","August","September","October","November","December"];
 const CAL_WD=["MON","TUE","WED","THU","FRI","SAT","SUN"];
 const calDay=t=>{const d=new Date(t);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())};
@@ -13509,7 +13505,7 @@ function gxLiveHtml(){const v=GX.v,age=gxAge(),live=gxLive();
   const eta=(k,on)=>{if(!on)return "";const e=gxEtaOf(k);return e?`<div class="gx-eta${GX.lateNow&&k==="board"?" late":""}">${GX.lateNow&&k==="board"?"Running late · ":""}≈ ${gxMin(e-Date.now())} left · done about <b>${gxHM(e)}</b>${k==="board"&&gxStd()?` · STD ${gxHM(gxStd())}`:""}</div>`:`<div class="gx-eta">Working out the time left…</div>`};
   const fobU=v.fob?gxFromKg(v.fob):0,fT=P.fuel,fF=fT?Math.min(1,fobU/fT):0;
   const tiles=[
-    tile("Boarding",v.board,`${big(v.paxB||0,paxT||"",paxT?"passengers":"passengers boarded")}${gxBar(bF)}${eta("board",v.board===5)}${cargo(v.cargoB,"Cargo")}${P.pax?`<div class="gx-note">Plan ${P.pax} pax${v.pax&&v.pax!==P.pax?` · <b class="gx-diff">GSX ${v.pax}</b>`:""}</div>`:""}${v.board===6&&APPS.load&&gxMine()?`<button class="gx-go" data-gxgo="load">Final loadsheet · ${v.paxB||v.pax} pax ›</button>`:""}`,"wide"),
+    tile("Boarding",v.board,`${big(v.paxB||0,paxT||"",paxT?"passengers":"passengers boarded")}${gxBar(bF)}${eta("board",v.board===5)}${cargo(v.cargoB,"Cargo")}${P.pax?`<div class="gx-note">Plan ${P.pax} pax${v.pax&&v.pax!==P.pax?` · <b class="gx-diff">GSX ${v.pax}</b>`:""}</div>`:""}`,"wide"),
     tile("Refuelling",v.fuel,`${v.fob?big(fmt(Math.round(fobU)),fT?fmt(Math.round(fT)):"",u+(fT?"":" on board")):""}${fT&&v.fob?gxBar(fF):""}${eta("fuel",v.fuel===5&&fT>0)}<div class="gx-sub"><span>${v.hose?"Fuel hose connected":"Hose not connected"}</span><span class="gx-led ${v.hose?"on":""}"></span></div>${fT?`<div class="gx-note">Plan block fuel ${fmt(Math.round(fT))} ${u}</div>`:""}`,"wide"),
     tile("Catering",v.cater,""),
     tile("Pushback",v.dep,v.dep===5?`<div class="gx-note">Pushing back</div>`:""),
@@ -13611,8 +13607,7 @@ document.addEventListener("submit",e=>{if(e.target.id!=="gxForm")return;e.preven
   GX.port=String(f.get("p")||"2048").replace(/\D/g,"")||"2048";const b=String(f.get("b")||"66C0").trim().replace(/^0x/i,"").toUpperCase();
   GX.base=/^[0-9A-F]{4}$/.test(b)?b:"66C0";store.set("gsxPort",GX.port);store.set("gsxBase",GX.base);
   if(GX.bridge){gxStop();GX.bridge=true;GX.raw={};gxConnect()}render();toast("Saved · port "+GX.port+" · from "+gxHex(gxBaseN()))});
-document.addEventListener("click",e=>{const t=e.target.closest("[data-gxcopy],[data-gxgo]");if(!t)return;
-  if(t.dataset.gxgo){location.hash=t.dataset.gxgo;return}
+document.addEventListener("click",e=>{const t=e.target.closest("[data-gxcopy]");if(!t)return;
   const s=gxIni();(navigator.clipboard?navigator.clipboard.writeText(s):Promise.reject()).then(()=>toast("Copied the FSUIPC7.ini lines")).catch(()=>{const r=document.createRange(),el=$("#gxIni");if(el){r.selectNodeContents(el);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}toast("Select and copy the lines")})});
 document.head.insertAdjacentHTML("beforeend",`<style>
 .gx{height:100%;overflow:auto;background:var(--bg);font-family:var(--f-os);-webkit-overflow-scrolling:touch}
@@ -13635,7 +13630,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .gx-sub{display:flex;align-items:center;gap:10px;font:400 13px var(--f-os);color:var(--label)}.gx-sub span:first-child{white-space:nowrap}
 .gx-led{width:9px;height:9px;border-radius:50%;background:rgba(127,127,127,.3)}.gx-led.on{background:#30D158}
 .gx-note{font:400 12.5px var(--f-os);color:var(--label)}.gx-diff{color:#E08600;font-weight:600}
-.gx-go{align-self:flex-start;border:0;background:#0A84FF;color:#fff;font:600 13.5px var(--f-os);padding:7px 12px;border-radius:10px;cursor:pointer}
 .gx-ch{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}.gx-ch b{font:700 17px var(--f-os);color:var(--ink)}
 .gx-sw{display:inline-flex;align-items:center;gap:9px;font:500 14px var(--f-os);color:var(--ink);cursor:pointer;user-select:none}.gx-sw input{position:absolute;opacity:0;pointer-events:none}
 .gx-sw span{width:44px;height:26px;border-radius:13px;background:rgba(127,127,127,.32);position:relative;transition:background .2s;flex:none}.gx-sw span::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .2s}
@@ -13716,7 +13710,7 @@ setInterval(()=>{if(!cur&&!document.hidden)gxWidgetPaint()},5000);
     b:()=>`<span class="gx-isl">${gxIco(15)}</span>`,
     x:()=>`<div class="isx-gx"><div class="isx-hd"><span class="gx-isl">${gxIco(18)}</span><b>Ground</b><small>${gxPlan()?esc(O().flight):"GSX"}</small>${gxStd()?`<span class="isx-tag">STD ${gxHM(gxStd())} · ${gxToGo(gxStd())}</span>`:""}</div>
       ${A.slice(0,3).map(b=>{const q=gxProg(b.k),t=b.s===5?gxEtaOf(b.k):null;return `<div class="isx-gxr"><span>${b.n}</span><span class="isx-tr">${q.f!=null?`<i style="width:${(q.f*100).toFixed(1)}%"></i>`:""}</span><b class="mono">${b.s===4?"called":t?"~"+gxHM(t):q.t||"…"}</b></div>`}).join("")}
-      <div class="isx-btns"><button class="isx-btn" data-isl-go="gsx">Open Ground</button>${GX.v&&GX.v.board===6&&APPS.load&&gxMine()?`<button class="isx-btn gr" data-isl-go="load">Loadsheet</button>`:""}</div></div>`}});
+      <div class="isx-btns"><button class="isx-btn" data-isl-go="gsx">Open Ground</button></div></div>`}});
 
 /* ---------- Logbook: the turnaround with its PIREP ---------- */
 {const _l=ltHtml;ltHtml=function(id){const h=_l.apply(this,arguments),j=LT.data[id],p=j&&j.pirep;if(!p)return h;
@@ -13764,7 +13758,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
      the frames to the EFB server's relay (one per pilot, wss://…/api/efb/pfd/ws) and the device takes them from there.
      Frames are drawn a little behind real time (about one frame) and blended, so 15 a second look smooth at 60.
    Everything comes from FSUIPC's standard offsets: no FSUIPC7.ini lines are needed. Nothing is stored on the server.
-   The V speeds come from Performance, the course from the loaded flight plan, the traffic from VATSIM. */
+   The V speeds come from the performance sums, the course from the loaded flight plan, the traffic from VATSIM. */
 /* the Backup PFD's colours, for its alerts in the Dynamic Island (the PFD is a view of Flight since Nov 2026) */
 const BP_BG="linear-gradient(180deg,#3B8FEA 0%,#2468C4 50%,#8A5427 50%,#5E3714 100%)";
 /* [name, offset, type, bytes] (FSUIPC standard offsets); trk (0x6040) is the GPS ground track, magnetic, in radians */
@@ -13889,7 +13883,7 @@ function bpState(now){const B=BP.buf;if(!B.length)return null;const hz=bpRate()|
 /* takeoff speeds on the ground and for 4 minutes after lift-off, landing speeds below 3,000 ft RA or descending under 12,000 ft */
 function bpPhase(f){if(!f)return"";if(f.g)return BP.landAt&&Date.now()-BP.landAt<1200000?"":"to";
   if(BP.liftAt&&Date.now()-BP.liftAt<240000&&f.vs>-300)return"to";if((f.ra>0&&f.ra<3000&&f.vs<300)||(f.alt<12000&&f.vs<-300))return"ld";return""}
-/* V1, VR, V2 and VLS, VAPP as Performance has them for this plan (worked out at most every 5 s) */
+/* V1, VR, V2 and VLS, VAPP as the performance sums have them for this plan (worked out at most every 5 s) */
 function bpPerf(){if(!bpPlan()||typeof pfCalc!=="function")return{};const id=O().id,now=Date.now();if(BP.pfC&&BP.pfC.id===id&&now-BP.pfC.at<5000)return BP.pfC;const r={id,at:now};
   const _ps=pfState;for(const m of ["to","ld"]){pfState=function(){return Object.assign(_ps.apply(this,arguments),{mode:m})};
     try{const R=pfCalc();if(m==="to")Object.assign(r,{v1:R.v1,vr:R.vr,v2:R.v2});else Object.assign(r,{vls:R.vls,vapp:R.vapp})}catch(e){}finally{pfState=_ps}}
@@ -14122,14 +14116,14 @@ function bpDiagHtml(){const f=BP.buf[BP.buf.length-1],r1=v=>v==null?"–":typeof
   if(xsOn())rows.push(["Polaris Navdata",XS.xp?"connected · "+XS.n+" readings":esc(xsWait())]);if(bpLocal()&&!xsOn()){const D=bpDg();rows.push(["FSUIPC link",`opened ${D.opens} · set up ${D.decl} · single asks ${D.asks}`],["FSUIPC answers",`${D.ans} readings · ${D.errs} refusals${D.rtt!=null?" · answer in "+D.rtt+" ms":""}`],["Last message",D.last?esc(D.last)+" · "+Math.round((performance.now()-D.lastAt)/100)/10+" s ago":"–"],["Last refusal",D.err?esc(D.err):"–"],["Reading",BP.once?"one answer per set-up (worked around)":"stream"],["EFB build",esc(typeof EFB_BUILD!=="undefined"?EFB_BUILD:"–")],["GSX link",esc(GX.st+(GX.wait?" · waiting":"")+(GX.err?" · "+GX.err:""))])}
   return `<table>${rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("")}${f?["p","b","h","k","ias","tas","gs","vs","alt","qnh","ra","ball","m","g","la","lo","oat","wd","wsp","gf"].map(k=>`<tr><td>${k}</td><td>${r1(f[k])}</td></tr>`).join(""):""}</table>
     ${bpLocal()&&!(xsOn()&&XS.sim==="xp")?`<div class="bpf-inv"><button data-bpinv="b">Invert bank</button><button data-bpinv="p">Invert pitch</button></div>`:""}`}
-/* the settings sheet: target altitude, minimums, V speeds (read from Performance), night, traffic, callouts, Map inset */
+/* the settings sheet: target altitude, minimums, V speeds (from the performance sums), night, traffic, callouts, Map inset */
 function bpSheetHtml(){const B=bpBug(),P=bpPerf(),S=BP.set,seg=(k,opts,v)=>`<div class="bpf-seg">${opts.map(o=>`<button data-bpset="${k}:${o[0]}" aria-pressed="${String(v)===String(o[0])}">${o[1]}</button>`).join("")}</div>`;
   const vs=bpPlan()?(P.v1||P.vls?`${P.v1?`V1 <b>${P.v1}</b> · VR <b>${P.vr}</b> · V2 <b>${P.v2}</b>`:""}${P.v1&&P.vls?"<br>":""}${P.vls?`VLS <b>${P.vls}</b> · VAPP <b>${P.vapp}</b>`:""}`:"Set up Takeoff and Landing in Performance"):"Load a flight plan first";
   return `<div class="bpf-sh-h"><b>PFD settings</b><button data-bpsheet aria-label="Close">Done</button></div>
     <label class="bpf-f"><span>Target altitude</span><input id="bpTgt" inputmode="text" placeholder="e.g. 12000 or FL350" value="${B.alt!=null?esc(bpFt(B.alt).replace(/,/g,"")):""}"${bpPlan()?"":" disabled"}></label>
     <label class="bpf-f"><span>Minimums (ft)</span><input id="bpMin" inputmode="numeric" placeholder="DA / MDA from the chart" value="${B.min!=null?B.min:""}"${bpPlan()?"":" disabled"}></label>
     ${seg("minT",[["baro","Baro (DA/MDA)"],["radio","Radio (DH)"]],B.minT)}
-    <div class="bpf-f"><span>V speeds · from the plan</span><p>${vs}</p>${bpPlan()&&APPS.perf?`<a href="#perf" class="bpf-a">Open Performance ›</a>`:""}</div>
+    <div class="bpf-f"><span>V speeds · from the plan</span><p>${vs}</p></div>
     <div class="bpf-f"><span>Night colours</span>${seg("night",[["auto","Auto"],["day","Day"],["night","Night"]],S.night)}</div>
     <div class="bpf-f"><span>Traffic (VATSIM)</span>${seg("tcas",[[0,"Off"],[5,"5 NM"],[10,"10 NM"],[20,"20 NM"]],S.tcas)}</div>
     <label class="bpf-sw"><input type="checkbox" data-bpsw="voice"${S.voice?" checked":""}><span></span>Spoken minimums callouts</label>
@@ -14170,8 +14164,6 @@ function bpInsetPlace(){if(cur!=="map")return;const w=$("#view .mapwrap");if(!w)
   let el=w.querySelector(".bpf-inset");if(BP.set.inset&&!el){w.insertAdjacentHTML("beforeend",`<div class="bpf-inset"><canvas id="bpCvI"></canvas><a class="bpf-io" href="#pfd" aria-label="Open Backup PFD">⤢</a><button class="bpf-ix" data-bpinsetx aria-label="Close the small PFD">×</button></div>`)}
   else if(!BP.set.inset&&el)el.remove()}
 {const _r=render;render=function(){const v=_r.apply(this,arguments);if(cur==="map"){bpInsetPlace();if(BP.set.inset){bpReadSync();bpSubSync();bpLoop()}}return v}}
-/* Flight Plan › Block times: the touchdown rate goes into the logbook entry */
-{const _r=render;render=function(){const v=_r.apply(this,arguments);if(cur==="ofp"&&bpPlan()){const i=$("#ooFpm"),L=store.get("bpLand:"+O().id,null);if(i&&!i.value&&L)i.value=Math.round(L.fpm)}return v}}
 document.head.insertAdjacentHTML("beforeend",`<style>
 .bpf{position:relative;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none}
 .bpf canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
@@ -14187,7 +14179,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .bpf-sh-h{display:flex;justify-content:space-between;align-items:center}.bpf-sh-h b{font-size:17px}.bpf-sh-h button{border:0;background:none;color:#0A84FF;font:600 15px var(--f-os);cursor:pointer}
 .bpf-f{display:flex;flex-direction:column;gap:5px}.bpf-f>span{font:600 11.5px var(--f-os);letter-spacing:.04em;text-transform:uppercase;color:#98989F}
 .bpf-f input{height:38px;border-radius:10px;border:1px solid #3A3A3C;background:#000;color:#fff;padding:0 10px;font:500 16px var(--f-mono)}
-.bpf-f p{margin:0;font:400 14px/1.5 var(--f-os);color:#E5E5EA}.bpf-f p b{font-family:var(--f-mono);color:#5AC8FA}.bpf-a{color:#0A84FF;font:600 13.5px var(--f-os);text-decoration:none}
+.bpf-f p{margin:0;font:400 14px/1.5 var(--f-os);color:#E5E5EA}.bpf-f p b{font-family:var(--f-mono);color:#5AC8FA}
 .bpf-seg{display:flex;background:#2C2C2E;border-radius:9px;padding:2px;gap:2px}.bpf-seg button{flex:1;border:0;background:none;color:#fff;font:600 12.5px var(--f-os);padding:7px 4px;border-radius:7px;cursor:pointer}.bpf-seg button[aria-pressed="true"]{background:#636366}
 .bpf-sw{display:flex;align-items:center;gap:10px;font:500 14px var(--f-os);cursor:pointer}.bpf-sw input{position:absolute;opacity:0;pointer-events:none}
 .bpf-sw span{width:44px;height:26px;border-radius:13px;background:#3A3A3C;position:relative;flex:none;transition:background .2s}.bpf-sw span::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .2s}
@@ -14473,14 +14465,8 @@ function ntPage(){const A=ntAll(),x=O(),apts=[...new Set(A.map(n=>n.icao))];
     <div class="nt-apts">${apts.map(ic=>{const n=A.filter(q=>q.icao===ic),imp=n.filter(q=>q.imp).length;return `<button data-ntapt="${esc(ic)}" aria-pressed="${ic===NT.sel}"><small>${role(ic)}</small><b>${esc(ic)}</b><span>${n.length}${imp?` · <i>${imp} important</i>`:""}</span></button>`}).join("")}</div>
     <div class="nt-f">${NT_K.filter(k=>cnt(k[0])||k[0]==="all").map(k=>`<button data-ntf="${k[0]}" aria-pressed="${NT.f===k[0]}">${k[1]} <small>${cnt(k[0])}</small></button>`).join("")}</div>
     <div class="nt-list">${ntCards(L)}</div></section>`}
-/* Flight Plan: a NOTAMs section */
+/* the NOTAMs section (Download) is kept across reloads */
 if(store.get("ofpTab","")==="notam")ofpTab="notam";
-{const _s=ofpSide;ofpSide=function(){const h=_s.apply(this,arguments);if(ofp._sample)return h;const A=ntAll(),imp=A.filter(n=>n.imp&&ntState(n)!=="ended").length;
-  const b=navBtn('data-tab="notam"',ofpTab==="notam",ico("alert"),"NOTAMs",A.length?A.length+(imp?" · "+imp+" important":""):"None");
-  return h.replace(/(<nav class="snav" aria-label="Flight plan sections">[\s\S]*?)(<\/nav>)/,(m,a,c)=>a+b+c)}}
-{const _v=V.ofp;V.ofp=function(){if(ofp._sample)return _v.apply(this,arguments);const T=[["sum","doc","Overview"],["fuel","fuel","Fuel"],["route","route","Route"],["navlog","list","Nav log"],["oooi","clock","Block"],["notam","alert","NOTAMs"]];
-  if(ofpTab!=="notam")return _v.apply(this,arguments).replace(/(<nav class="tabbar" aria-label="Sections">[\s\S]*?)(<\/nav>)/,(m,a,c)=>a+`<button data-tab="notam" aria-pressed="false">${ico("alert")}<span>NOTAMs</span></button>`+c);
-  return split(ofpSide(),ntPage(),"",tabbar(T.map(t=>[`data-tab="${t[0]}"`,ofpTab===t[0],ico(t[1]),t[2]])))}}
 /* Map › Flight panel: each airport's NOTAM count */
 {const _a=fpAirport;fpAirport=function(role,a){const h=_a.apply(this,arguments),ic=S(a&&a.icao_code);if(!ic)return h;const L=ntAll().filter(n=>n.icao===ic&&ntState(n)!=="ended");if(!L.length)return h;const imp=L.filter(n=>n.imp).length;
   return h+`<button class="fp-nt${imp?" imp":""}" data-ntgo="${esc(ic)}">${imp?"<i></i>":""}NOTAMs <b>${L.length}</b>${imp?` · ${imp} important`:""} ›</button>`}}
@@ -15005,11 +14991,11 @@ const WK_NM=["","","Heavy","Super"];
 setInterval(()=>{if(typeof VS==="undefined"||!VS.list||VS.upd===WK.upd)return;WK.upd=VS.upd;const t=VS.t0||Date.now(),seen=new Set();
   for(const p of VS.list){seen.add(p.c);let h=WK.hist.get(p.c);if(!h){h=[];WK.hist.set(p.c,h)}const l=h[h.length-1];if(!l||l[0]!==p.la||l[1]!==p.lo)h.push([p.la,p.lo,t]);while(h.length&&t-h[0][2]>300000)h.shift()}
   for(const k of WK.hist.keys())if(!seen.has(k))WK.hist.delete(k)},2000);
-function wkDraw(c,P,z,w,h){if(typeof ML==="undefined"||!ML.vatsim||z<5||!VS.list)return;c.save();c.lineWidth=1.6;c.lineCap="round";
+function wkDraw(c,P,z,w,h){if(typeof ML==="undefined"||!ML.vatsim||z<5||!VS.list)return;c.save();c.lineWidth=1.6;c.lineCap="round";/* RTM */if(typeof rmOn==="function"&&rmOn())c.globalAlpha=RM.fade;
   const me=wkMe();for(const p of VS.list){if(me&&p.c===me)continue;const H=WK.hist.get(p.c);if(!H||H.length<2)continue;const pts=H.map(q=>P(q[0],q[1]));if(!pts.some(q=>q[0]>-50&&q[1]>-50&&q[0]<w+50&&q[1]<h+50))continue;
     for(let i=1;i<pts.length;i++){c.strokeStyle=`rgba(${p.pol?"226,160,74":"90,200,250"},${(.15+.55*i/pts.length).toFixed(2)})`;c.beginPath();c.moveTo(pts[i-1][0],pts[i-1][1]);c.lineTo(pts[i][0],pts[i][1]);c.stroke()}}
   c.restore()}
-if(typeof OW!=="undefined"){OW.extra.push(wkDraw);OW.xkey.push(()=>typeof ML!=="undefined"&&ML.vatsim?String(WK.upd):"")}
+if(typeof OW!=="undefined"){OW.extra.push(wkDraw);OW.xkey.push(()=>typeof ML!=="undefined"&&ML.vatsim?String(WK.upd):"");/* RTM */OW.xkey.push(()=>typeof rmOn==="function"&&rmOn()?"rm":"")}
 /* wake: once a second, from the simulator's frames */
 function wkFrame(f){if(BP.set.wake===false||!bpWant()||!f||f.g||f.la==null||f.gs<100)return;const now=Date.now();if(now-WK.last<1000)return;WK.last=now;
   if(typeof VS==="undefined")return;if(!VS.loading&&!document.hidden&&Date.now()>=(VS.next||VS.at+20000))try{vsLoad()}catch(e){}if(!VS.list)return;
@@ -15024,7 +15010,7 @@ BP.onFrame.push(wkFrame);
 /* the Map's banner shows a wake caution too (after terrain) */
 {const _s=bpSheetHtml;bpSheetHtml=function(){return _s.apply(this,arguments).replace('<p class="bpf-note">',`<label class="bpf-sw"><input type="checkbox" data-bpsw="wake"${BP.set.wake!==false?" checked":""}><span></span>Wake turbulence cautions (VATSIM traffic)</label><p class="bpf-note">`)}}
 
-/* ===== Flight Plan › Briefing: the whole route on one page =====
+/* ===== Download › Briefing: the whole route on one page =====
    - Airports: origin, destination and alternate with flight category, METAR and TAF (from the plan);
    - En route: SIGMETs, AIRMETs and CWAs in force that the route passes through (the EFB server's list), with their
      levels and whether they touch the cruise level;
@@ -15075,12 +15061,6 @@ function brPage(){if(ofp._sample)return"";const x=O(),f=ofp.fuel||{},tm=ofp.time
     <section class="card">${cardH("Winds and temperatures","At cruise, from the nav log")}<div class="card-b">${wind}</div></section>
     <div class="br-two"><section class="card">${cardH("NOTAMs","Important")}<div class="card-b">${nt}</div></section><section class="card">${cardH("Terrain","Along the route")}<div class="card-b" id="brTer">${terr}</div></section></div>
     <section class="card">${cardH("Fuel","Plan · "+esc(u))}<dl class="stats">${fl("plan_ramp","Block")}${fl("enroute_burn","Trip")}${fl("alternate_burn","Alternate")}${fl("reserve","Reserve")}${fl("extra","Extra")}${fl("min_takeoff","Min T/O")}</dl></section>`}
-/* the tab, after Overview */
-{const _s=ofpSide;ofpSide=function(){const h=_s.apply(this,arguments);if(ofp._sample)return h;const b=navBtn('data-tab="brief"',ofpTab==="brief",ico("cloud"),"Briefing","Route");
-  return h.replace(/(<nav class="snav" aria-label="Flight plan sections">[\s\S]*?<\/button>)/,(m,a)=>a+b)}}
-{const _v=V.ofp;V.ofp=function(){if(ofp._sample)return _v.apply(this,arguments);if(ofpTab!=="brief")return _v.apply(this,arguments).replace(/(<nav class="tabbar" aria-label="Sections">[\s\S]*?<\/button>)/,(m,a)=>a+`<button data-tab="brief" aria-pressed="false">${ico("cloud")}<span>Brief</span></button>`);
-  const T=[["sum","doc","Overview"],["brief","cloud","Brief"],["fuel","fuel","Fuel"],["route","route","Route"],["navlog","list","Nav log"],["oooi","clock","Block"],["notam","alert","NOTAMs"]];
-  return split(ofpSide(),brPage(),"",tabbar(T.map(t=>[`data-tab="${t[0]}"`,ofpTab===t[0],ico(t[1]),t[2]])))}}
 /* repaint while the SIGMETs and the terrain come in */
 setInterval(()=>{if((cur!=="ofp"&&cur!=="simbrief")||ofpTab!=="brief"||document.hidden)return;const sg=$("#brSig"),te=$("#brTer");
   const k=[SIG.list?SIG.list.length:-1,SIG.err||"",SIG.at].join();if(sg&&k!==BR.k){BR.k=k;sg.innerHTML=brSigHtml(brSig())}
@@ -17825,7 +17805,7 @@ function pwxDraw(c,o){if(!PWX.on)return;PWX.o=o;pwxBand(o.R);const W0=pwxWant(o.
   for(let i=0;i<nc;i++)pts.push(trAlong(o.R.L,o.d0+o.vis*(i+.5)/nc));
   /* SIGMETs, faint, beneath the model layers */
   pwxSig(o);for(const x of PWX.sb){const x0=o.X(x.d0),x1=o.X(x.d1),y0=o.Y(x.t==null?o.top*1.02:Math.min(x.t,o.top*1.02)),y1=o.Y(x.b==null?0:x.b);if(y1-y0<1)continue;
-    c.save();c.globalAlpha=x.air?.08:.14;c.fillStyle=x.col;c.fillRect(x0,y0,x1-x0,y1-y0);c.globalAlpha=.9;c.strokeStyle=x.col;c.lineWidth=1.4;c.setLineDash(x.air?[5,4]:[]);
+    const cf=x.rel===false?COR.FADE:1/* COR: off the plan in level or time, faded */;c.save();c.globalAlpha=(x.air?.08:.14)*(x.rel?1.6:1)*cf;c.fillStyle=x.col;c.fillRect(x0,y0,x1-x0,y1-y0);c.globalAlpha=.9*cf;c.strokeStyle=x.col;c.lineWidth=1.4;c.setLineDash(x.air?[5,4]:[]);
     c.beginPath();c.moveTo(x0,y1);c.lineTo(x0,y0);if(x.t!=null)c.lineTo(x1,y0);else c.moveTo(x1,y0);c.lineTo(x1,y1);c.stroke();c.restore()}
   if(PWX.L.cld){const cl=o.dk?[205,214,228,.3]:[96,112,134,.36];
     pwxPaint(c,o,"cld",pts.map(p=>lv.map(q=>pwxAt(pwxF("TCDC",q),p))),lvA,v=>v==null||v<15?null:[cl[0],cl[1],cl[2],Math.min(1,(v-15)/85)*cl[3]])}
@@ -17839,7 +17819,7 @@ function pwxTop(c,o){if(!PWX.on)return;const ff=typeof bpFont!=="undefined"&&bpF
   c.save();c.font="700 9px "+ff;c.textAlign="left";c.textBaseline="top";const box=[];
   for(const x of PWX.sb){const x0=Math.max(o.ml+2,o.X(x.d0)+3),x1=o.X(x.d1)-3,y0=Math.max(o.mt+2,o.Y(x.t==null?o.top:Math.min(x.t,o.top))+3);if(x1-x0<24)continue;
     let t=x.lab+" "+pwxLvl(x.b)+"–"+(x.t==null?"?":pwxLvl(x.t));if(c.measureText(t).width>x1-x0){t=x.lab;if(c.measureText(t).width>x1-x0)continue}
-    const tw=c.measureText(t).width;if(box.some(r=>x0<r[2]&&x0+tw>r[0]&&y0<r[3]&&y0+11>r[1]))continue;box.push([x0-2,y0-2,x0+tw+2,y0+12]);c.fillStyle=x.col;halo(t,x0,y0)}
+    const tw=c.measureText(t).width;if(box.some(r=>x0<r[2]&&x0+tw>r[0]&&y0<r[3]&&y0+11>r[1]))continue;box.push([x0-2,y0-2,x0+tw+2,y0+12]);c.globalAlpha=x.rel===false?.5:1/* COR */;c.fillStyle=x.col;halo(t,x0,y0);c.globalAlpha=1}
   /* the wind: a small arrow the way the air moves along the route (the route runs left to right) and the knots */
   if(PWX.L.wind){const pw=o.W-o.ml-o.mr,nw=Math.max(2,Math.min(12,Math.floor(pw/130)));c.font="600 9.5px "+ff;c.textAlign="left";c.textBaseline="middle";
     const lv=PWX_LV.filter(p=>p<=850&&PWX_A[p]<o.top-500).reverse(),tl=o.dk?"#5EE08A":"#15803D",hd=o.dk?"#FDBA74":"#C2410C",lo=o.dk?"rgba(220,220,225,.75)":"rgba(70,70,80,.8)";

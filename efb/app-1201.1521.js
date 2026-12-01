@@ -1832,7 +1832,7 @@ function prDraw(P,z,w,h,V){PR.list=[];PR.shown=0;if(!prMode()||z<3||!MAP.c)retur
   /* reports are scattered, so no cell can be skipped. "Near route": only cells that can hold a report within 50 NM of the
      route (a cell's centre is at most ~430 NM from its corners), those the route crosses first; otherwise nearest the middle */
   let rk=null;if(prMode()==="rte"){let pts=[];try{pts=routePts().pts||[]}catch(e){}if(pts.length>1)rk=(la,lo)=>prRteNm(la,lo,pts)}
-  const keys=wxCells(V,10,36,rk,rk?430+(corOn()?COR.nm:50)/* COR */:null),cOut=prMode()==="all"&&corOn()?r=>!corNearC(r.la,r.lo).in:null/* COR: "All" fades the reports off the corridor */;
+  const keys=wxCells(V,10,36,rk,rk?430+(corOn()?COR.nm:50)/* COR */:null),cOut=prMode()==="all"&&corOn()?r=>{const q=corNearC(r.la,r.lo);return!q.in||(r.fl!=null&&q.alt!=null&&Math.abs(r.fl*100-q.alt)>6000)}:null/* COR: "All" fades the reports off the corridor or its level */;
   keys.forEach(prLoad);const seen={};let all=[];
   keys.forEach(k=>{const c=PR.cells[k];if(c)c.reps.forEach(r=>{const id=prId(r);if(seen[id])return;seen[id]=1;const a=prAge(r);if(a!=null&&a>180)return;all.push(r)})});
   all=prFilter(all).sort((a,b)=>Math.max(b.tb,b.ic)-Math.max(a.tb,a.ic)||(prT(b)||0)-(prT(a)||0));
@@ -1840,7 +1840,7 @@ function prDraw(P,z,w,h,V){PR.list=[];PR.shown=0;if(!prMode()||z<3||!MAP.c)retur
   all.forEach(r=>{let lo=r.lo;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;const [X,Y]=P(r.la,lo);if(X<-10||Y<-10||X>w+10||Y>h+10)return;
     if(occ.some(o=>Math.abs(o[0]-X)<gap&&Math.abs(o[1]-Y)<gap))return;occ.push([X,Y]);const i=PR.list.length;PR.list.push(r);
     const sel=MAP.sel&&MAP.sel.t==="pr"&&MAP.sel.id===prId(r),a=prAge(r);if(sel)MAP.sel.i=i;
-    s+=`<g class="pr${a!=null&&a>90?" old":""}${sel?" sel":""}${cOut&&cOut(r)?" cor-out":""}" data-pr="${i}"><circle class="prh" cx="${X}" cy="${Y}" r="13"/>${prSym(r,X,Y)}${z>=5&&r.fl!=null?`<text class="prl" x="${X+(r.tb>=2&&r.ic>=2?16:11)}" y="${Y+4}">${esc(String(r.fl).padStart(3,"0"))}</text>`:""}</g>`});
+    s+=`<g class="pr${a!=null&&a>90?" old":""}${sel?" sel":""}${!sel&&cOut&&cOut(r)?" cor-out":""}" data-pr="${i}"><circle class="prh" cx="${X}" cy="${Y}" r="13"/>${prSym(r,X,Y)}${z>=5&&r.fl!=null?`<text class="prl" x="${X+(r.tb>=2&&r.ic>=2?16:11)}" y="${Y+4}">${esc(String(r.fl).padStart(3,"0"))}</text>`:""}</g>`});
   PR.shown=PR.list.length;return `<g class="prg">${s}</g>`}
 function prStat(){const m=prMode();if(!m)return"";if(!vam.url)return"Set the EFB server in Settings";if(PR.err&&!Object.values(PR.cells).some(c=>!c.fail))return"PIREPs: "+PR.err;
   if(MAP.z<3)return"Zoom in";const ld=Object.values(PR.loading).some(Boolean);
@@ -1879,14 +1879,20 @@ function corRmStub(){return !ofp._sample&&store.get("corRmStub",true)!==false}
 function corOn(){let on=false;try{on=typeof rmOn==="function"?!!rmOn():typeof rmOn==="undefined"?corRmStub():false}catch(e){on=false}
   on=on&&corGet();const st=on?COR.ver:-1;if(st!==COR.lastSt){COR.lastSt=st;corInval()}return on}
 /* everything drawn from the corridor is redrawn: the model picture, the profile, the SIGMET and station caches */
-function corInval(){COR.sig=null;COR.nc=new Map();COR._rk=null;COR._mk0=null;COR._md=null;try{if(typeof GWX!=="undefined"){GWX.drawnBox=null;setTimeout(()=>{try{gwxTick()}catch(e){}},0)}}catch(e){}
+function corInval(){COR.sig=null;COR.nc=new Map();COR._rk=null;COR._mk0=null;COR._md=null;try{if(typeof GWX!=="undefined"){GWX.drawnBox=null;GWX.tick=0;setTimeout(()=>{try{GWX.tick=0;gwxTick()}catch(e){}},0)}}catch(e){}
   try{if(typeof TR!=="undefined")TR.pkey=""}catch(e){}}
 const corZ=s=>{if(s==null||!isFinite(s))return"—";const d=new Date(s*1000);return String(d.getUTCHours()).padStart(2,"0")+String(d.getUTCMinutes()).padStart(2,"0")+"Z"};
 const corLv=a=>a==null?"—":a<=50?"SFC":a>=18000?"FL"+String(Math.round(a/100)).padStart(3,"0"):fmt(Math.round(a/100)*100)+" ft";
 const corLvR=(a,b)=>{const x=corLv(a),y=corLv(b);return x===y?x:x+"–"+y};
-/* a SIGMET level in feet (the lists give feet; a top under 1,000 can only be a flight level) */
-const corFt=(v,top)=>{if(v==null||v===""||!isFinite(+v))return null;const n=+v;return top&&n>0&&n<1000?n*100:n};
-function corGet(){let rp;try{rp=routePts()}catch(e){return false}const pts=rp.pts||[];let cs=0;for(const q of pts)cs+=q.lat*7.13+q.lon*3.71;const tm=ofp.times||{};
+/* a SIGMET level in feet: the lists give feet; "FL240" and SFC are read as such; a top of 1 to 600 can only be a flight
+   level, and then its base is one too (corFtB) */
+const corFt=(v,fl)=>{if(v==null||v==="")return null;const s=String(v).trim().toUpperCase();if(/^(SFC|GND|MSL)$/.test(s))return 0;const m=s.match(/^FL\s*(\d+)$/);if(m)return +m[1]*100;
+  const n=+s;if(!isFinite(n))return null;return fl&&n>0&&n<=600?n*100:n};
+const corFlTop=t=>t!=null&&t!==""&&isFinite(+t)&&+t>0&&+t<=600;
+const corFtB=(base,top)=>corFt(base,corFlTop(top));
+function corGet(){/* asked once per SIGMET, station and report: the plan is read again at most every 100 ms, at once for a new plan or route edit */
+  const nw=performance.now(),rc=typeof RE!=="undefined"?RE.cache:null;if(COR._gO===ofp&&COR._gR===rc&&nw-(COR._gAt||0)<100)return COR.ok;COR._gO=ofp;COR._gR=rc;COR._gAt=nw;
+  let rp;try{rp=routePts()}catch(e){return false}const pts=rp.pts||[];let cs=0;for(const q of pts)cs+=q.lat*7.13+q.lon*3.71;const tm=ofp.times||{};
   const k=[O().id,pts.length,cs.toFixed(4),rp.altn?rp.altn.lat+","+rp.altn.lon:"",tm.est_off,tm.sched_off,COR.shift?Math.floor(Date.now()/300000):""].join("|");
   if(k!==COR.key){COR.key=k;try{corBuild()}catch(e){COR.ok=false;COR.err=String(e&&e.message||e)}COR.ver++}return COR.ok}
 /* the corridor's centre line: points at most 20 NM apart along the great circle of each leg, each with distance, time and level */
@@ -1900,7 +1906,10 @@ function corBuild(){const x=O(),rp=routePts(),pts=rp.pts||[];COR.L=[];COR.apts=[
   /* takeoff: the OFP's estimate; a plan whose arrival is over 30 minutes gone is counted from now */
   const tm=ofp.times||{},now=Date.now()/1000,ete=N(tm.est_time_enroute)||pr[pr.length-1].t,out=N(tm.est_out)||N(tm.sched_out);
   let T0=N(tm.est_off)||N(tm.sched_off)||(out?out+(N(tm.taxi_out)||0):null);if(!T0||T0+ete<now-1800){T0=now;COR.shift=true}COR.t0=T0;
-  const raw=[];let dr=0;pts.forEach((q,i)=>{if(i)dr+=msDist(pts[i-1],q);raw.push({la:q.lat,lo:q.lon,d:dr})});const Dr=dr||1,ks=rp.edited?Dr/Dp:1;
+  const raw=[];let dr=0;pts.forEach((q,i)=>{if(i)dr+=msDist(pts[i-1],q);raw.push({la:q.lat,lo:q.lon,d:dr})});const Dr=dr||1,ks=rp.edited&&cum>0?Dr/Dp:1;
+  /* a nav log without fixes or leg distances: climb and descend at 300 ft per NM to the plan's cruise level, the plan's time en route (or the ground speed) */
+  if(cum<=0){const eo=N(x.o.elevation)||0,ed=N(x.d.elevation)||0,cl=Math.min(Dr/2,cruise/300),T=N(tm.est_time_enroute)||Dr/gs*3600;pr.length=0;
+    [[0,eo],[cl,cruise],[Dr-cl,cruise],[Dr,ed]].forEach(([d,a])=>pr.push({d:d*Dp/Dr,t:T*d/Dr,a}))}
   const mk=(la,lo,d)=>{const v=prAt(d*Dp/Dr);return{la,lo,d,t:T0+v.t*ks,a:v.a}};
   const dens=(A,B,d0,seg,out,f)=>{const n=Math.ceil(seg/20);if(n<2)return;const g=msGc({lat:A.la,lon:A.lo},{lat:B.la,lon:B.lo},n);
     for(let k=1;k<n;k++){let lo=g[k].lon;const pl=out[out.length-1].lo;while(lo-pl>180)lo-=360;while(lo-pl<-180)lo+=360;out.push(f(g[k].lat,lo,d0+seg*k/n))}};
@@ -1912,14 +1921,15 @@ function corBuild(){const x=O(),rp=routePts(),pts=rp.pts||[];COR.L=[];COR.apts=[
     dens(Sa[0],{la:al.lat,lo},0,Da,Sa,mkA);Sa.push(mkA(al.lat,lo,Da));COR.L.push({role:"altn",S:Sa});COR.apts.push({n:S(al.n),la:al.lat,lo,t:arr.t+eteA,role:"altn"})}
   COR.ok=true;return true}
 /* nearest point of the corridor's centre line: {in, dNm, eta (ms), alt (ft)} */
-function corNear(lat,lon){const o={in:false,dNm:Infinity,eta:null,alt:null,role:null};if(!corGet())return o;const R=Math.PI/180;
+function corNear(lat,lon){const o={in:false,dNm:Infinity,eta:null,alt:null,role:null};lat=lat==null||lat===""?NaN:+lat;lon=lon==null||lon===""?NaN:+lon;if(!isFinite(lat)||!isFinite(lon)||!corGet())return o;const R=Math.PI/180;
   const nl=q=>{let d=q-lon;while(d>180)d-=360;while(d<-180)d+=360;return d};
   for(const L of COR.L){const Sx=L.S;for(let i=0;i+1<Sx.length;i++){const A=Sx[i],B=Sx[i+1],cl=Math.cos((A.la+B.la)/2*R);
-    const ax=nl(A.lo)*cl,ay=A.la-lat,bx=nl(B.lo)*cl,by=B.la-lat,dx=bx-ax,dy=by-ay,L2=dx*dx+dy*dy;let t=L2?-(ax*dx+ay*dy)/L2:0;t=Math.max(0,Math.min(1,t));
+    const al=nl(A.lo);let dl=B.lo-A.lo;while(dl>180)dl-=360;while(dl<-180)dl+=360;/* B taken from A, not wrapped on its own: a leg never runs round the far side of the world */
+    const ax=al*cl,ay=A.la-lat,bx=(al+dl)*cl,by=B.la-lat,dx=bx-ax,dy=by-ay,L2=dx*dx+dy*dy;let t=L2?-(ax*dx+ay*dy)/L2:0;t=Math.max(0,Math.min(1,t));
     const d=Math.hypot(ax+t*dx,ay+t*dy)*60;if(d<o.dNm){o.dNm=d;o.eta=(A.t+(B.t-A.t)*t)*1000;o.alt=A.a+(B.a-A.a)*t;o.role=L.role}}}
   o.in=o.dNm<=COR.nm;return o}
 /* the same, kept per place until the corridor changes (stations and reports are asked about at every redraw) */
-function corNearC(lat,lon){if(!COR.nc)COR.nc=new Map();const k=lat.toFixed(3)+","+lon.toFixed(3);let v=COR.nc.get(k);if(!v){v=corNear(lat,lon);COR.nc.set(k,v)}return v}
+function corNearC(lat,lon){lat=lat==null||lat===""?NaN:+lat;lon=lon==null||lon===""?NaN:+lon;if(!isFinite(lat)||!isFinite(lon))return{in:false,dNm:Infinity,eta:null,alt:null,role:null};if(!COR.nc)COR.nc=new Map();const k=lat.toFixed(3)+","+lon.toFixed(3);let v=COR.nc.get(k);if(!v){v=corNear(lat,lon);COR.nc.set(k,v)}return v}
 /* an area's corners made continuous across 180°, with its box */
 const COR_PC=new WeakMap();
 function corPoly(ring){if(!Array.isArray(ring)||ring.length<3)return null;let c=COR_PC.get(ring);if(c)return c;let pl=null;
@@ -1939,16 +1949,21 @@ function corSegHit(A,B,P,k,nm){const R=Math.PI/180,ml=nm/60,cl=Math.max(.05,Math
   for(let i=0,j=p.length-1;i<p.length;j=i++){const cx=X(p[j][1]+k),cy=Y(p[j][0]),dx=X(p[i][1]+k),dy=Y(p[i][0]);if(corSS(0,0,bx,by,cx,cy,dx,dy)<=nm)return true}return false}
 /* an area against the corridor: in reach, at the planned level, and valid while the aircraft is there */
 function corHit(ring,base,top,from,to){const r={hit:false,horiz:false,runs:[],why:""};if(!corGet())return r;const P=corPoly(ring);if(!P)return r;const nm=COR.nm;
-  const b=corFt(base,false),tp=corFt(top,true),bb=b==null?0:b,tt=tp==null?99900:tp,vf=brSec(from),vt=brSec(to);
-  for(const L of COR.L){const Sx=L.S;let lo0=1e9,lo1=-1e9;Sx.forEach(q=>{if(q.lo<lo0)lo0=q.lo;if(q.lo>lo1)lo1=q.lo});const ks=[-720,-360,0,360,720].filter(k=>P.lo0+k<=lo1+5&&P.lo1+k>=lo0-5);if(!ks.length)continue;
+  const b=corFtB(base,top),tp=corFt(top,true),bb=b==null?0:b,tt=tp==null?99900:tp,vf=brSec(from),vt=brSec(to);
+  for(const L of COR.L){const Sx=L.S;let lo0=1e9,lo1=-1e9,mla=0;Sx.forEach(q=>{if(q.lo<lo0)lo0=q.lo;if(q.lo>lo1)lo1=q.lo;if(Math.abs(q.la)>mla)mla=Math.abs(q.la)});const mo=nm/(60*Math.max(.05,Math.cos(mla*Math.PI/180)))+.5,ks=[-720,-360,0,360,720].filter(k=>P.lo0+k<=lo1+mo&&P.lo1+k>=lo0-mo);if(!ks.length)continue;
     let run=null;const fin=()=>{if(!run)return;let a0=1e9,a1=-1e9;for(let i=run.i0;i<=run.i1+1;i++){a0=Math.min(a0,Sx[i].a);a1=Math.max(a1,Sx[i].a)}
       let t0=Sx[run.i0].t,t1=Sx[run.i1+1].t;if(L.role==="route"&&run.i0===0)t0-=1800;if(run.i1+1===Sx.length-1)t1+=1800;
-      const altOk=a0<=tt&&a1>=bb,timeOk=(vf==null||vf<=t1)&&(vt==null||vt>=t0);r.runs.push({role:L.role,a0,a1,t0,t1,altOk,timeOk,d0:Sx[run.i0].d,d1:Sx[run.i1+1].d});run=null};
+      const altOk=a0<=tt&&a1>=bb,timeOk=(vf==null||vf<=t1)&&(vt==null||vt>=t0);
+      /* level and time on the same leg: not at its levels on one leg and inside its time on another */
+      let both=null;for(let i=run.i0;i<=run.i1&&!both;i++){const A=Sx[i],B=Sx[i+1],s0=A.t-(L.role==="route"&&i===0?1800:0),s1=B.t+(i+1===Sx.length-1?1800:0);
+        if(Math.min(A.a,B.a)<=tt&&Math.max(A.a,B.a)>=bb&&(vf==null||vf<=s1)&&(vt==null||vt>=s0))both=1}
+      r.runs.push({role:L.role,a0,a1,t0,t1,altOk,timeOk,both:!!both,d0:Sx[run.i0].d,d1:Sx[run.i1+1].d});run=null};
     for(let i=0;i+1<Sx.length;i++){if(ks.some(k=>corSegHit(Sx[i],Sx[i+1],P,k,nm))){if(!run)run={i0:i,i1:i};else run.i1=i}else fin()}fin()}
-  r.horiz=r.runs.length>0;const rel=r.runs.find(q=>q.altOk&&q.timeOk);r.hit=!!rel;const alt=q=>q.role==="altn"?" (to the alternate)":"";
+  r.horiz=r.runs.length>0;const rel=r.runs.find(q=>q.both);r.hit=!!rel;const alt=q=>q.role==="altn"?" (to the alternate)":"";
   if(rel)r.why=`On route ${corZ(rel.t0)}–${corZ(rel.t1)}, ${corLvR(rel.a0,rel.a1)}${alt(rel)}`;
   else if(r.horiz){const q=r.runs[0],why=[];if(!q.altOk)why.push(q.a1<bb?`below its base ${corLv(bb)}`:`above its top ${corLv(tt)}`);
     if(!q.timeOk)why.push(vf!=null&&vf>q.t1?`it starts ${corZ(vf)}, after you pass`:`it ends ${corZ(vt)}, before you get there`);
+    if(q.altOk&&q.timeOk)why.push(`you are not at its levels while it is valid (${corZ(vf)}–${corZ(vt)})`);
     r.why=`Near route ${corZ(q.t0)}–${corZ(q.t1)} at ${corLvR(q.a0,q.a1)}${alt(q)}, but ${why.join(" and ")}`}
   else r.why=`More than ${nm} NM from the route`;
   return r}
@@ -1993,23 +2008,23 @@ function corRadar(html,P,z,w,h){if(!html||!corOn())return html;const p0=P(0,0),k
     corMaskPaint(mk.getContext("2d"),corMaskData(),[W/(e-w),H/(sy-ny),-w*W/(e-w),-ny*H/(sy-ny)],COR.FADE);const g=cv.getContext("2d");g.save();g.globalCompositeOperation="destination-in";g.drawImage(mk,0,0);g.restore();return cv.toDataURL("image/png")}}catch(er){}return u}}
 /* ---- METAR: station dots along the route (route mode only, zoomed out of the airport view) and the airport chip ---- */
 function corMtDots(P,z,w,h,V,skip){const keys=wxCells(V,10,12);keys.forEach(k=>mtLoad("10:"+k));const seen=new Set(),st=[];
-  Object.keys(MT.cells).forEach(k=>{const c=MT.cells[k];(c.st||[]).forEach(s=>{if(seen.has(s.i)||skip.has(s.i))return;seen.add(s.i);let lo=s.lo;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;
+  keys.map(k=>"10:"+k).forEach(k=>{const c=MT.cells[k];if(!c)return;(c.st||[]).forEach(s=>{if(seen.has(s.i)||skip.has(s.i))return;seen.add(s.i);let lo=s.lo;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;
     const p=P(s.la,lo);if(p[0]<-10||p[1]<-10||p[0]>w+10||p[1]>h+10)return;st.push({s,p,c:corNearC(s.la,s.lo)})})});
   st.sort((a,b)=>(b.c.in-a.c.in)||a.c.dNm-b.c.dNm);const gap=z<6?14:z<8?11:9,occ=new Map(),r=z<7?4:5;let o="";
   for(const q of st){const gx=Math.floor(q.p[0]/gap),gy=Math.floor(q.p[1]/gap);let hit=false;for(let i=-1;i<=1&&!hit;i++)for(let j=-1;j<=1&&!hit;j++){const v=occ.get((gx+i)+":"+(gy+j));if(v&&Math.hypot(v[0]-q.p[0],v[1]-q.p[1])<gap)hit=true}if(hit)continue;occ.set(gx+":"+gy,q.p);
-    o+=`<g class="cor-mt${q.c.in?"":" cor-out"}"><circle class="cor-mtd wx-${q.s.c||"NA"}" cx="${q.p[0]}" cy="${q.p[1]}" r="${r}"/><circle class="cor-mth" data-apt="${esc(q.s.i)}" data-aptab="wx" cx="${q.p[0]}" cy="${q.p[1]}" r="10"/>${z>=8&&q.c.in?`<text class="cor-mtl" x="${q.p[0]+7}" y="${q.p[1]+4}">${esc(q.s.i)}</text>`:""}</g>`}
+    o+=`<g class="cor-mt${q.c.in?"":" cor-out"}"><circle class="cor-mtd wx-${/^(VFR|MVFR|IFR|LIFR)$/.test(q.s.c)?q.s.c:"NA"}" cx="${q.p[0]}" cy="${q.p[1]}" r="${r}"/><circle class="cor-mth" data-apt="${esc(q.s.i)}" data-aptab="wx" cx="${q.p[0]}" cy="${q.p[1]}" r="10"/>${z>=8&&q.c.in?`<text class="cor-mtl" x="${q.p[0]+7}" y="${q.p[1]+4}">${esc(q.s.i)}</text>`:""}</g>`}
   COR.mtN=st.length;return o}
 {const _mt=mtDraw;mtDraw=function(P,z,w,h,V,skip){const r=_mt.apply(this,arguments);try{if(ML.wx&&z>=5&&z<11&&MAP.c&&r&&corOn())r.marks=corMtDots(P,z,w,h,V,skip||new Set())+r.marks}catch(e){MAP._drawErr="corridor METAR: "+mapErrText(e)}return r}}
 {const _mc=mtChip;mtChip=function(st){const r=_mc.apply(this,arguments);try{const el=document.getElementById("mtChip");if(el){const out=!!(st&&corOn()&&!COR.apts.some(a=>a.n===st.i)&&!corNearC(st.la,st.lo).in);if(el.classList.contains("cor-out")!==out)el.classList.toggle("cor-out",out)}}catch(e){}return r}}
 /* the plan's time at an airport: its own for the plan's airports, the corridor's for a station in it */
 function corEta(icao){if(!corOn())return null;const a=COR.apts.find(q=>q.n===icao);if(a)return{t:a.t*1000,role:a.role};
   let s=null;for(const k in MT.cells){const f=(MT.cells[k].st||[]).find(q=>q.i===icao);if(f){s=f;break}}
-  const j=typeof AS!=="undefined"&&AS.data[icao],ap=j&&j.airport;if(!s&&ap&&isFinite(ap.lat)&&isFinite(ap.lon))s={la:+ap.lat,lo:+ap.lon};if(!s)return null;
+  const j=typeof AS!=="undefined"&&AS.data[icao],ap=j&&j.airport;if(!s&&ap&&ap.lat!=null&&ap.lat!==""&&ap.lon!=null&&ap.lon!==""&&isFinite(+ap.lat)&&isFinite(+ap.lon))s={la:+ap.lat,lo:+ap.lon};if(!s)return null;
   const q=corNearC(s.la,s.lo);return q.in&&q.eta?{t:q.eta,role:"route"}:null}
 /* TAF in the airport sheet: the groups in force at the ETA marked, and what they give */
 function corTaf(raw,eta){const T=tafParse(raw);if(!T)return null;const R=S(raw).replace(/\s+/g," ").replace(/=$/,"").trim(),fr=new Date(T.from);
   const at=(dd,hh,mm)=>{let t=Date.UTC(fr.getUTCFullYear(),fr.getUTCMonth(),dd,hh,mm||0);if(t<T.from-2*86400000)t=Date.UTC(fr.getUTCFullYear(),fr.getUTCMonth()+1,dd,hh,mm||0);return t};
-  const parts=R.split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|INTER\s|PROB\d{2}\s)/),fm=[];parts.forEach((p,i)=>{const m=p.match(/^FM(\d{2})(\d{2})(\d{2})/);if(m)fm.push({i,s:at(+m[1],+m[2],+m[3])})});
+  const parts=[];R.split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|INTER\s|PROB\d{2}\s)/).forEach(p=>{if(parts.length&&/^PROB\d{2}$/.test(parts[parts.length-1])&&/^(TEMPO|INTER)\s/.test(p))parts[parts.length-1]+=" "+p;else parts.push(p)});const fm=[];parts.forEach((p,i)=>{const m=p.match(/^FM(\d{2})(\d{2})(\d{2})/);if(m)fm.push({i,s:at(+m[1],+m[2],+m[3])})});
   let base=0;fm.forEach(f=>{if(f.s<=eta)base=f.i});
   const lines=parts.map((p,i)=>{let on=false;const m=p.match(/^(?:BECMG|TEMPO|INTER|PROB\d{2}(?:\s(?:TEMPO|INTER))?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/);
     if(m){const s=at(+m[1],+m[2]),e=at(+m[3],+m[4]);on=/^BECMG/.test(p)?s<=eta&&i>base:s<=eta&&eta<e}else on=i===base;return{p,on:on&&eta>=T.from&&eta<T.to}});
@@ -2023,15 +2038,15 @@ function corTaf(raw,eta){const T=tafParse(raw);if(!T)return null;const R=S(raw).
 {const _mi=mapInfo;mapInfo=function(){const r=_mi.apply(this,arguments);try{const S2=MAP.sel,box=$("#mapInfo");if(box&&!box.hidden&&S2&&S2.t==="sig"&&SIG.list&&SIG.list[S2.i]&&!box.querySelector(".cor-why")){const h=corSigs();const x=h&&h[S2.i];
     const at=box.querySelector(".cells");if(x)(at||box).insertAdjacentHTML(at?"afterend":"beforeend",`<div class="cor-why ${x.hit?"rel":"out"}"><b>${x.hit?"Pertinent":"Not on your flight"}</b><span>${esc(x.why)}${COR.shift?" · times from now":""}</span></div>`)}}catch(e){}return r}}
 /* ---- Map › Profile: SIGMETs within the corridor, and model turbulence and icing on the planned path ---- */
-function corPtPoly(la,lo,P,nm){for(const k of [-720,-360,0,360,720]){if(lo-k<P.lo0-5||lo-k>P.lo1+5)continue;if(corPip(la,lo-k,P.p))return true;const R=Math.PI/180,cl=Math.max(.05,Math.cos(la*R)),p=P.p;
+function corPtPoly(la,lo,P,nm){const mo=nm/(60*Math.max(.05,Math.cos(la*Math.PI/180)))+.5;for(const k of [-720,-360,0,360,720]){if(lo-k<P.lo0-mo||lo-k>P.lo1+mo)continue;if(corPip(la,lo-k,P.p))return true;const R=Math.PI/180,cl=Math.max(.05,Math.cos(la*R)),p=P.p;
     for(let i=0,j=p.length-1;i<p.length;j=i++){const cx=(p[j][1]+k-lo)*cl*60,cy=(p[j][0]-la)*60,dx=(p[i][1]+k-lo)*cl*60,dy=(p[i][0]-la)*60,vx=dx-cx,vy=dy-cy,L=vx*vx+vy*vy;let t=L?-(cx*vx+cy*vy)/L:0;t=Math.max(0,Math.min(1,t));if(Math.hypot(cx+t*vx,cy+t*vy)<=nm)return true}}return false}
-{const _ps=pwxSig;pwxSig=function(o){if(!corOn())return _ps.apply(this,arguments);PWX.sb=[];PWX.sn=0;if(!PWX.L.sig||typeof SIG==="undefined")return;try{loadSig()}catch(e){}if(!SIG.list)return;
+{const _ps=pwxSig;pwxSig=function(o){if(!corOn()||o.R.ahead||(typeof NR!=="undefined"&&NR.div))return _ps.apply(this,arguments);PWX.sb=[];PWX.sn=0;if(!PWX.L.sig||typeof SIG==="undefined")return;try{loadSig()}catch(e){}if(!SIG.list)return;
   const h=corSigs();if(!h)return;const pw=o.W-o.ml-o.mr,ns=Math.max(40,Math.min(400,Math.round(pw/2))),P=[];for(let i=0;i<=ns;i++){const dd=o.d0+o.vis*i/ns;P.push(Object.assign({dd},trAlong(o.R.L,dd)))}
   const C=sigCols(),now=Date.now()/1000,seen=new Set();
   SIG.list.forEach((s,i)=>{const x=h[i];if(!x||!x.horiz)return;const te=brSec(s.to);if(te&&te<now)return;const Pp=corPoly(s.coords);if(!Pp)return;let st=null;const runs=[];
     P.forEach((p,j)=>{const In=corPtPoly(p.la,p.lo,Pp,COR.nm);if(In&&st==null)st=j;if((!In||j===P.length-1)&&st!=null){runs.push([P[st].dd,P[In?j:j-1].dd]);st=null}});if(!runs.length)return;
-    const k=HZ(s.hazard),hz=String(s.hazard||s.kind||"").replace(/_/g," ").toUpperCase(),air=/AIRMET|CWA/i.test(s.kind||""),b=corFt(s.base,false),t=corFt(s.top,true);
-    const id=[s.kind,s.fir,hz,b,t,runs[0][0].toFixed(1)].join("|");if(seen.has(id))return;seen.add(id);PWX.sn++;const rel=x.hit?x.runs.find(q=>q.altOk&&q.timeOk):null;
+    const k=HZ(s.hazard),hz=String(s.hazard||s.kind||"").replace(/_/g," ").toUpperCase(),air=/AIRMET|CWA/i.test(s.kind||""),b=corFtB(s.base,s.top),t=corFt(s.top,true);
+    const id=[s.kind,s.fir,hz,b,t,runs[0][0].toFixed(1)].join("|");if(seen.has(id))return;seen.add(id);PWX.sn++;const rel=x.hit?x.runs.find(q=>q.both):null;
     runs.forEach(r=>PWX.sb.push({d0:r[0],d1:Math.max(r[1],r[0]+o.vis/ns),b,t,col:C[k]||C.ot,air,rel:!!x.hit,why:x.why,
       lab:(air?(/CWA/i.test(s.kind)?"CWA ":"AIRMET "):"")+(s.qualifier?String(s.qualifier).toUpperCase()+" ":"")+hz+(rel?" · "+corZ(rel.t0)+"–"+corZ(rel.t1):"")}))})}}
 /* the planned level along the profile: moderate or worse turbulence (Ellrod index 10+) or icing (0.5+) there is drawn on the line (COR.PF) */
@@ -2074,7 +2089,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .as-wx mark.cor-on{background:rgba(242,163,58,.22);color:inherit;border-radius:3px;padding:0 2px}
 #wxPanel .cor-sec[hidden]{display:none}
 </style>`);
-try{window.__efbCor={COR,corOn,corNear,corHit,corSigs,corGet,store,SIG:()=>SIG,MAP:()=>MAP,ML:()=>ML,PR:()=>PR,MT:()=>MT,drawMap:()=>drawMap(),mapInfo:()=>mapInfo(),asOpen:(i,t)=>asOpen(i,t),corRadar,corMask,PWX:()=>PWX,TR:()=>TR,GWX:()=>GWX,mapLoadAll:()=>mapLoadAll()}}catch(e){}
+try{window.__efbCor={COR,corOn,corNear,corNearC,corTaf,corHit,corSigs,corGet,store,SIG:()=>SIG,MAP:()=>MAP,ML:()=>ML,PR:()=>PR,MT:()=>MT,drawMap:()=>drawMap(),mapInfo:()=>mapInfo(),asOpen:(i,t)=>asOpen(i,t),corRadar,corMask,PWX:()=>PWX,TR:()=>TR,GWX:()=>GWX,mapLoadAll:()=>mapLoadAll()}}catch(e){}
 
 /* Route edit, stage 1: change the plan's route on the map. The edited route is kept per OFP (store "rte:<id>"),
    the OFP itself is never changed. Added points are plain coordinates (or snap to an airport the map knows). */

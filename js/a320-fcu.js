@@ -291,7 +291,7 @@
             // EFI：EFIS 控制面板的 FD、LS 鈕（DSC-31-50）、FCU 的 HDG-V/S／TRK-FPA（預設 HDG-V/S）、FPA 目標（°）、
             // QNH 的 inHg 值（×100）、STD 時轉了旋鈕（預選 QNH）、FD 指引桿閃爍到什麼時候（performance.now）
             // 給 SOP 讀的名字：fd2（副駕駛的 FD，這裡沒有副駕駛側的面板，跟著 fd1）、ls1（＝ls），由 syncEfisState 保持一致
-            fd1: true, fd2: true, ls: false, ls1: false, trkFpa: false, fpaSel: 0, qnhIn: 2992, qnhPre: false, fdFlashT: 0,
+            fd1: true, fd2: true, ls: false, ls1: false, trkFpa: false, fpaSel: 0, qnhIn: 2992, qnhPre: false, fdFlashP: 0, fdFlashR: 0,
             // SRS 記住的速度（單發、重飛）、重飛後武裝的 NAV、ALT* 退回 V/S 的確認倒數、沒有 SRS 時 V/S 接上的倒數
             srsMem: null, gaMem: null, navArm: false, navFrom: null, revT: 0, revWhy: '', vsAt: null
         };
@@ -396,11 +396,12 @@
 
     // ---------- 進場幾何 ----------
     const gpAlt = (x) => (F.elev || 0) + 50 + Math.max(0, -x) * 6076 * GP_TAN;
-    const locDots = () => (Math.atan2(F.y, LOC_ANT - F.x) * R2D) / 1.25;
+    // 偏差刻度（只給 PFD／ND 顯示用）：LOC 一點約 0.8°、G/S 一點約 0.4°（DSC-31-40 TRAJECTORY DEVIATION、DSC-31-45 ROSE LS）
+    const locDots = () => (Math.atan2(F.y, LOC_ANT - F.x) * R2D) / 0.8;
     const gsDots = () => {
         const dist = Math.max(0.3, -F.x + 0.1) * 6076;
         const ang = Math.atan2(gpAlt(F.x) - F.alt, dist) * R2D;
-        return ang / 0.35;
+        return ang / 0.4;
     };
     const ilsValid = () => F.x > -26 && F.x < 1.5 && Math.abs(F.y) < 9;
 
@@ -418,21 +419,23 @@
         try { return root.dispatchEvent(new CustomEvent('a320:fcu', { cancelable: true, detail: Object.assign({ type }, detail || {}) })); } catch (e) { return true; /* 舊瀏覽器沒有 CustomEvent */ }
     }
     // 模式退回時的三聲提示（聲音由 a320-snd.js 的 tripleClick 負責，沒有就不響）
-    function tripleClick(why) {
-        fdFlash();   // EFI：模式退回時 FD 指引桿閃 10 秒（DSC-31-40 GUIDANCE）
+    // which：'p' 俯仰桿（退回 V/S／FPA）、'r' 橫滾桿（退回 HDG／TRACK）（DSC-22_30-20-60）
+    function tripleClick(why, which) {
+        fdFlash(which || 'p');   // EFI：自動退回時對應的 FD 指引桿閃 10 秒
         if (A.snd && A.snd.tripleClick) A.snd.tripleClick();
         emit('tripleClick', { why });
     }
-    // 退回 V/S，用目前的垂直速度。confirm：三聲提示等 5 秒，機組在 5 秒內確認（拉 ALT、轉 V/S、推 ALT）就不響
     // EFI：HDG-V/S／TRK-FPA（DSC-22_30-40-30-10）。內部的模式名稱還是 'HDG'、'V/S'：選 TRK-FPA 時
     // HDG 視窗的值是航跡、V/S 視窗是航跡角（FPA），FMA 顯示 TRACK／FPA。
     // 目前的航跡角（°，0.1 一格）、模式退回 V/S／FPA 時用目前的值當目標、退回 HDG／TRACK 時用目前的航向／航跡
     const curFpa = () => clamp(Math.round(Math.atan2(F.vs, Math.max(60, F.gsKt || tasFromIas(F.ias, F.alt)) * 101.27) * R2D * 10) / 10, -9.9, 9.9);
     function holdVs() { F.vsSel = clamp(Math.round(F.vs / 100) * 100, -6000, 6000); F.fpaSel = curFpa(); }
     const curHdgSel = () => Math.round(toReal(F.trkFpa ? F.trk : F.hdg)) % 360 || 360;
-    function revertVs(why, msg, confirm) {
-        F.vert = 'V/S'; holdVs(); F.vsPreset = false; F.expedite = false;
-        if (confirm) { F.revT = 5; F.revWhy = why; } else tripleClick(why);
+    // 自動退回 V/S／FPA（DSC-22_30-40-70）：三聲提示、FMA 框 10 秒、俯仰桿閃 10 秒。目標是目前的 V/S／FPA；
+    // 45 秒內預選過 V/S／FPA 的話用預選值
+    function revertVs(why, msg) {
+        F.vert = 'V/S'; if (!F.vsPreset) holdVs(); F.vsPreset = false; F.expedite = false;
+        tripleClick(why, 'p');
         if (msg) A.toast(msg);
     }
     const revConfirmed = () => { F.revT = 0; };
@@ -622,7 +625,6 @@
             F[other] = false;
             A.toast(`AP${n} 接上、AP${n === 1 ? 2 : 1} 斷開：只有 ILS 進場 LOC 和 G/S 都武裝或接上（按 APPR），或重飛時，才能兩具 AP 一起用。`);
         }
-        if (!apOn()) fdFlash();   // EFI：第一具 AP 接上時 FD 指引桿閃 10 秒
         F[key] = true;
         F.apOffWarn = false;
         if (F.vert !== 'SRS' && F.lat !== 'RWY') engageDefaults();
@@ -727,28 +729,43 @@
     // ---------- 旋鈕 ----------
     const round100 = (v) => Math.round(v / 100) * 100;
     const k = {
+        // EFI：SPD／MACH 範圍 100–399 節、M.01–.99（DSC-22_10-40-20）。管理速度時轉旋鈕：從目前的目標開始加減，
+        // 沒拉出的話 10 秒後回到虛線
         spdTurn(d) {
             if (!F.power) return;
-            if (F.spdMgd) F.spdPreset = true;
-            if (F.machMode) F.machSel = clamp(Math.round((F.machSel + d * 0.01) * 100) / 100, 0.1, 0.89);
-            else F.spdSel = clamp(F.spdSel + d, 100, 350);
+            if (F.spdMgd) {
+                if (!F.spdPreset) {
+                    const t = targetIas();
+                    if (F.machMode) F.machSel = clamp(Math.round(machOf(t, F.alt) * 100) / 100, 0.01, 0.99); else F.spdSel = clamp(Math.round(t), 100, 399);
+                }
+                F.spdPreset = true; F.spdPreT = 0;
+            }
+            if (F.machMode) F.machSel = clamp(Math.round((F.machSel + d * 0.01) * 100) / 100, 0.01, 0.99);
+            else F.spdSel = clamp(F.spdSel + d, 100, 399);
         },
         spdPush() { if (!F.power) return; F.spdMgd = true; F.spdPreset = false; },
         spdPull() {
             if (!F.power) return;
             if (F.spdMgd && !F.spdPreset) {
-                if (F.machMode) F.machSel = Math.round(machOf(F.ias, F.alt) * 100) / 100;
-                else F.spdSel = clamp(Math.round(F.ias), 100, 350);
+                if (F.machMode) F.machSel = clamp(Math.round(machOf(F.ias, F.alt) * 100) / 100, 0.01, 0.99);
+                else F.spdSel = clamp(Math.round(F.ias), 100, 399);
             }
             F.spdMgd = false; F.spdPreset = false;
         },
         spdMach() {
             if (!F.power) return;
             F.machMode = !F.machMode;
-            if (F.machMode) F.machSel = clamp(Math.round(machOf(F.ias || 150, F.alt) * 100) / 100, 0.1, 0.89);
-            else F.spdSel = clamp(Math.round(F.ias || 150), 100, 350);
+            if (F.machMode) F.machSel = clamp(Math.round(machOf(F.ias || 150, F.alt) * 100) / 100, 0.01, 0.99);
+            else F.spdSel = clamp(Math.round(F.ias || 150), 100, 399);
         },
-        hdgTurn(d) { if (!F.power) return; F.hdgSel = wrap360(F.hdgSel + d); if (F.hdgMgd) F.hdgPreset = true; },
+        // EFI：管理（NAV）時轉 HDG 旋鈕：先同步成目前的航向／航跡再加減；沒拉出的話 45 秒後回到虛線
+        // （起飛前和重飛的 HDG 預設不會消失）（DSC-22_10-40-20）
+        hdgTurn(d) {
+            if (!F.power) return;
+            if (F.hdgMgd && !F.hdgPreset) F.hdgSel = curHdgSel();
+            F.hdgSel = wrap360(F.hdgSel + d);
+            if (F.hdgMgd) { F.hdgPreset = true; F.hdgPreT = 0; }
+        },
         hdgPush() {
             if (!F.power) return;
             if (gaTrkLocked()) return;
@@ -772,9 +789,9 @@
         altTurn(d) {
             if (!F.power) return;
             F.altSel = clamp(F.altSel + d * F.altStep, 100, 49000);
-            // 真機：ALT* 截獲中 FCU 高度改了超過 250 呎 → 退回 V/S（目前的垂直速度），方向對的話會再截獲新的高度。
-            // 5 秒內沒有確認（拉 ALT、設新的 V/S、推 ALT）才響三聲提示
-            if (F.vert === 'ALT*' && Math.abs(F.altSel - F.holdAlt) > 250) revertVs('altChange', 'ALT* 截獲中 FCU 高度改了超過 250 呎：模式退回 V/S，維持目前的垂直速度。5 秒內拉出或推入 ALT、或轉 V/S 確認，不然會響三聲提示。', true);
+            // ALT* 截獲中改了 FCU 高度 → 一般的退回 V/S／FPA（目前的值或 45 秒內的預選值）：三聲提示、框 10 秒、俯仰桿閃（DSC-22_30-40-70）。
+            // 方向對的話會再截獲新的高度
+            if (F.vert === 'ALT*' && F.altSel !== F.holdAlt) revertVs('altChange', 'ALT* 截獲中改了 FCU 高度：模式退回 V/S（三聲提示），維持目前的垂直速度；方向對的話會截獲新的高度，或拉出 ALT 旋鈕。');
         },
         altRing() { if (!F.power) return; F.altStep = F.altStep === 100 ? 1000 : 100; },
         altGo(managed) {
@@ -790,7 +807,8 @@
         vsTurn(d) {
             if (!F.power) return;
             revConfirmed();
-            if (F.vert !== 'V/S' && !F.vsPreset) { holdVs(); F.vsPreset = true; }
+            if (F.vert !== 'V/S' && !F.vsPreset) holdVs();
+            if (F.vert !== 'V/S') { F.vsPreset = true; F.vsPreT = 0; }   // 預選：45 秒內沒接上 V/S 就取消
             // V/S 每格 100 呎／分；FPA 每格 0.1°（±9.9°）（DSC-22_10-40-20）
             if (F.trkFpa) F.fpaSel = clamp(Math.round((F.fpaSel + d * 0.1) * 10) / 10, -9.9, 9.9);
             else F.vsSel = clamp(F.vsSel + d * 100, -6000, 6000);
@@ -944,7 +962,7 @@
         if (rnav()) return;
         const inApp = F.phase === 'AIR' && (F.apprArm || F.locArm || LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert));
         if (!inApp) { A.toast(what === 'loc' ? '航向台（LOC）訊號失效。' : '下滑道（G/S）訊號失效。'); return; }
-        fdFlash();   // EFI：進場中失去 LOC／G/S：FD 指引桿閃 10 秒
+        fdFlash(what === 'loc' ? 'pr' : 'p');   // EFI：失去 LOC → HDG＋V/S（兩支桿閃），失去 G/S → V/S（俯仰桿閃）
         const low = agl() < 1000;
         if (what === 'loc') {
             if (['LOC*', 'LOC', 'LAND'].includes(F.lat)) { F.lat = 'HDG'; F.hdgSel = curHdgSel(); F.hdgMgd = false; }
@@ -1361,6 +1379,12 @@
     fcu.step = function (dt) {
         F.power = A.sys.power();
         F.fd2 = F.fd1; F.ls1 = F.ls;   // EFI：給 SOP 的名字（只有機長側的 EFIS 面板，FD2 跟著 FD1）
+        // EFI：預選值的時限（DSC-22_10-40-20）：SPD 10 秒、HDG 和 V/S 45 秒沒拉出就回到虛線；
+        // 起飛前（地面、起飛滾行）和重飛（SRS）的 HDG 預設不會消失
+        if (F.spdPreset && F.spdMgd && (F.spdPreT = (F.spdPreT || 0) + dt) > 10) F.spdPreset = false;
+        const hdgKeep = F.phase === 'GND' || F.phase === 'TO' || F.vert === 'SRS';
+        if (F.hdgPreset && F.hdgMgd && !hdgKeep && (F.hdgPreT = (F.hdgPreT || 0) + dt) > 45) F.hdgPreset = false;
+        if (F.vsPreset && F.vert !== 'V/S' && (F.vsPreT = (F.vsPreT || 0) + dt) > 45) F.vsPreset = false;
         if (!F.power && apOn()) disengageAll('power');
         // AP 和 A/THR 要交流電（FMGC）：只剩電池或 ELEC EMER CONFIG 時斷開（非正常斷開）
         if (apOn() && !A.sys.apPower()) disengageAll('power');
@@ -1554,7 +1578,8 @@
         const V = tas * 0.5144;
         const bankMax = 25;
         const bankCmd = guided ? clamp(err * 1.1, -bankMax, bankMax) : 0;
-        F.fdBank = bankCmd;
+        // EFI：沒有 AP、只有 FD 帶著 HDG／TRACK 時，FD 橫滾桿也給出轉到選定航向的指令（飛機不會自己轉）
+        F.fdBank = guided ? bankCmd : F.lat === 'HDG' ? clamp(wrap180(latCmd() - F.hdg) * 1.1, -bankMax, bankMax) : 0;
         F.fdVs = cmd;
         const ip = F.iasPrev === undefined ? F.ias : F.iasPrev;
         F.iasTr += ((F.ias - ip) / Math.max(dt, 1e-3) - F.iasTr) * Math.min(1, dt * 1.2);
@@ -1867,7 +1892,9 @@
         // 垂直（EFI：選 TRK-FPA 時 V/S 叫 FPA、HDG 叫 TRACK）
         let v1 = F.trkFpa && F.vert === 'V/S' ? 'FPA' : F.vert, armedV = '';
         if (v1 === 'ALT*' && crzTarget()) v1 = 'ALT CRZ*';
-        if (F.expedite && v1) v1 += ' ·EXPED';
+        // EXPED：FMA 是 EXP CLB／EXP DES（DSC-22_30-80-20）
+        if (F.expedite && ['OP CLB', 'CLB'].includes(F.vert)) v1 = 'EXP CLB';
+        else if (F.expedite && ['OP DES', 'DES'].includes(F.vert)) v1 = 'EXP DES';
         const heading = ['OP CLB', 'OP DES', 'CLB', 'DES', 'V/S'].includes(F.vert) && Math.abs(F.vs) > 50 && Math.sign(F.altSel - F.alt) === Math.sign(F.vs);
         if (heading) armedV = altCrzArmed() ? 'ALT CRZ' : 'ALT';
         if (F.apprArm && !VERT_APP.includes(F.vert)) { const g = rnav() ? 'FINAL' : 'G/S'; armedV = armedV ? armedV + ' ' + g : g; }
@@ -1878,17 +1905,22 @@
             : F.vert === 'FINAL' && F.lat === 'APP NAV' ? 'FINAL APP' : '';
         fmaSpan(!!joint);
         if (joint) { v1 = joint; lat1 = ''; armedV = ''; }
-        fmaSet(1, { l1: v1, c1: 'g', l2: armedV, c2: 'b', nb1: boxed('vert', v1, now) });
+        // V/S、FPA 後面接藍色的目標（V/S -1000、FPA -3.0°）（DSC-22_30-80-20）；框只看模式名稱
+        const vTxt = !joint && F.vert === 'V/S'
+            ? (F.trkFpa ? [['FPA ', 'g'], [(F.fpaSel < 0 ? '-' : '+') + Math.abs(F.fpaSel).toFixed(1) + '°', 'b']]
+                : [['V/S ', 'g'], [(F.vsSel < 0 ? '-' : '+') + Math.abs(F.vsSel), 'b']])
+            : v1;
+        fmaSet(1, { l1: vTxt, c1: 'g', l2: armedV, c2: 'b', nb1: boxed('vert', v1, now) });
         // 橫向（合成時這一欄被藏起來）
         fmaSet(2, { l1: lat1, c1: 'g', l2: joint ? '' : l2, c2: 'b', nb1: boxed('lat', lat1, now) });
         // 進場能力（第 1–2 行）與最低高度（第 3 行）：DH／NO DH／MDA 只有機組在 MCDU 輸入了才顯示
         const cap = capability();
-        const mm = minFor(cap);
         let c1 = '', c2 = '', c3 = '';
         if (cap === 'CAT 3 DUAL') { c1 = 'CAT 3'; c2 = 'DUAL'; }
         else if (cap === 'CAT 3 SINGLE') { c1 = 'CAT 3'; c2 = 'SINGLE'; }
         else if (cap === 'CAT 2' || cap === 'CAT 1') c1 = cap;
-        if (cap && cap !== 'RNAV') c3 = typeof F.dh === 'number' ? 'DH ' + mm : F.dh === 'NO' ? 'NO DH' : '';
+        // FMA 顯示機組輸入的 DH（不是和預設最低高度取大的值；那個只用在報讀）
+        if (cap && cap !== 'RNAV') c3 = typeof F.dh === 'number' ? 'DH ' + Math.round(F.dh) : F.dh === 'NO' ? 'NO DH' : '';
         else if (cap === 'RNAV' && F.mda !== null) c3 = 'MDA ' + Math.round(F.mda);
         fmaSet(3, { l1: c1, c1: 'w', l2: c2, c2: 'w', l3: c3, c3: 'b', nbt: boxed('cap', c1 + c2, now) });
         // 自動駕駛、FD、A/THR
@@ -2029,8 +2061,11 @@
         c.fillText(str, x, y);
     }
     const blinkOn = (ms) => Math.floor(performance.now() / (ms || 500)) % 2 === 0;
-    const fdFlash = () => { F.fdFlashT = performance.now() + 10000; };
-    const fdFlashing = () => (F.fdFlashT || 0) > performance.now();
+    // FD 指引桿閃 10 秒：which 'p' 俯仰桿、'r' 橫滾桿（DSC-22_30-20-60）；TRK-FPA 時 FPD 跟著任一支閃
+    const fdFlash = (which) => { const t = performance.now() + 10000; const w = which || 'pr'; if (w.includes('p')) F.fdFlashP = t; if (w.includes('r')) F.fdFlashR = t; };
+    // FD 有導引可以顯示：FD 開、在空中、有 AP 或有接上的橫向／垂直模式（沒有 AP 時 FD 自己也帶著模式）
+    const fdGuided = () => !!F.fd1 && F.phase === 'AIR' && (apOn() || F.handFly || !!F.lat || !!F.vert);
+    const fdFlashing = (which) => { const n = performance.now(); return which === 'r' ? (F.fdFlashR || 0) > n : which === 'p' ? (F.fdFlashP || 0) > n : (F.fdFlashP || 0) > n || (F.fdFlashR || 0) > n; };
     // 斜距（海里）：水平距離和高度差
     const slant = (x, y) => Math.hypot(x - F.x, y - F.y, Math.max(0, F.alt - (F.elev || 0)) / 6076);
 
@@ -2215,8 +2250,7 @@
             // FPV（鳥）：TRK-FPA 時顯示，橫向是偏流角、縱向是航跡角（DSC-31-40 FLIGHT PATH VECTOR）
             if (F.trkFpa && air && !clutter) bird(c, s, drift * PXD, -fpa * PXD, COL.g);
             // FPD（航徑指引）：FD 開、TRK-FPA；SRS 時改回 FD 指引桿（DSC-22_30-20-20）
-            const fdOn = F.fd1 && air && (apOn() || F.vert === 'SRS' || F.lat === 'GA TRK' || F.handFly) && !clutter;
-            if (F.trkFpa && fdOn && F.vert !== 'SRS' && (!fdFlashing() || blinkOn(250))) {
+            if (F.trkFpa && fdGuided() && !clutter && F.vert !== 'SRS' && (!fdFlashing() || blinkOn(250))) {
                 const dFpa = Math.atan2((F.fdVs || 0) - F.vs, gsKt * 101.27) * R2D;
                 const x = drift * PXD + clamp(((F.fdBank || 0) - F.bank) * 2.6, -60, 60);
                 const y = -fpa * PXD - clamp(dFpa * PXD, -60, 60);
@@ -2258,19 +2292,20 @@
         }
 
         // ---- FD 指引桿、偏航桿 ----
-        const fdShow = att && F.fd1 && air && (apOn() || F.vert === 'SRS' || F.lat === 'GA TRK' || F.handFly) && !clutter;
-        if (fdShow && (!F.trkFpa || F.vert === 'SRS') && (!fdFlashing() || blinkOn(250))) {
+        // 俯仰桿、橫滾桿各自閃（退回 V/S／FPA → 俯仰桿；退回 HDG／TRACK → 橫滾桿；從全關按 FD → 兩支）
+        if (att && fdGuided() && !clutter && (!F.trkFpa || F.vert === 'SRS')) {
             const dy = clamp(((F.fdVs || 0) - F.vs) / 34, -50, 50);
             const dx = clamp(((F.fdBank || 0) - F.bank) * 2.6, -50, 50);
             c.lineCap = 'round';
             pen(c, s, COL.g, 3.4);
-            seg(c, CX - 58, CY - dy, CX + 58, CY - dy);
-            seg(c, CX + dx, CY - 58, CX + dx, CY + 58);
+            if (!fdFlashing('p') || blinkOn(250)) seg(c, CX - 58, CY - dy, CX + 58, CY - dy);
+            if (!fdFlashing('r') || blinkOn(250)) seg(c, CX + dx, CY - 58, CX + dx, CY + 58);
             c.lineCap = 'butt';
         }
-        // 偏航桿（綠）：有航向台訊號、離地 30 呎以下——起飛 RWY、落地 FLARE／ROLL OUT（DSC-31-40 GUIDANCE (2)）
+        // 偏航桿（綠）：有航向台訊號、離地 30 呎以下——起飛 RWY（地面和離地 30 呎內）、落地 FLARE／ROLL OUT（DSC-31-40 GUIDANCE (2)）
         const locSig = ils && F.locOK && ilsValid();
-        const yaw = att && F.fd1 && locSig && ((F.phase === 'TO' && F.lat === 'RWY') || F.lat === 'ROLL OUT' || (air && F.vert === 'FLARE' && agl() < 30));
+        const low30 = F.phase !== 'AIR' || agl() < 30;
+        const yaw = att && F.fd1 && locSig && low30 && (F.lat === 'RWY' || F.lat === 'ROLL OUT' || (air && F.vert === 'FLARE'));
         if (yaw) {
             const x = CX + clamp(F.y * 700, -45, 45);   // F.y > 0＝在中心線左邊 → 指令往右
             pen(c, s, COL.g, 5);
@@ -2312,22 +2347,26 @@
             if (ils && !F.locOK) txt(c, s, 'LOC', CX, LY + 6, 15, COL.r, 'center');
             if (ils && !F.gsOK) txt(c, s, 'G/S', GX, CY + 6, 15, COL.r, 'center');
         }
-        // APPR 武裝了但沒按 LS：LS 閃（DSC-31-40 LS MESSAGE）
-        if (ils && !F.ls && air && (F.apprArm || F.locArm) && !clutter && blinkOn(500)) txt(c, s, 'LS', GX, CY - 62, 16, COL.a, 'center');
-        // ILS 識別碼、頻率、DME（LS 鈕開；識別碼要收得到訊號才有）
-        if (F.ls && ils) {
+        // APPR 武裝了但沒按 LS：LS 閃（只看 APPR，單獨武裝 LOC 不算）（DSC-31-40 LS MESSAGE）
+        if (ils && !F.ls && air && F.apprArm && !clutter && blinkOn(500)) txt(c, s, 'LS', GX, CY - 62, 16, COL.a, 'center');
+        // RNAV 進場、FINAL 武裝或接上時按了 LS：G/S 刻度上方閃琥珀色 V/DEV（DSC-31-40 NON PRECISION APPROACH）
+        if (!ils && F.ls && air && !clutter && (F.apprArm || F.vert === 'FINAL') && blinkOn(500)) txt(c, s, 'V/DEV', GX, CY - 2 * 26 - 16, 15, COL.a, 'center');
+        // ILS 識別碼、頻率、DME（LS 鈕開；識別碼要收得到訊號才有；姿態過大時不顯示）
+        if (F.ls && ils && !clutter) {
             const dme = slant(ILS_AID.dme.x, ILS_AID.dme.y);
             const rx = F.locOK && dme < 25;
             if (rx) txt(c, s, ILS_AID.id, 6, 372, 16, COL.m);
             txt(c, s, ILS_AID.freq.toFixed(2), 6, 392, 16, COL.m);
             if (dme < 50) { txt(c, s, dme < 20 ? dme.toFixed(1) : String(Math.round(dme)), 6, 414, 16, COL.m); txt(c, s, 'NM', 6 + (dme < 20 ? 38 : 28), 414, 12, COL.c); }
         }
-        // 無線電高度：2500 呎以下，接近最低高度變琥珀色
+        // 無線電高度（DSC-31-40 ALTITUDE (CONT'D)）：2500 呎以下顯示。有輸入 DH：RA ≤ DH＋100 琥珀色（NO DH＝0）；
+        // 沒輸入：≤ 400 呎琥珀色。過了 DH 也不會變回綠色，MDA 不影響。50 呎以上每 10 呎、10–50 呎每 5 呎、10 呎以下每 1 呎
         const ra = agl();
-        if (air && ra < 2500) {
-            const mn = !F.minDone ? fcu.minimum() : null;
-            const v = ra < 50 ? Math.max(0, Math.round(ra)) : ra < 100 ? Math.round(ra / 5) * 5 : Math.round(ra / 10) * 10;
-            txt(c, s, String(v), CX, CY + 104, 21, mn !== null && ra <= mn + 100 ? COL.a : COL.g, 'center');
+        if (air && ra < 2500 && !clutter) {
+            const amberAt = typeof F.dh === 'number' ? F.dh + 100 : F.dh === 'NO' ? 100 : 400;
+            const r0 = Math.max(0, ra);
+            const v = r0 >= 50 ? Math.round(r0 / 10) * 10 : r0 >= 10 ? Math.round(r0 / 5) * 5 : Math.round(r0);
+            txt(c, s, String(v), CX, CY + 104, 21, ra <= amberAt ? COL.a : COL.g, 'center');
         }
 
         // ---- 速度帶 ----
@@ -2493,7 +2532,7 @@
         }
         c.restore();
         // ILS 航道指標（洋紅色短劍）：LS 鈕開；在刻度外就顯示數字（DSC-31-40 COURSE POINTER）
-        if (F.ls && ils) {
+        if (F.ls && ils && !clutter) {
             const dc = wrap180(runway().hdg - h);
             if (Math.abs(dc) <= 17.5) {
                 const x = CX + dc * PXH;
@@ -2684,12 +2723,12 @@
             const fpNames = new Set(fp.map((p) => p.n));
             // 選項圖層（洋紅色；一次一個）：WPT 不在計畫裡的航點、VOR.D、NDB、ARPT；CSTR：這個模擬器的飛行計畫沒有限制，不畫
             if (efis.opt === 'WPT') allWpts().filter((w) => !fpNames.has(w.n)).forEach((w) => { const q = P(w.x, w.y); navSym(c, s, q[0], q[1], 'WPT', COL.m); txt(c, s, w.n, q[0] + 10, q[1] + 5, 13, COL.m); });
-            if (efis.opt === 'VORD' || efis.opt === 'NDB') NAVAIDS.filter((n) => n.type === (efis.opt === 'VORD' ? 'VOR' : 'NDB')).forEach((n) => { const q = P(n.x, n.y); navSym(c, s, q[0], q[1], n.type, COL.m); txt(c, s, n.id, q[0] + 10, q[1] + 15, 13, COL.m); });
+            if (efis.opt === 'VORD' || efis.opt === 'NDB') NAVAIDS.filter((n) => n.type === (efis.opt === 'VORD' ? 'VOR' : 'NDB') && !(n.type === 'VOR' && [0, 1].some((i) => tuned('VOR', i).id === n.id))).forEach((n) => { const q = P(n.x, n.y); navSym(c, s, q[0], q[1], n.type, COL.m); txt(c, s, n.id, q[0] + 10, q[1] + 15, 13, COL.m); });
             if (efis.opt === 'ARPT') airports().forEach((ap) => { const q = P(ap.x, ap.y); navSym(c, s, q[0], q[1], 'ARPT', COL.m); txt(c, s, ap.id, q[0] + 11, q[1] + 15, 13, COL.m); });
-            // 調好的 VOR（青色，不管選項按鈕）
+            // 調好的 VOR：一直是青色，畫在選項圖層上面（洋紅色只給只有選項才顯示的台）（DSC-31-45 NAVAIDS）
             [0, 1].forEach((i) => {
                 const n = tuned('VOR', i);
-                if (!n || n.x === null || n.x === undefined || (efis.opt === 'VORD')) return;
+                if (!n || n.x === null || n.x === undefined) return;
                 const q = P(n.x, n.y);
                 navSym(c, s, q[0], q[1], 'VOR', COL.c); txt(c, s, n.id, q[0] + 10, q[1] + 15, 13, COL.c);
             });
@@ -2704,7 +2743,7 @@
             if (!plan && air && hdgMode) { const a = P(F.x, F.y), b = P(trkPath[1][0], trkPath[1][1]); pen(c, s, COL.g, 1.8); seg(c, a[0], a[1], b[0], b[1]); }
             // 飛行計畫：綠色實線（NAV）或虛線（HDG／TRK）；從上一個航點（離開的那一個）畫起
             const from = F.wp > 0 && F.route[F.wp - 1] ? F.route[F.wp - 1] : null;
-            const routePts = (from && F.lat !== 'NAV' ? [[from.x, from.y]].concat(navPath.slice(1)) : navPath).map((p) => P(p[0], p[1]));
+            const routePts = (from ? [[from.x, from.y]].concat(navPath.slice(1)) : navPath).map((p) => P(p[0], p[1]));
             pen(c, s, COL.g, 2);
             if (hdgMode) c.setLineDash([8, 6]);
             poly(c, routePts); c.stroke();
@@ -2717,7 +2756,7 @@
                 navSym(c, s, q[0], q[1], 'WPT', col);
                 txt(c, s, p.n, q[0] + 11, q[1] + 5, 15, col);
             });
-            if (from && F.lat !== 'NAV') { const q = P(from.x, from.y); navSym(c, s, q[0], q[1], 'WPT', COL.g); txt(c, s, from.n, q[0] + 11, q[1] + 5, 15, COL.g); }
+            if (from) { const q = P(from.x, from.y); navSym(c, s, q[0], q[1], 'WPT', COL.g); txt(c, s, from.n, q[0] + 11, q[1] + 5, 15, COL.g); }
             // 偽航點
             pseudoWpts(fp, navPath, trkPath).forEach((pw) => drawPseudo(c, s, P(pw.x, pw.y), pw.kind, pw.col));
             // PLAN：MRP 到下一個航點的航跡和距離（洋紅色，CSTR 沒按時）
@@ -2975,10 +3014,22 @@
             F.baroStd = true; F.qnhPre = false;
         },
         unit(inHg) { efis.inHg = inHg; efisClick(); fcu.invalidate(); },
+        // FD 鈕（DSC-22_30-20-20／-50）：AP 和 FD 都沒接時按 FD → 接上 HDG（TRACK）＋V/S（FPA），兩支指引桿閃 10 秒；
+        // 沒有 AP 時把 FD 全關 → 橫向、垂直模式脫開，A/THR 回到 SPEED／MACH。有 AP 時模式都留著。
         fd() {
             if (!F.power) return;
-            F.fd1 = F.fd2 = !F.fd1;
-            if (F.fd1) fdFlash();
+            const on = !F.fd1;
+            const noAp = !apOn();
+            F.fd1 = F.fd2 = on;
+            if (on && noAp) {
+                fdFlash('pr');
+                if (F.phase === 'AIR' && !F.lat && !F.vert) {
+                    F.lat = 'HDG'; F.hdgSel = curHdgSel(); F.hdgMgd = false; F.hdgPreset = false;
+                    F.vert = 'V/S'; if (!F.vsPreset) holdVs(); F.vsPreset = false;
+                }
+            } else if (!on && noAp && F.phase === 'AIR') {
+                F.lat = ''; F.vert = ''; F.locArm = F.apprArm = F.navArm = false; F.expedite = false;
+            }
             efisClick(); fcu.invalidate();
         },
         ls() { if (!F.power) return; F.ls = F.ls1 = !F.ls; efisClick(); fcu.invalidate(); },

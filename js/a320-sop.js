@@ -384,7 +384,7 @@
                 { t: 'FLAPS FULL', v: 'SELECT', w: 'PM', c: (s, f) => f.flapLever === 4 || ((s.pb.gpwsLdg || f.ldgConf3) && f.flapLever === 3), val: (s, f) => 'CONF ' + flapTxt(f.flapLever) },
                 { t: 'A/THR', v: 'SPEED OR OFF', w: 'PM', c: (s, f) => !f.athr || f.athrMode === 'SPEED', val: (s, f) => (f.athr ? f.athrMode || 'ARMED' : 'OFF') },
                 { t: 'WING ANTI ICE', v: 'OFF', w: 'PM', c: (s) => !s.pb.wai },
-                { t: 'GO-AROUND ALT', v: 'SET', w: 'BOTH', c: (s, f) => (f.vert === 'G/S' || f.vert === 'LAND' ? f.altSel > f.alt || ev('gaAlt') : null), val: (s, f) => String(f.altSel) },
+                { t: 'GO-AROUND ALT', v: 'SET', w: 'BOTH', c: (s, f) => (f.vert === 'G/S' || f.vert === 'LAND' ? f.altSel > altInd(f) || ev('gaAlt') : null), val: (s, f) => String(f.altSel) },
                 { t: 'LDG MEMO', v: 'NO BLUE', w: 'PF-PM', c: () => ldgMemoOk(), val: () => { const m = memo(); if (!m) return ''; const miss = ['gear', 'signs', 'cabin', 'splrs', 'flaps'].filter((k) => !m.ldg[k]); return miss.length ? miss.join(' ').toUpperCase() : ''; } },
                 { t: 'CABIN REPORT', v: 'RECEIVE', w: 'PF-PM', c: () => { const m = memo(); return !!m && m.cabin; } }
             ]

@@ -679,7 +679,9 @@
     // ---------- 顯示狀態（CLR、RCL、STS、EMER CANC）----------
     // act：已經顯示出來的警告（key → 順序）；cleared：按 CLR 清掉但還存在的（RCL 叫得回來）；
     // canc：EMER CANC 取消的警戒（整趟飛行，key → 標題）；secDone：次要故障頁已經 CLR 過
+    const lft = { st: null };   // LFT：AUTO BRK OFF／SPD BRK STILL OUT 的狀態（dispReset 會清掉）
     function dispReset() {
+        Object.assign(lft, { st: null, abOffAt: null, abCaut: null, sbAmberT: null });
         Object.assign(fwc, {
             list: [], stsOnly: [], act: {}, cleared: {}, canc: {}, secDone: {}, seq: 0, newAlert: false, restoring: false,
             stsShown: false, normalUntil: 0, stsNormalUntil: 0, rclPh: null, cfgLatch: {}, toMemo: false, toNormal: false,
@@ -1048,13 +1050,13 @@
         z.d = d;
         const slatsOut = (f.slatPos || 0) > 1;
         const inhib = f.gearDown || (slatsOut && f.gearLever === 'DOWN') || ['G/S*', 'G/S', 'LAND', 'FLARE', 'FINAL'].includes(f.vert) || f.lat === 'LAND';
-        if (inhib) { z.zone = zoneOf(); fwc.cchordCont = false; f.altAlert = ''; return; }
+        if (inhib) { z.zone = zoneOf(); z.dir = ''; fwc.cchordCont = false; f.altAlert = ''; return; }
         if (z.zone === 'far' && d <= 750) { z.zone = zoneOf(); if (z.zone === 'near') { z.dir = 'in'; if (A.snd && A.snd.cchord) A.snd.cchord(1.5); } }
         else if (z.zone === 'near') { if (d <= 250) z.zone = 'cap'; else if (d > 750) z.zone = 'far'; }
         else if (z.zone === 'cap' && d > 250) { z.zone = 'dev'; fwc.cchordCont = true; fwc.cchordAt = 0; }
         else if (z.zone === 'dev' && d <= 250) { z.zone = 'cap'; fwc.cchordCont = false; }
         // 黃色脈動只在接近中（距離在縮小）；停住或往外走就停
-        if (z.zone === 'near') { if (closing) z.dir = 'in'; else if (opening) z.dir = 'out'; }
+        if (z.zone === 'near') { if (closing) z.dir = 'in'; else if (opening || Math.abs(f.vs || 0) < 30) z.dir = 'out'; }
         f.altAlert = z.zone === 'dev' ? 'dev' : z.zone === 'near' && z.dir === 'in' ? 'near' : '';
         if (fwc.cchordCont && t >= fwc.cchordAt && A.snd && A.snd.cchord) { A.snd.cchord(1.5); fwc.cchordAt = t + 1500; }
     }
@@ -1117,7 +1119,6 @@
     // F/CTL SPD BRK STILL OUT（PRO-ABN-F_CTL）：琥珀色 SPEED BRK 備忘（減速板該收回了）顯示超過 30 秒，level 2
     // （單響、MASTER CAUT），只有機組注意、沒有處置動作；抑制照一般的琥珀色警戒（flight phase 3、4、5、7、8）。
     const AB_MEMO_S = 10, SB_CAUT_S = 30;
-    const lft = { st: null };
     function lftRun(st) {
         if (lft.st === st) return;
         const f = F();
@@ -1147,12 +1148,12 @@
             lft.abOffAt = st.t;
             const fail = !f.power || st.hyd.g < 1500;
             if (fail) { lft.abCaut = { fail: true }; sayLater('AUTO BRAKE OFF, AUTO BRAKE OFF', 2); fwc.chime = true; }
-            else if (Math.max(f.ias || 0, lft.iasPrev) > 33) { lft.abCaut = { until: st.t + 3 }; sayLater('AUTO BRAKE OFF', 2); fwc.chime = true; }
+            else if (Math.max(f.ias || 0, lft.iasPrev) > 33) { lft.abCaut = { until: st.t + 3, cautWas: mw.caut }; sayLater('AUTO BRAKE OFF', 2); fwc.chime = true; }
         }
         if (ab !== 'OFF') { lft.abOffAt = null; lft.abCaut = null; }
         if (lft.abCaut) {
             const on = lft.abCaut.fail ? fault.autoBrkOffMemo() : st.t < lft.abCaut.until;
-            if (on) mw.caut = true; else lft.abCaut = null;
+            if (on) mw.caut = true; else { if (!lft.abCaut.fail) mw.caut = !!lft.abCaut.cautWas; lft.abCaut = null; }
         }
         lft.abPrev = ab; lft.phPrev = f.phase; lft.iasPrev = f.ias || 0;
     }

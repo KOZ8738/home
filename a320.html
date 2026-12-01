@@ -25,7 +25,7 @@
     <!-- /shared:head -->
     <link rel="preload" href="fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="style.css?v=f3a035b5">
-    <link rel="stylesheet" href="css/a320.css?v=ddf35e00">
+    <link rel="stylesheet" href="css/a320.css?v=b3bd4ea9">
 </head>
 <body>
 
@@ -63,17 +63,21 @@
     </nav>
     <!-- /shared:header -->
 
-    <main class="page-main" id="main">
-        <div class="flights-wrap ck-wrap">
+    <main class="page-main ck-main" id="main">
+        <div class="flights-wrap ck-wrap" id="ckWrap">
 
-            <div class="flights-head">
-                <div>
-                    <h1 class="heading-4 md-heading-3">A320 頂板與 FCU</h1>
-                    <p class="page-sub body-3">可以操作的空中巴士 A320 頂板和 FCU 簡化模擬。從冷艙一路開到起飛，或直接接手巡航、儀表進場。</p>
+            <!-- LAY：精簡的上方工具列（分頁、情境、速度、聲音、擬真、照明、駕駛艙全螢幕） -->
+            <div class="ck-bar" id="ckBar">
+                <h1 class="ck-title title-4">A320 <span class="ck-title-sub">駕駛艙</span></h1>
+                <div class="ck-tabs" role="tablist" aria-label="畫面">
+                    <button class="ck-tab caption-1" role="tab" id="tabFcu" aria-controls="paneFcu" aria-selected="true" type="button">駕駛艙</button>
+                    <button class="ck-tab caption-1 ck-tab-oh" role="tab" id="tabOh" aria-controls="paneOh" aria-selected="false" tabindex="-1" type="button">頂板</button>
+                    <button class="ck-tab caption-1" role="tab" id="tabFlt" aria-controls="paneFlt" aria-selected="false" tabindex="-1" type="button">故障</button>
                 </div>
-                <div class="ck-ctl">
+                <button class="ck-bar-btn ck-bar-more caption-1" id="ckMore" type="button" aria-expanded="false" aria-controls="ckCtl"><i class="ph ph-gauge" aria-hidden="true"></i>設定</button>
+                <div class="ck-ctl" id="ckCtl">
                     <fieldset class="filter-seg">
-                        <legend class="caption-1">情境</legend>
+                        <legend class="sr-only">情境</legend>
                         <div class="seg-row" id="scnRow">
                             <label class="seg-opt"><input type="radio" name="scn" value="cruise" checked><span class="chip caption-1">巡航</span></label>
                             <label class="seg-opt"><input type="radio" name="scn" value="ils"><span class="chip caption-1">儀表進場</span></label>
@@ -81,7 +85,7 @@
                         </div>
                     </fieldset>
                     <fieldset class="filter-seg">
-                        <legend class="caption-1">模擬速度</legend>
+                        <legend class="sr-only">模擬速度</legend>
                         <div class="seg-row" id="spdRow">
                             <label class="seg-opt"><input type="radio" name="spd" value="1" checked><span class="chip caption-1">1×</span></label>
                             <label class="seg-opt"><input type="radio" name="spd" value="4"><span class="chip caption-1">4×</span></label>
@@ -89,7 +93,7 @@
                         </div>
                     </fieldset>
                     <fieldset class="filter-seg">
-                        <legend class="caption-1">聲音</legend>
+                        <legend class="sr-only">聲音</legend>
                         <div class="seg-row ck-snd" id="sndRow">
                             <label class="seg-opt"><input type="radio" name="snd" value="on" checked><span class="chip caption-1">開</span></label>
                             <label class="seg-opt"><input type="radio" name="snd" value="off"><span class="chip caption-1">關</span></label>
@@ -97,131 +101,183 @@
                         </div>
                     </fieldset>
                     <fieldset class="filter-seg">
-                        <legend class="caption-1">擬真模式</legend>
+                        <legend class="sr-only">擬真模式</legend>
                         <div class="seg-row" id="realRow">
-                            <label class="seg-opt"><input type="radio" name="real" value="off" checked><span class="chip caption-1">關（教學）</span></label>
-                            <label class="seg-opt"><input type="radio" name="real" value="on"><span class="chip caption-1">開</span></label>
+                            <label class="seg-opt"><input type="radio" name="real" value="off" checked><span class="chip caption-1">教學</span></label>
+                            <label class="seg-opt"><input type="radio" name="real" value="on"><span class="chip caption-1">擬真</span></label>
                         </div>
                     </fieldset>
-                    <button class="btn btn-on-light caption-1" id="ckReset" type="button">重置情境</button>
+                    <button class="ck-bar-btn caption-1" id="ckReset" type="button">重置情境</button>
+                    <div class="ck-pop-wrap">
+                        <button class="ck-bar-btn caption-1" id="ckLightBtn" type="button" aria-expanded="false" aria-controls="ckLightPop"><i class="ph ph-lightbulb-filament" aria-hidden="true"></i>照明與亮度</button>
+                        <div class="ck-pop" id="ckLightPop" role="group" aria-label="駕駛艙照明與螢幕亮度" hidden>
+                            <fieldset class="filter-seg">
+                                <legend class="caption-1">環境光</legend>
+                                <div class="seg-row">
+                                    <label class="seg-opt"><input type="radio" name="ckAmb" value="day" checked><span class="chip caption-1">白天</span></label>
+                                    <label class="seg-opt"><input type="radio" name="ckAmb" value="night"><span class="chip caption-1">夜間</span></label>
+                                </div>
+                            </fieldset>
+                            <p class="ck-pop-h caption-1">面板照明（夜間才看得出來）</p>
+                            <div class="ck-pop-grid" id="ckLightRows"></div>
+                            <p class="ck-pop-h caption-1">螢幕亮度（轉到底＝關閉）</p>
+                            <div class="ck-pop-grid" id="ckBrtRows"></div>
+                        </div>
+                    </div>
                 </div>
+                <button class="ck-bar-btn ck-fs-btn caption-1" id="ckFs" type="button" aria-pressed="false"><i class="ph ph-arrow-square-out" aria-hidden="true"></i><span class="ck-fs-on">駕駛艙全螢幕</span><span class="ck-fs-off">離開全螢幕（Esc）</span></button>
             </div>
+            <!-- /LAY -->
 
-            <div class="ck-tabs" role="tablist" aria-label="面板">
-                <button class="ck-tab caption-1" role="tab" id="tabFcu" aria-controls="paneFcu" aria-selected="true" type="button">FCU 與飛行</button>
-                <button class="ck-tab caption-1" role="tab" id="tabOh" aria-controls="paneOh" aria-selected="false" tabindex="-1" type="button">頂板</button>
-                <button class="ck-tab caption-1" role="tab" id="tabFlt" aria-controls="paneFlt" aria-selected="false" tabindex="-1" type="button">故障</button>
+            <div class="ck-stage-row" id="ckStageRow">
+                <!-- 駕駛艙：桌機是一整個等比例縮放的座艙，手機是可以左右滑的畫面 -->
+                <div class="ck-ckpt" id="paneFcu" role="tabpanel" aria-labelledby="tabFcu" data-view="fcu" data-light="day">
+                    <h2 class="sr-only">駕駛艙</h2>
+
+                    <!-- 遮光板：主警告、EFIS 控制面板、FCU -->
+                    <div class="ck-gs" id="ckGs">
+                        <div class="ck-gs-mw" role="group" aria-label="主警告">
+                            <button class="ck-mw-b ck-mw-warn" id="mwWarn" type="button" aria-pressed="false"><span>MASTER</span><b>WARN</b></button>
+                            <button class="ck-mw-b ck-mw-caut" id="mwCaut" type="button" aria-pressed="false"><span>MASTER</span><b>CAUT</b></button>
+                        </div>
+                        <div class="ck-gs-efis" id="ckEfisBox">
+                            <div id="a320-efis-slot"></div>
+                        </div>
+                        <div class="ck-glare">
+                            <div class="ck-fcu" id="fcu"></div>
+                        </div>
+                        <button class="ck-gs-fold" id="ckGsFold" type="button" aria-expanded="true" aria-controls="ckGs">收起 FCU</button>
+                    </div>
+
+                    <!-- 手機：畫面切換列 -->
+                    <div class="ck-pager" id="ckPager" role="group" aria-label="切換畫面"></div>
+
+                    <div class="ck-slides" id="ckSlides">
+                        <section class="ck-sl ck-sl-pfd" data-slide="PFD" aria-label="PFD">
+                            <div class="ck-du">
+                                <div class="ck-du-scr ck-du-pfd" data-du="pfd">
+                                    <div class="ck-fma" id="fma" role="group" aria-label="飛行模式顯示 FMA"></div>
+                                    <div class="ck-pfd" id="pfd"></div>
+                                </div>
+                                <div class="ck-du-foot"><span class="ck-du-name">PFD</span><span class="ck-brt" data-brt="pfd"></span></div>
+                            </div>
+                        </section>
+                        <section class="ck-sl ck-sl-nd" data-slide="ND" aria-label="ND">
+                            <div class="ck-du">
+                                <div class="ck-du-scr" data-du="nd">
+                                    <div class="ck-nd" id="ckMap"></div>
+                                </div>
+                                <div class="ck-du-foot"><span class="ck-du-name">ND</span><span class="ck-brt" data-brt="nd"></span></div>
+                            </div>
+                            <div class="ck-efis-home" id="ckEfisHome"></div>
+                        </section>
+                        <!-- ECM：E/WD（發動機儀表＋警告備忘）、SD、ECAM 控制面板（a320-ecam.js 產生內容） -->
+                        <section class="ck-sl ck-sl-ecam ck-ecam ecm-ecam" data-slide="ECAM" aria-label="ECAM">
+                            <div class="ck-du ck-du-e">
+                                <div class="ck-du-scr ck-du-sq" data-du="ewd">
+                                    <div class="ck-ewd ecm-du" id="ewd" aria-label="E/WD：發動機儀表、警告與備忘"></div>
+                                </div>
+                            </div>
+                            <div class="ck-du ck-du-e">
+                                <div class="ck-du-scr ck-du-sq" data-du="sd">
+                                    <div class="ck-sd ecm-du" id="sd" aria-label="SD：系統頁與 STATUS"></div>
+                                </div>
+                            </div>
+                            <div class="ck-ecp-box">
+                                <div class="ck-ecp-knob"><span class="ck-brt" data-brt="ewd"></span><span class="ck-ecp-kl">UPPER<br>DISPLAY</span></div>
+                                <div class="ck-ecam-btns" id="ecamPages" role="group" aria-label="ECAM 控制面板"></div>
+                                <div class="ck-ecp-knob"><span class="ck-brt" data-brt="sd"></span><span class="ck-ecp-kl">LOWER<br>DISPLAY</span></div>
+                            </div>
+                        </section>
+                        <!-- /ECM -->
+                        <div class="ck-low">
+                            <section class="ck-sl ck-sl-mcdu" data-slide="MCDU" aria-label="MCDU">
+                                <h3 class="sr-only">MCDU</h3>
+                                <div class="ck-mcdu" id="mcdu"></div>
+                            </section>
+                            <section class="ck-sl ck-sl-ped" data-slide="中央座" aria-label="中央座">
+                                <!-- LEV：中央座操縱桿（減速板、推力桿、襟翼）和起落架手柄，內容由 js/a320-fcu.js 建立 -->
+                                <div class="ck-panel ck-pedlev" id="ckLevers" role="group" aria-label="中央座操縱桿：減速板、推力桿、襟翼和起落架手柄"></div>
+                                <!-- /LEV -->
+                                <div class="ck-ped-eng" id="ckPedEng"></div>
+                                <div class="ck-ped-act" role="group" aria-label="側桿和推力桿上的按鈕">
+                                    <button class="ck-act" id="btnTo" type="button">起飛（TOGA）</button>
+                                    <button class="ck-act" id="btnGa" type="button">重飛（GO AROUND）</button>
+                                    <button class="ck-act" id="btnTko" type="button" aria-label="側桿 takeover pb：斷開 AP，再按一次清除 AP OFF 警告" title="側桿 takeover pb：斷開 AP，再按一次清除 AP OFF 警告">AP 斷開（takeover pb）</button>
+                                    <button class="ck-act" id="btnAthrDisc" type="button" aria-label="推力桿上的 A/THR instinctive disconnect pb" title="推力桿上的 A/THR instinctive disconnect pb">A/THR 斷開</button>
+                                </div>
+                            </section>
+                        </div>
+                        <!-- 頂板：桌機是「頂板」分頁（右邊留著 ECAM），手機是最後一個畫面 -->
+                        <section class="ck-sl ck-sl-oh" id="paneOh" data-slide="頂板" role="tabpanel" aria-labelledby="tabOh">
+                            <h2 class="sr-only">頂板</h2>
+                            <div class="ck-panel ck-oh" id="overhead"></div>
+                        </section>
+                    </div>
+                </div>
+
+                <!-- 側欄：程序、目前模式、冷艙流程、進場設定、操作說明 -->
+                <aside class="ck-aside" id="ckAside" aria-label="教學、程序與設定">
+                    <!-- SOP：程序與檢查單（js/a320-sop.js 畫進來，面板自己可以收合） -->
+                    <div class="ck-sop-box" id="a320-sop-slot"></div>
+                    <div class="ck-card ck-state-card">
+                        <h3 class="title-4"><span class="ck-tut">目前的模式</span><span class="ck-real-only">狀態</span></h3>
+                        <p class="body-6 ck-help ck-tut" id="modeHelp"></p>
+                        <p class="ck-readout caption-5" id="readout" aria-live="off"></p>
+                    </div>
+                    <!-- 舊的冷艙啟動流程清單：改由 js/a320-sop.js 的程序面板取代，這個隱藏的清單只留給 a320-ecam.js 寫入，不顯示 -->
+                    <ol class="ck-steps" id="steps" hidden></ol>
+                    <details class="ck-card ck-acc">
+                        <summary class="title-4">進場設定</summary>
+                        <div class="ck-form">
+                            <label class="filter-field ck-f-wide">
+                                <span class="caption-1">機場跑道（換跑道會重置情境）</span>
+                                <span class="select-wrap"><select id="apRwy"></select><i class="ph ph-caret-down" aria-hidden="true"></i></span>
+                            </label>
+                            <fieldset class="filter-seg ck-f-wide">
+                                <legend class="caption-1">進場方式</legend>
+                                <div class="seg-row">
+                                    <label class="seg-opt"><input type="radio" name="apType" value="ils" checked><span class="chip caption-1">ILS</span></label>
+                                    <label class="seg-opt"><input type="radio" name="apType" value="rnav"><span class="chip caption-1">RNAV（GPS）</span></label>
+                                </div>
+                            </fieldset>
+                            <label class="filter-field ck-f-wide">
+                                <span class="caption-1">天氣</span>
+                                <span class="select-wrap"><select id="apWx"></select><i class="ph ph-caret-down" aria-hidden="true"></i></span>
+                            </label>
+                            <label class="filter-field">
+                                <span class="caption-1">風向（°）</span>
+                                <input class="ck-num" id="apWdir" type="number" min="0" max="360" step="10" value="0" inputmode="numeric">
+                            </label>
+                            <label class="filter-field">
+                                <span class="caption-1">風速（節）</span>
+                                <input class="ck-num" id="apWspd" type="number" min="0" max="60" step="1" value="0" inputmode="numeric">
+                            </label>
+                            <label class="filter-field">
+                                <span class="caption-1">陣風（節）</span>
+                                <input class="ck-num" id="apGust" type="number" min="0" max="25" step="1" value="0" inputmode="numeric">
+                            </label>
+                            <label class="filter-field ck-f-wide">
+                                <span class="caption-1">ILS 故障</span>
+                                <span class="select-wrap"><select id="apFail">
+                                    <option value="none">無</option>
+                                    <option value="loc">航向台（LOC）失效</option>
+                                    <option value="gs">下滑道（G/S）失效</option>
+                                    <option value="random">進場途中隨機失效</option>
+                                </select><i class="ph ph-caret-down" aria-hidden="true"></i></span>
+                            </label>
+                        </div>
+                        <p class="caption-5 muted ck-wind" id="apWindTxt"></p>
+                    </details>
+                    <details class="ck-card ck-acc ck-tut-box">
+                        <summary class="title-4">操作說明</summary>
+                        <p class="ck-hint caption-5">FCU 旋鈕：拖曳、滾輪或方向鍵轉動；點一下（或 Enter）＝推入，Shift＋點、右鍵、長按、空白鍵或「拉」＝拉出。推入是「管理」，拉出是「選定」。ALT 旋鈕的外圈點一下切換 100／1000 呎。滑鼠停在旋鈕上會顯示提示。</p>
+                        <p class="ck-hint caption-5">中央座手柄：拖曳手柄（觸控也可以）。鍵盤：T／Shift＋T 推力桿往前／往後一檔（IDLE 再往後是反推，只在地面展開），F／Shift＋F 襟翼放／收一段，G 起落架手柄，B／Shift＋B 減速板伸出／收回，收到 RET 後再按 Shift＋B（或按 ARM）預位地面擾流板，P 停留煞車。手柄有焦點時也可以用方向鍵、Page Up／Page Down。</p>
+                        <p class="ck-hint caption-5">MCDU：先在鍵盤打字（或直接用電腦鍵盤，Backspace＝CLR），再按螢幕旁邊的行選鍵送進欄位。試試 PERF → APPR 輸入 DH，或 DIR 直飛航點。BRT／DIM 鍵調 MCDU 亮度。</p>
+                        <p class="ck-hint caption-5">螢幕亮度：PFD、ND 螢幕框右下角和 ECAM 控制面板兩端的小旋鈕（拖曳、滾輪或方向鍵），轉到底螢幕會關掉。夜間飛行在上方「照明與亮度」打開面板照明。</p>
+                    </details>
+                </aside>
             </div>
-
-            <!-- FCU 與飛行 -->
-            <section class="ck-pane" id="paneFcu" role="tabpanel" aria-labelledby="tabFcu">
-                <h2 class="sr-only">FCU 與飛行</h2>
-                <div class="ck-panel ck-glare">
-                    <div class="ck-fcu" id="fcu"></div>
-                    <p class="ck-hint caption-5">旋鈕：拖曳、滾輪或方向鍵轉動；點一下（或 Enter）＝推入，Shift＋點、右鍵、空白鍵或「拉」＝拉出。推入是「管理」，拉出是「選定」。</p>
-                </div>
-
-                <div class="ck-dus">
-                    <div class="ck-du">
-                        <div class="ck-du-scr ck-du-pfd">
-                            <div class="ck-fma" id="fma" role="group" aria-label="飛行模式顯示 FMA"></div>
-                            <div class="ck-pfd" id="pfd"></div>
-                        </div>
-                        <p class="ck-du-name caption-5">PFD</p>
-                    </div>
-                    <div class="ck-du">
-                        <div class="ck-du-scr">
-                            <div class="ck-nd" id="ckMap"></div>
-                        </div>
-                        <div class="ck-efis" role="group" aria-label="EFIS 控制：ND 模式和距離">
-                            <div class="ck-efis-g" id="ndModes">
-                                <button class="ck-efb caption-1" type="button" data-mode="NAV" aria-pressed="false">ROSE NAV</button>
-                                <button class="ck-efb caption-1" type="button" data-mode="ARC" aria-pressed="true">ARC</button>
-                                <button class="ck-efb caption-1" type="button" data-mode="PLAN" aria-pressed="false">PLAN</button>
-                            </div>
-                            <div class="ck-efis-g">
-                                <button class="ck-efb ck-efb-sq" id="mapIn" type="button" aria-label="ND 距離縮小">−</button>
-                                <span class="ck-efis-rng caption-1" id="ndRange" aria-live="polite">40 NM</span>
-                                <button class="ck-efb ck-efb-sq" id="mapOut" type="button" aria-label="ND 距離放大">＋</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <p class="ck-readout caption-5" id="readout" aria-live="off"></p>
-
-                <!-- LEV：中央座操縱桿（減速板、推力桿、襟翼）和起落架手柄，內容由 js/a320-fcu.js 建立 -->
-                <div class="ck-panel ck-pedlev" id="ckLevers" role="group" aria-label="中央座操縱桿：減速板、推力桿、襟翼和起落架手柄"></div>
-                <p class="ck-hint caption-5">拖曳手柄（觸控也可以）。鍵盤：T／Shift＋T 推力桿往前／往後一檔（IDLE 再往後是反推，只在地面展開），F／Shift＋F 襟翼放／收一段，G 起落架手柄，B／Shift＋B 減速板伸出／收回，收到 RET 後再按 Shift＋B（或按 ARM）預位地面擾流板，P 停留煞車。手柄有焦點時也可以用方向鍵、Page Up／Page Down。</p>
-                <!-- /LEV -->
-
-                <div class="ck-ped">
-                    <div class="ck-mcdu-wrap">
-                        <h3 class="sr-only">MCDU</h3>
-                        <div class="ck-mcdu" id="mcdu"></div>
-                        <p class="ck-hint caption-5">先在鍵盤打字（或直接用電腦鍵盤，Backspace＝CLR），再按螢幕旁邊的行選鍵送進欄位。試試 PERF → APPR 輸入 DH，或 DIR 直飛航點。</p>
-                    </div>
-                    <div class="ck-side">
-                        <div class="ck-card">
-                            <h3 class="title-4"><span class="ck-tut">目前的模式</span><span class="ck-real-only">操作</span></h3>
-                            <p class="body-6 ck-help ck-tut" id="modeHelp"></p>
-                            <div class="ck-actions">
-                                <button class="btn btn-on-light caption-1" id="btnTo" type="button">起飛（TOGA）</button>
-                                <button class="btn btn-on-light caption-1" id="btnGa" type="button">重飛（GO AROUND）</button>
-                                <button class="btn btn-on-light caption-1" id="btnTko" type="button" aria-label="側桿 takeover pb：斷開 AP，再按一次清除 AP OFF 警告">AP 斷開（takeover pb）</button>
-                                <button class="btn btn-on-light caption-1" id="btnAthrDisc" type="button" aria-label="推力桿上的 A/THR instinctive disconnect pb">A/THR 斷開（推力桿按鈕）</button>
-                            </div>
-                        </div>
-                        <div class="ck-card">
-                            <h3 class="title-4">進場設定</h3>
-                            <div class="ck-form">
-                                <label class="filter-field ck-f-wide">
-                                    <span class="caption-1">機場跑道（換跑道會重置情境）</span>
-                                    <span class="select-wrap"><select id="apRwy"></select><i class="ph ph-caret-down" aria-hidden="true"></i></span>
-                                </label>
-                                <fieldset class="filter-seg ck-f-wide">
-                                    <legend class="caption-1">進場方式</legend>
-                                    <div class="seg-row">
-                                        <label class="seg-opt"><input type="radio" name="apType" value="ils" checked><span class="chip caption-1">ILS</span></label>
-                                        <label class="seg-opt"><input type="radio" name="apType" value="rnav"><span class="chip caption-1">RNAV（GPS）</span></label>
-                                    </div>
-                                </fieldset>
-                                <label class="filter-field ck-f-wide">
-                                    <span class="caption-1">天氣</span>
-                                    <span class="select-wrap"><select id="apWx"></select><i class="ph ph-caret-down" aria-hidden="true"></i></span>
-                                </label>
-                                <label class="filter-field">
-                                    <span class="caption-1">風向（°）</span>
-                                    <input class="ck-num" id="apWdir" type="number" min="0" max="360" step="10" value="0" inputmode="numeric">
-                                </label>
-                                <label class="filter-field">
-                                    <span class="caption-1">風速（節）</span>
-                                    <input class="ck-num" id="apWspd" type="number" min="0" max="60" step="1" value="0" inputmode="numeric">
-                                </label>
-                                <label class="filter-field">
-                                    <span class="caption-1">陣風（節）</span>
-                                    <input class="ck-num" id="apGust" type="number" min="0" max="25" step="1" value="0" inputmode="numeric">
-                                </label>
-                                <label class="filter-field ck-f-wide">
-                                    <span class="caption-1">ILS 故障</span>
-                                    <span class="select-wrap"><select id="apFail">
-                                        <option value="none">無</option>
-                                        <option value="loc">航向台（LOC）失效</option>
-                                        <option value="gs">下滑道（G/S）失效</option>
-                                        <option value="random">進場途中隨機失效</option>
-                                    </select><i class="ph ph-caret-down" aria-hidden="true"></i></span>
-                                </label>
-                            </div>
-                            <p class="caption-5 muted ck-wind" id="apWindTxt"></p>
-                        </div>
-                    </div>
-                </div>
-            </section>
-
-            <!-- 頂板 -->
-            <section class="ck-pane" id="paneOh" role="tabpanel" aria-labelledby="tabOh" hidden>
-                <h2 class="sr-only">頂板</h2>
-                <div class="ck-panel ck-oh" id="overhead"></div>
-            </section>
 
             <!-- 故障 -->
             <section class="ck-pane" id="paneFlt" role="tabpanel" aria-labelledby="tabFlt" hidden>
@@ -229,30 +285,10 @@
                 <div class="ck-flt" id="faults"></div>
             </section>
 
-            <!-- ECAM 與流程 -->
-            <section class="ck-lower" aria-label="ECAM 與啟動流程">
-                <div class="ck-ecam-card ck-panel">
-                    <h2 class="sr-only">ECAM</h2>
-                    <div class="ck-mw" role="group" aria-label="主警告">
-                        <button class="ck-mw-b ck-mw-warn" id="mwWarn" type="button" aria-pressed="false"><span>MASTER</span><b>WARN</b></button>
-                        <button class="ck-mw-b ck-mw-caut" id="mwCaut" type="button" aria-pressed="false"><span>MASTER</span><b>CAUT</b></button>
-                    </div>
-                    <!-- ECM：E/WD（發動機儀表＋警告備忘）、SD、ECAM 控制面板（a320-ecam.js 產生內容） -->
-                    <div class="ck-ecam ecm-ecam">
-                        <div class="ck-ewd ecm-du" id="ewd" aria-label="E/WD：發動機儀表、警告與備忘"></div>
-                        <div class="ck-sd ecm-du" id="sd" aria-label="SD：系統頁與 STATUS"></div>
-                    </div>
-                    <div class="ck-ecam-btns" id="ecamPages" role="group" aria-label="ECAM 控制面板"></div>
-                    <!-- /ECM -->
-                </div>
-                <div class="ck-card">
-                    <h2 class="title-4">冷艙啟動流程</h2>
-                    <p class="caption-5 muted ck-steps-sub">做到的步驟會自動打勾，亮色的是下一步。</p>
-                    <ol class="ck-steps" id="steps"></ol>
-                </div>
-            </section>
-
-            <p class="ck-disclaimer caption-5">這是依 A320 操作邏輯簡化的教學示意，不是真實飛機資料，也不能用於訓練。系統啟動時間已大幅縮短（ADIRS 對準 25 秒，實機約 10 分鐘），風在各高度都一樣、沒有風切，也沒有襟翼和起落架的細節。跑道方向和機場標高是近似值，進場能力（CAT）的判定和最低高度也簡化過，不能用來導航。故障和處置程序也是簡化版，和真實的 QRH、FCOM 不同。</p>
+            <div class="ck-about">
+                <p class="page-sub body-3">可以操作的空中巴士 A320 駕駛艙簡化模擬：頂板、FCU、PFD／ND、ECAM、MCDU 和中央座。從冷艙一路開到起飛，或直接接手巡航、儀表進場。</p>
+                <p class="ck-disclaimer caption-5">這是依 A320 操作邏輯簡化的教學示意，不是真實飛機資料，也不能用於訓練。系統啟動時間已大幅縮短（ADIRS 對準 25 秒，實機約 10 分鐘），風在各高度都一樣、沒有風切，也沒有襟翼和起落架的細節。跑道方向和機場標高是近似值，進場能力（CAT）的判定和最低高度也簡化過，不能用來導航。故障和處置程序也是簡化版，和真實的 QRH、FCOM 不同。螢幕字型 B612 Mono（SIL Open Font License 1.1，授權見 fonts/LICENSE-b612-mono.txt）。</p>
+            </div>
         </div>
     </main>
 
@@ -277,13 +313,14 @@
 
     <script src="config.js?v=efa2ead6"></script>
     <script src="site.js?v=a29b4eda"></script>
-    <script src="js/a320-ui.js?v=c9f92514"></script>
+    <script src="js/a320-ui.js?v=f4c6feae"></script>
     <script src="js/a320-snd.js?v=b9b966cd"></script>
-    <script src="js/a320-sys.js?v=c3d37a51"></script>
-    <script src="js/a320-ecam.js?v=e48948e4"></script>
+    <script src="js/a320-sys.js?v=69604d2c"></script>
+    <script src="js/a320-ecam.js?v=0a7f933a"></script>
     <script src="js/a320-fault.js?v=50ba1c4d"></script>
     <script src="js/a320-mcdu.js?v=53e567d3"></script>
-    <script src="js/a320-fcu.js?v=6330e4ce"></script>
-    <script src="js/a320.js?v=28bf42d7"></script>
+    <script src="js/a320-fcu.js?v=ec35f13f"></script>
+    <script src="js/a320.js?v=74bd493f"></script>
+    <script src="js/a320-sop.js?v=35b6036b" defer></script>
 </body>
 </html>

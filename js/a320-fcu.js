@@ -288,6 +288,10 @@
             // 起飛資料（MCDU PERF TAKE OFF）、推力桿在 TOGA／FLX（toThr）、氣壓基準、巡航高度（MCDU INIT）
             v2: null, flex: null, toThr: '', capFrom: '', crzFl: null,
             baroStd: false, qnh: 1013, transAlt: 11000, transFl: 110,
+            // EFI：EFIS 控制面板的 FD、LS 鈕（DSC-31-50）、FCU 的 HDG-V/S／TRK-FPA（預設 HDG-V/S）、FPA 目標（°）、
+            // QNH 的 inHg 值（×100）、STD 時轉了旋鈕（預選 QNH）、FD 指引桿閃爍到什麼時候（performance.now）
+            // 給 SOP 讀的名字：fd2（副駕駛的 FD，這裡沒有副駕駛側的面板，跟著 fd1）、ls1（＝ls），由 syncEfisState 保持一致
+            fd1: true, fd2: true, ls: false, ls1: false, trkFpa: false, fpaSel: 0, qnhIn: 2992, qnhPre: false, fdFlashP: 0, fdFlashR: 0,
             // SRS 記住的速度（單發、重飛）、重飛後武裝的 NAV、ALT* 退回 V/S 的確認倒數、沒有 SRS 時 V/S 接上的倒數
             srsMem: null, gaMem: null, navArm: false, navFrom: null, revT: 0, revWhy: '', vsAt: null
         };
@@ -309,7 +313,8 @@
                 phase: 'AIR', x: -14, y: -2.5, alt: a0, hdg: 60, ias: 180, ap1: true, athr: true, spdMgd: true,
                 spdSel: 180, altSel: a0, holdAlt: a0, lat: 'HDG', vert: 'ALT', range: 20,
                 tla: [TLA.CL, TLA.CL], gearLever: 'UP', gearPos: 0, gearDown: false,
-                flapLever: 1, conf1F: false, slatPos: 18, flapPos: 0, flapConf: '1', fmsAppr: true
+                flapLever: 1, conf1F: false, slatPos: 18, flapPos: 0, flapConf: '1', fmsAppr: true,
+                ls: true, ls1: true   // EFI：進場情境一開始 LS 鈕就按著（PFD 有 ILS 刻度）
             });
             F.ias = Math.round(speeds().s);   // CONF 1 的管理速度是 S
             F.spdSel = F.ias;
@@ -331,6 +336,8 @@
         if (fcu.syncEfis) fcu.syncEfis();
         F.power = A.sys.power();
         F.trail = [];
+        fmaPrev = null;   // EFI：換情境不要把所有 FMA 模式都框起來
+        for (const k2 in fmaBoxT) delete fmaBoxT[k2];   // 上一個情境還在框的 10 秒也不要帶過來
         fcu.invalidate();
     };
 
@@ -390,11 +397,12 @@
 
     // ---------- 進場幾何 ----------
     const gpAlt = (x) => (F.elev || 0) + 50 + Math.max(0, -x) * 6076 * GP_TAN;
-    const locDots = () => (Math.atan2(F.y, LOC_ANT - F.x) * R2D) / 1.25;
+    // 偏差刻度（只給 PFD／ND 顯示用）：LOC 一點約 0.8°、G/S 一點約 0.4°（DSC-31-40 TRAJECTORY DEVIATION、DSC-31-45 ROSE LS）
+    const locDots = () => (Math.atan2(F.y, LOC_ANT - F.x) * R2D) / 0.8;
     const gsDots = () => {
         const dist = Math.max(0.3, -F.x + 0.1) * 6076;
         const ang = Math.atan2(gpAlt(F.x) - F.alt, dist) * R2D;
-        return ang / 0.35;
+        return ang / 0.4;
     };
     const ilsValid = () => F.x > -26 && F.x < 1.5 && Math.abs(F.y) < 9;
 
@@ -412,14 +420,23 @@
         try { return root.dispatchEvent(new CustomEvent('a320:fcu', { cancelable: true, detail: Object.assign({ type }, detail || {}) })); } catch (e) { return true; /* 舊瀏覽器沒有 CustomEvent */ }
     }
     // 模式退回時的三聲提示（聲音由 a320-snd.js 的 tripleClick 負責，沒有就不響）
-    function tripleClick(why) {
+    // which：'p' 俯仰桿（退回 V/S／FPA）、'r' 橫滾桿（退回 HDG／TRACK）（DSC-22_30-20-60）
+    function tripleClick(why, which) {
+        fdFlash(which || 'p');   // EFI：自動退回時對應的 FD 指引桿閃 10 秒
         if (A.snd && A.snd.tripleClick) A.snd.tripleClick();
         emit('tripleClick', { why });
     }
-    // 退回 V/S，用目前的垂直速度。confirm：三聲提示等 5 秒，機組在 5 秒內確認（拉 ALT、轉 V/S、推 ALT）就不響
-    function revertVs(why, msg, confirm) {
-        F.vert = 'V/S'; F.vsSel = clamp(Math.round(F.vs / 100) * 100, -6000, 6000); F.vsPreset = false; F.expedite = false;
-        if (confirm) { F.revT = 5; F.revWhy = why; } else tripleClick(why);
+    // EFI：HDG-V/S／TRK-FPA（DSC-22_30-40-30-10）。內部的模式名稱還是 'HDG'、'V/S'：選 TRK-FPA 時
+    // HDG 視窗的值是航跡、V/S 視窗是航跡角（FPA），FMA 顯示 TRACK／FPA。
+    // 目前的航跡角（°，0.1 一格）、模式退回 V/S／FPA 時用目前的值當目標、退回 HDG／TRACK 時用目前的航向／航跡
+    const curFpa = () => clamp(Math.round(Math.atan2(F.vs, Math.max(60, F.gsKt || tasFromIas(F.ias, F.alt)) * 101.27) * R2D * 10) / 10, -9.9, 9.9);
+    function holdVs() { F.vsSel = clamp(Math.round(F.vs / 100) * 100, -6000, 6000); F.fpaSel = curFpa(); }
+    const curHdgSel = () => Math.round(toReal(F.trkFpa ? F.trk : F.hdg)) % 360 || 360;
+    // 自動退回 V/S／FPA（DSC-22_30-40-70）：三聲提示、FMA 框 10 秒、俯仰桿閃 10 秒。目標是目前的 V/S／FPA；
+    // 45 秒內預選過 V/S／FPA 的話用預選值
+    function revertVs(why, msg) {
+        F.vert = 'V/S'; if (!F.vsPreset) holdVs(); F.vsPreset = false; F.expedite = false;
+        tripleClick(why, 'p');
         if (msg) A.toast(msg);
     }
     const revConfirmed = () => { F.revT = 0; };
@@ -494,7 +511,7 @@
                 if (F.expedite) d *= 1.4;
                 return -d;
             }
-            case 'V/S': return F.vsSel;
+            case 'V/S': return F.trkFpa ? gs * 101.27 * Math.tan(F.fpaSel * D2R) : F.vsSel;   // FPA：航跡角換成垂直速度
             case 'G/S*': case 'G/S': case 'LAND': case 'FINAL': return pathCmd(gs);
             case 'FLARE': return flareCmd();
             default: return F.vs; // 沒有自動駕駛：維持目前的垂直速度
@@ -524,7 +541,7 @@
 
     function latCmd() {
         switch (F.lat) {
-            case 'HDG': return toInt(F.hdgSel);
+            case 'HDG': return F.trkFpa ? headingForTrack(toInt(F.hdgSel)) : toInt(F.hdgSel);   // TRACK：飛選定的地面航跡
             case 'NAV': return headingForTrack(navBearing());
             case 'LOC*': case 'LOC': case 'LAND': case 'APP NAV': return locHeading();
             case 'GA TRK': return headingForTrack(F.gaTrk);
@@ -537,11 +554,11 @@
     function engageDefaults() {
         if (!F.lat) {
             if (F.hdgMgd && F.route.length && F.wp < F.route.length) F.lat = 'NAV';
-            else { F.lat = 'HDG'; F.hdgSel = Math.round(toReal(F.hdg)) % 360 || 360; F.hdgMgd = false; F.hdgPreset = false; }
+            else { F.lat = 'HDG'; F.hdgSel = curHdgSel(); F.hdgMgd = false; F.hdgPreset = false; }
         }
         if (!F.vert) {
             if (Math.abs(F.vs) < 150) { F.vert = 'ALT'; F.holdAlt = Math.round(F.alt / 100) * 100; }
-            else { F.vert = 'V/S'; F.vsSel = Math.round(F.vs / 100) * 100; }
+            else { F.vert = 'V/S'; holdVs(); }
         }
     }
 
@@ -672,8 +689,8 @@
         if (!needAP('LOC 需要自動駕駛：先按 AP1。')) return;
         if (cfg.type === 'rnav' && !['LOC*', 'LOC'].includes(F.lat)) { A.toast('現在設定的是 RNAV（GPS）進場，沒有航向台：直接按 APPR。'); return; }
         if (F.lat === 'LOC*' || F.lat === 'LOC') {
-            F.lat = 'HDG'; F.hdgSel = Math.round(toReal(F.hdg)) % 360 || 360; F.hdgMgd = false; F.apprArm = false;
-            if (['G/S*', 'G/S'].includes(F.vert)) { F.vert = 'V/S'; F.vsSel = Math.round(F.vs / 100) * 100; }
+            F.lat = 'HDG'; F.hdgSel = curHdgSel(); F.hdgMgd = false; F.apprArm = false;
+            if (['G/S*', 'G/S'].includes(F.vert)) { F.vert = 'V/S'; holdVs(); }
         } else {
             F.locArm = !F.locArm;
             if (!F.locArm) F.apprArm = false;
@@ -689,8 +706,8 @@
             F.apprArm = false;
             if (!engaged) F.locArm = false;
             else {
-                F.lat = 'HDG'; F.hdgSel = Math.round(toReal(F.hdg)) % 360 || 360; F.hdgMgd = false;
-                if (['G/S*', 'G/S', 'FINAL'].includes(F.vert)) { F.vert = 'V/S'; F.vsSel = Math.round(F.vs / 100) * 100; }
+                F.lat = 'HDG'; F.hdgSel = curHdgSel(); F.hdgMgd = false;
+                if (['G/S*', 'G/S', 'FINAL'].includes(F.vert)) { F.vert = 'V/S'; holdVs(); }
             }
         } else {
             F.apprType = cfg.type;
@@ -713,28 +730,43 @@
     // ---------- 旋鈕 ----------
     const round100 = (v) => Math.round(v / 100) * 100;
     const k = {
+        // EFI：SPD／MACH 範圍 100–399 節、M.01–.99（DSC-22_10-40-20）。管理速度時轉旋鈕：從目前的目標開始加減，
+        // 沒拉出的話 10 秒後回到虛線
         spdTurn(d) {
             if (!F.power) return;
-            if (F.spdMgd) F.spdPreset = true;
-            if (F.machMode) F.machSel = clamp(Math.round((F.machSel + d * 0.01) * 100) / 100, 0.1, 0.89);
-            else F.spdSel = clamp(F.spdSel + d, 100, 350);
+            if (F.spdMgd) {
+                if (!F.spdPreset) {
+                    const t = targetIas();
+                    if (F.machMode) F.machSel = clamp(Math.round(machOf(t, F.alt) * 100) / 100, 0.01, 0.99); else F.spdSel = clamp(Math.round(t), 100, 399);
+                }
+                F.spdPreset = true; F.spdPreT = 0;
+            }
+            if (F.machMode) F.machSel = clamp(Math.round((F.machSel + d * 0.01) * 100) / 100, 0.01, 0.99);
+            else F.spdSel = clamp(F.spdSel + d, 100, 399);
         },
         spdPush() { if (!F.power) return; F.spdMgd = true; F.spdPreset = false; },
         spdPull() {
             if (!F.power) return;
             if (F.spdMgd && !F.spdPreset) {
-                if (F.machMode) F.machSel = Math.round(machOf(F.ias, F.alt) * 100) / 100;
-                else F.spdSel = clamp(Math.round(F.ias), 100, 350);
+                if (F.machMode) F.machSel = clamp(Math.round(machOf(F.ias, F.alt) * 100) / 100, 0.01, 0.99);
+                else F.spdSel = clamp(Math.round(F.ias), 100, 399);
             }
             F.spdMgd = false; F.spdPreset = false;
         },
         spdMach() {
             if (!F.power) return;
             F.machMode = !F.machMode;
-            if (F.machMode) F.machSel = clamp(Math.round(machOf(F.ias || 150, F.alt) * 100) / 100, 0.1, 0.89);
-            else F.spdSel = clamp(Math.round(F.ias || 150), 100, 350);
+            if (F.machMode) F.machSel = clamp(Math.round(machOf(F.ias || 150, F.alt) * 100) / 100, 0.01, 0.99);
+            else F.spdSel = clamp(Math.round(F.ias || 150), 100, 399);
         },
-        hdgTurn(d) { if (!F.power) return; F.hdgSel = wrap360(F.hdgSel + d); if (F.hdgMgd) F.hdgPreset = true; },
+        // EFI：管理（NAV）時轉 HDG 旋鈕：先同步成目前的航向／航跡再加減；沒拉出的話 45 秒後回到虛線
+        // （起飛前和重飛的 HDG 預設不會消失）（DSC-22_10-40-20）
+        hdgTurn(d) {
+            if (!F.power) return;
+            if (F.hdgMgd && !F.hdgPreset) F.hdgSel = curHdgSel();
+            F.hdgSel = wrap360(F.hdgSel + d);
+            if (F.hdgMgd) { F.hdgPreset = true; F.hdgPreT = 0; }
+        },
         hdgPush() {
             if (!F.power) return;
             if (gaTrkLocked()) return;
@@ -747,20 +779,20 @@
         hdgPull() {
             if (!F.power) return;
             if (gaTrkLocked()) return;
-            if (F.hdgMgd && !F.hdgPreset) F.hdgSel = Math.round(toReal(F.hdg)) % 360 || 360;
+            if (F.hdgMgd && !F.hdgPreset) F.hdgSel = curHdgSel();
             F.hdgMgd = false; F.hdgPreset = false;
             F.navArm = false;
             if (F.phase === 'AIR' && apOn() && F.lat !== 'RWY') {
-                if (['LOC*', 'LOC', 'APP NAV'].includes(F.lat)) { F.locArm = F.apprArm = false; if (['G/S*', 'G/S', 'FINAL'].includes(F.vert)) { F.vert = 'V/S'; F.vsSel = round100(F.vs); } }
+                if (['LOC*', 'LOC', 'APP NAV'].includes(F.lat)) { F.locArm = F.apprArm = false; if (['G/S*', 'G/S', 'FINAL'].includes(F.vert)) { F.vert = 'V/S'; holdVs(); } }
                 if (F.lat !== 'LAND') F.lat = 'HDG';
             }
         },
         altTurn(d) {
             if (!F.power) return;
             F.altSel = clamp(F.altSel + d * F.altStep, 100, 49000);
-            // 真機：ALT* 截獲中 FCU 高度改了超過 250 呎 → 退回 V/S（目前的垂直速度），方向對的話會再截獲新的高度。
-            // 5 秒內沒有確認（拉 ALT、設新的 V/S、推 ALT）才響三聲提示
-            if (F.vert === 'ALT*' && Math.abs(F.altSel - F.holdAlt) > 250) revertVs('altChange', 'ALT* 截獲中 FCU 高度改了超過 250 呎：模式退回 V/S，維持目前的垂直速度。5 秒內拉出或推入 ALT、或轉 V/S 確認，不然會響三聲提示。', true);
+            // ALT* 截獲中改了 FCU 高度 → 一般的退回 V/S／FPA（目前的值或 45 秒內的預選值）：三聲提示、框 10 秒、俯仰桿閃（DSC-22_30-40-70）。
+            // 方向對的話會再截獲新的高度
+            if (F.vert === 'ALT*' && F.altSel !== F.holdAlt) revertVs('altChange', 'ALT* 截獲中改了 FCU 高度：模式退回 V/S（三聲提示），維持目前的垂直速度；方向對的話會截獲新的高度，或拉出 ALT 旋鈕。');
         },
         altRing() { if (!F.power) return; F.altStep = F.altStep === 100 ? 1000 : 100; },
         altGo(managed) {
@@ -776,19 +808,33 @@
         vsTurn(d) {
             if (!F.power) return;
             revConfirmed();
-            if (F.vert !== 'V/S' && !F.vsPreset) { F.vsSel = round100(F.vs); F.vsPreset = true; }
-            F.vsSel = clamp(F.vsSel + d * 100, -6000, 6000);
+            if (F.vert !== 'V/S' && !F.vsPreset) holdVs();
+            if (F.vert !== 'V/S') { F.vsPreset = true; F.vsPreT = 0; }   // 預選：45 秒內沒接上 V/S 就取消
+            // V/S 每格 100 呎／分；FPA 每格 0.1°（±9.9°）（DSC-22_10-40-20）
+            if (F.trkFpa) F.fpaSel = clamp(Math.round((F.fpaSel + d * 0.1) * 10) / 10, -9.9, 9.9);
+            else F.vsSel = clamp(F.vsSel + d * 100, -6000, 6000);
         },
         vsPull() {
             if (!F.power || !needAP('先接上 AP1，才能用 V/S。')) return;
             if (VERT_APP.includes(F.vert) || F.vert === 'SRS') return;
-            if (!F.vsPreset) F.vsSel = round100(F.vs);
+            if (!F.vsPreset) holdVs();
             F.vsPreset = false; F.expedite = false; F.vert = 'V/S'; revConfirmed();
         },
         vsPush() {
             if (!F.power || !needAP('先接上 AP1，才能用 V/S。')) return;
             if (VERT_APP.includes(F.vert) || F.vert === 'SRS') return;
-            F.vsSel = 0; F.vsPreset = false; F.expedite = false; F.vert = 'V/S'; revConfirmed();
+            F.vsSel = 0; F.fpaSel = 0; F.vsPreset = false; F.expedite = false; F.vert = 'V/S'; revConfirmed();
+        },
+        // EFI：HDG-V/S／TRK-FPA 鈕（DSC-22_10-40-20、DSC-22_30-40-30-10）：換參考。HDG 或 V/S 接著的話，
+        // 目標換成目前的航跡／航跡角（不會突然轉彎或改變爬降），PFD 出現 FPV（鳥），FD 改成 FPD。
+        trkFpa() {
+            if (!F.power) return;
+            F.trkFpa = !F.trkFpa;
+            if (F.lat === 'HDG' && !F.hdgPreset) F.hdgSel = curHdgSel();
+            if (F.vert === 'V/S') holdVs();
+            if (A.snd && A.snd.click) A.snd.click();
+            A.toast(F.trkFpa ? 'TRK-FPA：HDG 視窗是航跡（TRK）、V/S 視窗是航跡角（FPA），PFD 出現飛行路徑向量（鳥）。' : 'HDG-V/S：HDG 視窗是航向、V/S 視窗是垂直速度，PFD 回到 FD 指引桿。');
+            fcu.invalidate();
         }
     };
     fcu.act = k;
@@ -881,7 +927,7 @@
             F.navFrom = { x: F.x, y: F.y };
             if (F.lat !== 'HDG') {
                 F.lat = 'GA TRK';
-                F.hdgMgd = false; if (!hdgPre) F.hdgSel = Math.round(toReal(F.hdg)) % 360 || 360;
+                F.hdgMgd = false; if (!hdgPre) F.hdgSel = curHdgSel();
             }
         }
         F.locArm = F.apprArm = false; F.expedite = false; F.retard = false;
@@ -917,12 +963,13 @@
         if (rnav()) return;
         const inApp = F.phase === 'AIR' && (F.apprArm || F.locArm || LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert));
         if (!inApp) { A.toast(what === 'loc' ? '航向台（LOC）訊號失效。' : '下滑道（G/S）訊號失效。'); return; }
+        fdFlash(what === 'loc' ? 'pr' : 'p');   // EFI：失去 LOC → HDG＋V/S（兩支桿閃），失去 G/S → V/S（俯仰桿閃）
         const low = agl() < 1000;
         if (what === 'loc') {
-            if (['LOC*', 'LOC', 'LAND'].includes(F.lat)) { F.lat = 'HDG'; F.hdgSel = Math.round(toReal(F.hdg)) % 360 || 360; F.hdgMgd = false; }
+            if (['LOC*', 'LOC', 'LAND'].includes(F.lat)) { F.lat = 'HDG'; F.hdgSel = curHdgSel(); F.hdgMgd = false; }
             F.locArm = false;
         }
-        if (['G/S*', 'G/S', 'LAND', 'FLARE'].includes(F.vert)) { F.vert = 'V/S'; F.vsSel = round100(F.vs); }
+        if (['G/S*', 'G/S', 'LAND', 'FLARE'].includes(F.vert)) { F.vert = 'V/S'; holdVs(); }
         if (F.lat === 'LAND') F.lat = 'LOC';
         F.apprArm = false;
         if (low && apOn()) {
@@ -1332,6 +1379,13 @@
     // ---------- 飛行模型 ----------
     fcu.step = function (dt) {
         F.power = A.sys.power();
+        F.fd2 = F.fd1; F.ls1 = F.ls;   // EFI：給 SOP 的名字（只有機長側的 EFIS 面板，FD2 跟著 FD1）
+        // EFI：預選值的時限（DSC-22_10-40-20）：SPD 10 秒、HDG 和 V/S 45 秒沒拉出就回到虛線；
+        // 起飛前（地面、起飛滾行）和重飛（SRS）的 HDG 預設不會消失
+        if (F.spdPreset && F.spdMgd && (F.spdPreT = (F.spdPreT || 0) + dt) > 10) F.spdPreset = false;
+        const hdgKeep = F.phase === 'GND' || F.phase === 'TO' || F.vert === 'SRS';
+        if (F.hdgPreset && F.hdgMgd && !hdgKeep && (F.hdgPreT = (F.hdgPreT || 0) + dt) > 45) F.hdgPreset = false;
+        if (F.vsPreset && F.vert !== 'V/S' && (F.vsPreT = (F.vsPreT || 0) + dt) > 45) F.vsPreset = false;
         if (!F.power && apOn()) disengageAll('power');
         // AP 和 A/THR 要交流電（FMGC）：只剩電池或 ELEC EMER CONFIG 時斷開（非正常斷開）
         if (apOn() && !A.sys.apPower()) disengageAll('power');
@@ -1438,7 +1492,7 @@
         // 沒有 SRS 的起飛：離地 5 秒後 V/S 接上
         if (F.vsAt !== null && F.vsAt !== undefined) {
             F.vsAt -= dt;
-            if (F.vsAt <= 0) { F.vsAt = null; if (!F.vert) { F.vert = 'V/S'; F.vsSel = round100(F.vs); F.vsPreset = false; } }
+            if (F.vsAt <= 0) { F.vsAt = null; if (!F.vert) { F.vert = 'V/S'; holdVs(); F.vsPreset = false; } }
         }
         // ALT* 退回 V/S 之後 5 秒內沒有確認：三聲提示
         if (F.revT > 0) { F.revT -= dt; if (F.revT <= 0) { F.revT = 0; tripleClick(F.revWhy); } }
@@ -1525,7 +1579,8 @@
         const V = tas * 0.5144;
         const bankMax = 25;
         const bankCmd = guided ? clamp(err * 1.1, -bankMax, bankMax) : 0;
-        F.fdBank = bankCmd;
+        // EFI：沒有 AP、只有 FD 帶著 HDG／TRACK 時，FD 橫滾桿也給出轉到選定航向的指令（飛機不會自己轉）
+        F.fdBank = guided ? bankCmd : F.lat === 'HDG' ? clamp(wrap180(latCmd() - F.hdg) * 1.1, -bankMax, bankMax) : 0;
         F.fdVs = cmd;
         const ip = F.iasPrev === undefined ? F.ias : F.iasPrev;
         F.iasTr += ((F.ias - ip) / Math.max(dt, 1e-3) - F.iasTr) * Math.min(1, dt * 1.2);
@@ -1576,7 +1631,8 @@
             case 'OP DES': return `OP DES（開放下降）：推力收到慢車，靠俯仰維持速度，一路下降到 FCU 高度 ${tgt} 呎。`;
             case 'CLB': return `CLB（管理爬升）：依飛行計畫的速度剖面爬升到 FCU 高度 ${tgt} 呎。`;
             case 'DES': return `DES（管理下降）：沿著電腦算出的約 3° 路徑下降到 FCU 高度 ${tgt} 呎。`;
-            case 'V/S': return `V/S：維持 ${F.vsSel >= 0 ? '+' : ''}${F.vsSel} 呎／分。如果方向對，會自動截獲 FCU 高度 ${tgt} 呎。`;
+            case 'V/S': if (F.trkFpa) return `FPA：維持航跡角 ${F.fpaSel >= 0 ? '+' : ''}${F.fpaSel.toFixed(1)}°。如果方向對，會自動截獲 FCU 高度 ${tgt} 呎。`;
+                return `V/S：維持 ${F.vsSel >= 0 ? '+' : ''}${F.vsSel} 呎／分。如果方向對，會自動截獲 FCU 高度 ${tgt} 呎。`;
             case 'G/S*': return 'G/S*：正在截獲下滑道。';
             case 'G/S': return 'G/S：沿著 3° 下滑道下降，速度由推力控制。';
             case 'LAND': return 'LAND：自動進場最後階段，AP 沿著航向台和下滑道飛。';
@@ -1588,7 +1644,7 @@
     }
     function latHelp() {
         switch (F.lat) {
-            case 'HDG': return `HDG：飛選定航向 ${pad(F.hdgSel, 3)}°。`;
+            case 'HDG': return F.trkFpa ? `TRACK：飛選定的地面航跡 ${pad(F.hdgSel, 3)}°（自動修正偏流）。` : `HDG：飛選定航向 ${pad(F.hdgSel, 3)}°。`;
             case 'NAV': return F.wp < F.route.length ? `NAV：沿航線飛向 ${F.route[F.wp].n}。` : 'NAV：航線結束，維持最後的航向。';
             case 'LOC*': return 'LOC*：正在截獲航向台中心線。';
             case 'LOC': return `LOC：沿著航向台中心線（${runway().name}，航向 ${pad(runway().hdg, 3)}）。`;
@@ -1655,6 +1711,8 @@
             case 'hdg': return F.hdgMgd && !F.hdgPreset ? '---' : pad(F.hdgSel, 3);
             case 'alt': return String(F.altSel);
             case 'vs':
+                // EFI：TRK-FPA 時是航跡角（±9.9°）
+                if (F.trkFpa) return F.vert === 'V/S' || F.vsPreset ? (F.fpaSel < 0 ? '-' : '+') + Math.abs(F.fpaSel).toFixed(1) : '-----';
                 if (F.vert === 'V/S' || F.vsPreset) return (F.vsSel < 0 ? '-' : '+') + pad(Math.abs(F.vsSel), 4);
                 return '-----';
         }
@@ -1697,6 +1755,12 @@
         ui.hdgLab = label(g, [['hdg', 'HDG'], ['trk', 'TRK']]);
         ui.hdg = win(g, 3, '航向視窗');
         g.append(U.knob({ id: 'hdg', label: 'HDG', onTurn: k.hdgTurn, onPush: k.hdgPush, onPull: k.hdgPull, pushHelp: '管理航向（NAV）', pullHelp: '選定航向（HDG）' }).el);
+        // EFI：HDG-V/S／TRK-FPA 鈕（真機在 HDG 和 ALT 之間；這個鈕沒有燈，看 HDG／TRK、V/S／FPA 字樣）
+        ui.trkFpa = el('button', 'ck-fb ck-fb-wide efi-trkfpa', 'HDG V/S／TRK FPA');
+        ui.trkFpa.type = 'button';
+        ui.trkFpa.setAttribute('aria-label', 'HDG-V/S／TRK-FPA 鈕：切換航向／垂直速度和航跡／航跡角');
+        ui.trkFpa.addEventListener('click', k.trkFpa);
+        g.append(ui.trkFpa);
 
         // 中央按鈕
         g = grp('g-mid');
@@ -1736,6 +1800,13 @@
         set('altDot', F.power && ['CLB', 'DES', 'ALT CRZ', 'FINAL'].includes(F.vert), (v) => ui.alt.dot.classList.toggle('on', v));
         set('mach', F.power && F.machMode, (v) => { ui.spdLab.mach.classList.toggle('on', v); ui.spdLab.spd.classList.toggle('on', !v && F.power); });
         set('step', F.altStep, (v) => { ui.altLab.step.textContent = String(v); });
+        // EFI：HDG／TRK、V/S／FPA 字樣（DSC-22_30-40-30-10）
+        set('trkFpa', (F.power ? 1 : 0) + (F.trkFpa ? 2 : 0), (v) => {
+            const pw = !!(v & 1), tf = !!(v & 2);
+            ui.hdgLab.hdg.classList.toggle('on', pw && !tf); ui.hdgLab.trk.classList.toggle('on', pw && tf);
+            ui.vsLab.vs.classList.toggle('on', pw && !tf); ui.vsLab.fpa.classList.toggle('on', pw && tf);
+            ui.trkFpa.setAttribute('aria-pressed', String(tf));
+        });
         const lit = {
             ap1: F.power && F.ap1, ap2: F.power && F.ap2, athr: F.power && F.athr,
             loc: F.power && !rnav() && (F.locArm || F.lat === 'LOC*' || F.lat === 'LOC' || F.lat === 'LAND'),
@@ -1793,12 +1864,16 @@
         fmaLine(e.a, o.l1, o.c1, o.blink1);
         fmaLine(e.b, o.l2, o.c2);
         fmaLine(e.d, o.l3, o.c3, o.blink3);
+        // EFI：新接上的模式白框 10 秒（nb1／nb2／nb3 一行、nbt 第 1–2 行）
+        e.a.classList.toggle('efi-nb', !!o.nb1); e.b.classList.toggle('efi-nb', !!o.nb2); e.d.classList.toggle('efi-nb', !!o.nb3);
+        e.top.classList.toggle('efi-nbt', !!o.nbt);
         e.top.classList.toggle('box', !!o.box);
         e.top.classList.toggle('abox', !!o.abox);   // LEV：A.FLOOR／TOGA LK 的琥珀色閃框
     }
     function renderFMA() {
         if (!fmaEls) return;
         if (!F.power || !A.sys.dispPower('pfd1')) { fmaSpan(false); for (let i = 0; i < 5; i++) fmaSet(i, {}); return; }
+        const now = performance.now();
         /* LEV */
         // 推力（第 1 欄，DSC-22_30-80-20）：A.FLOOR／TOGA LK（綠字、琥珀色閃框）；A/THR 武裝時 MAN TOGA／MAN FLX +nn（溫度藍色）／
         // MAN MCT／MAN THR（白色、永久白框）；作動時 A/THR 模式（綠）；第 3 行 LVR CLB／LVR MCT（白、閃）、LVR ASYM（琥珀）、
@@ -1813,602 +1888,1231 @@
                 l1: 'MAN', c1: 'w', l2: F.manThr === 'FLX' ? [['FLX ', 'w'], [(F.flex >= 0 ? '+' : '') + F.flex, 'b']] : F.manThr, c2: 'w', box: true,
                 l3, c3: lc3, blink3: bl3
             });
-        } else fmaSet(0, { l1: F.athrActive ? F.athrMode : '', c1: 'g', l3, c3: lc3, blink3: bl3 });
+        } else fmaSet(0, { l1: F.athrActive ? F.athrMode : '', c1: 'g', l3, c3: lc3, blink3: bl3, nb1: boxed('thr', F.athrActive ? F.athrMode : '', now) });
         /* /LEV */
-        // 垂直
-        let v1 = F.vert, armedV = '';
+        // 垂直（EFI：選 TRK-FPA 時 V/S 叫 FPA、HDG 叫 TRACK）
+        let v1 = F.trkFpa && F.vert === 'V/S' ? 'FPA' : F.vert, armedV = '';
         if (v1 === 'ALT*' && crzTarget()) v1 = 'ALT CRZ*';
-        if (F.expedite && v1) v1 += ' ·EXPED';
+        // EXPED：FMA 是 EXP CLB／EXP DES（DSC-22_30-80-20）
+        if (F.expedite && ['OP CLB', 'CLB'].includes(F.vert)) v1 = 'EXP CLB';
+        else if (F.expedite && ['OP DES', 'DES'].includes(F.vert)) v1 = 'EXP DES';
         const heading = ['OP CLB', 'OP DES', 'CLB', 'DES', 'V/S'].includes(F.vert) && Math.abs(F.vs) > 50 && Math.sign(F.altSel - F.alt) === Math.sign(F.vs);
         if (heading) armedV = altCrzArmed() ? 'ALT CRZ' : 'ALT';
         if (F.apprArm && !VERT_APP.includes(F.vert)) { const g = rnav() ? 'FINAL' : 'G/S'; armedV = armedV ? armedV + ' ' + g : g; }
-        let lat1 = F.lat;
+        let lat1 = F.trkFpa && F.lat === 'HDG' ? 'TRACK' : F.lat;
         const l2 = F.locArm ? (rnav() ? 'APP NAV' : 'LOC') : F.navArm ? 'NAV' : '';
         // 第 2＋3 欄合成一個字
         const joint = F.lat === 'ROLL OUT' ? 'ROLL OUT' : F.vert === 'FLARE' ? 'FLARE' : F.vert === 'LAND' && F.lat === 'LAND' ? 'LAND'
             : F.vert === 'FINAL' && F.lat === 'APP NAV' ? 'FINAL APP' : '';
         fmaSpan(!!joint);
         if (joint) { v1 = joint; lat1 = ''; armedV = ''; }
-        fmaSet(1, { l1: v1, c1: 'g', l2: armedV, c2: 'b' });
+        // V/S、FPA 後面接藍色的目標（V/S -1000、FPA -3.0°）（DSC-22_30-80-20）；框只看模式名稱
+        const vTxt = !joint && F.vert === 'V/S'
+            ? (F.trkFpa ? [['FPA ', 'g'], [(F.fpaSel < 0 ? '-' : '+') + Math.abs(F.fpaSel).toFixed(1) + '°', 'b']]
+                : [['V/S ', 'g'], [(F.vsSel < 0 ? '-' : '+') + Math.abs(F.vsSel), 'b']])
+            : v1;
+        fmaSet(1, { l1: vTxt, c1: 'g', l2: armedV, c2: 'b', nb1: boxed('vert', v1, now) });
         // 橫向（合成時這一欄被藏起來）
-        fmaSet(2, { l1: lat1, c1: 'g', l2: joint ? '' : l2, c2: 'b' });
+        fmaSet(2, { l1: lat1, c1: 'g', l2: joint ? '' : l2, c2: 'b', nb1: boxed('lat', lat1, now) });
         // 進場能力（第 1–2 行）與最低高度（第 3 行）：DH／NO DH／MDA 只有機組在 MCDU 輸入了才顯示
         const cap = capability();
-        const mm = minFor(cap);
         let c1 = '', c2 = '', c3 = '';
         if (cap === 'CAT 3 DUAL') { c1 = 'CAT 3'; c2 = 'DUAL'; }
         else if (cap === 'CAT 3 SINGLE') { c1 = 'CAT 3'; c2 = 'SINGLE'; }
         else if (cap === 'CAT 2' || cap === 'CAT 1') c1 = cap;
-        if (cap && cap !== 'RNAV') c3 = typeof F.dh === 'number' ? 'DH ' + mm : F.dh === 'NO' ? 'NO DH' : '';
+        // FMA 顯示機組輸入的 DH（不是和預設最低高度取大的值；那個只用在報讀）
+        if (cap && cap !== 'RNAV') c3 = typeof F.dh === 'number' ? 'DH ' + Math.round(F.dh) : F.dh === 'NO' ? 'NO DH' : '';
         else if (cap === 'RNAV' && F.mda !== null) c3 = 'MDA ' + Math.round(F.mda);
-        fmaSet(3, { l1: c1, c1: 'w', l2: c2, c2: 'w', l3: c3, c3: 'b' });
+        fmaSet(3, { l1: c1, c1: 'w', l2: c2, c2: 'w', l3: c3, c3: 'b', nbt: boxed('cap', c1 + c2, now) });
         // 自動駕駛、FD、A/THR
         const apTxt = F.ap1 && F.ap2 ? 'AP1+2' : F.ap1 ? 'AP1' : F.ap2 ? 'AP2' : '';
+        // EFI：1FD2／1FD-／-FD2（DSC-22_30-20-50）。只有機長側的 EFIS 面板，FD2 跟著 FD1，所以實際上是 1 FD 2 或空白
+        const fdTxt = F.fd1 && F.fd2 ? '1 FD 2' : F.fd1 ? '1 FD -' : F.fd2 ? '- FD 2' : '';
         // A/THR：作動白色、武裝（推力桿在作動範圍以上）藍色
-        fmaSet(4, { l1: apTxt, c1: 'w', l2: '1 FD 2', c2: 'w', l3: F.athr ? 'A/THR' : '', c3: F.athrActive ? 'w' : 'b' });
+        fmaSet(4, {
+            l1: apTxt, c1: 'w', l2: fdTxt, c2: 'w', l3: F.athr ? 'A/THR' : '', c3: F.athrActive ? 'w' : 'b',
+            nb1: boxed('ap', apTxt, now), nb2: boxed('fd', fdTxt, now), nb3: boxed('athr', F.athr ? (F.athrActive ? 'A' : 'B') : '', now)
+        });
+    }
+    // EFI：FMA 白框 10 秒（DSC-22_30-80-20 FMA DISPLAY）：A/THR 模式、AP/FD 模式接上、進場能力改變、AP／FD／A/THR 狀態改變。
+    // 換情境後第一次只記下目前的值，不框。
+    let fmaPrev = null;
+    const fmaBoxT = {};
+    function boxed(key, val, now) {
+        const was = fmaPrev && key in fmaPrev ? fmaPrev[key] : val;
+        if (val && val !== was) fmaBoxT[key] = now + 10000;
+        if (!val) fmaBoxT[key] = 0;
+        (fmaPrev = fmaPrev || {})[key] = val;
+        return (fmaBoxT[key] || 0) > now;
     }
 
-    // ---------- 畫面：PFD（照 A320 PFD 的符號）----------
-    // 灰色速度帶和高度帶、黃色參考線、鼓輪式高度讀數、V/S 指針、FD 指引桿、速度趨勢箭頭、VLS 和 VMAX。
-    let pfd = null;
-    const CX = 200, CY = 160;
-    const PXD = 4.6;     // 每度俯仰的像素
-    const PXK = 2.2;     // 每節
-    const PXF = 0.16;    // 每呎
-    const PXH = 4.4;     // 每度航向
-    const TT = 70, TB = 250;   // 速度帶、高度帶的上下緣
+    /* EFI */
+    // ---------- 畫面：PFD、ND（畫布）與機長側 EFIS 控制面板 ----------
+    // PFD／ND 用 <canvas> 畫：讀容器的大小和 devicePixelRatio，容器變大變小就重畫；裡面用固定的設計座標
+    // （PFD 520×424＝FMA 下面那一塊，貼齊上緣；ND 500×500，置中），等比例縮放，不會變形。
+    // 字型讀 CSS 變數 --a320-ecam-font（沒有就 monospace），顏色讀面板配色 --p-green 等。
+    // 亮度：有 A320.ui.brightness('pfd'|'nd')（0–1）就用它，沒有就讀 CSS 變數 --a320-brightness-pfd／-nd（或 --a320-brightness）。
+    const PW = 520, PH = 424;
+    const NW = 500, NH = 500;
+    const COL = { g: '#46e06a', c: '#44e3ff', m: '#ff6ee0', a: '#ffb224', r: '#ff5252', w: '#f4f4ef', y: '#ffe14a' };
+    const ND_RANGES = [10, 20, 40, 80, 160, 320];
+    const screens = [];
+    let pfdS = null, ndS = null, fmaHost = null;
+    // EFIS 控制面板上的開關（換情境不會跳回去）：氣壓單位、ND 選項按鈕（一次只能一個）、ADF／VOR 選擇開關。
+    // FD、LS、TRK-FPA、QNH 在 F 裡（跟著情境重設）；ND 距離在 F.range（情境決定）。
+    const efis = fcu.efis = { inHg: false, opt: '', nav: ['VOR', 'OFF'] };
+    fcu.ndMode = 'ARC';   // 'ILS'（ROSE LS）、'VOR'（ROSE VOR）、'NAV'（ROSE NAV）、'ARC'、'PLAN'
 
+    const cssVar = (node, name) => { try { return getComputedStyle(node).getPropertyValue(name).trim(); } catch (e) { return ''; } };
+    function readStyle(s) {
+        s.font = cssVar(s.host, '--a320-ecam-font') || 'monospace';
+        [['g', '--p-green'], ['c', '--p-cyan'], ['m', '--p-mag'], ['a', '--p-amber'], ['r', '--p-red'], ['w', '--p-white']].forEach(([k2, v]) => {
+            const c = cssVar(s.host, v);
+            if (c) COL[k2] = c;
+        });
+    }
+    function readBright(s) {
+        let v = NaN;
+        try { if (A.ui && typeof A.ui.brightness === 'function') v = Number(A.ui.brightness(s.kind)); } catch (e) { v = NaN; }
+        if (!isFinite(v)) {
+            const t = cssVar(s.host, '--a320-brightness-' + s.kind) || cssVar(s.host, '--a320-brightness');
+            if (t) v = /%$/.test(t) ? parseFloat(t) / 100 : parseFloat(t);
+        }
+        return isFinite(v) ? clamp(v, 0, 1) : 1;
+    }
+    function makeScreen(host, kind, label) {
+        host.textContent = '';
+        const cv = document.createElement('canvas');
+        cv.className = 'efi-cv';
+        cv.setAttribute('role', 'img');
+        cv.setAttribute('aria-label', label);
+        host.append(cv);
+        const s = { host, cv, ctx: cv.getContext('2d'), kind, W: kind === 'pfd' ? PW : NW, H: kind === 'pfd' ? PH : NH, w: 0, h: 0, dpr: 0, k: 1, ox: 0, oy: 0, px: 1, font: 'monospace', bri: 1, briT: -1e9, draw: null };
+        screens.push(s);
+        return s;
+    }
+    // 容器尺寸、devicePixelRatio 改變：重設畫布的像素大小和縮放
+    function fitScreen(s) {
+        const r = s.host.getBoundingClientRect();
+        const w = Math.round(r.width), h = Math.round(r.height);
+        const dpr = clamp(root.devicePixelRatio || 1, 1, 3);
+        if (w === s.w && h === s.h && dpr === s.dpr) return;
+        s.w = w; s.h = h; s.dpr = dpr;
+        s.cv.width = Math.max(1, Math.round(w * dpr));
+        s.cv.height = Math.max(1, Math.round(h * dpr));
+        s.k = Math.min(w / s.W, h / s.H) || 1;
+        s.ox = (w - s.W * s.k) / 2;
+        s.oy = s.kind === 'pfd' ? 0 : (h - s.H * s.k) / 2;   // PFD 貼著上面的 FMA
+        readStyle(s);
+        // FMA 的字跟著 PFD 的寬度縮放（真機的 FMA 字高約是畫面寬的 1/28）
+        // 用版面寬度（offsetWidth，不含 LAY 對整個座艙設的 CSS zoom），不然字會被 zoom 縮兩次
+        const lw = s.host.offsetWidth || w;
+        if (s.kind === 'pfd' && fmaHost && lw > 0) fmaHost.style.setProperty('--efi-fma-fs', Math.max(7, lw * 0.034).toFixed(1) + 'px');
+    }
+    // 每幀只在還沒量過或 devicePixelRatio 變了（換到另一個螢幕）才量；藏起來（0×0）時不要每幀強迫排版，
+    // 等 ResizeObserver／resize／版面縮放（A320 'fit' 事件）再量
+    const needFit = (s) => !s.dpr || clamp(root.devicePixelRatio || 1, 1, 3) !== s.dpr;
+    function watchScreens() {
+        // 不在 ResizeObserver 的回呼裡改版面（FMA 的字變大會讓 PFD 容器變矮，會觸發「ResizeObserver loop」錯誤）：排到下一輪再做
+        let refitT = 0;
+        const refit = () => {
+            if (refitT) return;
+            refitT = setTimeout(() => { refitT = 0; screens.forEach((s) => { fitScreen(s); if (s.draw) s.draw(); }); }, 0);
+        };
+        if (root.ResizeObserver) { const ro = new ResizeObserver(refit); screens.forEach((s) => ro.observe(s.host)); }
+        root.addEventListener('resize', refit);
+        // 駕駛艙的 CSS zoom 改了（全螢幕、教學／擬真、字型載入）：容器的版面大小沒變，ResizeObserver 不會通知
+        if (A.on) A.on('fit', refit);
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => screens.forEach(readStyle)).catch(() => { /* 沒有字型 API */ });
+    }
+    function beginFrame(s) {
+        const c = s.ctx;
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.globalAlpha = 1;
+        c.fillStyle = '#000';
+        c.fillRect(0, 0, s.cv.width, s.cv.height);
+        const m = s.dpr * s.k;
+        c.setTransform(m, 0, 0, m, s.dpr * s.ox, s.dpr * s.oy);
+        c.lineJoin = 'round';
+        c.lineCap = 'butt';
+        c.setLineDash([]);
+        s.px = 1 / m;   // 一個實體像素在設計座標裡多大（線最細就是這樣）
+        return c;
+    }
+    function endFrame(s) {
+        const now = performance.now();
+        if (now - s.briT > 300) { s.briT = now; s.bri = readBright(s); }
+        if (s.bri < 1) {
+            const c = s.ctx;
+            c.setTransform(1, 0, 0, 1, 0, 0);
+            c.globalAlpha = 1 - s.bri;
+            c.fillStyle = '#000';
+            c.fillRect(0, 0, s.cv.width, s.cv.height);
+            c.globalAlpha = 1;
+        }
+    }
+    // 小工具
+    const pen = (c, s, color, w) => { c.strokeStyle = color; c.lineWidth = Math.max(w, s.px); };
+    const seg = (c, x1, y1, x2, y2) => { c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke(); };
+    function poly(c, pts, close) {
+        c.beginPath();
+        pts.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])));
+        if (close) c.closePath();
+    }
+    function txt(c, s, str, x, y, size, color, align, base) {
+        c.font = `${size}px ${s.font}`;
+        c.fillStyle = color;
+        c.textAlign = align || 'left';
+        c.textBaseline = base || 'alphabetic';
+        c.fillText(str, x, y);
+    }
+    const blinkOn = (ms) => Math.floor(performance.now() / (ms || 500)) % 2 === 0;
+    // FD 指引桿閃 10 秒：which 'p' 俯仰桿、'r' 橫滾桿（DSC-22_30-20-60）；TRK-FPA 時 FPD 跟著任一支閃
+    const fdFlash = (which) => { const t = performance.now() + 10000; const w = which || 'pr'; if (w.includes('p')) F.fdFlashP = t; if (w.includes('r')) F.fdFlashR = t; };
+    // FD 有導引可以顯示：FD 開、在空中、有 AP 或有接上的橫向／垂直模式（沒有 AP 時 FD 自己也帶著模式）
+    const fdGuided = () => !!F.fd1 && F.phase === 'AIR' && (apOn() || F.handFly || !!F.lat || !!F.vert);
+    const fdFlashing = (which) => { const n = performance.now(); return which === 'r' ? (F.fdFlashR || 0) > n : which === 'p' ? (F.fdFlashP || 0) > n : (F.fdFlashP || 0) > n || (F.fdFlashR || 0) > n; };
+    // 斜距（海里）：水平距離和高度差
+    const slant = (x, y) => Math.hypot(x - F.x, y - F.y, Math.max(0, F.alt - (F.elev || 0)) / 6076);
+
+    // ---------- 導航台（教學用的假資料）----------
+    // 模擬器只有「跑道座標」，沒有導航資料庫：每條跑道都放同一組假的導航台（識別碼、頻率都是假的，不能拿來導航）：
+    // 機場 VOR/DME TRN、進場方向外的 VOR/DME TRV、最後進場上的 NDB TN、另一個 NDB TRW，ILS ITRN 109.30（DME 在入口附近）。
+    // ND 的 ARPT 選項用 RUNWAYS 裡的機場（經緯度是近似值）。
+    const NAVAIDS = [
+        { type: 'VOR', id: 'TRN', freq: 113.3, x: 0.75, y: 1.1, dme: true },
+        { type: 'VOR', id: 'TRV', freq: 116.8, x: -32, y: 14, dme: true },
+        { type: 'NDB', id: 'TN', freq: 335, x: -5.5, y: 0 },
+        { type: 'NDB', id: 'TRW', freq: 382, x: 24, y: -18 }
+    ];
+    const ILS_AID = { id: 'ITRN', freq: 109.3, dme: { x: 0.2, y: 0.08 } };
+    const AUTO_TUNE = { VOR: ['TRN', 'TRV'], NDB: ['TN', 'TN'] };
+    const APTS = { RCTP: [25.08, 121.23], RCSS: [25.07, 121.55], RCKH: [22.58, 120.35], VHHH: [22.31, 113.92], RJTT: [35.55, 139.78] };
+    const fmtFreq = (n) => (n.type === 'NDB' ? String(Math.round(n.freq)) : n.freq.toFixed(2));
+    function radNav(key) {
+        try { const v = A.mcdu.state.d.f[key]; return typeof v === 'string' ? v : ''; } catch (e) { return ''; }
+    }
+    // VOR1／VOR2／ADF1／ADF2 調到哪個台（DSC-31-45 ROSE 模式 (7)）：MCDU RAD NAV 有輸入就照輸入（識別碼或頻率，
+    // 顯示 M），沒有就 FMGC 自動調台。輸入的台不在資料裡：只顯示頻率／識別碼，沒有方位指針和 DME。
+    function tuned(kind, i) {
+        const list = NAVAIDS.filter((n) => n.type === kind);
+        const entry = radNav((kind === 'VOR' ? 'vor' : 'adf') + (i + 1)).toUpperCase().trim();
+        if (!entry) return Object.assign({ how: '' }, list.find((n) => n.id === AUTO_TUNE[kind][i]));
+        const toks = entry.split('/').map((t) => t.trim()).filter(Boolean);
+        const id = toks.find((t) => /^[A-Z]{1,4}$/.test(t)) || '';
+        const fq = toks.find((t) => /^\d+(\.\d+)?$/.test(t));
+        const f = fq ? Number(fq) : null;
+        const hit = list.find((n) => (id && n.id === id) || (f !== null && Math.abs(n.freq - f) < (kind === 'VOR' ? 0.03 : 0.6)));
+        if (hit) return Object.assign({ how: 'M' }, hit);
+        return { type: kind, id, freq: f, how: 'M', x: null, y: null };
+    }
+    // 收得到嗎：VOR 130 海里、NDB 60 海里以內（簡化，不算地形）
+    const received = (n) => n && n.x !== null && n.x !== undefined && Math.hypot(n.x - F.x, n.y - F.y) < (n.type === 'VOR' ? 130 : 60);
+    const brgTo = (x, y) => Math.atan2(x - F.x, y - F.y) * R2D;    // 內部方位
+    // 其他機場在跑道座標裡的位置（以這條跑道的機場為原點；真北 → 內部方位要減掉 F.off）
+    function airports() {
+        const me = fcu.api.icao();
+        const o = APTS[me];
+        if (!o) return [];
+        return Object.keys(APTS).filter((k2) => k2 !== me).map((k2) => {
+            const [la, lo] = APTS[k2];
+            const n = (la - o[0]) * 60, e = (lo - o[1]) * 60 * Math.cos(((la + o[0]) / 2) * D2R);
+            const d = Math.hypot(n, e), b = Math.atan2(e, n) * R2D - (F.off || 0);
+            return { id: k2, x: d * Math.sin(b * D2R), y: d * Math.cos(b * D2R) };
+        });
+    }
+    // 航點資料：所有情境的航點和進場點（ND 的 WPT 選項顯示不在飛行計畫裡的）
+    function allWpts() {
+        const out = [];
+        Object.keys(ROUTES).forEach((k2) => ROUTES[k2].forEach((w) => out.push(w)));
+        const rw = runway().rwy;
+        out.push({ x: -11, y: 0, n: 'CF' + rw }, { x: -6, y: 0, n: 'FF' + rw });
+        return out;
+    }
+    // ND 每幀要用、但變得慢的資料（飛行計畫、調到的台、機場和航點）：每 0.1 秒（renderSlow）或換情境才重算
+    let ndSlow = null;
+    function ndData() {
+        const st = A.sys.state;
+        if (!ndSlow || ndSlow.st !== st) ndSlow = { st, fp: fcu.api.plan(), tuned: {}, apts: null, wpts: null };
+        return ndSlow;
+    }
+    const ndTuned = (kind, i) => { const d = ndData(), k2 = kind + i; return d.tuned[k2] || (d.tuned[k2] = tuned(kind, i)); };
+    const ndApts = () => { const d = ndData(); return d.apts || (d.apts = airports()); };
+    const ndWpts = () => { const d = ndData(); return d.wpts || (d.wpts = allWpts()); };
+
+    // ---------- PFD ----------
+    // 版面（設計座標）：姿態球中心 (CX, CY)，速度帶在左、高度帶和 V/S 在右、航向帶在下，左下是 ILS 資料、高度帶下面是氣壓基準。
+    const CX = 226, CY = 168;
+    const PXD = 5.4;     // 每度俯仰（也是 FPV／地平線航向刻度的橫向比例）
+    const PXK = 2.9;     // 每節
+    const PXF = 0.21;    // 每呎
+    const PXH = 5.6;     // 航向帶每度
+    const ADW = 104, ADH = 112;              // 姿態球半寬、直邊半高（上下再彎出去 12）
+    const TT = CY - 124, TB = CY + 124;      // 速度帶、高度帶的上下緣
+    const SX0 = 22, SX1 = 94;                // 速度帶左右
+    const AX0 = 368, AX1 = 414;              // 高度帶左右
+    const VX = 470;                          // V/S 刻度左緣
+    const HY = 322;                          // 航向帶上緣
+    const LY = TB + 16, GX = CX + ADW + 16;  // LOC 刻度的 y、G/S 刻度的 x
     // V/S 刻度：1000 呎／分以內比較疏，6000 封頂
     const vsY = (v) => {
         const a = Math.abs(v);
-        const y = a <= 1000 ? a * 0.045 : a <= 2000 ? 45 + (a - 1000) * 0.02 : 65 + Math.min(4000, a - 2000) * 0.00525;
-        return Math.sign(v) * Math.min(88, y);
+        const y = a <= 1000 ? a * 0.058 : a <= 2000 ? 58 + (a - 1000) * 0.026 : 84 + Math.min(4000, a - 2000) * 0.007;
+        return Math.sign(v) * Math.min(112, y);
     };
+    let bankClutter = false, pitchClutter = false;
 
     function buildPFD(host) {
-        host.textContent = '';
-        const svg = svgEl('svg', { viewBox: '0 0 420 330', class: 'ck-pfd-svg', role: 'img', 'aria-label': '主飛行顯示器（PFD）' });
-        const defs = svgEl('defs', {}, svg);
-        const clipD = (id, d) => { const c = svgEl('clipPath', { id }, defs); svgEl('path', { d }, c); };
-        clipD('cpAdi', 'M118,76 Q200,54 282,76 L282,244 Q200,266 118,244 Z');
-        clipD('cpSpd', `M30,${TT} H110 V${TB} H30 Z`);
-        clipD('cpAlt', `M300,${TT} H344 V${TB} H300 Z`);
-        clipD('cpHdg', 'M128,280 H272 V312 H128 Z');
-        clipD('cpDrum', `M353,${CY - 21} H381 V${CY + 21} H353 Z`);
-        const pat = (id, c1) => {
-            const p = svgEl('pattern', { id, width: 6, height: 8, patternUnits: 'userSpaceOnUse' }, defs);
-            svgEl('rect', { width: 6, height: 8, fill: '#000' }, p);
-            svgEl('rect', { width: 6, height: 4, fill: c1 }, p);
-        };
-        pat('pfVmax', '#ff2b2b');
-        pat('pfAprot', '#ffb224');
-        svgEl('rect', { x: 0, y: 0, width: 420, height: 330, class: 'pf-bg' }, svg);
-        pfd = {};
-
-        // 姿態球
-        const adiClip = svgEl('g', { 'clip-path': 'url(#cpAdi)' }, svg);
-        pfd.adi = svgEl('g', {}, adiClip);
-        svgEl('rect', { x: -400, y: -800, width: 800, height: 800, class: 'pf-sky' }, pfd.adi);
-        svgEl('rect', { x: -400, y: 0, width: 800, height: 800, class: 'pf-gnd' }, pfd.adi);
-        svgEl('line', { x1: -400, y1: 0, x2: 400, y2: 0, class: 'pf-hor' }, pfd.adi);
-        for (let p = -30; p <= 30; p += 2.5) {
-            if (p === 0) continue;
-            const big = p % 10 === 0, mid = p % 5 === 0;
-            const w = big ? 24 : mid ? 12 : 5;
-            svgEl('line', { x1: -w, y1: -p * PXD, x2: w, y2: -p * PXD, class: 'pf-lad' }, pfd.adi);
-            if (big) {
-                [-1, 1].forEach((s) => {
-                    const t = svgEl('text', { x: s * (w + 11), y: -p * PXD + 4, class: 'pf-t', 'text-anchor': 'middle' }, pfd.adi);
-                    t.textContent = Math.abs(p);
-                });
-            }
-        }
-        // 橫滾刻度（固定）與天空指標（跟著轉）
-        const rs = svgEl('g', { transform: `translate(${CX} ${CY})` }, svg);
-        const R = 96;
-        svgEl('path', { d: `M${-Math.sin(45 * D2R) * R},${-Math.cos(45 * D2R) * R} A${R},${R} 0 0 1 ${Math.sin(45 * D2R) * R},${-Math.cos(45 * D2R) * R}`, class: 'pf-arc' }, rs);
-        [-45, -30, -20, -10, 10, 20, 30, 45].forEach((a) => {
-            const r2 = Math.abs(a) === 30 || Math.abs(a) === 45 ? R + 10 : R + 6;
-            svgEl('line', { x1: Math.sin(a * D2R) * R, y1: -Math.cos(a * D2R) * R, x2: Math.sin(a * D2R) * r2, y2: -Math.cos(a * D2R) * r2, class: 'pf-tick' }, rs);
-        });
-        svgEl('polygon', { points: `0,${-R} -6,${-R - 10} 6,${-R - 10}`, class: 'pf-yel' }, rs);
-        pfd.sky = svgEl('g', {}, rs);
-        svgEl('polygon', { points: `0,${-R + 2} -6,${-R + 11} 6,${-R + 11}`, class: 'pf-yel' }, pfd.sky);
-        svgEl('rect', { x: -7, y: -R + 13, width: 14, height: 4, class: 'pf-yel' }, pfd.sky);
-
-        // 飛行指引桿（綠色）
-        pfd.fdH = svgEl('line', { x1: CX - 46, x2: CX + 46, y1: CY, y2: CY, class: 'pf-fd' }, svg);
-        pfd.fdV = svgEl('line', { x1: CX, x2: CX, y1: CY - 46, y2: CY + 46, class: 'pf-fd' }, svg);
-        // 飛機符號（黃色機翼，黑邊）
-        svgEl('path', { d: `M${CX - 80},${CY - 3} H${CX - 30} V${CY + 11} H${CX - 36} V${CY + 3} H${CX - 80} Z`, class: 'pf-acs' }, svg);
-        svgEl('path', { d: `M${CX + 80},${CY - 3} H${CX + 30} V${CY + 11} H${CX + 36} V${CY + 3} H${CX + 80} Z`, class: 'pf-acs' }, svg);
-        svgEl('rect', { x: CX - 4, y: CY - 4, width: 8, height: 8, class: 'pf-acc' }, svg);
-
-        // LOC / G/S 偏差
-        pfd.ils = svgEl('g', {}, svg);
-        for (let i = -2; i <= 2; i++) {
-            if (i === 0) {
-                svgEl('line', { x1: CX, y1: 262, x2: CX, y2: 274, class: 'pf-ilsc' }, pfd.ils);
-                svgEl('line', { x1: 286, y1: CY, x2: 298, y2: CY, class: 'pf-ilsc' }, pfd.ils);
-            } else {
-                svgEl('circle', { cx: CX + i * 26, cy: 268, r: 3, class: 'pf-dot' }, pfd.ils);
-                svgEl('circle', { cx: 292, cy: CY + i * 22, r: 3, class: 'pf-dot' }, pfd.ils);
-            }
-        }
-        pfd.locD = svgEl('polygon', { points: '0,-6 7,0 0,6 -7,0', class: 'pf-dia' }, pfd.ils);
-        pfd.gsD = svgEl('polygon', { points: '0,-7 6,0 0,7 -6,0', class: 'pf-dia' }, pfd.ils);
-        pfd.locF = svgEl('text', { x: CX, y: 272, class: 'pf-flag pf-flag-s', 'text-anchor': 'middle' }, svg);
-        pfd.locF.textContent = 'LOC';
-        pfd.gsF = svgEl('text', { x: 292, y: CY + 4, class: 'pf-flag pf-flag-s', 'text-anchor': 'middle' }, svg);
-        pfd.gsF.textContent = 'G/S';
-        pfd.ra = svgEl('text', { x: CX, y: 238, class: 'pf-ra', 'text-anchor': 'middle' }, svg);
-
-        // 速度帶
-        svgEl('rect', { x: 30, y: TT, width: 66, height: TB - TT, class: 'pf-tape' }, svg);
-        const sg = svgEl('g', { 'clip-path': 'url(#cpSpd)' }, svg);
-        pfd.spdTape = svgEl('g', {}, sg);
-        for (let v = 30; v <= 420; v += 10) {
-            const y = -v * PXK;
-            svgEl('line', { x1: 86, y1: y, x2: 96, y2: y, class: 'pf-tick' }, pfd.spdTape);
-            if (v % 20 === 0) { const t = svgEl('text', { x: 82, y: y + 4.5, class: 'pf-tn', 'text-anchor': 'end' }, pfd.spdTape); t.textContent = v < 100 ? String(v) : String(v); }
-        }
-        pfd.vmax = svgEl('rect', { x: 96, width: 7, fill: 'url(#pfVmax)' }, pfd.spdTape);
-        pfd.vls = svgEl('rect', { x: 96, width: 3, class: 'pf-vls' }, pfd.spdTape);
-        pfd.aprot = svgEl('rect', { x: 96, width: 7, fill: 'url(#pfAprot)' }, pfd.spdTape);
-        pfd.amax = svgEl('rect', { x: 96, width: 7, class: 'pf-amax' }, pfd.spdTape);
-        pfd.gd = svgEl('circle', { cx: 101, r: 3.5, class: 'pf-gd' }, pfd.spdTape);
-        /* LEV：F、S（綠字）、VFE NEXT（琥珀色 =）、V1（青色 1）、VR（青色圓圈） */
-        pfd.fMk = svgEl('g', {}, pfd.spdTape);
-        svgEl('line', { x1: 96, x2: 101, y1: 0, y2: 0, class: 'pf-fsl' }, pfd.fMk);
-        pfd.fTxt = svgEl('text', { x: 102, y: 4.5, class: 'pf-fs' }, pfd.fMk);
-        pfd.vfeN = svgEl('path', { d: 'M97,-2.2 H105 M97,2.2 H105', class: 'pf-vfen' }, pfd.spdTape);
-        pfd.v1 = svgEl('text', { x: 98, y: 4.5, class: 'pf-v1' }, pfd.spdTape);
-        pfd.v1.textContent = '1';
-        pfd.vr = svgEl('circle', { cx: 101, r: 3.5, class: 'pf-vr' }, pfd.spdTape);
-        /* /LEV */
-        pfd.spdTgt = svgEl('polygon', { points: '97,0 109,-7 109,7', class: 'pf-tgt' }, sg);
-        svgEl('line', { x1: 30, y1: TT, x2: 104, y2: TT, class: 'pf-edge' }, svg);
-        svgEl('line', { x1: 30, y1: TB, x2: 104, y2: TB, class: 'pf-edge' }, svg);
-        svgEl('line', { x1: 96, y1: TT, x2: 96, y2: TB, class: 'pf-edge' }, svg);
-        pfd.trend = svgEl('path', { class: 'pf-trend' }, svg);
-        svgEl('line', { x1: 22, y1: CY, x2: 112, y2: CY, class: 'pf-yref' }, svg);
-        svgEl('polygon', { points: `${96},${CY} ${108},${CY - 6} ${108},${CY + 6}`, class: 'pf-yel' }, svg);
-        pfd.spdTxt = svgEl('text', { x: 63, y: TT - 6, class: 'pf-tn', 'text-anchor': 'middle' }, svg);
-        pfd.mach = svgEl('text', { x: 63, y: TB + 18, class: 'pf-g pf-tn', 'text-anchor': 'middle' }, svg);
-
-        // 高度帶
-        svgEl('rect', { x: 300, y: TT, width: 40, height: TB - TT, class: 'pf-tape' }, svg);
-        const ag = svgEl('g', { 'clip-path': 'url(#cpAlt)' }, svg);
-        pfd.gndRib = svgEl('rect', { x: 300, width: 40, class: 'pf-gndrib' }, ag);
-        pfd.altPool = [];
-        for (let i = 0; i < 14; i++) {
-            const ln = svgEl('line', { x1: 300, x2: 308, class: 'pf-tick' }, ag);
-            const tx = svgEl('text', { x: 336, class: 'pf-tn', 'text-anchor': 'end' }, ag);
-            pfd.altPool.push([ln, tx]);
-        }
-        pfd.altSelBox = svgEl('g', {}, ag);
-        svgEl('rect', { x: 301, y: -9, width: 38, height: 18, class: 'pf-selbox' }, pfd.altSelBox);
-        pfd.altSelIn = svgEl('text', { x: 320, y: 4, class: 'pf-c pf-ts', 'text-anchor': 'middle' }, pfd.altSelBox);
-        svgEl('line', { x1: 300, y1: TT, x2: 344, y2: TT, class: 'pf-edge' }, svg);
-        svgEl('line', { x1: 300, y1: TB, x2: 344, y2: TB, class: 'pf-edge' }, svg);
-        svgEl('path', { d: `M296,${CY - 13} H353 V${CY - 22} H382 V${CY + 22} H353 V${CY + 13} H296 Z`, class: 'pf-altwin' }, svg);
-        pfd.altBig = svgEl('text', { x: 351, y: CY + 7, class: 'pf-altbig', 'text-anchor': 'end' }, svg);
-        const dg = svgEl('g', { 'clip-path': 'url(#cpDrum)' }, svg);
-        pfd.drum = [];
-        for (let k = 0; k < 5; k++) pfd.drum.push(svgEl('text', { x: 379, class: 'pf-drum', 'text-anchor': 'end' }, dg));
-        pfd.altSelTxt = svgEl('text', { x: 322, class: 'pf-c pf-tn', 'text-anchor': 'middle' }, svg);
-        // 氣壓基準（STD 有黃框）。點一下切換 STD／QNH（代替 EFIS 控制面板上的氣壓旋鈕）
-        pfd.baroG = svgEl('g', { role: 'button', tabindex: '0', 'aria-label': '氣壓基準：點一下切換 STD／QNH', style: 'cursor: pointer' }, svg);
-        pfd.baroBox = svgEl('rect', { x: 300, y: TB + 19, width: 44, height: 18, fill: '#000', stroke: '#ffe14a', 'stroke-width': 1.4, 'pointer-events': 'all' }, pfd.baroG);
-        pfd.baro = svgEl('text', { x: 322, y: TB + 32, class: 'pf-c pf-tn', 'text-anchor': 'middle' }, pfd.baroG);
-        const baroToggle = () => {
-            if (!F.power) return;
-            F.baroStd = !F.baroStd;
-            A.toast(F.baroStd ? '氣壓基準設 STD（1013 hPa），高度以飛行高度層（FL）顯示。' : `氣壓基準設 QNH ${F.qnh}，高度是海平面高度。`);
-            if (A.snd && A.snd.click) A.snd.click();
-        };
-        pfd.baroG.addEventListener('click', baroToggle);
-        pfd.baroG.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); baroToggle(); } });
-
-        // V/S
-        svgEl('path', { d: `M386,${CY - 92} H398 L412,${CY - 56} V${CY + 56} L398,${CY + 92} H386 Z`, class: 'pf-tape' }, svg);
-        [500, 1000, 1500, 2000, 6000].forEach((v) => [1, -1].forEach((s) => {
-            const y = CY - vsY(v * s);
-            const long = v === 1000 || v === 2000 || v === 6000;
-            svgEl('line', { x1: 386, y1: y, x2: long ? 393 : 390, y2: y, class: 'pf-tick' }, svg);
-            if (long) { const t = svgEl('text', { x: 397, y: y + 3.5, class: 'pf-ts' }, svg); t.textContent = String(v / 1000); }
-        }));
-        svgEl('line', { x1: 384, y1: CY, x2: 394, y2: CY, class: 'pf-yref' }, svg);
-        pfd.vsN = svgEl('line', { class: 'pf-vs' }, svg);
-        pfd.vsBox = svgEl('rect', { x: 389, width: 22, height: 13, class: 'pf-vsbox' }, svg);
-        pfd.vsTxt = svgEl('text', { x: 400, class: 'pf-g pf-ts', 'text-anchor': 'middle' }, svg);
-
-        // 航向帶
-        svgEl('rect', { x: 128, y: 280, width: 144, height: 30, class: 'pf-tape' }, svg);
-        const hg = svgEl('g', { 'clip-path': 'url(#cpHdg)' }, svg);
-        pfd.hdgPool = [];
-        for (let i = 0; i < 12; i++) {
-            const ln = svgEl('line', { y1: 280, class: 'pf-tick' }, hg);
-            const tx = svgEl('text', { y: 305, class: 'pf-tn', 'text-anchor': 'middle' }, hg);
-            pfd.hdgPool.push([ln, tx]);
-        }
-        pfd.crs = svgEl('line', { y1: 280, y2: 296, class: 'pf-crs' }, hg);
-        pfd.trk = svgEl('polygon', { points: '0,281 4,286 0,291 -4,286', class: 'pf-trk' }, hg);
-        pfd.hdgBug = svgEl('polygon', { points: '0,280 -6,272 6,272', class: 'pf-hsel' }, svg);
-        pfd.hdgSelTxt = svgEl('text', { y: 300, class: 'pf-c pf-tn' }, svg);
-        svgEl('line', { x1: CX, y1: 270, x2: CX, y2: 292, class: 'pf-yref' }, svg);
-
-        pfd.flag = svgEl('text', { x: CX, y: CY - 20, class: 'pf-flag', 'text-anchor': 'middle' }, svg);
-        host.append(svg);
-        pfd.svg = svg;
-        pfd.host = host;
+        pfdS = makeScreen(host, 'pfd', '主飛行顯示器（PFD）');
+        pfdS.draw = renderPFD;
     }
-
     function renderPFD() {
-        if (!pfd) return;
+        const s = pfdS;
+        if (!s) return;
         // PFD/ND 是顯示器，要交流電（機長側 PFD1/ND1 在 AC ESS）；FCU 面板本身只要直流電（F.power）
         const on = F.power && A.sys.dispPower('pfd1');
-        pfd.host.classList.toggle('off', !on);
+        s.host.classList.toggle('off', !on);
         if (!on) return;
+        if (needFit(s)) fitScreen(s);
+        if (!s.w || !s.h) return;
+        drawPFD(beginFrame(s), s);
+        endFrame(s);
+        if (fmaHost) {
+            const f = s.bri < 1 ? `brightness(${s.bri.toFixed(2)})` : '';
+            if (fmaHost.style.filter !== f) fmaHost.style.filter = f;
+        }
+    }
+    function sphere(c) {
+        c.beginPath();
+        c.moveTo(CX - ADW, CY - ADH);
+        c.quadraticCurveTo(CX, CY - ADH - 24, CX + ADW, CY - ADH);
+        c.lineTo(CX + ADW, CY + ADH);
+        c.quadraticCurveTo(CX, CY + ADH + 24, CX - ADW, CY + ADH);
+        c.closePath();
+    }
+    // '=' 符號（綠，保護可用）或琥珀色 ×（保護失效），中心在 (x, y)，沿 ang 方向（弧度）
+    function protMark(c, s, x, y, ang, ok) {
+        c.save();
+        c.translate(x, y);
+        c.rotate(ang);
+        if (ok) { pen(c, s, COL.g, 1.8); seg(c, -5, -2.5, 5, -2.5); seg(c, -5, 2.5, 5, 2.5); }
+        else { pen(c, s, COL.a, 1.8); seg(c, -4, -4, 4, 4); seg(c, -4, 4, 4, -4); }
+        c.restore();
+    }
+    // 速度帶上的斜紋條（VMAX 紅黑、α PROT 琥珀黑）：從 y0（下）到 y1（上）
+    function barber(c, x, y0, y1, col) {
+        if (y0 <= y1) return;
+        c.fillStyle = '#000';
+        c.fillRect(x, y1, 7, y0 - y1);
+        c.fillStyle = col;
+        for (let y = y0; y > y1; y -= 8) c.fillRect(x, Math.max(y1, y - 4), 7, Math.min(4, y - y1));
+    }
+    // FPV（鳥）：綠色圓圈、兩翼、上面一個尾翼
+    function bird(c, s, x, y, col) {
+        pen(c, s, col, 2.2);
+        c.beginPath(); c.arc(x, y, 7, 0, Math.PI * 2); c.stroke();
+        seg(c, x - 22, y, x - 7, y); seg(c, x + 7, y, x + 22, y); seg(c, x, y - 7, x, y - 15);
+    }
+
+    function drawPFD(c, s) {
+        const now = performance.now();
         const air = F.phase === 'AIR';
         const att = A.sys.attOK() > 0;
-        pfd.flag.textContent = att ? '' : 'ATT';
         const bank = att ? F.bank : 0, pitch = att ? F.pitch : 0;
-        pfd.adi.setAttribute('transform', `translate(${CX} ${CY}) rotate(${(-bank).toFixed(2)}) translate(0 ${(pitch * PXD).toFixed(2)})`);
-        pfd.sky.setAttribute('transform', `rotate(${(-bank).toFixed(2)})`);
-        pfd.svg.classList.toggle('noatt', !att);
+        // 坡度超過 45°、俯仰超過 25° 上／13° 下：只留姿態、速度、航向、高度、V/S（回到 40°、22°／10° 以內恢復）（DSC-31-40）
+        if (Math.abs(bank) > 45) bankClutter = true; else if (Math.abs(bank) < 40) bankClutter = false;
+        if (pitch > 25 || pitch < -13) pitchClutter = true; else if (pitch < 22 && pitch > -10) pitchClutter = false;
+        const clutter = bankClutter || pitchClutter;
+        const h = toReal(F.hdg);
+        const gsKt = Math.max(60, F.gsKt || tasFromIas(F.ias, F.alt));
+        const fpa = air ? Math.atan2(F.vs, gsKt * 101.27) * R2D : 0;
+        const drift = air ? wrap180(F.trk - F.hdg) : 0;
+        const protOK = A.sys.flightCtlOK();
+        const ils = cfg.type === 'ils';
 
-        // 飛行指引
-        const fd = att && air && (apOn() || F.vert === 'SRS' || F.lat === 'GA TRK' || F.handFly);
-        pfd.fdH.style.display = pfd.fdV.style.display = fd ? '' : 'none';
-        if (fd) {
-            const dy = clamp(((F.fdVs || 0) - F.vs) / 40, -40, 40);
-            const dx = clamp(((F.fdBank || 0) - F.bank) * 2.2, -40, 40);
-            pfd.fdH.setAttribute('transform', `translate(0 ${(-dy).toFixed(1)})`);
-            pfd.fdV.setAttribute('transform', `translate(${dx.toFixed(1)} 0)`);
+        // ---- 姿態球 ----
+        c.save();
+        sphere(c);
+        c.clip();
+        if (att) {
+            c.save();
+            c.translate(CX, CY);
+            c.rotate(-bank * D2R);
+            c.translate(0, pitch * PXD);
+            c.fillStyle = '#1c8ad6'; c.fillRect(-500, -1000, 1000, 1000);
+            c.fillStyle = '#87562b'; c.fillRect(-500, 0, 1000, 1000);
+            pen(c, s, '#fff', 2); seg(c, -500, 0, 500, 0);
+            // 俯仰刻度：±80° 每 10°，−10° 到 +30° 之間每 2.5°
+            pen(c, s, '#fff', 1.6);
+            for (let p = -80; p <= 80; p += 2.5) {
+                if (p === 0 || Math.abs(p - pitch) > 30) continue;
+                const big = p % 10 === 0;
+                if (!big && (p < -10 || p > 30)) continue;
+                const w = big ? 26 : p % 5 === 0 ? 13 : 6;
+                const y = -p * PXD;
+                seg(c, -w, y, w, y);
+                if (big) { txt(c, s, String(Math.abs(p)), -w - 12, y + 5, 13, '#fff', 'center'); txt(c, s, String(Math.abs(p)), w + 12, y + 5, 13, '#fff', 'center'); }
+            }
+            // 俯仰限制 '='：+30°、−15°（正常法則；保護失效變琥珀色 ×）
+            [30, -15].forEach((p) => [-1, 1].forEach((sd) => protMark(c, s, sd * 58, -p * PXD, 0, protOK)));
+            // FD 關掉時：地平線上每 10° 一個航向刻度，加上選定航向／航跡（藍）（DSC-31-40 HEADING (2)）
+            if (!F.fd1 && air && !clutter) {
+                pen(c, s, '#fff', 1.4);
+                for (let v = Math.ceil((h - 40) / 10) * 10; v <= h + 40; v += 10) { const x = wrap180(v - h) * PXD; seg(c, x, 0, x, 7); }
+                const xs = clamp(wrap180(F.hdgSel - h), -38, 38) * PXD;
+                c.fillStyle = COL.c;
+                poly(c, [[xs, 0], [xs - 5, 9], [xs + 5, 9]], true); c.fill();
+            }
+            // FPV（鳥）：TRK-FPA 時顯示，橫向是偏流角、縱向是航跡角（DSC-31-40 FLIGHT PATH VECTOR）
+            if (F.trkFpa && air && !clutter) bird(c, s, drift * PXD, -fpa * PXD, COL.g);
+            // FPD（航徑指引）：FD 開、TRK-FPA；SRS 時改回 FD 指引桿（DSC-22_30-20-20）
+            if (F.trkFpa && fdGuided() && !clutter && F.vert !== 'SRS' && (!fdFlashing() || blinkOn(250))) {
+                const dFpa = Math.atan2((F.fdVs || 0) - F.vs, gsKt * 101.27) * R2D;
+                const x = drift * PXD + clamp(((F.fdBank || 0) - F.bank) * 2.6, -60, 60);
+                const y = -fpa * PXD - clamp(dFpa * PXD, -60, 60);
+                c.save();
+                c.translate(x, y);
+                c.rotate(clamp((F.fdBank || 0) - F.bank, -30, 30) * D2R);
+                pen(c, s, COL.g, 2.2);
+                c.beginPath(); c.arc(0, 0, 4.5, 0, Math.PI * 2); c.stroke();
+                seg(c, -26, 0, -11, 0); seg(c, 11, 0, 26, 0); seg(c, -11, 0, -11, 5); seg(c, 11, 0, 11, 5);
+                c.restore();
+            }
+            c.restore();
+        } else {
+            c.fillStyle = '#000';
+            c.fillRect(0, 0, PW, PH);
+        }
+        c.restore();
+        if (!att) txt(c, s, 'ATT', CX, CY - 14, 26, COL.r, 'center');
+
+        // ---- 橫滾刻度（固定）與橫滾指標（跟著轉）----
+        const RR = 114;
+        if (att) {
+            c.save();
+            c.translate(CX, CY);
+            pen(c, s, '#fff', 1.6);
+            c.beginPath(); c.arc(0, 0, RR, (-90 - 45) * D2R, (-90 + 45) * D2R); c.stroke();
+            [-45, -30, -20, -10, 10, 20, 30, 45].forEach((a) => {
+                const r2 = Math.abs(a) >= 30 ? RR + 11 : RR + 6;
+                seg(c, Math.sin(a * D2R) * RR, -Math.cos(a * D2R) * RR, Math.sin(a * D2R) * r2, -Math.cos(a * D2R) * r2);
+            });
+            // 坡度保護 '='：±67°（DSC-31-40 (5)、DSC-27-20-10-30）
+            [-67, 67].forEach((a) => protMark(c, s, Math.sin(a * D2R) * (RR + 4), -Math.cos(a * D2R) * (RR + 4), a * D2R + Math.PI / 2, protOK));
+            c.fillStyle = COL.y; c.strokeStyle = '#000'; c.lineWidth = Math.max(0.6, s.px);
+            poly(c, [[0, -RR], [-7, -RR - 11], [7, -RR - 11]], true); c.fill(); c.stroke();
+            c.rotate(-bank * D2R);
+            poly(c, [[0, -RR + 2], [-7, -RR + 13], [7, -RR + 13]], true); c.fill(); c.stroke();
+            c.fillRect(-8, -RR + 15, 16, 4); c.strokeRect(-8, -RR + 15, 16, 4);
+            c.restore();
         }
 
-        // 速度帶
+        // ---- FD 指引桿、偏航桿 ----
+        // 俯仰桿、橫滾桿各自閃（退回 V/S／FPA → 俯仰桿；退回 HDG／TRACK → 橫滾桿；從全關按 FD → 兩支）
+        if (att && fdGuided() && !clutter && (!F.trkFpa || F.vert === 'SRS')) {
+            const dy = clamp(((F.fdVs || 0) - F.vs) / 34, -50, 50);
+            const dx = clamp(((F.fdBank || 0) - F.bank) * 2.6, -50, 50);
+            c.lineCap = 'round';
+            pen(c, s, COL.g, 3.4);
+            if (!fdFlashing('p') || blinkOn(250)) seg(c, CX - 58, CY - dy, CX + 58, CY - dy);
+            if (!fdFlashing('r') || blinkOn(250)) seg(c, CX + dx, CY - 58, CX + dx, CY + 58);
+            c.lineCap = 'butt';
+        }
+        // 偏航桿（綠）：有航向台訊號、離地 30 呎以下——起飛 RWY（地面和離地 30 呎內）、落地 FLARE／ROLL OUT（DSC-31-40 GUIDANCE (2)）
+        const locSig = ils && F.locOK && ilsValid();
+        const low30 = F.phase !== 'AIR' || agl() < 30;
+        const yaw = att && F.fd1 && locSig && low30 && (F.lat === 'RWY' || F.lat === 'ROLL OUT' || (air && F.vert === 'FLARE'));
+        if (yaw) {
+            const x = CX + clamp(F.y * 700, -45, 45);   // F.y > 0＝在中心線左邊 → 指令往右
+            pen(c, s, COL.g, 5);
+            seg(c, x, CY + 14, x, CY + 46);
+        }
+
+        // ---- 飛機符號（黃框黑底；TRK-FPA 時黃框變暗，FMA 是 MAN TOGA／MAN FLX 時不變暗）----
+        const dimAcs = F.trkFpa && !['TOGA', 'FLX'].includes(F.manThr);
+        c.globalAlpha = 1;
+        c.fillStyle = '#000';
+        pen(c, s, dimAcs ? 'rgba(255,225,74,0.45)' : COL.y, 2.6);
+        c.lineJoin = 'miter';
+        [-1, 1].forEach((sd) => {
+            poly(c, [[CX + sd * 88, CY - 3], [CX + sd * 32, CY - 3], [CX + sd * 32, CY + 12], [CX + sd * 39, CY + 12], [CX + sd * 39, CY + 4], [CX + sd * 88, CY + 4]], true);
+            c.fill(); c.stroke();
+        });
+        c.fillRect(CX - 4.5, CY - 4.5, 9, 9); c.strokeRect(CX - 4.5, CY - 4.5, 9, 9);
+        c.lineJoin = 'round';
+
+        // ---- LOC／G/S 偏差（LS 鈕：刻度；訊號有效：菱形）（DSC-31-50 LS PB、DSC-31-40 TRAJECTORY DEVIATION）----
+        // RNAV（GPS）進場：不用按 LS，進場模式時顯示 GPS 算出的偏差（和以前一樣）
+        const wantApp = air && (F.locArm || F.apprArm || LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert) || F.handFly);
+        const lsScales = !clutter && ((F.ls && ils) || (!ils && wantApp));
+        if (lsScales) {
+            pen(c, s, '#fff', 1.5);
+            for (let i = -2; i <= 2; i++) {
+                if (!i) continue;
+                c.beginPath(); c.arc(CX + i * 30, LY, 3.5, 0, Math.PI * 2); c.stroke();
+                c.beginPath(); c.arc(GX, CY + i * 26, 3.5, 0, Math.PI * 2); c.stroke();
+            }
+            pen(c, s, COL.y, 2.4);
+            seg(c, CX, LY - 8, CX, LY + 8);
+            seg(c, GX - 8, CY, GX + 8, CY);
+            const valid = ilsValid() && (ils || air);
+            c.fillStyle = COL.m;
+            const dia = (x, y, rx, ry) => { poly(c, [[x, y - ry], [x + rx, y], [x, y + ry], [x - rx, y]], true); c.fill(); };
+            if (valid && (!ils || F.locOK)) dia(CX + clamp(locDots(), -2.3, 2.3) * 30, LY, 8, 6);
+            if (valid && (!ils || F.gsOK)) dia(GX, CY - clamp(gsDots(), -2.3, 2.3) * 26, 6, 8);
+            if (ils && !F.locOK) txt(c, s, 'LOC', CX, LY + 6, 15, COL.r, 'center');
+            if (ils && !F.gsOK) txt(c, s, 'G/S', GX, CY + 6, 15, COL.r, 'center');
+        }
+        // APPR 武裝了但沒按 LS：LS 閃（只看 APPR，單獨武裝 LOC 不算）（DSC-31-40 LS MESSAGE）
+        if (ils && !F.ls && air && F.apprArm && !clutter && blinkOn(500)) txt(c, s, 'LS', GX, CY - 62, 16, COL.a, 'center');
+        // RNAV 進場、FINAL 武裝或接上時按了 LS：G/S 刻度上方閃琥珀色 V/DEV（DSC-31-40 NON PRECISION APPROACH）
+        if (!ils && F.ls && air && !clutter && (F.apprArm || F.vert === 'FINAL') && blinkOn(500)) txt(c, s, 'V/DEV', GX, CY - 2 * 26 - 16, 15, COL.a, 'center');
+        // ILS 識別碼、頻率、DME（LS 鈕開；識別碼要收得到訊號才有；姿態過大時不顯示）
+        if (F.ls && ils && !clutter) {
+            const dme = slant(ILS_AID.dme.x, ILS_AID.dme.y);
+            const rx = F.locOK && dme < 25;
+            if (rx) txt(c, s, ILS_AID.id, 6, 372, 16, COL.m);
+            txt(c, s, ILS_AID.freq.toFixed(2), 6, 392, 16, COL.m);
+            if (dme < 50) { txt(c, s, dme < 20 ? dme.toFixed(1) : String(Math.round(dme)), 6, 414, 16, COL.m); txt(c, s, 'NM', 6 + (dme < 20 ? 38 : 28), 414, 12, COL.c); }
+        }
+        // 無線電高度（DSC-31-40 ALTITUDE (CONT'D)）：2500 呎以下顯示。有輸入 DH：RA ≤ DH＋100 琥珀色（NO DH＝0）；
+        // 沒輸入：≤ 400 呎琥珀色。過了 DH 也不會變回綠色，MDA 不影響。50 呎以上每 10 呎、10–50 呎每 5 呎、10 呎以下每 1 呎
+        const ra = agl();
+        if (air && ra < 2500 && !clutter) {
+            const amberAt = typeof F.dh === 'number' ? F.dh + 100 : F.dh === 'NO' ? 100 : 400;
+            const r0 = Math.max(0, ra);
+            const v = r0 >= 50 ? Math.round(r0 / 10) * 10 : r0 >= 10 ? Math.round(r0 / 5) * 5 : Math.round(r0);
+            txt(c, s, String(v), CX, CY + 104, 21, ra <= amberAt ? COL.a : COL.g, 'center');
+        }
+
+        // ---- 速度帶 ----
         const ias = Math.max(30, F.ias);
-        pfd.spdTape.setAttribute('transform', `translate(0 ${(CY + ias * PXK).toFixed(2)})`);
-        /* LEV：速度帶的速度（DSC-31-40）——VMAX 紅黑條、VLS 琥珀條（頂端）、α PROT 黑琥珀條、α MAX 紅條，
-           綠點（乾淨構型）、F（襟翼手柄 2、3）、S（手柄 1）、VFE NEXT（FL200 以下）、起飛時 V1「1」和 VR 圓圈。
-           VLS 從接地到離地 10 秒不顯示。 */
-        const lim = speeds();
-        const vis = (on2) => (on2 ? '' : 'none');
-        const yk = (v) => (-v * PXK).toFixed(1);
-        pfd.vmax.setAttribute('y', yk(420));
-        pfd.vmax.setAttribute('height', ((420 - lim.vmax) * PXK).toFixed(1));
-        pfd.vmax.style.display = vis(air || F.phase === 'TO');
-        const lowOn = air && F.vlsT >= 10;
-        pfd.vls.setAttribute('y', yk(lim.vls));
-        pfd.vls.setAttribute('height', (Math.max(0, lim.vls - lim.aprot) * PXK).toFixed(1));
-        pfd.aprot.setAttribute('y', yk(lim.aprot));
-        pfd.aprot.setAttribute('height', (Math.max(0, lim.aprot - lim.amax) * PXK).toFixed(1));
-        pfd.amax.setAttribute('y', yk(lim.amax));
-        pfd.amax.setAttribute('height', (Math.max(0, lim.amax - 30) * PXK).toFixed(1));
-        [pfd.vls, pfd.aprot, pfd.amax].forEach((n) => { n.style.display = vis(lowOn); });
-        const clean = F.flapLever === 0 && lim.kA === 0;
-        pfd.gd.style.display = vis(air && clean);
-        pfd.gd.setAttribute('cy', yk(lim.gd));
-        const fs = air && F.flapLever >= 1 && F.flapLever <= 3;
-        pfd.fMk.style.display = vis(fs);
-        if (fs) {
-            const v = F.flapLever === 1 ? lim.s : lim.f;
-            pfd.fMk.setAttribute('transform', `translate(0 ${yk(v)})`);
-            set1(pfd.fTxt, F.flapLever === 1 ? 'S' : 'F');
+        const ky = (v) => -v * PXK;          // 速度帶的座標（下面 translate 到目前速度）
+        c.fillStyle = '#565b61';
+        c.fillRect(SX0, TT, SX1 - SX0, TB - TT);
+        c.save();
+        c.beginPath(); c.rect(SX0, TT, SX1 - SX0 + 16, TB - TT); c.clip();
+        c.translate(0, CY + ias * PXK);
+        pen(c, s, '#fff', 1.6);
+        for (let v = Math.max(30, Math.floor((ias - 50) / 10) * 10); v <= ias + 50; v += 10) {
+            seg(c, SX1 - 10, ky(v), SX1, ky(v));
+            if (v % 20 === 0) txt(c, s, String(v), SX1 - 13, ky(v) + 6, 17, '#fff', 'right');
         }
-        const vn = air && F.alt < 20000 && lim.vfeNext !== null;
-        pfd.vfeN.style.display = vis(vn);
-        if (vn) pfd.vfeN.setAttribute('transform', `translate(0 ${yk(lim.vfeNext)})`);
+        // LEV 的速度符號（DSC-31-40 AIRSPEED）：VMAX 紅黑條、VLS 琥珀條、α PROT 黑琥珀條、α MAX 紅條、綠點、F／S、VFE NEXT、V1、VR
+        const lim = speeds();
+        if (air || F.phase === 'TO') barber(c, SX1, ky(lim.vmax), ky(ias + 60), '#ff2b2b');
+        if (air && F.vlsT >= 10) {
+            c.fillStyle = COL.a; c.fillRect(SX1, ky(lim.vls), 3, Math.max(0, lim.vls - lim.aprot) * PXK);
+            barber(c, SX1, ky(lim.amax), ky(lim.aprot), COL.a);
+            c.fillStyle = '#ff2b2b'; c.fillRect(SX1, ky(lim.amax), 7, Math.max(0, lim.amax - 30) * PXK);
+        }
+        if (air && F.flapLever === 0 && lim.kA === 0) { pen(c, s, COL.g, 2.2); c.beginPath(); c.arc(SX1 + 6, ky(lim.gd), 4, 0, Math.PI * 2); c.stroke(); }
+        if (air && F.flapLever >= 1 && F.flapLever <= 3) {
+            const v = F.flapLever === 1 ? lim.s : lim.f;
+            pen(c, s, COL.g, 1.8); seg(c, SX1, ky(v), SX1 + 6, ky(v));
+            txt(c, s, F.flapLever === 1 ? 'S' : 'F', SX1 + 7, ky(v) + 6, 15, COL.g);
+        }
+        if (air && F.alt < 20000 && lim.vfeNext !== null) { pen(c, s, COL.a, 1.8); seg(c, SX1 + 2, ky(lim.vfeNext) - 2.5, SX1 + 11, ky(lim.vfeNext) - 2.5); seg(c, SX1 + 2, ky(lim.vfeNext) + 2.5, SX1 + 11, ky(lim.vfeNext) + 2.5); }
         const toPh = F.phase === 'TO' || F.phase === 'GND';
-        pfd.v1.style.display = vis(toPh && !!F.v1);
-        if (F.v1) pfd.v1.setAttribute('y', (-F.v1 * PXK + 4.5).toFixed(1));
-        pfd.vr.style.display = vis(toPh && !!F.vr);
-        if (F.vr) pfd.vr.setAttribute('cy', yk(F.vr));
-        /* /LEV */
-        // 目標速度：管理是洋紅色、選定是青色
+        if (toPh && F.v1) txt(c, s, '1', SX1 + 3, ky(F.v1) + 6, 15, COL.c);
+        if (toPh && F.vr) { pen(c, s, COL.c, 1.8); c.beginPath(); c.arc(SX1 + 6, ky(F.vr), 4, 0, Math.PI * 2); c.stroke(); }
+        c.restore();
+        // V1 在刻度外：速度帶上方顯示數字（起飛後消失）
+        if (toPh && F.v1 && F.v1 > ias + 42) txt(c, s, String(F.v1), SX1 - 4, TT + 18, 15, COL.c, 'right');
+        // 目標速度：管理是洋紅色實心、選定是青色空心；在刻度外就顯示數字
         const tgt = air || F.phase === 'TO' ? targetIas(true) : null;
-        const tcls = F.spdMgd && !F.spdPreset ? 'pf-tgt m' : 'pf-tgt c';
         if (tgt !== null) {
             const y = CY - (tgt - ias) * PXK;
-            const inside = y > TT + 4 && y < TB - 4;
-            pfd.spdTgt.setAttribute('transform', `translate(0 ${y.toFixed(1)})`);
-            pfd.spdTgt.setAttribute('class', tcls);
-            pfd.spdTgt.style.display = vis(inside);
-            pfd.spdTxt.textContent = inside ? '' : String(Math.round(tgt));
-            pfd.spdTxt.setAttribute('y', y <= TT + 4 ? TT - 6 : TB + 18);
-            pfd.spdTxt.setAttribute('class', 'pf-tn ' + (F.spdMgd && !F.spdPreset ? 'pf-m' : 'pf-c'));
-        } else { pfd.spdTgt.style.display = 'none'; pfd.spdTxt.textContent = ''; }
-        // 速度趨勢（10 秒後的速度）
+            const mg = F.spdMgd && !F.spdPreset;
+            if (y > TT + 4 && y < TB - 4) {
+                poly(c, [[SX1 + 1, y], [SX1 + 13, y - 7], [SX1 + 13, y + 7]], true);
+                if (mg) { c.fillStyle = COL.m; c.fill(); } else { pen(c, s, COL.c, 2); c.stroke(); }
+            } else txt(c, s, String(Math.round(tgt)), (SX0 + SX1) / 2, y <= TT + 4 ? TT - 6 : TB + 18, 16, mg ? COL.m : COL.c, 'center');
+        }
+        // 速度趨勢（10 秒後的速度，超過 2 節才顯示）
         const tr = (F.iasTr || 0) * 10;
         if (air && Math.abs(tr) > 2) {
-            const y2 = CY - clamp(tr, -38, 38) * PXK;
-            const d = tr > 0 ? 1 : -1;
-            pfd.trend.setAttribute('d', `M90,${CY} V${y2.toFixed(1)} M85,${(y2 + d * 7).toFixed(1)} L90,${y2.toFixed(1)} L95,${(y2 + d * 7).toFixed(1)}`);
-            pfd.trend.style.display = '';
-        } else pfd.trend.style.display = 'none';
-        const m = machOf(Math.max(1, F.ias), F.alt);
-        pfd.mach.textContent = m >= 0.5 ? '.' + Math.round(m * 100) : '';
-        // 速度帶背景在 ias 低於 30 時不要動
+            const y2 = CY - clamp(tr, -40, 40) * PXK, d = tr > 0 ? 1 : -1;
+            pen(c, s, COL.y, 2.2);
+            seg(c, SX1 - 5, CY, SX1 - 5, y2);
+            poly(c, [[SX1 - 10, y2 + d * 7], [SX1 - 5, y2], [SX1, y2 + d * 7]]); c.stroke();
+        }
+        pen(c, s, '#fff', 1.6);
+        seg(c, SX0, TT, SX1 + 8, TT); seg(c, SX0, TB, SX1 + 8, TB); seg(c, SX1, TT, SX1, TB);
+        pen(c, s, COL.y, 3); seg(c, SX0 - 8, CY, SX1 + 16, CY);
+        c.fillStyle = COL.y; poly(c, [[SX1, CY], [SX1 + 12, CY - 6], [SX1 + 12, CY + 6]], true); c.fill();
+        const mach = machOf(Math.max(1, F.ias), F.alt);
+        if (mach >= 0.5) txt(c, s, '.' + String(Math.round(mach * 100)).padStart(2, '0'), (SX0 + SX1) / 2, TB + 42, 18, COL.g, 'center');
 
-        // 高度帶（數字以百呎為單位，每 500 呎一個）
+        // ---- 高度帶 ----
         const alt = F.alt;
-        const base = Math.floor(alt / 100) * 100 - 600;
-        pfd.altPool.forEach(([ln, tx], i) => {
-            const v = base + i * 100;
+        c.fillStyle = '#565b61';
+        c.fillRect(AX0, TT, AX1 - AX0, TB - TT);
+        c.save();
+        c.beginPath(); c.rect(AX0, TT, AX1 - AX0, TB - TT); c.clip();
+        pen(c, s, '#fff', 1.6);
+        for (let v = Math.floor((alt - 700) / 100) * 100; v <= alt + 700; v += 100) {
             const y = CY - (v - alt) * PXF;
-            ln.setAttribute('y1', y.toFixed(1)); ln.setAttribute('y2', y.toFixed(1));
-            ln.setAttribute('x2', v % 500 === 0 ? 310 : 306);
-            const lab = v % 500 === 0 && v >= 0;
-            tx.style.display = lab ? '' : 'none';
-            if (lab) { tx.setAttribute('y', (y + 4.5).toFixed(1)); tx.textContent = String(v / 100); }
-        });
-        // 地面參考（紅色）
-        const gy = CY - (F.elev - alt) * PXF;
-        pfd.gndRib.setAttribute('y', Math.max(TT, gy).toFixed(1));
-        pfd.gndRib.setAttribute('height', Math.max(0, TB - Math.max(TT, gy)).toFixed(1));
-        // 讀數：大字是百呎，鼓輪是 20 呎一格
-        const a = Math.max(0, alt);
-        pfd.altBig.textContent = String(Math.floor(a / 100));
-        const b20 = Math.floor(a / 20) * 20;
-        const frac = (a - b20) / 20;
-        pfd.drum.forEach((t, k) => {
-            const off = k - 2;
-            const v = (((b20 + off * 20) % 100) + 100) % 100;
-            t.textContent = String(v).padStart(2, '0');
-            t.setAttribute('y', (CY + 5 + (-off + frac) * 15).toFixed(1));
-        });
-        // 選定高度
-        const std = F.baroStd;
+            seg(c, AX0, y, AX0 + (v % 500 === 0 ? 10 : 6), y);
+            if (v % 500 === 0 && v >= 0) txt(c, s, String(v / 100).padStart(3, '0'), AX1 - 3, y + 6, 16, '#fff', 'right');
+        }
+        // 地面參考（紅色條，570 呎以下）
+        const gy = CY - ((F.elev || 0) - alt) * PXF;
+        if (ra < 570 && gy < TB) { c.fillStyle = '#e8262b'; c.fillRect(AX1 - 8, Math.max(TT, gy), 8, TB - Math.max(TT, gy)); }
+        // 選定高度（在刻度內是青色框）
         const sy = CY - (F.altSel - alt) * PXF;
-        const selIn = sy > TT + 8 && sy < TB - 8;
-        pfd.altSelBox.style.display = vis(selIn);
-        if (selIn) { pfd.altSelBox.setAttribute('transform', `translate(0 ${sy.toFixed(1)})`); pfd.altSelIn.textContent = String(Math.round(F.altSel / 100)); }
-        pfd.altSelTxt.textContent = selIn ? '' : (std ? 'FL' + pad(F.altSel / 100, 3) : String(F.altSel));
-        pfd.altSelTxt.setAttribute('y', sy <= TT + 8 ? TT - 6 : TB + 18);
-        // 氣壓基準：不會自己切換。爬升階段過了過渡高度還在 QNH、或進場階段低於過渡高度層還在 STD，就閃爍提醒（DSC-34）
-        const baroTxt = std ? 'STD' : 'QNH ' + F.qnh;
-        set1(pfd.baro, baroTxt);
-        pfd.baroBox.setAttribute('stroke', std ? '#ffe14a' : 'none');
+        const selIn = sy > TT + 10 && sy < TB - 10;
+        if (selIn) {
+            c.fillStyle = '#000'; c.fillRect(AX0 + 1, sy - 10, AX1 - AX0 - 2, 20);
+            pen(c, s, COL.c, 1.5); c.strokeRect(AX0 + 1, sy - 10, AX1 - AX0 - 2, 20);
+            txt(c, s, String(Math.round(F.altSel / 100)).padStart(3, '0'), (AX0 + AX1) / 2, sy + 6, 16, COL.c, 'center');
+        }
+        c.restore();
+        pen(c, s, '#fff', 1.6);
+        seg(c, AX0, TT, AX1 + 4, TT); seg(c, AX0, TB, AX1 + 4, TB);
+        if (!selIn) txt(c, s, F.baroStd ? 'FL' + pad(F.altSel / 100, 3) : String(F.altSel), (AX0 + AX1) / 2, sy <= TT + 10 ? TT - 6 : TB + 18, 16, COL.c, 'center');
+        // 高度窗：黃框，大字是百呎，右邊鼓輪 20 呎一格
+        c.fillStyle = '#000';
+        pen(c, s, COL.y, 1.8);
+        poly(c, [[AX0 - 6, CY - 14], [AX1 + 24, CY - 14], [AX1 + 24, CY - 25], [AX1 + 52, CY - 25], [AX1 + 52, CY + 25], [AX1 + 24, CY + 25], [AX1 + 24, CY + 14], [AX0 - 6, CY + 14]], true);
+        c.fill(); c.stroke();
+        const a0 = Math.max(0, alt);
+        txt(c, s, String(Math.floor(a0 / 100)), AX1 + 22, CY + 8, 23, COL.g, 'right');
+        const b20 = Math.floor(a0 / 20) * 20, frac = (a0 - b20) / 20;
+        c.save();
+        c.beginPath(); c.rect(AX1 + 25, CY - 24, 26, 48); c.clip();
+        for (let k2 = -2; k2 <= 2; k2++) {
+            const v = (((b20 + k2 * 20) % 100) + 100) % 100;
+            txt(c, s, String(v).padStart(2, '0'), AX1 + 49, CY + 6 + (-k2 + frac) * 18, 16, COL.g, 'right');
+        }
+        c.restore();
+        // 氣壓基準（DSC-31-40 BAROMETRIC REFERENCE）：STD 在黃框裡（青色）；QNH 是白字 QNH ＋ 青色數值（hPa 或 inHg，不顯示單位）。
+        // STD 時轉了氣壓旋鈕：下面小字顯示預選的 QNH。爬升過了過渡高度還在 QNH、或進場低於過渡高度層還在 STD：閃爍（tier 1）
         const ph = phaseName();
-        const baroFlash = air && (std ? ph === 'APPR' && alt < F.transFl * 100 : ['TAKE OFF', 'CLB'].includes(ph) && alt > F.transAlt);
+        const baroFlash = air && (F.baroStd ? ph === 'APPR' && alt < F.transFl * 100 : ['TAKE OFF', 'CLB'].includes(ph) && alt > F.transAlt);
         F.baroFlash = baroFlash;
-        pfd.baroG.style.opacity = baroFlash && Math.floor(performance.now() / 500) % 2 ? '0' : '';
-
-        // V/S 指針
-        const vs = F.vs;
-        const yv = CY - vsY(vs);
-        const px = 430, py = CY;
-        const u = (412 - 388) / (px - 388);
-        pfd.vsN.setAttribute('x1', 388); pfd.vsN.setAttribute('y1', yv.toFixed(1));
-        pfd.vsN.setAttribute('x2', (388 + (px - 388) * u).toFixed(1)); pfd.vsN.setAttribute('y2', (yv + (py - yv) * u).toFixed(1));
-        const showVs = Math.abs(vs) >= 200;
-        pfd.vsTxt.textContent = showVs ? String(Math.round(Math.abs(vs) / 100)).padStart(2, '0') : '';
-        const ty = vs > 0 ? yv - 6 : yv + 16;
-        pfd.vsTxt.setAttribute('y', ty.toFixed(1));
-        pfd.vsBox.setAttribute('y', (ty - 10).toFixed(1));
-        pfd.vsBox.style.display = vis(showVs);
-        const vsWarn = Math.abs(vs) > 6000 || (air && agl() < 2500 && vs < -2000);
-        pfd.vsN.classList.toggle('warn', vsWarn);
-        pfd.vsTxt.classList.toggle('pf-a', vsWarn);
-
-        // 航向帶（數字是航向除以 10）
-        const h = toReal(F.hdg);
-        const b0 = Math.floor(h / 5) * 5 - 25;
-        pfd.hdgPool.forEach(([ln, tx], i) => {
-            const v = b0 + i * 5;
-            const x = CX + wrap180(v - h) * PXH;
-            ln.setAttribute('x1', x.toFixed(1)); ln.setAttribute('x2', x.toFixed(1));
-            ln.setAttribute('y2', v % 10 === 0 ? 290 : 286);
-            const lab = ((v % 10) + 10) % 10 === 0;
-            tx.style.display = lab ? '' : 'none';
-            if (lab) {
-                const hn = wrap360(v) / 10;
-                tx.setAttribute('x', x.toFixed(1));
-                tx.textContent = String(hn === 0 ? 0 : hn);
-                tx.setAttribute('class', 'pf-tn' + (hn % 3 === 0 ? ' pf-tb' : ''));
+        const qv = efis.inHg ? (F.qnhIn / 100).toFixed(2) : String(Math.round(F.qnh));
+        if (!(baroFlash && !blinkOn(500))) {
+            const bx = (AX0 + AX1) / 2 + 6, by = TB + 46;
+            if (F.baroStd) {
+                pen(c, s, COL.y, 1.6); c.strokeRect(bx - 24, by - 16, 48, 22);
+                txt(c, s, 'STD', bx, by, 17, COL.c, 'center');
+                if (F.qnhPre) txt(c, s, qv, bx, by + 22, 14, COL.c, 'center');
+            } else {
+                txt(c, s, 'QNH', bx - 4, by, 14, '#fff', 'right');
+                txt(c, s, qv, bx, by, 17, COL.c, 'left');
             }
-        });
-        const trkX = CX + wrap180(toReal(F.trk) - h) * PXH;
-        pfd.trk.setAttribute('transform', `translate(${trkX.toFixed(1)} 0)`);
-        pfd.trk.style.display = vis(air);
-        const lsOn = air && !rnav() && (F.apprArm || F.locArm || LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert)) && F.locOK;
-        const cx2 = CX + wrap180(runway().hdg - h) * PXH;
-        pfd.crs.setAttribute('x1', cx2.toFixed(1)); pfd.crs.setAttribute('x2', cx2.toFixed(1));
-        pfd.crs.style.display = vis(lsOn);
-        const showSel = air && !(F.hdgMgd && !F.hdgPreset);
-        const dh = wrap180(F.hdgSel - h);
-        if (showSel && Math.abs(dh) <= 16) {
-            pfd.hdgBug.setAttribute('transform', `translate(${(CX + dh * PXH).toFixed(1)} 0)`);
-            pfd.hdgBug.style.display = '';
-            pfd.hdgSelTxt.textContent = '';
-        } else {
-            pfd.hdgBug.style.display = 'none';
-            pfd.hdgSelTxt.textContent = showSel ? pad(F.hdgSel, 3) : '';
-            pfd.hdgSelTxt.setAttribute('x', dh < 0 ? 124 : 276);
-            pfd.hdgSelTxt.setAttribute('text-anchor', dh < 0 ? 'end' : 'start');
         }
 
-        // LOC / G/S（RNAV 時顯示 GPS 計算的偏差）
-        const wantIls = air && (F.locArm || F.apprArm || LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert) || F.handFly);
-        const showIls = wantIls && ilsValid();
-        pfd.ils.style.display = vis(showIls);
-        const ilsType = !rnav();
-        pfd.locF.style.display = vis(wantIls && ilsType && !F.locOK);
-        pfd.gsF.style.display = vis(wantIls && ilsType && !F.gsOK);
-        if (showIls) {
-            pfd.locD.style.display = vis(!(ilsType && !F.locOK));
-            pfd.gsD.style.display = vis(!(ilsType && !F.gsOK));
-            pfd.locD.setAttribute('transform', `translate(${(CX + clamp(locDots(), -2.4, 2.4) * 26).toFixed(1)} 268)`);
-            pfd.gsD.setAttribute('transform', `translate(292 ${(CY - clamp(gsDots(), -2.4, 2.4) * 22).toFixed(1)})`);
+        // ---- V/S ----
+        c.fillStyle = '#565b61';
+        poly(c, [[VX, CY - 116], [VX + 14, CY - 116], [VX + 34, CY - 70], [VX + 34, CY + 70], [VX + 14, CY + 116], [VX, CY + 116]], true); c.fill();
+        pen(c, s, '#fff', 1.5);
+        [500, 1000, 1500, 2000, 6000].forEach((v) => [1, -1].forEach((sd) => {
+            const y = CY - vsY(v * sd);
+            const long = v === 1000 || v === 2000 || v === 6000;
+            seg(c, VX, y, VX + (long ? 8 : 5), y);
+            if (long) txt(c, s, String(v / 1000), VX + 11, y + 5, 13, '#fff');
+        }));
+        pen(c, s, COL.y, 3); seg(c, VX - 2, CY, VX + 10, CY);
+        const vs = F.vs, yv = CY - vsY(vs);
+        const vsWarn = Math.abs(vs) > 6000 || (air && vs < 0 && ((ra > 1000 && ra < 2500 && -vs > 2000) || (ra < 1000 && -vs > 1200)));
+        const u = (32 - 2) / (64 - 2);
+        pen(c, s, vsWarn ? COL.a : COL.g, 2.8);
+        seg(c, VX + 2, yv, VX + 2 + 62 * u, yv + (CY - yv) * u);
+        if (Math.abs(vs) >= 200) {
+            const ty = vs > 0 ? yv - 7 : yv + 18;
+            c.fillStyle = '#000'; c.fillRect(VX + 14, ty - 13, 24, 16);
+            txt(c, s, String(Math.round(Math.abs(vs) / 100)).padStart(2, '0'), VX + 26, ty, 14, vsWarn ? COL.a : COL.g, 'center');
         }
-        // 無線電高度：低於 2500 呎顯示，接近最低高度變琥珀色
-        const ra = agl();
-        pfd.ra.textContent = air && ra < 2500 ? String(ra < 50 ? Math.max(0, Math.round(ra)) : ra < 100 ? Math.round(ra / 5) * 5 : Math.round(ra / 10) * 10) : '';
-        const mn = air && !F.minDone ? fcu.minimum() : null;
-        pfd.ra.classList.toggle('below', mn !== null && ra <= mn + 100);
+
+        // ---- 航向帶 ----
+        const HL = CX - 100, HR = CX + 100;
+        c.fillStyle = '#565b61';
+        c.fillRect(HL, HY, HR - HL, 32);
+        c.save();
+        c.beginPath(); c.rect(HL, HY - 12, HR - HL, 50); c.clip();
+        pen(c, s, '#fff', 1.6);
+        for (let v = Math.floor((h - 22) / 5) * 5; v <= h + 22; v += 5) {
+            const x = CX + wrap180(v - h) * PXH;
+            seg(c, x, HY, x, HY + (v % 10 === 0 ? 9 : 5));
+            if (((v % 10) + 10) % 10 === 0) {
+                const hn = wrap360(v) / 10;
+                txt(c, s, String(hn), x, HY + 28, hn % 3 === 0 ? 18 : 14, '#fff', 'center');
+            }
+        }
+        if (air) {
+            const xt = CX + wrap180(toReal(F.trk) - h) * PXH;
+            pen(c, s, COL.g, 1.8);
+            poly(c, [[xt, HY + 2], [xt + 4, HY + 7], [xt, HY + 12], [xt - 4, HY + 7]], true); c.stroke();
+        }
+        c.restore();
+        // ILS 航道指標（洋紅色短劍）：LS 鈕開；在刻度外就顯示數字（DSC-31-40 COURSE POINTER）
+        if (F.ls && ils && !clutter) {
+            const dc = wrap180(runway().hdg - h);
+            if (Math.abs(dc) <= 17.5) {
+                const x = CX + dc * PXH;
+                pen(c, s, COL.m, 2.6); seg(c, x, HY, x, HY + 24); seg(c, x - 5, HY + 8, x + 5, HY + 8);
+            } else txt(c, s, pad(runway().hdg, 3), dc < 0 ? HL - 4 : HR + 4, HY + 44, 15, COL.m, dc < 0 ? 'right' : 'left');
+        }
+        // 選定航向／航跡（青色三角形，刻度外是數字）
+        if (air && !(F.hdgMgd && !F.hdgPreset)) {
+            const dh = wrap180(F.hdgSel - h);
+            if (Math.abs(dh) <= 17.5) {
+                const x = CX + dh * PXH;
+                c.fillStyle = COL.c; poly(c, [[x, HY], [x - 7, HY - 11], [x + 7, HY - 11]], true); c.fill();
+            } else txt(c, s, pad(F.hdgSel, 3), dh < 0 ? HL - 4 : HR + 4, HY + 22, 16, COL.c, dh < 0 ? 'right' : 'left');
+        }
+        pen(c, s, COL.y, 3); seg(c, CX, HY - 12, CX, HY + 14);
     }
 
-    // ---------- 畫面：ND（導航顯示器）----------
-    // ARC：機頭朝上的 90° 扇形；ROSE NAV：機頭朝上的整圈羅盤；PLAN：北方朝上，以下一個航點為中心。
-    let nd = null;
-    const ND_RANGES = [10, 20, 40, 80, 160, 320];
-    fcu.ndMode = 'ARC';
-    const ND_GEOM = { ARC: { cx: 200, cy: 334, R: 272 }, NAV: { cx: 200, cy: 212, R: 152 }, PLAN: { cx: 200, cy: 212, R: 152 } };
+    // ---------- ND ----------
+    // ARC：機頭朝上 90° 扇形，外圈＝選定距離；ROSE LS／VOR／NAV：整圈羅盤，羅盤圓＝選定距離的一半（DSC-31-45 RANGE MARKS）；
+    // PLAN：真北朝上，以 MCDU F-PLN 第 2 行的航點（MRP）為中心，外圈直徑＝選定距離。
+    const ND_ARC = { cx: 250, cy: 412, R: 330 };
+    const ND_ROSE = { cx: 250, cy: 262, R: 168 };
     function buildND(host) {
-        host.textContent = '';
-        const svg = svgEl('svg', { viewBox: '0 0 400 400', class: 'ck-nd-svg', role: 'img', 'aria-label': '導航顯示器（ND）' });
-        nd = { svg, host, mode: '' };
-        const defs = svgEl('defs', {}, svg);
-        const cp = svgEl('clipPath', { id: 'cpNd' }, defs);
-        nd.clip = svgEl('circle', {}, cp);
-        svgEl('rect', { width: 400, height: 400, class: 'nd-bg' }, svg);
-        nd.fixed = svgEl('g', {}, svg);
-        const cg = svgEl('g', { 'clip-path': 'url(#cpNd)' }, svg);
-        nd.cl = svgEl('line', { class: 'nd-cl' }, cg);
-        nd.rwy = svgEl('polygon', { class: 'nd-rwy' }, cg);
-        nd.route = svgEl('polyline', { class: 'nd-route', fill: 'none' }, cg);
-        nd.wps = svgEl('g', {}, cg);
-        nd.rose = svgEl('g', {}, svg);
-        nd.hsel = svgEl('polygon', { points: '0,0 -6,-10 6,-10', class: 'nd-hsel' }, svg);
-        nd.trk = svgEl('polygon', { points: '0,-5 4,0 0,5 -4,0', class: 'nd-trk' }, svg);
-        nd.lubber = svgEl('line', { class: 'nd-lub' }, svg);
-        nd.ac = svgEl('path', { d: 'M0,-13 V24 M-19,0 H19 M-7,19 H7', class: 'nd-ac' }, svg);
-        const T = (x, y, cls, anchor) => svgEl('text', { x, y, class: cls, 'text-anchor': anchor || 'start' }, svg);
-        nd.gsL = T(8, 20, 'nd-w nd-s'); nd.gsL.textContent = 'GS';
-        nd.gsV = T(30, 20, 'nd-g');
-        nd.tasL = T(70, 20, 'nd-w nd-s'); nd.tasL.textContent = 'TAS';
-        nd.tasV = T(97, 20, 'nd-g');
-        nd.wind = T(8, 40, 'nd-g');
-        nd.warr = svgEl('path', { d: 'M0,-9 V9 M-4,4 L0,9 L4,4', class: 'nd-warr' }, svg);
-        nd.toN = T(316, 20, 'nd-w', 'end');
-        nd.toB = T(392, 20, 'nd-g', 'end');
-        nd.toD = T(372, 40, 'nd-g', 'end');
-        nd.toNM = T(392, 40, 'nd-c nd-s', 'end'); nd.toNM.textContent = 'NM';
-        nd.toE = T(392, 60, 'nd-g', 'end');
-        nd.msg = T(200, 392, 'nd-w nd-s', 'middle');
-        nd.appr = T(200, 20, 'nd-w', 'middle');
-        host.append(svg);
+        ndS = makeScreen(host, 'nd', '導航顯示器（ND）');
+        ndS.draw = renderND;
     }
-
-    function ndRebuild(mode, range) {
-        const g = ND_GEOM[mode];
-        nd.mode = mode; nd.range = range;
-        nd.clip.setAttribute('cx', g.cx); nd.clip.setAttribute('cy', g.cy); nd.clip.setAttribute('r', mode === 'PLAN' ? 400 : g.R);
-        nd.fixed.textContent = '';
-        nd.rose.textContent = '';
-        const fr = mode === 'ARC' ? [0.25, 0.5, 0.75] : [0.5];
-        fr.forEach((f) => {
-            const r = g.R * f;
-            svgEl('circle', { cx: g.cx, cy: g.cy, r, class: 'nd-ring' }, nd.fixed);
-            const a = mode === 'ARC' ? -42 : -45;
-            const t = svgEl('text', { x: g.cx + Math.sin(a * D2R) * r - 4, y: g.cy - Math.cos(a * D2R) * r - 4, class: 'nd-c nd-s', 'text-anchor': 'end' }, nd.fixed);
-            t.textContent = String(+(range * f).toFixed(1)).replace(/\.0$/, '');
-        });
-        if (mode === 'PLAN') {
-            svgEl('circle', { cx: g.cx, cy: g.cy, r: g.R, class: 'nd-rose' }, nd.fixed);
-            [['N', 0], ['E', 90], ['S', 180], ['W', 270]].forEach(([l, a]) => {
-                const t = svgEl('text', { x: g.cx + Math.sin(a * D2R) * (g.R - 14), y: g.cy - Math.cos(a * D2R) * (g.R - 14) + 5, class: 'nd-w nd-b', 'text-anchor': 'middle' }, nd.fixed);
-                t.textContent = l;
-            });
+    function renderND() {
+        const s = ndS;
+        if (!s) return;
+        const on = F.power && A.sys.dispPower('nd1');
+        s.host.classList.toggle('off', !on);
+        if (!on) return;
+        if (needFit(s)) fitScreen(s);
+        if (!s.w || !s.h) return;
+        drawND(beginFrame(s), s);
+        endFrame(s);
+    }
+    // MRP：MCDU F-PLN 第 2 行（捲動時跟著變），沒開 F-PLN 頁就是 TO 航點；是 DISCONTINUITY 或 END 就往前找
+    function planCentre(fp) {
+        const M = A.mcdu && A.mcdu.state;
+        let i = M && M.page === 'FPLN' ? (M.scroll || 0) + 1 : 1;
+        i = Math.min(i, fp.length - 1);
+        while (i > 0 && fp[i].type === 'disc') i--;
+        return { p: fp[i], i };
+    }
+    // 沿折線（點的陣列）走 d 海里的位置
+    function alongPath(pts, d) {
+        if (d < 0) return null;
+        for (let i = 1; i < pts.length; i++) {
+            const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+            const L = Math.hypot(bx - ax, by - ay);
+            if (d <= L) { const f = L ? d / L : 0; return { x: ax + (bx - ax) * f, y: ay + (by - ay) * f }; }
+            d -= L;
+        }
+        return null;
+    }
+    // 偽航點（DSC-22_20-10-40-30）：模擬器的 FMS 沒有算垂直剖面，這裡用簡單的規則：
+    // 平飛符號＝目前垂直速度和地速，到 FCU 高度的位置（爬升時就是 T/C）；T/D＝3° 下降路徑（每 318 呎 1 海里）到跑道入口；
+    // DECEL＝離入口 3.1 海里（1000 呎）再加上從 250 節減到 VAPP 的距離（每 9 節 1 海里）。T/D、DECEL 只在 NAV、航線沒有中斷時顯示。
+    function pseudoWpts(fp, navPath, trkPath) {
+        const out = [];
+        if (F.phase !== 'AIR') return out;
+        const gs = Math.max(120, F.gsKt || 0);
+        const lvlModes = ['CLB', 'OP CLB', 'DES', 'OP DES', 'V/S'];
+        const err = F.altSel - F.alt;
+        if (lvlModes.includes(F.vert) && Math.abs(F.vs) > 100 && Math.sign(err) === Math.sign(F.vs) && Math.abs(err) > 50) {
+            const d = Math.abs(err) / Math.abs(F.vs) * gs / 60;
+            const p = alongPath(F.lat === 'NAV' ? navPath : trkPath, d);
+            if (p) out.push(Object.assign(p, { kind: F.vs > 0 ? 'lvlUp' : 'lvlDn', col: COL.c }));
+        }
+        const dest = fp.find((p) => p.type === 'dest');
+        const disc = fp.some((p) => p.type === 'disc');
+        if (dest && !disc && F.lat === 'NAV' && !apprPhase()) {
+            const hAbove = F.alt - (F.elev || 0);
+            if (['ALT', 'ALT CRZ', 'ALT*'].includes(F.vert) && hAbove > 2500) {
+                const p = alongPath(navPath, dest.cum - hAbove / 318);
+                if (p) out.push(Object.assign(p, { kind: 'td', col: COL.w }));
+            }
+            const dDec = 3.1 + Math.max(0, 250 - speeds().vapp) / 9;
+            const p = alongPath(navPath, dest.cum - dDec);
+            if (p) out.push(Object.assign(p, { kind: 'decel', col: F.spdMgd && !F.spdPreset ? COL.m : COL.w }));
+        }
+        return out;
+    }
+    function drawPseudo(c, s, q, kind, col) {
+        const [x, y] = q;
+        pen(c, s, col, 2);
+        if (kind === 'decel') {
+            c.beginPath(); c.arc(x, y, 9, 0, Math.PI * 2); c.stroke();
+            txt(c, s, 'D', x, y + 5.5, 14, col, 'center');
             return;
         }
-        // 羅盤刻度（跟著航向轉）
-        svgEl('circle', { cx: 0, cy: 0, r: g.R, class: 'nd-rose' }, nd.rose);
-        for (let a = 0; a < 360; a += 5) {
-            const r2 = a % 10 === 0 ? g.R + 11 : g.R + 6;
-            svgEl('line', { x1: Math.sin(a * D2R) * g.R, y1: -Math.cos(a * D2R) * g.R, x2: Math.sin(a * D2R) * r2, y2: -Math.cos(a * D2R) * r2, class: 'nd-tick' }, nd.rose);
-            if (a % 10 === 0) {
-                const rx = Math.sin(a * D2R) * (g.R + 22), ry = -Math.cos(a * D2R) * (g.R + 22) + 5;
-                const t = svgEl('text', { x: rx, y: ry, class: 'nd-w ' + (a % 30 === 0 ? 'nd-b' : 'nd-s'), 'text-anchor': 'middle', transform: `rotate(${a} ${rx} ${ry - 5})` }, nd.rose);
-                t.textContent = String(a / 10);
-            }
+        if (kind === 'td') {
+            poly(c, [[x - 16, y], [x, y], [x + 10, y + 9]]); c.stroke();
+            poly(c, [[x + 4, y + 10], [x + 10, y + 9], [x + 10, y + 3]]); c.stroke();
+            return;
+        }
+        const up = kind === 'lvlUp' ? -1 : 1;
+        poly(c, [[x - 14, y - up * 9], [x, y], [x + 14, y]]); c.stroke();
+        poly(c, [[x + 9, y - 4], [x + 14, y], [x + 9, y + 4]]); c.stroke();
+    }
+    // 導航台符號：VOR（十字＋小圓）、VOR/DME（加上外框）、NDB（三角形）、機場（星）、航點（菱形）
+    function navSym(c, s, x, y, kind, col) {
+        pen(c, s, col, 1.8);
+        if (kind === 'VOR') {
+            seg(c, x - 7, y, x + 7, y); seg(c, x, y - 7, x, y + 7);
+            c.beginPath(); c.arc(x, y, 5, 0, Math.PI * 2); c.stroke();
+        } else if (kind === 'NDB') {
+            poly(c, [[x, y - 7], [x + 6.5, y + 5], [x - 6.5, y + 5]], true); c.stroke();
+        } else if (kind === 'ARPT') {
+            for (let i = 0; i < 4; i++) { const a = i * Math.PI / 4; seg(c, x - Math.cos(a) * 8, y - Math.sin(a) * 8, x + Math.cos(a) * 8, y + Math.sin(a) * 8); }
+        } else {
+            poly(c, [[x, y - 6], [x + 6, y], [x, y + 6], [x - 6, y]], true); c.stroke();
         }
     }
+    // 方位指針（DSC-31-45 (8)）：1 號單線、2 號雙線；VOR 白、ADF 綠
+    function bearingPtr(c, s, g, relDeg, which, col) {
+        c.save();
+        c.translate(g.cx, g.cy);
+        c.rotate(relDeg * D2R);
+        pen(c, s, col, 2);
+        const R = g.R, h0 = -R + 4, h1 = -R * 0.55, t0 = R * 0.55, t1 = R - 4;
+        if (which === 0) {
+            seg(c, 0, h0, 0, h1); seg(c, 0, t0, 0, t1);
+            poly(c, [[-7, h0 + 12], [0, h0], [7, h0 + 12]]); c.stroke();
+            seg(c, -7, t1 - 6, 7, t1 - 6);
+        } else {
+            [-3.5, 3.5].forEach((dx) => { seg(c, dx, h0 + 10, dx, h1); seg(c, dx, t0, dx, t1); });
+            poly(c, [[-9, h0 + 14], [0, h0], [9, h0 + 14]]); c.stroke();
+            poly(c, [[-9, t1 - 2], [0, t1 - 10], [9, t1 - 2]]); c.stroke();
+        }
+        c.restore();
+    }
 
-    function renderND() {
-        if (!nd) return;
-        const ndOn = F.power && A.sys.dispPower('nd1');
-        nd.host.classList.toggle('off', !ndOn);
-        if (!ndOn) return;
-        const mode = fcu.ndMode, range = F.range;
-        if (nd.mode !== mode || nd.range !== range) ndRebuild(mode, range);
-        const g = ND_GEOM[mode];
+    function drawND(c, s) {
+        const mode = fcu.ndMode;
+        const plan = mode === 'PLAN', arc = mode === 'ARC', raw = mode === 'ILS' || mode === 'VOR';
+        const g = arc ? ND_ARC : ND_ROSE;
+        const range = F.range;
+        const sc = g.R / (arc ? range : range / 2);     // 每海里幾個單位
         const air = F.phase === 'AIR';
         const hReal = toReal(F.hdg);
-        const s = g.R / range;
-        // 中心點：PLAN 以下一個航點（沒有就用跑道）為中心
-        const plan = mode === 'PLAN';
-        const fp = fcu.api.plan();
-        const toWp = fp.find((p) => p.type === 'to') || fp.find((p) => p.type === 'dest');
-        const c0 = plan && toWp ? { x: toWp.x, y: toWp.y } : { x: F.x, y: F.y };
+        const fp = ndData().fp;
+        const mrp = plan ? planCentre(fp) : null;
+        const c0 = mrp && mrp.p ? { x: mrp.p.x, y: mrp.p.y } : { x: F.x, y: F.y };
         const rot = (plan ? (F.off || 0) : -F.hdg) * D2R;
         const cs = Math.cos(rot), sn = Math.sin(rot);
         const P = (x, y) => {
-            const dx = (x - c0.x) * s, dy = -(y - c0.y) * s;
+            const dx = (x - c0.x) * sc, dy = -(y - c0.y) * sc;
             return [g.cx + dx * cs - dy * sn, g.cy + dx * sn + dy * cs];
         };
-        const fmt = (p) => p[0].toFixed(1) + ',' + p[1].toFixed(1);
-        // 羅盤
-        nd.rose.setAttribute('transform', `translate(${g.cx} ${g.cy}) rotate(${(-hReal).toFixed(1)})`);
-        nd.rose.style.display = plan ? 'none' : '';
-        nd.lubber.style.display = plan ? 'none' : '';
-        nd.lubber.setAttribute('x1', g.cx); nd.lubber.setAttribute('x2', g.cx);
-        nd.lubber.setAttribute('y1', g.cy - g.R - 18); nd.lubber.setAttribute('y2', g.cy - g.R + 8);
-        // 飛機符號
-        const acp = P(F.x, F.y);
-        const acRot = plan ? hReal : 0;
-        nd.ac.setAttribute('transform', `translate(${acp[0].toFixed(1)} ${acp[1].toFixed(1)}) rotate(${acRot.toFixed(1)})`);
-        // 航跡菱形與選定航向
-        const onRose = (deg, node, r) => {
-            const a = (deg - hReal) * D2R;
-            node.setAttribute('transform', `translate(${(g.cx + Math.sin(a) * r).toFixed(1)} ${(g.cy - Math.cos(a) * r).toFixed(1)}) rotate(${(deg - hReal).toFixed(1)})`);
-        };
-        nd.trk.style.display = !plan && air ? '' : 'none';
-        if (!plan && air) onRose(toReal(F.trk), nd.trk, g.R - 6);
-        const showSel = !plan && air && !(F.hdgMgd && !F.hdgPreset);
-        nd.hsel.style.display = showSel ? '' : 'none';
-        if (showSel) onRose(F.hdgSel, nd.hsel, g.R);
-        // 跑道與延伸中心線
-        const a1 = P(0, 0.025), a2 = P(1.5, 0.025), a3 = P(1.5, -0.025), a4 = P(0, -0.025);
-        nd.rwy.setAttribute('points', [a1, a2, a3, a4].map(fmt).join(' '));
-        const c1 = P(-12, 0), c2 = P(0, 0);
-        nd.cl.setAttribute('x1', c1[0].toFixed(1)); nd.cl.setAttribute('y1', c1[1].toFixed(1));
-        nd.cl.setAttribute('x2', c2[0].toFixed(1)); nd.cl.setAttribute('y2', c2[1].toFixed(1));
-        // 航路（綠色），下一個航點白色
-        const di = fp.findIndex((p) => p.type === 'disc');
-        const pts = [[F.x, F.y]].concat((di >= 0 ? fp.slice(0, di) : fp).filter((p) => p.type !== 'from').map((p) => [p.x, p.y]));
-        nd.route.setAttribute('points', pts.map((p) => fmt(P(p[0], p[1]))).join(' '));
-        nd.wps.textContent = '';
-        fp.forEach((p) => {
-            if (p.type === 'from' || p.type === 'dest' || p.type === 'disc') return;
-            const q = P(p.x, p.y);
-            const cls = p.type === 'to' ? 'nd-wpt to' : 'nd-wpt';
-            svgEl('polygon', { points: `${q[0]},${q[1] - 5} ${q[0] + 5},${q[1]} ${q[0]},${q[1] + 5} ${q[0] - 5},${q[1]}`, class: cls }, nd.wps);
-            const t = svgEl('text', { x: q[0] + 9, y: q[1] + 4, class: p.type === 'to' ? 'nd-w' : 'nd-g' }, nd.wps);
-            t.textContent = p.n;
+        const relOf = (intDeg) => (plan ? wrap180(toReal(intDeg)) : wrap180(intDeg - F.hdg));   // 螢幕上的角度（上＝0）
+        const ils = cfg.type === 'ils';
+
+        // ---- 距離圈 ----
+        pen(c, s, '#fff', 1.2);
+        c.setLineDash([4, 6]);
+        const rings = arc ? [0.25, 0.5, 0.75] : [0.5];
+        rings.forEach((f) => {
+            c.beginPath();
+            if (arc) c.arc(g.cx, g.cy, g.R * f, (-90 - 56) * D2R, (-90 + 56) * D2R); else c.arc(g.cx, g.cy, g.R * f, 0, Math.PI * 2);
+            c.stroke();
         });
-        // 左上：地速、真空速、風
-        set1(nd.gsV, air ? String(Math.round(F.gsKt)) : '0');
-        set1(nd.tasV, air ? String(Math.round(tasFromIas(F.ias, F.alt))) : '---');
-        const wOn = air && cfg.windSpd > 0;
-        set1(nd.wind, air ? (cfg.windSpd > 0 ? `${pad(cfg.windDir, 3)}/${cfg.windSpd}` : '---/---') : '');
-        nd.warr.style.display = wOn ? '' : 'none';
-        if (wOn) nd.warr.setAttribute('transform', `translate(18 62) rotate(${((cfg.windDir + 180 - (plan ? 0 : hReal)) % 360).toFixed(0)})`);
-        // 右上：下一個航點
-        const tw = fp.find((p) => p.type === 'to') || fp.find((p) => p.type === 'dest');
-        if (tw) {
-            set1(nd.toN, tw.n);
-            set1(nd.toB, pad(tw.brg, 3) + '°');
-            set1(nd.toD, tw.dist < 20 ? tw.dist.toFixed(1) : String(Math.round(tw.dist)));
-            set1(nd.toE, tw.eta);
+        c.setLineDash([]);
+        const lab = (f, rr) => {
+            const a = (arc ? -40 : -45) * D2R;
+            txt(c, s, String(+(range * f).toFixed(1)).replace(/\.0$/, ''), g.cx + Math.sin(a) * rr - 5, g.cy - Math.cos(a) * rr - 5, 14, COL.c, 'right');
+        };
+        if (arc) rings.forEach((f) => lab(f, g.R * f)); else { lab(0.25, g.R * 0.5); lab(0.5, g.R - 20); }
+        if (plan) {
+            pen(c, s, '#fff', 1.6);
+            c.beginPath(); c.arc(g.cx, g.cy, g.R, 0, Math.PI * 2); c.stroke();
+            [['N', 0], ['E', 90], ['S', 180], ['W', 270]].forEach(([l, a]) => txt(c, s, l, g.cx + Math.sin(a * D2R) * (g.R - 16), g.cy - Math.cos(a * D2R) * (g.R - 16) + 7, 19, '#fff', 'center'));
         }
-        [nd.toN, nd.toB, nd.toD, nd.toNM, nd.toE].forEach((n) => { n.style.display = tw ? '' : 'none'; });
+
+        // ---- 地圖（ROSE LS／VOR 不畫地圖）----
+        const navPath = [[F.x, F.y]];
+        {
+            const di = fp.findIndex((p) => p.type === 'disc');
+            (di >= 0 ? fp.slice(0, di) : fp).filter((p) => p.type !== 'from').forEach((p) => navPath.push([p.x, p.y]));
+        }
+        const trkPath = [[F.x, F.y], [F.x + Math.sin(F.trk * D2R) * 600, F.y + Math.cos(F.trk * D2R) * 600]];
+        if (!raw) {
+            c.save();
+            c.beginPath();
+            if (plan) c.rect(0, 70, NW, 380); else c.arc(g.cx, g.cy, g.R, 0, Math.PI * 2);
+            c.clip();
+            const fpNames = new Set(fp.map((p) => p.n));
+            // 選項圖層（洋紅色；一次一個）：WPT 不在計畫裡的航點、VOR.D、NDB、ARPT；CSTR：這個模擬器的飛行計畫沒有限制，不畫
+            if (efis.opt === 'WPT') ndWpts().filter((w) => !fpNames.has(w.n)).forEach((w) => { const q = P(w.x, w.y); navSym(c, s, q[0], q[1], 'WPT', COL.m); txt(c, s, w.n, q[0] + 10, q[1] + 5, 13, COL.m); });
+            if (efis.opt === 'VORD' || efis.opt === 'NDB') NAVAIDS.filter((n) => n.type === (efis.opt === 'VORD' ? 'VOR' : 'NDB') && !(n.type === 'VOR' && [0, 1].some((i) => ndTuned('VOR', i).id === n.id))).forEach((n) => { const q = P(n.x, n.y); navSym(c, s, q[0], q[1], n.type, COL.m); txt(c, s, n.id, q[0] + 10, q[1] + 15, 13, COL.m); });
+            if (efis.opt === 'ARPT') ndApts().forEach((ap) => { const q = P(ap.x, ap.y); navSym(c, s, q[0], q[1], 'ARPT', COL.m); txt(c, s, ap.id, q[0] + 11, q[1] + 15, 13, COL.m); });
+            // 調好的 VOR：一直是青色，畫在選項圖層上面（洋紅色只給只有選項才顯示的台）（DSC-31-45 NAVAIDS）
+            [0, 1].forEach((i) => {
+                const n = ndTuned('VOR', i);
+                if (!n || n.x === null || n.x === undefined) return;
+                const q = P(n.x, n.y);
+                navSym(c, s, q[0], q[1], 'VOR', COL.c); txt(c, s, n.id, q[0] + 10, q[1] + 15, 13, COL.c);
+            });
+            // 跑道和延伸中心線；LS 鈕開、ILS 進場：洋紅色的航向台航道（DSC-31-45 ILS/LS COURSE）
+            const rw = [P(0, 0.025), P(1.5, 0.025), P(1.5, -0.025), P(0, -0.025)];
+            pen(c, s, '#fff', 1.8); poly(c, rw, true); c.stroke();
+            const cl1 = P(-12, 0), cl2 = P(0, 0);
+            if (F.ls && ils) { pen(c, s, COL.m, 2); seg(c, ...P(-16, 0), ...cl2); }
+            else { pen(c, s, '#fff', 1.2); c.setLineDash([7, 6]); seg(c, cl1[0], cl1[1], cl2[0], cl2[1]); c.setLineDash([]); }
+            // 航跡線（綠）：ROSE NAV／ARC、HDG 或 TRK 時（DSC-31-45 TRACK LINE）
+            const hdgMode = F.lat === 'HDG';
+            if (!plan && air && hdgMode) { const a = P(F.x, F.y), b = P(trkPath[1][0], trkPath[1][1]); pen(c, s, COL.g, 1.8); seg(c, a[0], a[1], b[0], b[1]); }
+            // 飛行計畫：綠色實線（NAV）或虛線（HDG／TRK）；從上一個航點（離開的那一個）畫起
+            const from = F.wp > 0 && F.route[F.wp - 1] ? F.route[F.wp - 1] : null;
+            const routePts = (from ? [[from.x, from.y]].concat(navPath.slice(1)) : navPath).map((p) => P(p[0], p[1]));
+            pen(c, s, COL.g, 2);
+            if (hdgMode) c.setLineDash([8, 6]);
+            poly(c, routePts); c.stroke();
+            c.setLineDash([]);
+            fp.forEach((p) => {
+                if (p.type === 'from' || p.type === 'dest' || p.type === 'disc') return;
+                const q = P(p.x, p.y);
+                const col = p.type === 'to' ? COL.w : COL.g;
+                c.fillStyle = '#000'; poly(c, [[q[0], q[1] - 6], [q[0] + 6, q[1]], [q[0], q[1] + 6], [q[0] - 6, q[1]]], true); c.fill();
+                navSym(c, s, q[0], q[1], 'WPT', col);
+                txt(c, s, p.n, q[0] + 11, q[1] + 5, 15, col);
+            });
+            if (from) { const q = P(from.x, from.y); navSym(c, s, q[0], q[1], 'WPT', COL.g); txt(c, s, from.n, q[0] + 11, q[1] + 5, 15, COL.g); }
+            // 偽航點
+            pseudoWpts(fp, navPath, trkPath).forEach((pw) => drawPseudo(c, s, P(pw.x, pw.y), pw.kind, pw.col));
+            // PLAN：MRP 到下一個航點的航跡和距離（洋紅色，CSTR 沒按時）
+            if (plan && mrp && mrp.p && efis.opt !== 'CSTR') {
+                const nx = fp.slice(mrp.i + 1).find((p) => p.type !== 'disc');
+                if (nx) {
+                    const brg = Math.round(toReal(Math.atan2(nx.x - mrp.p.x, nx.y - mrp.p.y) * R2D)) % 360 || 360;
+                    const q = P(mrp.p.x, mrp.p.y);
+                    txt(c, s, `${pad(brg, 3)}° ${Math.hypot(nx.x - mrp.p.x, nx.y - mrp.p.y).toFixed(1)}`, q[0] + 11, q[1] + 22, 14, COL.m);
+                }
+            }
+            c.restore();
+        }
+
+        // ---- 羅盤（ARC 只畫前方，ROSE 整圈）----
+        if (!plan) {
+            c.save();
+            c.translate(g.cx, g.cy);
+            pen(c, s, '#fff', 1.8);
+            c.beginPath();
+            if (arc) c.arc(0, 0, g.R, (-90 - 56) * D2R, (-90 + 56) * D2R); else c.arc(0, 0, g.R, 0, Math.PI * 2);
+            c.stroke();
+            for (let a = 0; a < 360; a += 5) {
+                const rel = wrap180(a - hReal);
+                if (arc && Math.abs(rel) > 56) continue;
+                const ra = rel * D2R;
+                const r2 = a % 10 === 0 ? g.R + 11 : g.R + 6;
+                pen(c, s, '#fff', 1.6);
+                seg(c, Math.sin(ra) * g.R, -Math.cos(ra) * g.R, Math.sin(ra) * r2, -Math.cos(ra) * r2);
+                if (a % 10 === 0) {
+                    c.save();
+                    c.rotate(ra);
+                    txt(c, s, String(a / 10), 0, -g.R - 16, a % 30 === 0 ? 20 : 15, '#fff', 'center');
+                    c.restore();
+                }
+            }
+            // ROSE：45° 間隔的白色小三角形（固定）
+            if (!arc) {
+                c.fillStyle = '#fff';
+                for (let a = 45; a < 360; a += 45) {
+                    if (a === 180) continue;
+                    c.save(); c.rotate(a * D2R);
+                    poly(c, [[0, -g.R + 1], [-5, -g.R + 10], [5, -g.R + 10]], true); c.fill();
+                    c.restore();
+                }
+            }
+            c.restore();
+        }
+
+        // ---- ROSE LS／ROSE VOR：航道指標和偏差（DSC-31-45 ROSE LS MODE、ROSE VOR MODE）----
+        let rawInfo = null;
+        if (raw) {
+            const isLs = mode === 'ILS';
+            const col = isLs ? COL.m : COL.c;
+            let crsReal, devDots = null, toFrom = 0;
+            if (isLs) {
+                crsReal = ils ? runway().hdg : (Number(radNav('lsCrs')) || 360);
+                if (ils && F.locOK && ilsValid()) devDots = clamp(locDots(), -2.3, 2.3);
+                rawInfo = { lab: 'ILS2', freq: ILS_AID.freq.toFixed(2), crs: crsReal, id: ils && F.locOK && slant(ILS_AID.dme.x, ILS_AID.dme.y) < 25 ? ILS_AID.id : '', col: COL.m, idCol: COL.m, freqCol: COL.m, how: '' };
+            } else {
+                const n = ndTuned('VOR', 0);
+                crsReal = Number(radNav('crs1')) || runway().hdg;
+                if (received(n)) {
+                    const ci = toInt(crsReal) * D2R;
+                    const ux = Math.sin(ci), uy = Math.cos(ci);
+                    const px = F.x - n.x, py = F.y - n.y;
+                    const along = px * ux + py * uy, right = px * uy - py * ux;
+                    devDots = clamp(-Math.atan2(right, Math.abs(along)) * R2D / 5, -2, 2);
+                    toFrom = along < 0 ? 1 : -1;   // 1＝TO、−1＝FROM
+                }
+                rawInfo = { lab: 'VOR1', freq: n.freq !== null && n.freq !== undefined ? fmtFreq(n) : '---.--', crs: crsReal, id: received(n) ? n.id : '', col: COL.c, idCol: COL.w, freqCol: COL.w, how: n.how };
+            }
+            c.save();
+            c.translate(g.cx, g.cy);
+            c.rotate(wrap180(crsReal - hReal) * D2R);
+            const R = g.R, dot = R * 0.17;
+            pen(c, s, '#fff', 1.6);
+            [-2, -1, 1, 2].forEach((i) => { c.beginPath(); c.arc(i * dot, 0, 4, 0, Math.PI * 2); c.stroke(); });
+            pen(c, s, col, 3);
+            seg(c, 0, -R + 6, 0, -R * 0.42); seg(c, 0, R * 0.42, 0, R - 6);
+            c.fillStyle = col; poly(c, [[0, -R + 2], [-8, -R + 18], [8, -R + 18]], true); c.fill();
+            seg(c, -10, -R * 0.55, 10, -R * 0.55);
+            if (devDots !== null) {
+                pen(c, s, col, 3.4);
+                seg(c, devDots * dot, -R * 0.36, devDots * dot, R * 0.36);
+                if (toFrom) { c.fillStyle = col; const y0 = toFrom > 0 ? -R * 0.18 : R * 0.18, d2 = toFrom > 0 ? -1 : 1; poly(c, [[devDots * dot, y0 + d2 * 10], [devDots * dot - 8, y0 - d2 * 4], [devDots * dot + 8, y0 - d2 * 4]], true); c.fill(); }
+            }
+            c.restore();
+            // G/S 刻度（右邊）
+            if (isLs && ils) {
+                const gx = NW - 26;
+                pen(c, s, '#fff', 1.6);
+                [-2, -1, 1, 2].forEach((i) => { c.beginPath(); c.arc(gx, g.cy + i * 26, 4, 0, Math.PI * 2); c.stroke(); });
+                pen(c, s, COL.y, 2.4); seg(c, gx - 10, g.cy, gx + 10, g.cy);
+                if (F.gsOK && ilsValid()) { c.fillStyle = COL.m; const y = g.cy - clamp(gsDots(), -2.3, 2.3) * 26; poly(c, [[gx, y - 9], [gx + 6, y], [gx, y + 9], [gx - 6, y]], true); c.fill(); }
+            }
+        }
+
+        // ---- 方位指針（PLAN 不顯示）----
+        const navData = [0, 1].map((i) => {
+            const sel = efis.nav[i];
+            if (sel === 'OFF') return null;
+            const kind = sel === 'VOR' ? 'VOR' : 'NDB';
+            const n = ndTuned(kind, i);
+            const rx = received(n);
+            return { i, n, rx, adf: kind === 'NDB', dme: rx && n.dme ? slant(n.x, n.y) : null, rel: rx ? relOf(brgTo(n.x, n.y)) : null };
+        });
+        if (!plan) navData.forEach((d) => { if (d && d.rel !== null) bearingPtr(c, s, g, d.rel, d.i, d.adf ? COL.g : '#fff'); });
+
+        // ---- 選定航向／航跡、航跡菱形、飛機符號、航向參考線 ----
+        if (!plan) {
+            if (air && !(F.hdgMgd && !F.hdgPreset)) {
+                const r = wrap180(F.hdgSel - hReal);
+                if (!arc || Math.abs(r) < 56) {
+                    c.save(); c.translate(g.cx, g.cy); c.rotate(r * D2R);
+                    pen(c, s, COL.c, 2.2); poly(c, [[0, -g.R], [-7, -g.R - 12], [7, -g.R - 12]], true); c.stroke();
+                    c.restore();
+                }
+            }
+            if (air) {
+                const r = wrap180(toReal(F.trk) - hReal);
+                c.save(); c.translate(g.cx, g.cy); c.rotate(r * D2R);
+                pen(c, s, COL.g, 2); poly(c, [[0, -g.R + 2], [5, -g.R + 8], [0, -g.R + 14], [-5, -g.R + 8]], true); c.stroke();
+                c.restore();
+            }
+            pen(c, s, COL.y, 3.4); seg(c, g.cx, g.cy - g.R - 20, g.cx, g.cy - g.R + 8);
+        }
+        const acp = plan ? P(F.x, F.y) : [g.cx, g.cy];
+        c.save();
+        c.translate(acp[0], acp[1]);
+        if (plan) c.rotate(toReal(air ? F.trk : F.hdg) * D2R);
+        pen(c, s, COL.y, 3.6); c.lineCap = 'round';
+        seg(c, 0, -14, 0, 26); seg(c, -21, 0, 21, 0); seg(c, -8, 21, 8, 21);
+        c.lineCap = 'butt';
+        c.restore();
+
+        // ---- 文字 ----
+        // 左上：地速、真空速、風（風速 2 節以上才有箭頭）
+        txt(c, s, 'GS', 8, 24, 14, '#fff');
+        txt(c, s, String(Math.round(air ? F.gsKt : Math.max(0, F.ias - (F.ias > 1 ? fcu.windComp().head : 0)))), 34, 24, 19, COL.g);   // 地面：滑行速度扣掉逆風分量
+        txt(c, s, 'TAS', 84, 24, 14, '#fff');
+        txt(c, s, air ? String(Math.round(tasFromIas(F.ias, F.alt))) : '---', 118, 24, 19, COL.g);
+        if (air) txt(c, s, cfg.windSpd > 0 ? `${pad(cfg.windDir, 3)}/${cfg.windSpd}` : '---/---', 8, 46, 19, COL.g);
+        if (air && cfg.windSpd > 2) {
+            c.save(); c.translate(22, 72); c.rotate(((cfg.windDir + 180 - (plan ? 0 : hReal)) % 360) * D2R);
+            pen(c, s, COL.g, 2.4); c.lineCap = 'round'; seg(c, 0, -11, 0, 11); poly(c, [[-5, 5], [0, 11], [5, 5]]); c.stroke(); c.lineCap = 'butt';
+            c.restore();
+        }
+        // 右上：下一個航點（ROSE LS／VOR 時改成 ILS／VOR 的資料）
+        if (rawInfo) {
+            txt(c, s, rawInfo.lab, NW - 88, 24, 16, '#fff', 'right');
+            txt(c, s, rawInfo.freq, NW - 8, 24, 19, rawInfo.freqCol, 'right');
+            txt(c, s, 'CRS', NW - 62, 46, 15, '#fff', 'right');
+            txt(c, s, pad(rawInfo.crs, 3) + '°', NW - 8, 46, 19, rawInfo.col, 'right');
+            if (rawInfo.id) txt(c, s, rawInfo.id, NW - 8, 68, 19, rawInfo.idCol, 'right');
+            if (rawInfo.how) txt(c, s, rawInfo.how, NW - 70, 68, 15, '#9aa0a6', 'right');
+        } else {
+            const tw = fp.find((p) => p.type === 'to') || fp.find((p) => p.type === 'dest');
+            if (tw) {
+                txt(c, s, tw.n, NW - 82, 24, 19, '#fff', 'right');
+                txt(c, s, pad(tw.brg, 3) + '°', NW - 8, 24, 19, COL.g, 'right');
+                txt(c, s, tw.dist < 20 ? tw.dist.toFixed(1) : String(Math.round(tw.dist)), NW - 34, 46, 19, COL.g, 'right');
+                txt(c, s, 'NM', NW - 8, 46, 14, COL.c, 'right');
+                txt(c, s, tw.eta, NW - 8, 68, 19, COL.g, 'right');
+            }
+        }
+        // 上方中間：進場（ILS 05L、RNAV 05L）綠色（DSC-31-45 ROSE LS (5)）
         const cap = capability();
-        set1(nd.appr, cap ? (cap === 'RNAV' ? 'RNAV' : 'ILS') + ' ' + runway().rwy : '');
-        set1(nd.msg, F.phase === 'GND' && A.sys.attOK() < 1 ? 'ALIGN IRS' : '');
+        if (cap || (F.fmsAppr && air)) txt(c, s, (cfg.type === 'rnav' ? 'RNAV ' : 'ILS ') + runway().rwy, NW / 2, 24, 18, COL.g, 'center');
+        // 下方：VOR1／ADF1（左）、VOR2／ADF2（右）的資料（PLAN 不顯示）
+        if (!plan) navData.forEach((d) => {
+            if (!d) return;
+            const left = d.i === 0;
+            const x = left ? 10 : NW - 10, al = left ? 'left' : 'right';
+            const col = d.adf ? COL.g : '#fff';
+            txt(c, s, (d.adf ? 'ADF' : 'VOR') + (d.i + 1), x + (left ? 24 : -24), NH - 50, 16, col, al);
+            // 指針樣式的小圖
+            pen(c, s, col, 2);
+            if (d.i === 0) seg(c, x + (left ? 8 : -8), NH - 64, x + (left ? 8 : -8), NH - 46);
+            else [-3, 3].forEach((dx) => seg(c, x + (left ? 8 : -8) + dx, NH - 64, x + (left ? 8 : -8) + dx, NH - 46));
+            const idTxt = d.rx ? d.n.id : (d.n.freq !== null && d.n.freq !== undefined ? fmtFreq(d.n) : d.n.id || '');
+            txt(c, s, idTxt, x, NH - 28, 18, col, al);
+            if (d.n.how) txt(c, s, d.n.how, left ? x + 64 : x - 64, NH - 28, 14, '#9aa0a6', al);
+            if (!d.adf && d.dme !== null) {
+                const v = d.dme < 20 ? d.dme.toFixed(1) : String(Math.round(d.dme));
+                txt(c, s, v, left ? x : x - 26, NH - 8, 18, COL.g, al);
+                c.font = `18px ${s.font}`;
+                txt(c, s, 'NM', left ? x + c.measureText(v).width + 4 : x, NH - 8, 13, COL.c, al);
+            }
+        });
+        if (F.phase === 'GND' && A.sys.attOK() < 1) txt(c, s, 'ALIGN IRS', NW / 2, NH - 14, 16, '#fff', 'center');
     }
+
+    // ---------- EFIS 控制面板（機長側，DSC-31-50）----------
+    // 氣壓旋鈕：轉＝改 QNH（hPa 每格 1、inHg 每格 0.01；745–1100 hPa／22.00–32.48 inHg），拉＝STD，推＝QNH；
+    // 外圈 inHg／hPa。FD、LS 按鈕；CSTR／WPT／VOR.D／NDB／ARPT（一次只能選一個）；ND 模式、距離選擇開關；ADF／VOR 1、2。
+    let ecp = null;
+    // 多段旋轉選擇開關（ND 模式 5 段、距離 6 段）
+    function rotary(def) {
+        const wrap = el('div', 'ck-sel efi-rot');
+        const n = def.opts.length;
+        const angles = def.opts.map((_, i) => -70 + (140 * i) / (n - 1));
+        const dial = el('button', 'ck-sel-dial');
+        dial.type = 'button';
+        const sv = svgEl('svg', { viewBox: '0 0 48 48', 'aria-hidden': 'true' });
+        svgEl('circle', { cx: 24, cy: 24, r: 17, class: 'ck-sel-body' }, sv);
+        const ptr = svgEl('g', { class: 'ck-sel-ptr' }, sv);
+        svgEl('rect', { x: 22.4, y: 8, width: 3.2, height: 14, rx: 1.2 }, ptr);
+        dial.append(sv);
+        const row = el('div', 'ck-sel-opts efi-rot-opts');
+        const names = def.labels || def.opts.map(String);
+        const btns = def.opts.map((o, i) => {
+            const b = el('button', 'ck-opt', names[i]);
+            b.type = 'button';
+            b.addEventListener('click', () => def.onSet(o));
+            row.append(b);
+            return b;
+        });
+        let cur = def.opts[0];
+        const idx = () => Math.max(0, def.opts.indexOf(cur));
+        dial.addEventListener('click', (e) => def.onSet(def.opts[(idx() + (e.shiftKey ? n - 1 : 1)) % n]));
+        dial.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); def.onSet(def.opts[Math.min(n - 1, idx() + 1)]); }
+            else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); def.onSet(def.opts[Math.max(0, idx() - 1)]); }
+        });
+        dial.addEventListener('wheel', (e) => { e.preventDefault(); def.onSet(def.opts[clamp(idx() + (e.deltaY < 0 ? 1 : -1), 0, n - 1)]); }, { passive: false });
+        wrap.append(dial, row, el('span', 'ck-pb-label', def.label));
+        return {
+            el: wrap,
+            set(v) {
+                cur = v;
+                const i = idx();
+                ptr.setAttribute('transform', `rotate(${angles[i]} 24 24)`);
+                btns.forEach((b, j) => { b.classList.toggle('on', j === i); b.setAttribute('aria-pressed', String(j === i)); });
+                dial.setAttribute('aria-label', `${def.label}，目前 ${names[i]}。按一下換下一段（Shift＋點往回），方向鍵或滾輪也可以`);
+            }
+        };
+    }
+    const efisClick = () => { if (A.snd && A.snd.click) A.snd.click(); };
+    const ea = {
+        baroTurn(d) {
+            if (!F.power) return;
+            if (efis.inHg) { F.qnhIn = clamp(F.qnhIn + d, 2200, 3248); F.qnh = clamp(Math.round(F.qnhIn * 0.338639), 745, 1100); }
+            else { F.qnh = clamp(Math.round(F.qnh) + d, 745, 1100); F.qnhIn = Math.round(F.qnh * 2.953); }
+            if (F.baroStd) F.qnhPre = true;
+        },
+        baroPush() {
+            if (!F.power) return;
+            if (F.baroStd) A.toast(`氣壓基準設 QNH ${efis.inHg ? (F.qnhIn / 100).toFixed(2) : F.qnh}：高度是海平面高度。`);
+            F.baroStd = false; F.qnhPre = false;
+        },
+        baroPull() {
+            if (!F.power) return;
+            if (!F.baroStd) A.toast('氣壓基準設 STD（1013 hPa／29.92 inHg）：高度以飛行高度層（FL）顯示。');
+            F.baroStd = true; F.qnhPre = false;
+        },
+        unit(inHg) { efis.inHg = inHg; efisClick(); fcu.invalidate(); },
+        // FD 鈕（DSC-22_30-20-20／-50）：AP 和 FD 都沒接時按 FD → 接上 HDG（TRACK）＋V/S（FPA），兩支指引桿閃 10 秒；
+        // 沒有 AP 時把 FD 全關 → 橫向、垂直模式脫開，A/THR 回到 SPEED／MACH。有 AP 時模式都留著。
+        fd() {
+            if (!F.power) return;
+            const on = !F.fd1;
+            const noAp = !apOn();
+            F.fd1 = F.fd2 = on;
+            if (on && noAp) {
+                fdFlash('pr');
+                if (F.phase === 'AIR' && !F.lat && !F.vert) {
+                    F.lat = 'HDG'; F.hdgSel = curHdgSel(); F.hdgMgd = false; F.hdgPreset = false;
+                    F.vert = 'V/S'; if (!F.vsPreset) holdVs(); F.vsPreset = false;
+                }
+            } else if (!on && noAp && F.phase === 'AIR') {
+                F.lat = ''; F.vert = ''; F.locArm = F.apprArm = F.navArm = false; F.expedite = false;
+            }
+            efisClick(); fcu.invalidate();
+        },
+        ls() { if (!F.power) return; F.ls = F.ls1 = !F.ls; efisClick(); fcu.invalidate(); },
+        opt(o) { if (!F.power) return; efis.opt = efis.opt === o ? '' : o; efisClick(); fcu.invalidate(); },
+        mode(m) { fcu.ndMode = m; efisClick(); if (fcu.syncEfis) fcu.syncEfis(); },
+        range(r) { F.range = r; efisClick(); if (fcu.syncEfis) fcu.syncEfis(); },
+        nav(i, v) { efis.nav[i] = v; efisClick(); fcu.invalidate(); }
+    };
+    fcu.efisAct = ea;
+    function buildEfis(slot) {
+        slot.textContent = '';
+        const p = el('div', 'efi-cp');
+        p.setAttribute('role', 'group');
+        p.setAttribute('aria-label', 'EFIS 控制面板（機長側）');
+        ecp = {};
+        // 氣壓
+        const gb = el('div', 'efi-grp efi-baro');
+        const win = el('div', 'efi-win');
+        win.setAttribute('aria-live', 'polite');
+        ecp.baroL = el('span', 'efi-win-l', 'QNH');
+        ecp.baroV = el('span', 'efi-win-v', '1013');
+        win.append(ecp.baroL, ecp.baroV);
+        ecp.unit = U.selector({ id: 'baroUnit', label: 'inHg／hPa', opts: ['inHg', 'hPa'] }, (id, v) => ea.unit(v === 'inHg'));
+        const kb = U.knob({ id: 'baro', label: 'BARO', onTurn: ea.baroTurn, onPush: ea.baroPush, onPull: ea.baroPull, pushHelp: 'QNH', pullHelp: 'STD' });
+        gb.append(el('span', 'efi-cap', 'BARO'), win, kb.el, ecp.unit.el);
+        // FD、LS
+        const gf = el('div', 'efi-grp efi-fdls');
+        ecp.fd = U.fcuButton({ id: 'efisFd', label: 'FD' }, ea.fd);
+        ecp.ls = U.fcuButton({ id: 'efisLs', label: 'LS' }, ea.ls);
+        gf.append(ecp.fd.el, ecp.ls.el);
+        // 選項按鈕、ND 模式、距離
+        const gn = el('div', 'efi-grp efi-nd');
+        const optRow = el('div', 'efi-opts');
+        ecp.opt = {};
+        [['CSTR', 'CSTR'], ['WPT', 'WPT'], ['VORD', 'VOR.D'], ['NDB', 'NDB'], ['ARPT', 'ARPT']].forEach(([id, l]) => {
+            const b = U.fcuButton({ id: 'efis' + id, label: l }, () => ea.opt(id));
+            ecp.opt[id] = b;
+            optRow.append(b.el);
+        });
+        const selRow = el('div', 'efi-sels');
+        ecp.mode = rotary({ label: 'ND 模式', opts: ['ILS', 'VOR', 'NAV', 'ARC', 'PLAN'], labels: ['LS', 'VOR', 'NAV', 'ARC', 'PLAN'], onSet: ea.mode });
+        ecp.rng = rotary({ label: 'RANGE（NM）', opts: ND_RANGES, onSet: ea.range });
+        selRow.append(ecp.mode.el, ecp.rng.el);
+        gn.append(optRow, selRow);
+        // ADF／VOR 1、2
+        const gv = el('div', 'efi-grp efi-navsel');
+        ecp.nav = [0, 1].map((i) => U.selector({ id: 'efisNav' + (i + 1), label: `ADF${i + 1}／VOR${i + 1}`, opts: ['ADF', 'OFF', 'VOR'] }, (id, v) => ea.nav(i, v)));
+        ecp.nav.forEach((x) => gv.append(x.el));
+        p.append(gb, gf, gn, gv);
+        slot.append(p);
+    }
+    function renderEfis() {
+        if (!ecp) return;
+        const set = (key, val, fn) => { if (cache[key] !== val) { cache[key] = val; fn(val); } };
+        const pw = !!F.power;
+        set('eFd', pw && !!F.fd1, (v) => ecp.fd.set(v));
+        set('eLs', pw && !!F.ls, (v) => ecp.ls.set(v));
+        Object.keys(ecp.opt).forEach((o) => set('eO' + o, pw && efis.opt === o, (v) => ecp.opt[o].set(v)));
+        set('eMode', fcu.ndMode, (v) => ecp.mode.set(v));
+        set('eRng', F.range, (v) => ecp.rng.set(v));
+        set('eN1', efis.nav[0], (v) => ecp.nav[0].set(v));
+        set('eN2', efis.nav[1], (v) => ecp.nav[1].set(v));
+        set('eUnit', efis.inHg, (v) => ecp.unit.set(v ? 'inHg' : 'hPa'));
+        const bt = !pw ? ['', ''] : F.baroStd ? ['', 'Std'] : ['QNH', efis.inHg ? (F.qnhIn / 100).toFixed(2) : String(F.qnh)];
+        set('eBaro', bt.join('|'), () => { ecp.baroL.textContent = bt[0]; ecp.baroV.textContent = bt[1]; });
+    }
+    /* /EFI */
 
     /* LEV */
     // ---------- 畫面：中央座操縱桿（減速板、推力桿、襟翼）和起落架手柄 ----------
@@ -2600,7 +3304,8 @@
             if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
             const tg = e.target;
             if (tg && (tg.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(tg.tagName) || (tg.closest && tg.closest('.mc-unit')))) return;
-            if (host.closest('[hidden]')) return;
+            // 操縱桿看不到時（故障分頁、桌機的頂板視角用 CSS 藏起中央座）不要動它們
+            if (host.closest('[hidden]') || !host.getClientRects().length) return;
             const sh = e.shiftKey;
             const say = (t) => { lev.live.textContent = t; };
             if (e.code === 'KeyT') { lv.stepTla(sh ? -1 : 1, null); say('推力桿 ' + (fcu.tlaDetent(0) || Math.round(F.tla[0]) + '°')); }
@@ -2685,8 +3390,23 @@
     fcu.build = function (h) {
         buildFCU(h.fcu);
         buildFMA(h.fma);
+        /* EFI */
+        fmaHost = h.fma || null;
+        if (fmaHost) fmaHost.classList.add('efi-fs');
         buildPFD(h.pfd);
         buildND(h.map);
+        // EFIS 控制面板：放進 LAY 的 #a320-efis-slot；沒有的話自己在 PFD／ND 前面加一個
+        let slot = document.getElementById('a320-efis-slot');
+        if (!slot) {
+            slot = el('div', 'ck-panel efi-own');
+            slot.id = 'a320-efis-slot';
+            const dus = h.pfd && h.pfd.closest ? h.pfd.closest('.ck-dus') : null;
+            if (dus && dus.parentNode) dus.parentNode.insertBefore(slot, dus);
+            else if (h.pfd && h.pfd.parentNode) h.pfd.parentNode.insertBefore(slot, h.pfd);
+        }
+        buildEfis(slot);
+        watchScreens();
+        /* /EFI */
         buildLevers(h.levers || document.getElementById('ckLevers'));   // LEV：a320.html 裡的中央座操縱桿區塊
         help = h.help;
         readout = h.readout;
@@ -2702,6 +3422,7 @@
         fcu.syncEfis = () => {
             rngTxt();
             if (h.ndModes) h.ndModes.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === fcu.ndMode)));
+            renderEfis();   // EFI
         };
         if (h.ndModes) h.ndModes.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
             fcu.ndMode = b.dataset.mode;
@@ -2713,8 +3434,10 @@
 
     fcu.renderFast = function () { renderPFD(); renderND(); levRender(false); };
     fcu.renderSlow = function () {
+        ndSlow = null;   // ND 的慢資料下一幀重算
         renderPanel();
         renderFMA();
+        renderEfis();   // EFI
         const txt = !F.power ? 'FCU 沒有電：到頂板打開 BAT 1、BAT 2。'
             : !A.sys.dispPower('pfd1') ? 'PFD、ND 和 MCDU 是顯示器，要交流電：只開電池時不會亮，AP 和 A/THR 也不能接上。接上 EXT PWR，或啟動 APU 再開 APU GEN（空中要讓發電機恢復供電）。' : modeHelp();
         set1(help, txt);

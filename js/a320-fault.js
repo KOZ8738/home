@@ -56,6 +56,8 @@
     // 按 FIRE 按鈕會停掉那個火警的鈴聲（火警燈要等火熄了才滅）
     const SILENCED_BY = { fire1: 'fire1', fire2: 'fire2', apuFire: 'fireapu' };
     const FL100 = 10100;   // 失壓：降到 FL100（含）以下
+    // BAR：飛行高度層看的是氣壓高度（和高度表撥定無關）；沒有 fcu.pressAlt 時用飛行模型的高度
+    const flAlt = (f) => (A.fcu && typeof A.fcu.pressAlt === 'function' ? A.fcu.pressAlt() : (f && f.alt) || 0);
     // ELEC EMER CONFIG 的 STATUS（RAT 最低速度、替代法則、AP／A/THR 不能用）
     const EMER_STS = { lim: ['MIN RAT SPEED ........ 140 KT'], info: ['ALTN LAW : PROT LOST'], inop: ['GEN 1+2', 'AP 1+2', 'A/THR'] };
     // 一般的琥珀色警戒在 T.O INHIBIT（flight phase 3、4、5）和 LDG INHIBIT（7、8）時抑制（DSC-31-15 Flight Phases）
@@ -369,7 +371,7 @@
     DEFS.push({
         id: 'decomp', group: '空調與座艙', label: '座艙急速失壓', sev: 'warn', page: 'PRESS',
         desc: '機身破損，客艙高度很快爬升，超過 9550 呎出現紅色 CAB PR EXCESS CAB ALT。照 ECAM 做：戴上組員氧氣面罩（沒有感測，做完按 ECAM 的 CLR 確認）、SIGNS ON、緊急下降到 FL100。客艙高度超過 14000 呎乘客面罩會自動掉下，沒掉就按 MASK MAN ON。破洞不會自己好：到 FL100 以下、程序都做完，警告才結束，之後最高只能飛 FL100。',
-        can: () => (inAir() && F().alt > 10000 ? '' : '要在空中、高度超過 10000 呎。'),
+        can: () => (inAir() && flAlt(F()) > 10000 ? '' : '要在空中、高度超過 10000 呎。'),
         title: () => 'CAB PR EXCESS CAB ALT',
         start: (st, d) => { d.masks = false; d.maskFail = Math.random() < 0.3; d.ack = {}; d.sb = false; d.desc = false; },
         tick: (st, d) => {
@@ -377,13 +379,13 @@
             if (!d.masks && st.pb.maskMan) { d.masks = true; A.toast('MASK MAN ON：乘客氧氣面罩放下。'); }
             if (F().expedite) d.sb = true;
             // 緊急下降已開始：FCU 高度設在 FL100 以下、而且正在快速下降（或已經在 FL100 以下）
-            if ((F().altSel <= 10000 && F().vs < -1000) || F().alt <= FL100) d.desc = true;
+            if ((F().altSel <= 10000 && F().vs < -1000) || flAlt(F()) <= FL100) d.desc = true;
             // 警告不會因為降到 10000 呎以下就自己消失：要在 10000 呎以下、程序都做完才結束（破洞還在，之後只顯示限制）
-            if (!d.done && inAir() && F().alt <= FL100 && byId.decomp.lines(st, d).every((l) => l.note || l.ok)) {
+            if (!d.done && inAir() && flAlt(F()) <= FL100 && byId.decomp.lines(st, d).every((l) => l.note || l.ok)) {
                 d.done = true;
                 A.toast('緊急下降完成，已在 FL100 以下。機身還是漏氣：最高只能飛 FL100（MAX FL 100/MEA-MORA）。');
             }
-            if (d.done && F().alt > 10500) d.done = false;   // 又爬回 10000 呎以上：警告回來
+            if (d.done && flAlt(F()) > 10500) d.done = false;   // 又爬回 10000 呎以上：警告回來
             return '';
         },
         lines: (st, d) => {
@@ -393,10 +395,10 @@
                 { t: 'CREW OXY MASKS ........ USE', ok: !!d.ack.oxy && !!st.pb.oxy, manual: 'oxy' },
                 { t: 'SIGNS ........ ON', ok: st.sel.seat === 'ON' && st.sel.nosmk === 'ON' },
                 { t: 'EMER DESCENT ........ INITIATE', ok: d.desc },
-                { t: 'SPD BRK ........ FULL（本模擬用 EXPED 代替）', ok: d.sb || f.alt <= FL100 },
+                { t: 'SPD BRK ........ FULL（本模擬用 EXPED 代替）', ok: d.sb || flAlt(f) <= FL100 },
                 { t: 'ENG MODE SEL ........ IGN', ok: st.sel.mode === 'IGN/START' },
                 { t: 'ATC NOTIFY　XPDR 7700 ........ CONSIDER', note: true },
-                { t: 'MAX FL ........ 100/MEA-MORA', ok: f.alt <= FL100 }
+                { t: 'MAX FL ........ 100/MEA-MORA', ok: flAlt(f) <= FL100 }
             ];
             if (st.cabAlt > 14000 && !d.masks) L.push({ t: 'PAX OXY MASKS ........ MAN ON', ok: !!st.pb.maskMan });
             return L;
@@ -585,7 +587,7 @@
         }
         if (A.sys.cabExcess() && !has('decomp')) {
             add({ key: 'cab', lvl: 3, title: 'CAB PR EXCESS CAB ALT', page: 'PRESS',
-                lines: [{ t: 'CREW OXY MASKS ........ USE', note: true }, { t: 'SIGNS ........ ON', ok: signsOn(st) }, { t: 'EMER DESCENT ........ INITIATE', ok: !!f && f.alt <= FL100 }] });
+                lines: [{ t: 'CREW OXY MASKS ........ USE', note: true }, { t: 'SIGNS ........ ON', ok: signsOn(st) }, { t: 'EMER DESCENT ........ INITIATE', ok: !!f && flAlt(f) <= FL100 }] });
         }
         if (f && f.apOffWarn) add({ key: 'apOff', lvl: 3, own: true, title: 'AUTO FLT AP OFF', inh: () => false });
         if (f && f.athrOffWarn) add({ key: 'athrOff', lvl: 2, own: true, title: 'AUTO FLT A/THR OFF', inh: () => false, lines: [{ t: 'THR LEVERS ........ MOVE', note: true }] });

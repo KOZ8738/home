@@ -340,7 +340,7 @@
             h: '下降前準備：拿天氣、預設氣壓、看 STATUS，MCDU 的 F-PLN、RAD NAV、PERF APPR（DH／MDA）都要設好，再做進場提示。',
             items: [
                 { t: 'WEATHER / LANDING INFO', v: 'OBTAIN', w: 'PM' },
-                { t: 'BARO REF', v: 'PRESET', w: 'PM', val: () => `QNH ${MD().qnh || ''}` },
+                { t: 'BARO REF', v: 'PRESET', w: 'PM', val: () => (MD().qnh ? 'QNH ' + MD().qnh : 'QNH ----（PERF APPR 未輸入）') },
                 { t: 'ECAM STATUS', v: 'CHECK', w: 'PM', c: () => ev('stsAir') || noSts() },
                 { t: 'F-PLN', v: 'CHECK', w: 'PF', c: () => ev('mcdu:FPLN') },
                 { t: 'RAD NAV', v: 'CHECK', w: 'PF', c: () => ev('mcdu:RADNAV') },
@@ -356,7 +356,7 @@
             h: '拿到下降許可後設 FCU 高度、開始下降；過渡高度層改回 QNH；10000 呎開著陸燈和安全帶燈。',
             items: [
                 { t: 'DESCENT CLEARANCE', v: 'OBTAIN', w: 'PM' },
-                { t: 'FCU ALT', v: 'SET', w: 'PF', c: (s, f) => (air() ? f.altSel < f.alt - 200 || ev('desInit') : null), val: (s, f) => String(f.altSel) },
+                { t: 'FCU ALT', v: 'SET', w: 'PF', c: (s, f) => (air() ? f.altSel < altInd(f) - 200 || ev('desInit') : null), val: (s, f) => String(f.altSel) },
                 { t: 'DESCENT', v: 'INITIATE', w: 'PF', c: (s, f) => (air() ? latch('desInit', f.vs < -300 || ['DES', 'OP DES'].includes(f.vert)) : null) },
                 { t: 'BARO REF (TRANS LVL)', v: 'SET QNH', w: 'BOTH', c: (s, f) => (air() && altInd(f) < (f.transFl || 110) * 100 - 200 ? baroChk(f) : null), val: (s, f) => baroVal(f) },
                 { t: 'LAND (10 000 FT)', v: 'ON', w: 'PM', c: (s) => (air() && agl() < 10000 ? lt(s, 'landl', 'ON') && lt(s, 'landr', 'ON') : null) },

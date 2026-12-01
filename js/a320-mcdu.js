@@ -51,12 +51,12 @@
     const free = (key, empty, col) => (M.d.f[key] ? S(M.d.f[key], col || 'c') : S(empty, 'c'));
     const setFree = (key) => (sp) => { if (!sp) return 'NOT ALLOWED'; if (sp === 'CLR') { delete M.d.f[key]; return; } if (sp.length > 10) return 'FORMAT ERROR'; M.d.f[key] = sp; };
 
-    /* BAR：PERF APPR QNH 的輸入（DSC-22_20-20-10 PERF APPR [1L]）：3–4 位數＝hPa（745–1100）；
-       4 位數 2200–3248 或帶小數點（29.92）＝inHg（22.00–32.48）。存成顯示的字串 */
+    /* BAR：PERF APPR QNH 的輸入（DSC-22_20-20-10 PERF APPR [1L]、DSC-22_20-20-30 QNH）：3–4 位數＝hPa（745–1050）；
+       4 位數 2200–3248、兩位數（29＝29.00）或帶小數點（29.9、29.92）＝inHg（22.00–32.48）。存成顯示的字串 */
     function qnhEntry(sp) {
         if (!sp) return { err: 'NOT ALLOWED' };
         if (sp === 'CLR') return { v: '' };
-        let m = /^(\d{2})\.(\d{2})$/.exec(sp);
+        let m = /^\d{2}(\.\d{1,2})?$/.exec(sp);
         if (m || (/^\d{4}$/.test(sp) && Number(sp) >= 2200 && Number(sp) <= 3248)) {
             const v = m ? Number(sp) : Number(sp) / 100;
             return v >= 22 && v <= 32.48 ? { v: v.toFixed(2) } : { err: 'ENTRY OUT OF RANGE' };
@@ -64,7 +64,7 @@
         m = /^\d{3,4}$/.exec(sp);
         if (!m) return { err: 'FORMAT ERROR' };
         const h = Number(sp);
-        return h >= 745 && h <= 1100 ? { v: String(h) } : { err: 'ENTRY OUT OF RANGE' };
+        return h >= 745 && h <= 1050 ? { v: String(h) } : { err: 'ENTRY OUT OF RANGE' };
     }
     /* /BAR */
 

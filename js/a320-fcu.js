@@ -1069,8 +1069,10 @@
     function checkMinimums() {
         const active = LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert);
         if (F.phase !== 'AIR' || F.minDone || F.ga || !active || F.vs >= 0) return;
-        const h = agl();
         const cap = capability();
+        // BAR：MDA 是氣壓高度（DSC-22_20-20-10 PERF APPR MDA）：RNAV 有 MDA 時用指示高度比（h＝指示高度－標高，
+        // 最低高度 m＝MDA－標高，所以 h ≤ m 就是指示高度到了 MDA）；DH 還是看無線電高度
+        const h = cap === 'RNAV' && F.mda !== null ? ind() - (F.elev || 0) : agl();
         // 1000 呎：自動降落風限檢查
         if (!F.windChk && h < 1000 && !rnav()) {
             F.windChk = true;
@@ -2540,12 +2542,15 @@
         // 氣壓基準（DSC-31-40 BAROMETRIC REFERENCE）：STD 在黃框裡（青色）；QNH 是白字 QNH ＋ 青色數值（hPa 或 inHg，不顯示單位）。
         // STD 時轉了氣壓旋鈕：下面小字顯示預選的 QNH。爬升過了過渡高度還在 QNH、或進場低於過渡高度層還在 STD：閃爍（tier 1）
         const ph = phaseName();
-        // BAR：比的是指示高度（QNH 撥錯時，過渡高度也照錯的指示高度判斷）。FCOM 寫的是進場；這裡下降（DES）也算，
-        // 開始閃了以後就一直閃到撥對或回到過渡高度（層）的另一邊為止（平飛時 FMS 階段變 CRZ 也不會停）
+        // BAR：比的是指示高度（QNH 撥錯時，過渡高度也照錯的指示高度判斷）。STD 閃爍只在進場階段（APPR）開始、
+        // QNH 閃爍只在起飛／爬升開始；開始閃了以後一直閃到換了氣壓基準或回到過渡高度（層）的另一邊為止
+        // （平飛時 FMS 階段變 CRZ 也不會停）。記住是在哪個基準下開始閃的：換了基準（推／拉旋鈕）就不再沿用
+        const held = !!F.baroFlash && F.baroFlashStd === F.baroStd;
         const baroFlash = air && (F.baroStd
-            ? alt < F.transFl * 100 && (['DES', 'APPR'].includes(ph) || !!F.baroFlash)
-            : alt > F.transAlt && (['TAKE OFF', 'CLB'].includes(ph) || !!F.baroFlash));
+            ? alt < F.transFl * 100 && (ph === 'APPR' || held)
+            : alt > F.transAlt && (['TAKE OFF', 'CLB'].includes(ph) || held));
         F.baroFlash = baroFlash;
+        F.baroFlashStd = F.baroStd;
         const qv = efis.inHg ? (F.qnhIn / 100).toFixed(2) : String(Math.round(F.qnh));
         if (!(baroFlash && !blinkOn(500))) {
             const bx = (AX0 + AX1) / 2 + 6, by = TB + 46;
@@ -3078,7 +3083,7 @@
         baroPush() {
             if (!F.power) return;
             const was = F.baroStd;
-            F.baroStd = false; F.qnhPre = false;
+            F.baroStd = false; F.qnhPre = false; F.baroFlash = false;
             if (was || !fcu.qnhMatch()) {
                 const q = fcu.atisQnh();
                 const v = efis.inHg ? (F.qnhIn / 100).toFixed(2) : F.qnh;
@@ -3090,7 +3095,7 @@
         baroPull() {
             if (!F.power) return;
             if (!F.baroStd) A.toast('氣壓基準設 STD（1013 hPa／29.92 inHg）：高度以飛行高度層（FL）顯示。');
-            F.baroStd = true; F.qnhPre = false;
+            F.baroStd = true; F.qnhPre = false; F.baroFlash = false;
             ind();
         },
         unit(inHg) { efis.inHg = inHg; efisClick(); fcu.invalidate(); },

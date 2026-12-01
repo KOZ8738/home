@@ -10826,7 +10826,7 @@ radarBar=function(){const el=$("#radarBar");if(!el)return;const wrap=el.parentEl
   const playB=`<button type="button" class="rbx-ic" data-rb="play" aria-label="${RADAR.play?"Pause":"Play"} radar loop">${RADAR.play?'<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'}</button>`;
   /* MUI: the chip */
   if(!RBX.full){const h=`<div class="rbm-in">${playB}<button type="button" class="rbm-t${live?" live":""}" data-rb="full" aria-expanded="false" aria-label="Radar ${rbZ(f.time)}, ${live?"latest":ago+" min ago"}. Show radar timeline"><svg viewBox="0 0 24 24" aria-hidden="true" class="rd"><path d="M12 12 19 5"/><path d="M5.6 5.6a9 9 0 1 0 12.8 0M8.5 8.5a5 5 0 1 0 7 0"/><circle cx="12" cy="12" r="1.3"/></svg><b>${rbZ(f.time)}</b><span>${live?"Latest":ago+" min"}</span><svg viewBox="0 0 24 24" aria-hidden="true" class="cv"><path d="M6 15l6-6 6 6"/></svg></button></div>`;
-    if(el._rbh!==h){const fk=el.contains(document.activeElement)&&document.activeElement.dataset.rb;el._rbh=h;el.innerHTML=h;if(fk){const q=el.querySelector(`[data-rb="${fk}"]`);if(q)q.focus()}}return}
+    if(el._rbh!==h){const fk=rbFocusSel(el);el._rbh=h;el.innerHTML=h;if(fk){const q=el.querySelector(fk);if(q)q.focus()}}return}
   /* a label under the half hours; under every frame when there are few */
   const lab=k=>n<=7||new Date(F[k].time*1000).getUTCMinutes()%30===0;
   /* asked for at every frame of a pan: only rewritten when it changes, so a press on a button is not lost */
@@ -10840,8 +10840,10 @@ radarBar=function(){const el=$("#radarBar");if(!el)return;const wrap=el.parentEl
       <div class="rbx-track" data-rbtrack role="slider" tabindex="0" aria-label="Radar frame" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="${i+1}" aria-valuetext="${rbZ(f.time)}">
         ${F.map((q,k)=>`<i class="${k<i?"p":k===i?"c":""}${lab(k)?" l":""}">${lab(k)?`<span>${rbZ(q.time)}</span>`:""}</i>`).join("")}<em style="left:${((i+.5)/n*100).toFixed(2)}%"></em></div>
       <button type="button" class="rbx-ic" data-rb="next" aria-label="Later frame"><svg viewBox="0 0 24 24" class="s"><path d="M9 5l7 7-7 7"/></svg></button></div>`;
-  if(el._rbh!==html){const fk=el.contains(document.activeElement)&&document.activeElement.dataset.rb;/* MUI: keep the focus on the pressed button */
-    el._rbh=html;el.innerHTML=html;if(fk){const q=el.querySelector(`[data-rb="${fk}"]`);if(q)q.focus()}}};
+  if(el._rbh!==html){const fk=rbFocusSel(el);/* MUI: keep the focus on the pressed button or the timeline */
+    el._rbh=html;el.innerHTML=html;if(fk){const q=el.querySelector(fk);if(q)q.focus()}}};
+/* MUI: what in the radar strip has the focus (a button, or the timeline slider, which has no data-rb), to give it back after a redraw */
+function rbFocusSel(el){const a=document.activeElement;if(!a||!el.contains(a))return"";return a.dataset.rb?`[data-rb="${a.dataset.rb}"]`:a.hasAttribute("data-rbtrack")?"[data-rbtrack]":""}
 /* MUI: open the timeline from the chip, fold it back; the focus goes to the button that does the opposite */
 function rbFull(on){RBX.full=!!on;store.set("rbFull",RBX.full);radarBar();const q=document.querySelector(`#radarBar [data-rb="${on?"min":"full"}"]`);if(q)q.focus()}
 function rbAt(x){const t=document.querySelector("#radarBar [data-rbtrack]");if(!t||!RADAR.frames.length)return;const r=t.getBoundingClientRect(),n=RADAR.frames.length,k=Math.max(0,Math.min(n-1,Math.floor((x-r.left)/r.width*n)));if(k!==RADAR.i){radarPlay(false);radarSet(k)}}
@@ -11521,7 +11523,9 @@ document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;
    was opened (a tap, the keyboard, the radar timeline's Layers button); a tap or click anywhere else, the focus moving
    elsewhere, or Esc closes it, and after Esc the focus goes back to what opened it. Opened from the keyboard, the
    focus moves into it (the panels come later in the page than their buttons); ↑ ↓ move along the ⋯ menu. */
-const MPOP={ml:["#mlPanel","#mlBtn"],wx:["#wxPanel","#wxBtn"],mc:["#mcMenu","#mcMore"],from:{}};
+/* MUI: the radar strip's Layers button opens Weather too: counted as Weather's own, so the strip's redraw (which gives the
+   focus back to it at every frame while the loop plays) does not close the panel it just opened */
+const MPOP={ml:["#mlPanel","#mlBtn"],wx:["#wxPanel","#wxBtn",'[data-rb="layers"]'],mc:["#mcMenu","#mcMore"],from:{}};
 function mpIsOpen(k){const p=document.querySelector(MPOP[k][0]);return!!(p&&!p.hidden)}
 function mpClose(k){if(!mpIsOpen(k))return;
   if(k==="mc")mcMenu(false);else if(k==="wx")wxPanelSet(false);

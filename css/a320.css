@@ -1716,7 +1716,6 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
 .ew-scale { fill: none; stroke: var(--p-white); stroke-width: 1.6; }
 .ew-red { fill: none; stroke: var(--p-red); }
 .ew-amb { stroke: var(--p-amber); }
-.ew-trans { fill: none; stroke: var(--p-green); stroke-dasharray: 3 2; }
 .ew-cmd { stroke: var(--p-green); }
 .ew-tla { fill: none; stroke: var(--p-cyan); stroke-width: 1.8; }
 .ew-ndl { stroke-linecap: round; }
@@ -1805,6 +1804,11 @@ html.ck-fs .ck-fs-btn { background-color: var(--accent); color: var(--dark-2); }
     .ew-pulse { animation: none; }
 }
 /* /ECM */
+/* LFT ---------- E/WD：transient N1 四段弧、N1 trend 三角形、N1／EGT 超限記號 ---------- */
+.ew-trans4 { fill: none; stroke: var(--p-green); }
+.ew-trend { fill: var(--p-green); }
+.ew-xmark { stroke: var(--p-red); }
+/* /LFT */
 /* EFI ---------- EFIS 控制面板（機長側）、PFD／ND 畫布、FMA 字型與 10 秒白框、FCU 的 TRK-FPA 鈕 ---------- */
 .ck-pfd .efi-cv,
 .ck-nd .efi-cv { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }

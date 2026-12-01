@@ -37,10 +37,13 @@
             flt: air ? 'KOZ8738' : '', from: air ? (dest === 'RCTP' ? 'RCKH' : 'RCTP') : '', to: air ? dest : '',
             ci: air ? 30 : null, crz: air ? (scn === 'cruise' ? 350 : 240) : null,
             v1: null, vr: null, v2: null, qnh: '1013', temp: '15', trans: '11000', flex: null, flaps: '',
+            // 零油重（噸）和重心：空中情境當作已經輸入 58.0/27.0；冷艙沒輸入（飛行程式照樣用 58.0 假設）
+            zfw: air ? 58.0 : null, zfwcg: air ? 27.0 : null,
             f: {}
         };
         // 巡航高度層也給飛行程式用（爬到這個高度會顯示 ALT CRZ）
         api().setCrz(M.d.crz);
+        if (api().setZfw) api().setZfw(M.d.zfw);
     };
 
     // 可以自由輸入的欄位（只是顯示用）：存在 M.d.f 裡
@@ -115,25 +118,47 @@
         const f = A.sys.state.fuel;
         return (f.L + f.C + f.R) / 1000;
     }
+    // 毛重（噸）：飛行程式算的（ZFW＋油量；沒輸入 ZFW 時用 58.0）
+    const gwT = () => (api().gw ? api().gw() : 58 + fuelT());
     function initB() {
         const fob = fuelT();
-        const zfw = 58.0;
+        const d = M.d;
+        const zfw = typeof d.zfw === 'number' ? d.zfw : 58.0;
         const plan = api().plan();
         const dest = plan[plan.length - 1];
         const trip = Math.min(fob - 1.5, dest.cum / 450 * 2.5);
         const tripMin = Math.round(dest.cum / 450 * 60);
         const fmtT = (m) => pad(Math.floor(m / 60), 2) + pad(m % 60, 2);
+        const zfwTxt = typeof d.zfw === 'number' ? S(`${d.zfw.toFixed(1)}/${(d.zfwcg || 27).toFixed(1)}`, 'c') : S(`${box(4)}/${box(4)}`, 'a');
         return {
             title: L('', S('↔'), S('INIT')),
             rows: [
-                [L('TAXI', 'ZFW/ZFWCG'), L(S('0.2', 'c', true), S(`${zfw.toFixed(1)}/27.0`, 'c'))],
+                [L('TAXI', 'ZFW/ZFWCG'), L(S('0.2', 'c', true), zfwTxt)],
                 [L('TRIP/TIME', 'BLOCK'), L(S(`${Math.max(0, trip).toFixed(1)}/${fmtT(tripMin)}`, 'g', true), S(fob.toFixed(1), 'c'))],
                 [L('RTE RSV/%'), L(S('0.2/5.0', 'c', true), '')],
                 [L('ALTN/TIME', 'TOW'), L(S('----/----', 'w', true), S((zfw + fob - 0.2).toFixed(1), 'g', true))],
                 [L('FINAL/TIME', 'LW'), L(S('1.1/0030', 'c', true), S((zfw + fob - Math.max(0, trip)).toFixed(1), 'g', true))],
                 [L('EXTRA/TIME', 'TRIP WIND'), L(S(`${Math.max(0, fob - trip - 1.5).toFixed(1)}/----`, 'g', true), S('HD000', 'c', true))]
             ],
-            lsk: {},
+            lsk: {
+                // ZFW/ZFWCG：例如 60.5/27.5、60.5 或 /28（飛行程式用 ZFW＋油量算 VLS、F、S、綠點、VAPP）
+                R1: (sp) => {
+                    if (!sp) return 'NOT ALLOWED';
+                    const m = sp.match(/^(\d{2}(?:\.\d)?)?(?:\/(\d{1,2}(?:\.\d)?))?$/);
+                    if (!m || (!m[1] && !m[2])) return 'FORMAT ERROR';
+                    if (m[1]) {
+                        const z = Number(m[1]);
+                        if (z < 35 || z > 64.5) return 'ENTRY OUT OF RANGE';
+                        d.zfw = z;
+                    } else if (typeof d.zfw !== 'number') return 'FORMAT ERROR';
+                    if (m[2]) {
+                        const cg = Number(m[2]);
+                        if (cg < 8 || cg > 50) return 'ENTRY OUT OF RANGE';
+                        d.zfwcg = cg;
+                    } else if (!d.zfwcg) d.zfwcg = 27.0;
+                    if (api().setZfw) api().setZfw(d.zfw);
+                }
+            },
             slewX: () => { M.sub = 0; }
         };
     }
@@ -209,7 +234,7 @@
         const d = M.d;
         const plan = api().plan();
         const to = plan.find((p) => p.type === 'to') || plan[plan.length - 1];
-        const gw = 58 + fuelT();
+        const gw = gwT();
         const opt = Math.min(390, Math.round((392 - (gw - 60) * 2.2) / 10) * 10);
         const app = ph === 'APPR';
         const titleName = { PREFLIGHT: 'PREFLIGHT', 'TAKE OFF': 'TAKE OFF', CLB: 'CLB', CRZ: 'CRZ', DES: 'DES', APPR: 'APPR', 'GO AROUND': 'GO AROUND', DONE: 'DONE' }[ph] || ph;
@@ -243,11 +268,12 @@
         const vSp = (v) => (v !== null ? S(String(v), 'c') : S(box(3), 'a'));
         const vEntry = (key) => (sp) => {
             if (!sp) return 'NOT ALLOWED';
-            if (sp === 'CLR') { d[key] = null; if (key === 'vr') api().setVR(null); if (key === 'v2') api().setV2(null); return; }
+            if (sp === 'CLR') { d[key] = null; if (key === 'vr') api().setVR(null); if (key === 'v2') api().setV2(null); if (key === 'v1' && api().setV1) api().setV1(null); return; }
             if (!/^\d{2,3}$/.test(sp)) return 'FORMAT ERROR';
             const v = Number(sp);
             if (v < 90 || v > 200) return 'ENTRY OUT OF RANGE';
             d[key] = v;
+            if (key === 'v1' && api().setV1) api().setV1(v);   // PFD 速度帶上的「1」
             if (key === 'vr') api().setVR(v);
             if (key === 'v2') api().setV2(v);   // SRS 用 V2＋10
             if (d.v1 && d.vr && d.v2 && !(d.v1 <= d.vr && d.vr <= d.v2)) say('V1/VR/V2 DISAGREE');
@@ -269,13 +295,16 @@
         // THR RED／ACC、ENG OUT ACC：跑道標高＋1500 呎（飛行程式的推力減小高度是離地 1500 呎）
         const accAlt = String(Math.round((fl.elev || 0) + 1500));
         const mode = fl.spdMgd && !fl.spdPreset ? 'MANAGED' : 'SELECTED';
+        // F、S、綠點（DSC-22_10-50-20）：用目前的毛重算（ZFW＋油量）
+        const sp = api().speeds ? api().speeds() : null;
+        const cs = (k, lab) => (sp ? S(`${lab}=${Math.round(sp[k])}`, 'g') : S(''));
         if (name === 'TAKE OFF') {
             return {
                 title: L('', '', S('TAKE OFF', tcol)),
                 rows: [
-                    [L('V1', 'RWY'), L(vSp(d.v1), S(api().runway().rwy, 'g'))],
-                    [L('VR', 'TO SHIFT'), L(vSp(d.vr), free('toShift', '[M][    ]*'))],
-                    [L('V2', 'FLAPS/THS'), L(vSp(d.v2), free('flaps', '[ ]/[    ]'))],
+                    [L('V1', 'RWY', 'FLP RETR'), L(vSp(d.v1), S(api().runway().rwy, 'g'), cs('f', 'F'))],
+                    [L('VR', 'TO SHIFT', 'SLT RETR'), L(vSp(d.vr), free('toShift', '[M][    ]*'), cs('s', 'S'))],
+                    [L('V2', 'FLAPS/THS', 'CLEAN'), L(vSp(d.v2), free('flaps', '[ ]/[    ]'), cs('gd', 'O'))],
                     [L('TRANS ALT', 'FLEX TO TEMP'), L(S(d.trans, 'c', true), S(d.flex !== null ? d.flex + '°' : '[ ]°', 'c'))],
                     [L('THR RED/ACC', 'ENG OUT ACC'), L(S(accAlt + '/' + accAlt, 'c', true), S(accAlt, 'c', true))],
                     [L('', 'NEXT '), L('', S('PHASE>'))]
@@ -299,14 +328,20 @@
             const dh = api().getDH(), mda = api().getMDA();
             const wc = A.fcu.cfg;
             const ty = A.fcu.cfg.type === 'rnav' ? 'RNV' : 'ILS';
+            // VAPP＝VLS（著陸構型）＋max(5, 塔台逆風÷3，最多 15)；機組可以改（L5，CLR 回到算出來的值）。
+            // LDG CONF：FULL（預設）或 CONF 3（R4／R5 選，選中的是綠色大字）
+            const c3 = api().getLdgConf3 ? api().getLdgConf3() : false;
+            const vSel = api().getVappSel ? api().getVappSel() : null;
+            const vapp = sp ? sp.vapp : api().vapp();
+            const vls = sp ? Math.round(sp.vlsLdg) : 123;
             return {
                 title: L('', '', S('APPR', tcol)),
                 rows: [
-                    [L('QNH', 'FINAL'), L(S(d.qnh, 'c'), S(ty + api().runway().rwy, 'g'))],
-                    [L('TEMP', 'MDA'), L(S(d.temp + '°', 'c', true), mda !== null ? S(String(mda), 'c') : S('[    ]', 'c'))],
-                    [L('MAG WIND', 'DH'), L(S(`${pad(wc.windDir, 3)}°/${pad(wc.windSpd, 3)}`, 'c', true), dh === 'NO' ? S('NO', 'c') : dh !== null ? S(String(dh), 'c') : S('[    ]', 'c'))],
-                    [L('TRANS FL', 'LDG CONF'), L(S('FL' + pad(api().getTransFl(), 3), 'c', !d.transFlSet), S('FULL', 'g'))],
-                    [L('VAPP  VLS'), L([S(String(api().vapp()).padEnd(6, ' '), 'c', true), S('123', 'g', true)], S('*CONF3', 'c', true))],
+                    [L('QNH', 'FINAL', 'FLP RETR'), L(S(d.qnh, 'c'), S(ty + api().runway().rwy, 'g'), cs('f', 'F'))],
+                    [L('TEMP', 'MDA', 'SLT RETR'), L(S(d.temp + '°', 'c', true), mda !== null ? S(String(mda), 'c') : S('[    ]', 'c'), cs('s', 'S'))],
+                    [L('MAG WIND', 'DH', 'CLEAN'), L(S(`${pad(wc.windDir, 3)}°/${pad(wc.windSpd, 3)}`, 'c', true), dh === 'NO' ? S('NO', 'c') : dh !== null ? S(String(dh), 'c') : S('[    ]', 'c'), cs('gd', 'O'))],
+                    [L('TRANS FL', 'LDG CONF'), L(S('FL' + pad(api().getTransFl(), 3), 'c', !d.transFlSet), c3 ? S('CONF3', 'g') : S('CONF3*', 'c', true))],
+                    [L('VAPP  VLS'), L([S(String(Math.round(vapp)).padEnd(6, ' '), 'c', vSel === null), S(String(vls), 'g', true)], c3 ? S('FULL*', 'c', true) : S('FULL', 'g'))],
                     [L(' PREV', 'NEXT '), L(S('<PHASE'), S('PHASE>'))]
                 ],
                 lsk: Object.assign({
@@ -338,7 +373,17 @@
                         d.transFlSet = true;
                         api().setTransFl(v);
                     },
-                    L3: () => 'NOT ALLOWED', R4: () => 'NOT ALLOWED'
+                    L3: () => 'NOT ALLOWED',
+                    R4: (sp2) => { if (sp2) return 'NOT ALLOWED'; if (api().setLdgConf3) api().setLdgConf3(true); },
+                    R5: (sp2) => { if (sp2) return 'NOT ALLOWED'; if (api().setLdgConf3) api().setLdgConf3(false); },
+                    L5: (sp2) => {
+                        if (!sp2) return 'NOT ALLOWED';
+                        if (sp2 === 'CLR') { if (api().setVapp) api().setVapp(null); return; }
+                        if (!/^\d{2,3}$/.test(sp2)) return 'FORMAT ERROR';
+                        const v = Number(sp2);
+                        if (v < 90 || v > 200 || (sp && v < Math.round(sp.vlsLdg))) return 'ENTRY OUT OF RANGE';
+                        if (api().setVapp) api().setVapp(v);
+                    }
                 }, prevNext('APPR'))
             };
         }
@@ -374,13 +419,13 @@
         const dest = plan[plan.length - 1];
         const fob = fuelT();
         const efob = Math.max(0, fob - dest.cum / 450 * 2.5);
-        const gw = 58 + fob;
+        const gw = gwT();
         return {
             title: L('', '', S('FUEL PRED')),
             rows: [
                 [L(' AT', 'EFOB', 'UTC'), L(S(dest.n, 'w'), S(efob.toFixed(1), 'g'), S(dest.eta, 'g'))],
                 [L(''), L(S('----', 'w'), S('----', 'w'), S('----', 'w'))],
-                [L('RTE RSV/%', 'ZFW/ZFWCG'), L(S('0.2/5.0', 'c', true), S('58.0/27.0', 'c'))],
+                [L('RTE RSV/%', 'ZFW/ZFWCG'), L(S('0.2/5.0', 'c', true), typeof M.d.zfw === 'number' ? S(`${M.d.zfw.toFixed(1)}/${(M.d.zfwcg || 27).toFixed(1)}`, 'c') : S(`${box(4)}/${box(4)}`, 'a'))],
                 [L('ALTN/TIME', 'FOB'), L(S('----/----', 'w', true), [S(fob.toFixed(1), 'g'), S('  FF+FQ', 'g', true)])],
                 [L('FINAL/TIME', 'GW/CG'), L(S('1.1/0030', 'c', true), S(`${gw.toFixed(1)}/28.0`, 'g', true))],
                 [L('MIN DEST FOB', 'EXTRA/TIME'), L(S('2.2', 'c', true), S(`${Math.max(0, efob - 2.2).toFixed(1)}/----`, 'g', true))]

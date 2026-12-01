@@ -25,7 +25,7 @@
     <!-- /shared:head -->
     <link rel="preload" href="fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="style.css?v=f3a035b5">
-    <link rel="stylesheet" href="css/a320.css?v=3864d63d">
+    <link rel="stylesheet" href="css/a320.css?v=ddf35e00">
 </head>
 <body>
 
@@ -149,6 +149,11 @@
                 </div>
                 <p class="ck-readout caption-5" id="readout" aria-live="off"></p>
 
+                <!-- LEV：中央座操縱桿（減速板、推力桿、襟翼）和起落架手柄，內容由 js/a320-fcu.js 建立 -->
+                <div class="ck-panel ck-pedlev" id="ckLevers" role="group" aria-label="中央座操縱桿：減速板、推力桿、襟翼和起落架手柄"></div>
+                <p class="ck-hint caption-5">拖曳手柄（觸控也可以）。鍵盤：T／Shift＋T 推力桿往前／往後一檔（IDLE 再往後是反推，只在地面展開），F／Shift＋F 襟翼放／收一段，G 起落架手柄，B／Shift＋B 減速板伸出／收回，收到 RET 後再按 Shift＋B（或按 ARM）預位地面擾流板，P 停留煞車。手柄有焦點時也可以用方向鍵、Page Up／Page Down。</p>
+                <!-- /LEV -->
+
                 <div class="ck-ped">
                     <div class="ck-mcdu-wrap">
                         <h3 class="sr-only">MCDU</h3>
@@ -232,11 +237,13 @@
                         <button class="ck-mw-b ck-mw-warn" id="mwWarn" type="button" aria-pressed="false"><span>MASTER</span><b>WARN</b></button>
                         <button class="ck-mw-b ck-mw-caut" id="mwCaut" type="button" aria-pressed="false"><span>MASTER</span><b>CAUT</b></button>
                     </div>
-                    <div class="ck-ecam">
-                        <div class="ck-ewd" id="ewd" aria-label="警告與備忘"></div>
-                        <div class="ck-sd" id="sd" aria-label="系統頁"></div>
+                    <!-- ECM：E/WD（發動機儀表＋警告備忘）、SD、ECAM 控制面板（a320-ecam.js 產生內容） -->
+                    <div class="ck-ecam ecm-ecam">
+                        <div class="ck-ewd ecm-du" id="ewd" aria-label="E/WD：發動機儀表、警告與備忘"></div>
+                        <div class="ck-sd ecm-du" id="sd" aria-label="SD：系統頁與 STATUS"></div>
                     </div>
-                    <div class="ck-ecam-btns" id="ecamPages" role="group" aria-label="ECAM 系統頁"></div>
+                    <div class="ck-ecam-btns" id="ecamPages" role="group" aria-label="ECAM 控制面板"></div>
+                    <!-- /ECM -->
                 </div>
                 <div class="ck-card">
                     <h2 class="title-4">冷艙啟動流程</h2>
@@ -271,12 +278,12 @@
     <script src="config.js?v=efa2ead6"></script>
     <script src="site.js?v=a29b4eda"></script>
     <script src="js/a320-ui.js?v=c9f92514"></script>
-    <script src="js/a320-snd.js?v=4e357d3c"></script>
-    <script src="js/a320-sys.js?v=ef71cdea"></script>
-    <script src="js/a320-ecam.js?v=eec531ee"></script>
-    <script src="js/a320-fault.js?v=81875513"></script>
-    <script src="js/a320-mcdu.js?v=23f0584e"></script>
-    <script src="js/a320-fcu.js?v=b5aab344"></script>
+    <script src="js/a320-snd.js?v=b9b966cd"></script>
+    <script src="js/a320-sys.js?v=c3d37a51"></script>
+    <script src="js/a320-ecam.js?v=e48948e4"></script>
+    <script src="js/a320-fault.js?v=50ba1c4d"></script>
+    <script src="js/a320-mcdu.js?v=53e567d3"></script>
+    <script src="js/a320-fcu.js?v=6330e4ce"></script>
     <script src="js/a320.js?v=28bf42d7"></script>
 </body>
 </html>

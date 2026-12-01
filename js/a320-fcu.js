@@ -1,7 +1,9 @@
 // FCU（飛行控制單元）、簡化的飛行模型、PFD 精簡版、平面地圖。
 // 座標：以「跑道座標」計算——跑道入口在原點，跑道沿 +x 延伸 1.5 海里，內部航向 090。
 // 選別的跑道時，只是把顯示的航向和地圖轉 (跑道航向 − 90) 度；機場標高加在高度上。
-// 這是教學示意：風在各高度都一樣、沒有風切，沒有襟翼和起落架的細節，物理量都是簡化的。
+// 這是教學示意：風在各高度都一樣、沒有風切，物理量都是簡化的。
+// 中央座的推力桿、襟翼、減速板和起落架手柄（LEV）在下面的「操縱桿」段落：推力用一條很簡單的能量式
+// （推力／重量 − 阻力／重量 − 爬升角）算速度變化，阻力隨襟翼、起落架、減速板增加；不是完整的飛行模型。
 (function (root) {
     'use strict';
 
@@ -97,6 +99,149 @@
     fcu.machOf = machOf;
     fcu.iasFromMach = iasFromMach;
 
+    /* LEV：中央座操縱桿、推力、特性速度 */
+    // ---------- 操縱桿與構型 ----------
+    // 推力桿角度 TLA（度）：−20 REV MAX、−6 REV IDLE、0 IDLE、25 CL、35 FLX/MCT、45 TOGA（DSC-70-90-20）
+    const TLA = { REV: -20, REVI: -6, IDLE: 0, CL: 25, FLX: 35, TOGA: 45 };
+    const TLA_STEPS = [TLA.REV, TLA.REVI, TLA.IDLE, TLA.CL, TLA.FLX, TLA.TOGA];
+    const near = (v, d) => Math.abs(v - d) <= 0.6;
+    const isRev = (v) => v <= -3;
+    // 構型索引：0 乾淨、1 CONF 1、2 CONF 1+F、3 CONF 2、4 CONF 3、5 FULL；[縫翼°, 襟翼°]（DSC-27-30-20）
+    const SURF = [[0, 0], [18, 0], [18, 10], [22, 15], [22, 20], [27, 35]];
+    const CONF_N = ['0', '1', '1+F', '2', '3', 'FULL'];
+    const VFE_T = [Infinity, 230, 215, 200, 185, 177];   // PRO-ABN-OVERSPEED 的 VFE
+    const VS64 = [148, 126, 117, 112, 110, 106];          // 64 噸時的 1g 失速速度 VS（示意值，依重量開根號換算）
+    const ZFW_DEF = 58.0;                                 // 沒在 MCDU INIT B 輸入 ZFW 時假設的零油重（噸）
+    const SLAT_RATE = 1.5, FLAP_RATE = 1.4;              // 縫翼、襟翼移動速度（°/秒，兩套液壓都有時）
+    const GEAR_UP_T = 11, GEAR_DN_T = 13;                // 起落架收起／放下約幾秒
+    const G_KT = 19.07;                                   // 1 g 換算成每秒幾節
+    const leverConf = () => [0, F.conf1F ? 2 : 1, 3, 4, 5][F.flapLever || 0];
+    // 縫翼、襟翼實際到位的構型（兩個都到了才算）
+    function achConf() {
+        let k = 0;
+        for (let i = 1; i < SURF.length; i++) if (F.slatPos >= SURF[i][0] - 0.5 && F.flapPos >= SURF[i][1] - 0.5) k = i;
+        return k;
+    }
+    function grossWt() {
+        const s = A.sys && A.sys.state;
+        const fuel = s && s.fuel ? (s.fuel.L + s.fuel.C + s.fuel.R) / 1000 : 0;
+        return (typeof F.zfw === 'number' ? F.zfw : ZFW_DEF) + fuel;
+    }
+    // 特性速度（DSC-22_10-50-20）：VLS＝1.13 VS（起飛，收過一段襟翼前）、1.23 VS、乾淨 1.28 VS；
+    // F ≈ 1.2 VS(1+F)、S ≈ 1.235 VS(乾淨)、綠點＝2×重量（噸）＋85，FL200 以上每千呎加 1 節；
+    // VFE／VFE NEXT（PRO-ABN-OVERSPEED）；VMAX＝VMO/MMO（350/.82）、VLE（280/.67）、VFE 取最小；
+    // VAPP＝VLS（著陸構型）＋max(5, 塔台逆風÷3，最多 15)（DSC-22_30-60-20）
+    function speeds() {
+        const W = grossWt(), r = Math.sqrt(W / 64);
+        const alt = F.alt || 0;
+        const hi = Math.max(0, alt - 20000) / 1000;
+        const kA = achConf(), kL = leverConf();
+        const vs = VS64[kA] * r;
+        const fac = kA === 0 ? 1.28 : F.toVls ? 1.13 : 1.23;
+        const vls = vs * fac + hi * 1.2 + 6 * (F.sbEff || 0);
+        const gd = 2 * W + 85 + hi;
+        const vfe = VFE_T[Math.max(kA, kL)];
+        const nxt = [1, 3, 4, 5, null][F.flapLever || 0];
+        const vfeNext = nxt === null ? null : VFE_T[nxt];
+        const gearOut = F.gearPos > 0.001 || F.gearLever === 'DOWN';
+        const vle = gearOut ? Math.min(280, iasFromMach(0.67, alt)) : Infinity;
+        const vmo = Math.min(350, iasFromMach(0.82, alt));
+        const vmax = Math.min(vmo, vle, vfe);
+        const kind = vmax === vmo ? 'vmo' : vmax === vle ? 'vle' : 'vfe';
+        const vlsLdg = 1.23 * VS64[F.ldgConf3 ? 4 : 5] * r;
+        const hw = Math.max(0, fcu.windComp().head);
+        const vappC = Math.round(vlsLdg + Math.max(5, Math.min(15, hw / 3)));
+        const vapp = typeof F.vappSel === 'number' ? F.vappSel : vappC;
+        return {
+            W, vs, vls, gd, f: 1.2 * VS64[2] * r, s: 1.235 * VS64[0] * r, vfe, vfeNext, vle, vmo, vmax, kind,
+            vlsLdg, vappC, vapp, kA, kL,
+            // 高攻角保護速度（正常法則）：α PROT、α FLOOR（在 PROT 和 MAX 之間）、α MAX
+            aprot: vs * 1.11 + hi * 1.2, afloor: vs * 1.075 + hi * 1.2, amax: vs * 1.04 + hi * 1.2
+        };
+    }
+    fcu.speeds = speeds;
+
+    // ---------- 推力：N1 限制（CFM56-5B 的示意值；FCOM 沒有 N1 表）----------
+    function n1Rating() {
+        const a = Math.max(0, F.alt || 0) / 1000;
+        const toga = Math.min(100, 89 + a * 0.13);
+        const mct = Math.min(toga - 0.5, 86.5 + a * 0.16);
+        const cl = Math.min(mct - 0.5, 82 + a * 0.21);
+        const oat = isa(F.elev || 0).T - 273.15;   // 機場的外界溫度（這裡用標準大氣）
+        // 落地之後（FMS 的 DONE 階段）起飛資料作廢：地面推力限制回到 TOGA
+        const landed = (F.phase === 'ROLL' && !F.rto) || (F.phase === 'GND' && !!F.touchdownMsg);
+        const flexOk = typeof F.flex === 'number' && F.flex > oat && !landed;
+        // FLEX：溫度比外界高才有效（DSC-70-30-40），每高 1 °C 約少 0.13% N1，最多少約 8%，不會低於 CL
+        const flx = flexOk ? clamp(toga - (F.flex - oat) * 0.13, Math.max(cl, toga - 8), toga) : mct;
+        // 慢車：地面 19.5%；空中隨高度升高，襟翼放下時是進場慢車（DSC-70-20）
+        const idle = F.phase !== 'AIR' ? 19.5 : 22 + a * 0.4 + (F.flapLever > 0 ? 3 : 0);
+        return { toga, mct, cl, flx, flexOk, oat, idle, rev: 71, revIdle: 21 };
+    }
+    // 推力桿位置 → N1（手動推力：各檔之間線性內插）
+    function leverN1(t, R, onGnd) {
+        const mx = F.flxMode ? R.flx : R.mct;
+        if (isRev(t)) {
+            if (!onGnd) return R.idle;   // 空中反推不會展開
+            return t >= TLA.REVI ? R.revIdle : R.revIdle + (R.rev - R.revIdle) * clamp((TLA.REVI - t) / (TLA.REVI - TLA.REV), 0, 1);
+        }
+        if (t <= 0) return R.idle;
+        if (t <= TLA.CL) return R.idle + (R.cl - R.idle) * t / TLA.CL;
+        if (t <= TLA.FLX) return R.cl + (mx - R.cl) * (t - TLA.CL) / (TLA.FLX - TLA.CL);
+        return mx + (R.toga - mx) * clamp((t - TLA.FLX) / (TLA.TOGA - TLA.FLX), 0, 1);
+    }
+    // N1 ↔ 推力（佔 TOGA 推力的比例）：推力大約和 (N1 超過慢車的比例)^1.8 成正比
+    const fracOf = (n1, R) => Math.pow(clamp((n1 - R.idle) / (R.toga - R.idle), 0, 1.15), 1.8);
+    const n1Of = (fr, R) => R.idle + (R.toga - R.idle) * Math.pow(clamp(fr, 0, 1.2), 1 / 1.8);
+    // 兩具發動機 TOGA 推力／重量（海平面約 0.35，隨高度和馬赫數遞減）
+    function tmaxW() {
+        const m = machOf(Math.max(0, F.ias), F.alt);
+        return 24 / grossWt() * Math.pow(isa(F.alt).delta, 0.75) * (1 - 0.35 * m + 0.2 * m * m);
+    }
+    // 實際推力／重量：用發動機現在的 N1（a320-sys.js 的引擎模型）；反推展開時是負的
+    function thrustW(R) {
+        const e = A.sys.state.eng;
+        let s = 0;
+        for (let i = 0; i < 2; i++) {
+            if (!e[i] || e[i].s !== 'run') continue;
+            if (F.rev[i] > 0.5) s -= 0.3 * F.rev[i] * clamp((e[i].n1 - R.revIdle) / (R.rev - R.revIdle), 0.05, 1);
+            else s += fracOf(e[i].n1, R);
+        }
+        return s / 2 * tmaxW();
+    }
+    // 阻力／重量：乾淨構型的拋物線阻力（綠點速度是最小阻力速度，最大升阻比約 17.5），
+    // 加上縫翼、襟翼、起落架、減速板的增量
+    function dragW(ias, gd, clean) {
+        const v = Math.max(80, ias);
+        const base = 0.057 * 0.5 * (Math.pow(v / gd, 2) + Math.pow(gd / v, 2));
+        if (clean) return base;
+        return base + 0.0004 * F.slatPos + 0.0011 * F.flapPos + 0.02 * F.gearPos + 0.03 * F.sbEff;
+    }
+    // 給 ECAM：推力限制模式和 N1（DSC-70-30-30：推力桿在兩檔之間時用較高那一檔）
+    fcu.thrLimit = function () {
+        const R = n1Rating();
+        const t = F.tla || [0, 0];
+        const mx = Math.max(t[0], t[1]);
+        if (t.every(isRev) && F.phase !== 'AIR') return { mode: 'MREV', n1: R.rev };
+        const gndTo = F.phase !== 'AIR';
+        if (mx > TLA.FLX + 0.6 || F.autoToga) return { mode: 'TOGA', n1: R.toga };
+        if (mx > TLA.CL + 0.6 || gndTo) {
+            if (F.flxMode || (gndTo && R.flexOk)) return { mode: 'FLX', n1: R.flx, flexT: F.flex };
+            return gndTo && mx <= TLA.CL + 0.6 ? { mode: 'TOGA', n1: R.toga } : { mode: 'MCT', n1: R.mct };
+        }
+        return { mode: 'CL', n1: R.cl };
+    };
+    fcu.tlaDetent = function (i) {
+        const v = (F.tla || [0, 0])[i] || 0;
+        if (isRev(v)) return 'REV';
+        if (near(v, TLA.IDLE)) return 'IDLE';
+        if (near(v, TLA.CL)) return 'CL';
+        if (near(v, TLA.FLX)) return F.flxMode ? 'FLX' : 'MCT';
+        if (near(v, TLA.TOGA)) return 'TOGA';
+        return '';
+    };
+    fcu.n1Cmd = (i) => (F.n1c ? F.n1c[i] : 19.5);
+    /* /LEV */
+
     // ---------- 情境 ----------
     const ROUTES = {
         cruise: [{ x: 30, y: 20, n: 'ALPHA' }, { x: 90, y: 60, n: 'BRAVO' }, { x: 150, y: 60, n: 'CHARLIE' }],
@@ -112,7 +257,27 @@
             hdgMgd: false, hdgSel: 90, hdgPreset: false,
             altSel: 5000, altStep: 100, vsSel: 0, vsPreset: false,
             expedite: false, locArm: false, apprArm: false,
-            lat: '', vert: '', holdAlt: 0, thrust: 0, gearDown: false,
+            lat: '', vert: '', holdAlt: 0, thrust: 0, gearDown: true,
+            /* LEV */
+            // 操縱桿（給 ECAM 和其他程式讀）：襟翼手柄 0–4（0、1、2、3、FULL），conf1F＝1 檔是 1+F；
+            // slatPos／flapPos 實際角度（°）；gearLever 'UP'|'DOWN'、gearPos 0（收好）–1（放下鎖住）；
+            // spdBrk 減速板手柄 0（RET）–1（FULL），spdArm 地面擾流板預位；sbEff 實際減速板、gndSpl 地面擾流板 0–1；
+            // tla 推力桿角度、rev 反推展開 0–1、n1c 每具發動機的 N1 指令
+            flapLever: 0, conf1F: false, slatPos: 0, flapPos: 0, slatLock: false, flapConf: '0',
+            gearLever: 'DOWN', gearPos: 1, spdBrk: 0, spdArm: false, sbEff: 0, sbLatch: false, gndSpl: 0, gsCmd: 0,
+            tla: [0, 0], rev: [0, 0], n1c: [19.5, 19.5],
+            // A/THR：athr＝武裝或作動（FCU 燈亮）、athrActive 作動、athrMode FMA 第 1 欄的模式、manThr 武裝時的 MAN 字樣、
+            // athrLimited 推力被推力桿限制（AUTO FLT A/THR LIMITED）、lvrMsg 第 3 行（LVR CLB／LVR MCT／LVR ASYM）、
+            // thrLk 推力鎖（THR LK，ENG THRUST LOCKED）、aFloor／togaLk（A.FLOOR／TOGA LK）、retard（自動降落 RETARD）
+            athrActive: false, athrMode: '', manThr: '', athrLimited: false, lvrMsg: '', lvrClb: false, lvrChT: 0,
+            thrLk: false, thrLkN1: null, thrLkTla: null, aFloor: false, togaLk: false, retard: false,
+            flxMode: false, autoToga: false, autoTogaT: 0, thrLvrNotSet: false, togaPrev: false, thrRedDone: true,
+            toVls: false, vlsT: 99, fmsAppr: false, zfw: null, ldgConf3: false, vappSel: null, v1: null,
+            rto: false, toBlocked: false, gearRemind: false, revRemind: false, aoa: 0,
+            // gndSplrArm＝spdArm（給 ECAM 的名字）；autoBrk 'OFF'|'LO'|'MED'|'MAX'（AUTO/BRK 鈕）、abActive 自動煞車在煞、
+            // abDecel DECEL 燈；parkBrk 停留煞車手柄
+            gndSplrArm: false, autoBrk: 'OFF', abActive: false, abDecel: false, abT: 0, parkBrk: false, decelG: 0,
+            /* /LEV */
             // 斷開警告（由 a320-fault.js 設定）：AUTO FLT AP OFF（紅）、AP OFF 備忘（紅）、AUTO FLT A/THR OFF、A/THR OFF 備忘（琥珀）
             apOffWarn: false, apOffMemo: false, athrOffWarn: false, athrOffMemo: false,
             route: (ROUTES[name] || []).map((w) => Object.assign({}, w)), wp: 0, trail: [], scenario: name,
@@ -120,19 +285,21 @@
             off: runway().hdg - 90, elev: runway().elev, apprType: cfg.type, ga: false, gaTrk: 90,
             locOK: true, gsOK: true, failAt: null, failWhat: '', minDone: false, hundredDone: false,
             handFly: false, noAutoland: false, windChk: false, gust: 0, gsKt: 0, vxKt: 0, vyKt: 0, trk: 90,
-            // 起飛資料（MCDU PERF TAKE OFF）、起飛／重飛推力、氣壓基準、巡航高度（MCDU INIT）
-            v2: null, flex: null, toThr: '', lvrT: 0, capFrom: '', crzFl: null,
+            // 起飛資料（MCDU PERF TAKE OFF）、推力桿在 TOGA／FLX（toThr）、氣壓基準、巡航高度（MCDU INIT）
+            v2: null, flex: null, toThr: '', capFrom: '', crzFl: null,
             baroStd: false, qnh: 1013, transAlt: 11000, transFl: 110,
             // SRS 記住的速度（單發、重飛）、重飛後武裝的 NAV、ALT* 退回 V/S 的確認倒數、沒有 SRS 時 V/S 接上的倒數
             srsMem: null, gaMem: null, navArm: false, navFrom: null, revT: 0, revWhy: '', vsAt: null
         };
         Object.keys(F).forEach((k) => delete F[k]);
         Object.assign(F, base);
+        // 各情境的起始狀態都一致：巡航＝襟翼 0、起落架收、推力桿 CL、A/THR 作動；
+        // 進場＝CONF 1（S 速度）、起落架收、推力桿 CL；冷艙＝推力桿 IDLE、襟翼 0、起落架放下
         if (name === 'cruise') {
             Object.assign(F, {
                 phase: 'AIR', x: -40, y: 0, alt: 35000, hdg: 74, ap1: true, athr: true,
-                spdMgd: true, hdgMgd: true, altSel: 35000, holdAlt: 35000, lat: 'NAV', vert: 'ALT CRZ', thrust: 0.78, range: 80,
-                crzFl: 350, baroStd: true
+                spdMgd: true, hdgMgd: true, altSel: 35000, holdAlt: 35000, lat: 'NAV', vert: 'ALT CRZ', range: 80,
+                crzFl: 350, baroStd: true, tla: [TLA.CL, TLA.CL], gearLever: 'UP', gearPos: 0, gearDown: false
             });
             F.hdgSel = Math.round(toReal(74));
             F.ias = iasFromMach(0.78, 35000);
@@ -140,17 +307,26 @@
             const a0 = Math.round((F.elev + 3000) / 100) * 100;
             Object.assign(F, {
                 phase: 'AIR', x: -14, y: -2.5, alt: a0, hdg: 60, ias: 180, ap1: true, athr: true, spdMgd: true,
-                spdSel: 180, altSel: a0, holdAlt: a0, lat: 'HDG', vert: 'ALT', thrust: 0.45, range: 20
+                spdSel: 180, altSel: a0, holdAlt: a0, lat: 'HDG', vert: 'ALT', range: 20,
+                tla: [TLA.CL, TLA.CL], gearLever: 'UP', gearPos: 0, gearDown: false,
+                flapLever: 1, conf1F: false, slatPos: 18, flapPos: 0, flapConf: '1', fmsAppr: true
             });
+            F.ias = Math.round(speeds().s);   // CONF 1 的管理速度是 S
+            F.spdSel = F.ias;
             F.hdgSel = Math.round(toReal(60)) || 360;
             const rw = runway().rwy;
             F.route = [{ x: -11, y: 0, n: 'CF' + rw }, { x: -6, y: 0, n: 'FF' + rw }];
         } else {
             F.range = 10;
             F.alt = F.elev;
+            F.parkBrk = true;   // 冷艙：停留煞車拉著
             F.hdgSel = Math.round(toReal(90)) || 360;
             F.altSel = Math.round((F.elev + 5000) / 100) * 100;
         }
+        F.power = A.sys.power();
+        // 發動機 N1 直接對到這個情境的推力指令，省得一開始推力不對（只改 N1）
+        thrustStep(0);
+        try { A.sys.state.eng.forEach((e, i) => { if (e.s === 'run') e.n1 = F.n1c[i]; }); } catch (e) { /* sys 還沒好 */ }
         setupFailure();
         if (fcu.syncEfis) fcu.syncEfis();
         F.power = A.sys.power();
@@ -167,21 +343,27 @@
     function srsIas() {
         const eng = A.sys.enginesRunning();
         if (F.ga) {
-            const lim = speedLimits();
-            const vapp = fcu.api ? fcu.api.vapp() : 128;
-            return Math.min(Math.max(F.gaMem || 0, vapp), lim.vls + (eng >= 2 ? 25 : 15), lim.vmax - 5);
+            const lim = speeds();
+            return Math.min(Math.max(F.gaMem || 0, lim.vapp), lim.vls + (eng >= 2 ? 25 : 15), lim.vmax - 5);
         }
         if (eng < 2 && F.srsMem !== null && F.srsMem !== undefined) return F.srsMem;
         return v2Speed() + 10;
     }
+    // FMS 的進場階段（APPR）：情境一開始就在進場、按了 APPR、或下降中放了襟翼
+    const apprPhase = () => F.fmsAppr || F.apprArm || LAT_APP.includes(F.lat) || F.handFly;
     function managedIas() {
-        if (F.apprArm || LAT_APP.includes(F.lat) || F.handFly) {
-            const h = agl();
-            if (h < 1000) return 135;
-            if (h < 4000) return 135 + ((h - 1000) / 3000) * 55;
-            return 190;
-        }
         if (F.vert === 'SRS') return srsIas();
+        if (apprPhase()) {
+            // 進場的管理速度（DSC-22_30-60-20）：目前構型的機動速度，不低於 VAPP——
+            // 乾淨＝綠點、CONF 1＝S、CONF 2＝F、CONF 3＝F（著陸構型是 FULL 時）或 VAPP、FULL＝VAPP；
+            // 上限是下一個構型的 VFE（FULL 時 VFE−5）
+            const sp = speeds();
+            const L = F.flapLever || 0;
+            let man = L === 0 ? sp.gd : L === 1 ? sp.s : L === 2 ? sp.f : L === 3 ? (F.ldgConf3 ? sp.vapp : sp.f) : sp.vapp;
+            man = Math.max(man, sp.vapp);
+            const top = sp.vfeNext !== null ? sp.vfeNext : sp.vfe - 5;
+            return Math.min(man, top);
+        }
         if (F.alt < 10000) return 250;
         return Math.min(280, iasFromMach(0.78, F.alt));
     }
@@ -197,8 +379,12 @@
         if (F.spdMgd) t = managedIas();
         else t = F.machMode ? iasFromMach(F.machSel, F.alt) : F.spdSel;
         if (F.expedite && ['OP CLB', 'OP DES', 'CLB', 'DES'].includes(F.vert)) t = Math.min(300, iasFromMach(0.8, F.alt));
-        const vmax = Math.min(340, iasFromMach(0.82, F.alt));
-        return clamp(t, 125, vmax);
+        // 上限：VMAX（VMAX 是 VFE／VLE 時）或 VMAX−5（VMAX 是 VMO/MMO 時）；
+        // 下限：管理速度或 A/THR 作動時是 VLS（離地 10 秒內 VLS 還沒算出來，不限制）
+        const sp = speeds();
+        const hi = sp.kind === 'vmo' ? sp.vmax - 5 : sp.vmax;
+        const lo = (F.spdMgd || F.athrActive) && F.phase === 'AIR' && F.vlsT >= 10 ? sp.vls : 100;
+        return clamp(t, Math.min(lo, hi), hi);
     }
     fcu.targetIas = targetIas;
 
@@ -219,8 +405,11 @@
     // apOff（detail.voluntary：機長自己斷開）、tripleClick（模式退回，detail.why）、
     // lvrClb（過了推力減小高度）、minimum、hundredAbove、athrOff（detail.voluntary：用 instinctive pb 斷開）、
     // takeoverPb／athrPb（AP、A/THR 已經斷開後再按一次側桿 takeover pb／推力桿按鈕：清除警告）。
+    // LEV 另外的事件：athrIdleDisc（離地 50 呎以下／地面收 IDLE 斷開 A/THR，不出警告）、aFloor（A.FLOOR 接上）、
+    // lvrClb（每 5 秒一次，detail.msg 'LVR CLB'|'LVR MCT'，detail.caut＝推力桿在 CL 以下，要 MASTER CAUT 閃）——
+    // lvrClb 可以 preventDefault()：ECAM 那邊接手單響和 MASTER CAUT，這裡就不自己響。
     function emit(type, detail) {
-        try { root.dispatchEvent(new CustomEvent('a320:fcu', { detail: Object.assign({ type }, detail || {}) })); } catch (e) { /* 舊瀏覽器沒有 CustomEvent */ }
+        try { return root.dispatchEvent(new CustomEvent('a320:fcu', { cancelable: true, detail: Object.assign({ type }, detail || {}) })); } catch (e) { return true; /* 舊瀏覽器沒有 CustomEvent */ }
     }
     // 模式退回時的三聲提示（聲音由 a320-snd.js 的 tripleClick 負責，沒有就不響）
     function tripleClick(why) {
@@ -370,11 +559,20 @@
         F.locArm = F.apprArm = false; F.expedite = false;
         if (was) apOffEvent(why || '');
     }
-    // A/THR 斷開：voluntary = 推力桿上的 instinctive disconnect pb（正常斷開）；FCU 的 A/THR 鈕、失去電源等是非正常斷開
+    // A/THR 斷開（DSC-22_30-50-40）：正常斷開＝推力桿上的 instinctive disconnect pb（why 'instinctive'）或
+    // 兩支推力桿都收到 IDLE（'idle'）；FCU 的 A/THR 鈕、失去電源等是非正常斷開——
+    // 非正常斷開時推力鎖住（THR LK）：發動機維持斷開前的推力，直到推力桿動了為止。
     function athrOff(why) {
         if (!F.athr) return;
-        F.athr = false;
-        emit('athrOff', { why, voluntary: why === 'instinctive', phase: F.phase });
+        const wasActive = F.athrActive;
+        F.athr = false; F.athrActive = false; F.aFloor = false; F.togaLk = false; F.retard = false;
+        const std = why === 'instinctive' || why === 'idle';
+        if (!std && wasActive && A.sys.enginesRunning() > 0) {
+            F.thrLk = true; F.thrLkN1 = F.n1c.slice(); F.thrLkTla = F.tla.slice();
+        }
+        // 離地 50 呎以下（或地面）把推力桿都收到 IDLE：沒有警告（DSC-22_30-50-40-B）
+        if (why === 'idle' && (F.phase !== 'AIR' || agl() < 50)) { emit('athrIdleDisc', { phase: F.phase }); return; }
+        emit('athrOff', { why, voluntary: std, phase: F.phase, thrLk: F.thrLk });
     }
 
     // 可以同時接上 AP1 和 AP2（FCOM）：LOC（武裝或 LOC*／LOC）和 G/S（武裝或 G/S*／G/S）都有，
@@ -417,17 +615,31 @@
         fcu.invalidate();
     }
 
+    // FCU 的 A/THR 鈕（DSC-22_30-50-30）：推力桿在 CL 以上 → 武裝（MAN 推力）；在作動範圍（IDLE 以上到 CL）→ 作動。
+    // 要離地 100 呎以上、不在 LAND／FLARE。地面上 A/THR 是推力桿推到 FLX／TOGA、SRS 接上時武裝的。
     function pressATHR() {
         if (!F.power) return;
         if (F.athr) {
+            const lk = F.athrActive;
             athrOff('fcuButton');
-            A.toast('A/THR 斷開（用 FCU 的 A/THR 鈕算非正常斷開：ECAM 出現 AUTO FLT A/THR OFF，按 MASTER CAUT 清除）。速度不再自動調整。');
+            A.toast('A/THR 斷開（用 FCU 的 A/THR 鈕算非正常斷開：ECAM 出現 AUTO FLT A/THR OFF，按 MASTER CAUT 清除）。' +
+                (lk ? '推力鎖住（FMA 閃 THR LK）：維持斷開前的推力，動一下推力桿才解除，之後推力照推力桿位置。' : '推力照推力桿位置。'));
         } else if (!A.sys.apPower()) {
             A.toast('A/THR 接不上：自動駕駛電腦（FMGC）需要交流電，只有電池時不能用。');
             return;
+        } else if (F.phase !== 'AIR') {
+            A.toast('地面上按 A/THR 鈕沒有作用：起飛時把推力桿推到 FLX 或 TOGA（MCDU 有 V2、襟翼放下，SRS 接上），A/THR 就會武裝。');
+            return;
+        } else if (agl() < 100 || ['LAND', 'FLARE'].includes(F.vert)) {
+            A.toast('離地 100 呎以下、或在 LAND／FLARE 時 A/THR 接不上。');
+            return;
+        } else if (F.tla.every((v) => v <= 0.6)) {
+            A.toast('推力桿在 IDLE：A/THR 接不上（作動範圍是 IDLE 以上到 CL）。先把推力桿推到 CL。');
+            return;
         } else {
-            F.athr = true;
-            A.toast('A/THR 接上：自動推力開始控制速度。');
+            F.athr = true; F.thrLk = false;
+            const above = F.tla.some((v) => v > TLA.CL + 0.6);
+            A.toast(above ? 'A/THR 武裝（FMA 藍色 A/THR）：推力桿在 CL 以上，推力照推力桿；把推力桿收到 CL，A/THR 才開始控制。' : 'A/THR 接上：推力桿在 CL，自動推力開始控制（最大到 CL 推力）。');
         }
         fcu.invalidate();
     }
@@ -444,7 +656,7 @@
     fcu.athrDisc = function () {
         if (!F.power || !F.athr) { emit('athrPb'); return false; }
         athrOff('instinctive');
-        A.toast('A/THR 已用推力桿上的按鈕斷開：琥珀色 A/THR OFF 和 MASTER CAUT 幾秒後自己消失。');
+        A.toast('A/THR 已用推力桿上的按鈕斷開：琥珀色 A/THR OFF 和 MASTER CAUT 幾秒後自己消失。推力馬上變成推力桿位置的推力（推力桿在 CL 就是爬升推力，先把推力桿收到差不多的推力再斷開）。');
         fcu.invalidate();
         return true;
     };
@@ -582,49 +794,78 @@
     fcu.act = k;
 
     // ---------- 起飛 ----------
+    // 「起飛」按鈕只是幫忙推推力桿：有 FLEX 溫度推到 FLX/MCT，沒有就推到 TOGA；襟翼在 0 的話先放到 1（1+F）。
+    // 真正的起飛由推力桿決定（fcu.step 的地面段落）：至少一支推力桿到 FLX/MCT 或 TOGA 就開始滾行。
     fcu.takeoff = function () {
         if (F.phase !== 'GND') { A.toast('飛機已經在空中或正在滑行。'); return; }
         if (!F.power) { A.toast('FCU 沒有電：先到頂板開電池。'); return; }
-        if (A.sys.enginesRunning() < 2) { A.toast('兩具發動機都要在 AVAIL 才能起飛：先到頂板啟動發動機。'); return; }
-        if (A.sys.attOK() < 1) { A.toast('ADIRS 還沒有姿態資料，等 ALIGN 燈熄滅。'); return; }
-        // SRS TO 要 MCDU PERF TAKE OFF 有輸入 V2；沒輸入就不接上，離地 5 秒後變成 V/S（目前的垂直速度）
-        F.phase = 'TO'; F.x = 0.05; F.y = 0; F.hdg = RWY_HDG; F.lat = 'RWY'; F.vert = F.v2 ? 'SRS' : ''; F.vs = 0; F.alt = F.elev;
-        F.ga = false; F.minDone = false; F.handFly = false; F.srsMem = null; F.vsAt = null; F.navArm = false;
-        F.touchdownMsg = '';
-        F.athr = A.sys.apPower();
-        if (F.v2) { F.spdMgd = true; F.spdPreset = false; }   // 有 V2 或 SRS 接上時速度自動變成管理
-        // 推力桿在 TOGA（或 FLX／MCT，MCDU 有輸入 FLEX 溫度時）：A/THR 只是武裝，FMA 顯示 MAN TOGA／MAN FLX
-        F.toThr = typeof F.flex === 'number' ? 'FLX' : 'TOGA'; F.lvrT = 0;
-        A.toast(`${F.toThr === 'FLX' ? `FLEX 推力（${F.flex}°）` : '起飛推力（TOGA）'}。到 ${F.vr || 150} 節自動抬輪，正爬升後收起落架；離地後按 AP1，到 1500 呎推力收回 CLB、轉成爬升。` +
-            (F.v2 ? '' : '注意：MCDU PERF TAKE OFF 沒有輸入 V2，SRS 不會接上，離地 5 秒後變成 V/S。'));
+        if (!F.flapLever) { lv.setFlaps(1); A.toast('襟翼在 0：先放到 1（地面是 CONF 1+F）再起飛。'); }
+        const fx = typeof F.flex === 'number' && n1Rating().flexOk;
+        lv.setTla(null, fx ? TLA.FLX : TLA.TOGA);
+        F.toBlocked = false;
         fcu.invalidate();
     };
+    // 推力桿到起飛推力：開始滾行。SRS TO（DSC-22_30-40-20-20）：在地面、縫翼或襟翼放下、MCDU 有 V2、
+    // 至少一支推力桿在 TOGA（或有 FLEX 溫度時在 FLX/MCT）——SRS 接上時 A/THR 武裝（DSC-22_30-50-30）
+    function beginTakeoff() {
+        const why = !F.power ? 'FCU 沒有電：先到頂板開電池。'
+            : A.sys.enginesRunning() < 2 ? '兩具發動機都要在 AVAIL 才能起飛：先到頂板啟動發動機。'
+                : A.sys.attOK() < 1 ? 'ADIRS 還沒有姿態資料，等 ALIGN 燈熄滅。' : '';
+        if (why) { F.toBlocked = true; A.toast(why + '（煞車踩著，推力桿收回 IDLE 再試一次）'); return; }
+        const R = n1Rating();
+        const extended = F.slatPos > 1 || F.flapPos > 1;
+        const togaSet = F.tla.some((v) => near(v, TLA.TOGA) || v > TLA.TOGA - 0.6);
+        const flxSet = R.flexOk && F.tla.some((v) => near(v, TLA.FLX));
+        const srs = !!F.v2 && extended && (togaSet || flxSet);
+        F.phase = 'TO'; F.x = 0.05; F.y = 0; F.hdg = RWY_HDG; F.lat = 'RWY'; F.vert = srs ? 'SRS' : ''; F.vs = 0; F.alt = F.elev;
+        F.ga = false; F.minDone = false; F.handFly = false; F.srsMem = null; F.vsAt = null; F.navArm = false;
+        F.touchdownMsg = ''; F.rto = false; F.fmsAppr = false; F.thrRedDone = false; F.toVls = true; F.vlsT = 0;
+        F.gearRemind = false; F.revRemind = false;
+        if (srs && A.sys.apPower()) { F.athr = true; F.thrLk = false; }
+        if (F.v2) { F.spdMgd = true; F.spdPreset = false; }   // 有 V2 或 SRS 接上時速度自動變成管理
+        A.toast(`${flxSet ? `FLEX 推力（${F.flex}°），FMA MAN FLX` : togaSet ? '起飛推力 TOGA，FMA MAN TOGA' : 'MCT 推力（沒有 FLEX 溫度：8 秒後自動 TOGA）'}${srs ? '，A/THR 武裝（藍色）' : ''}。` +
+            `到 ${F.vr || 150} 節自動抬輪；正爬升後把起落架手柄收到 UP（G 鍵），離地後按 AP1；到 1500 呎 FMA 閃 LVR CLB，把推力桿收到 CL（Shift＋T）。` +
+            (!F.v2 ? '注意：MCDU PERF TAKE OFF 沒有輸入 V2，SRS 不會接上、A/THR 也不會武裝，離地 5 秒後變成 V/S。' : !extended ? '注意：襟翼縫翼沒有放下，SRS 不會接上。' : ''));
+        fcu.invalidate();
+    }
 
     function land(vsAtTouch) {
         F.phase = 'ROLL';
-        F.gearDown = true;
         const auto = F.lat === 'LAND' || F.vert === 'FLARE';
-        F.alt = F.elev; F.vs = 0; F.bank = 0; F.pitch = 0;
-        // 接地時推力桿收到慢車／反推，A/THR 斷開；自動降落時 AP 保持接上（ROLL OUT），減速到約 30 節才斷開
+        const belly = !F.gearDown;
+        F.alt = F.elev; F.vs = 0; F.bank = 0; F.pitch = 0; F.aoa = 0;
+        // 自動降落時 AP 保持接上（ROLL OUT），減速到約 30 節才斷開。A/THR：機組把推力桿收到 IDLE 才斷開；
+        // 還沒收的話在地面上只給慢車（RETARD）。VLS 從接地起不顯示。
         if (!auto && apOn()) { F.ap1 = F.ap2 = false; apOffEvent('touchdown'); }
-        F.athr = false; F.handFly = false; F.toThr = ''; F.lvrT = 0;
+        F.handFly = false; F.toVls = false; F.vlsT = 0; F.aFloor = false; F.togaLk = false;
+        if (F.athr) F.retard = true;
         F.lat = 'ROLL OUT'; F.vert = ''; F.locArm = F.apprArm = false; F.expedite = false;
         const wc = fcu.windComp();
-        let msg = (vsAtTouch < -900 ? '重落地（下降率 ' : (auto ? '自動降落接地，下降率 ' : '接地，下降率 ')) + Math.round(-vsAtTouch) + ' 呎／分';
+        let msg = belly ? '起落架沒有放下就接地（機腹著地）' : (vsAtTouch < -900 ? '重落地（下降率 ' : (auto ? '自動降落接地，下降率 ' : '接地，下降率 ')) + Math.round(-vsAtTouch) + ' 呎／分';
+        if (belly) { F.ias = Math.min(F.ias, 90); F.belly = true; }
         if (wc.cross >= 5) msg += `，${wc.from}側風 ${wc.cross} 節`;
         if (wc.cross > 38) msg += '（超過 A320 示範過的最大側風 38 節）';
         else if (auto && wc.cross > AUTOLAND.cross) msg += `（超過自動降落側風限制 ${AUTOLAND.cross} 節）`;
         if (Math.abs(F.y) > 0.012) msg += `，偏離中心線約 ${Math.round(Math.abs(F.y) * 1852)} 公尺`;
         F.touchdownMsg = msg;
-        A.toast(F.touchdownMsg + '。減速滑行中。');
+        const idle = F.tla.every((v) => v <= 0.6);
+        A.toast(F.touchdownMsg + '。' + (idle ? '' : '推力桿收到 IDLE，') + '拉反推（Shift＋T 往後到 REV），70 節收回 REV IDLE，停下來前收回 IDLE；減速板收回 RET 解除地面擾流板。');
         if (A.snd) A.snd.touch(vsAtTouch);
     }
 
     // ---------- 重飛 ----------
+    // 按鈕或程式（最低高度看不到跑道、訊號失效）：把推力桿推到 TOGA，SRS GA 接上
     fcu.goAround = function (why) {
         if (F.phase !== 'AIR') { A.toast('只有在空中才能重飛。'); return; }
         if (!F.power) return;
         if (A.sys.enginesRunning() === 0) { A.toast('沒有推力，沒辦法重飛。'); return; }
+        lv.setTla(null, TLA.TOGA, true);
+        F.togaPrev = true;
+        if (!F.flapLever) { A.toast('推力桿在 TOGA，但襟翼手柄在 0：SRS GA 不會接上（要襟翼至少在 1）。'); return; }
+        engageGa(why);
+    };
+    // SRS GA（DSC-22_30-40-90-20）：至少一支推力桿推到 TOGA、襟翼手柄至少在 1、在空中
+    function engageGa(why) {
         F.ga = true;
         F.handFly = false;
         F.minDone = true;
@@ -643,16 +884,16 @@
                 F.hdgMgd = false; if (!hdgPre) F.hdgSel = Math.round(toReal(F.hdg)) % 360 || 360;
             }
         }
-        F.locArm = F.apprArm = false; F.expedite = false;
-        F.athr = A.sys.apPower();
-        F.toThr = 'TOGA'; F.lvrT = 0;
+        F.locArm = F.apprArm = false; F.expedite = false; F.retard = false;
+        if (A.sys.apPower()) { F.athr = true; F.thrLk = false; }   // SRS GA 接上時 A/THR 武裝（MAN TOGA）
+        F.thrRedDone = false; F.fmsAppr = false; F.toVls = false; F.gearRemind = false;
         F.spdMgd = true; F.spdPreset = false;
         const maa = Math.round((F.elev + 3000) / 100) * 100;
         if (F.altSel <= F.alt + 300) F.altSel = Math.max(maa, Math.ceil((F.alt + 1000) / 100) * 100);
         F.gaCount = (F.gaCount || 0) + 1;
-        A.toast(why || `GO AROUND：推力推到 TOGA，SRS 拉起、收起落架，沿目前航跡爬升，目標 ${F.altSel} 呎。`);
+        A.toast(why || `GO AROUND：推力桿 TOGA，SRS 拉起，沿目前航跡爬升，目標 ${F.altSel} 呎。襟翼收一段（F 鍵加 Shift），正爬升後收起落架（G 鍵）；1500 呎閃 LVR CLB 時把推力桿收到 CL。`);
         fcu.invalidate();
-    };
+    }
 
     // ---------- ILS 故障 ----------
     function setupFailure() {
@@ -700,7 +941,16 @@
     // ---------- 進場能力（CAT）與最低高度 ----------
     // 簡化規則：CAT 3 DUAL 要雙 AP、A/THR、雙發、三套液壓、兩台 ELAC 和 FAC、兩條 AC 匯流排；
     // CAT 3 SINGLE 要單 AP、A/THR、雙發、至少兩套液壓；只剩 AP 就是 CAT 2；沒有 AP 是 CAT 1。
+    // 離地 200 呎以下 CAT 3 SINGLE／DUAL 會記住，只要還有一具 AP 接著、在 LAND／FLARE／ROLL OUT 就一直顯示（DSC-22_30-70）
     function capability() {
+        const landMode = F.lat === 'LAND' || F.lat === 'ROLL OUT' || ['LAND', 'FLARE'].includes(F.vert);
+        if (F.capMem && apOn() && landMode) return F.capMem;
+        F.capMem = null;
+        const c = capNow();
+        if (/^CAT 3/.test(c) && F.phase === 'AIR' && agl() < 200 && landMode) F.capMem = c;
+        return c;
+    }
+    function capNow() {
         if (!(F.apprArm || LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert))) return '';
         if (rnav()) return 'RNAV';
         if (!F.locOK || !F.gsOK) return '';
@@ -768,6 +1018,317 @@
         A.toast(noDh ? `ALERT HEIGHT 100 呎：雙自動駕駛正常，${F.dh === 'NO' ? 'NO DH' : '沒有輸入 DH'}，繼續自動降落。` : `MINIMUM：看到跑道燈，繼續自動降落（${cap}，決斷高 ${m} 呎）。`);
     }
 
+    /* LEV */
+    // ---------- 操縱桿：手柄 API（畫面、鍵盤和測試共用）----------
+    const lv = fcu.lev = {
+        // i：0、1（左、右推力桿）或 null＝兩支一起
+        setTla(i, v) {
+            const set = (k) => { F.tla[k] = clamp(Math.round(v * 10) / 10, TLA.REV, TLA.TOGA); };
+            if (i === null || i === undefined) { set(0); set(1); } else set(i);
+            if (F.phase === 'AIR' && F.tla.some(isRev) && !F.revAirToast) { F.revAirToast = true; A.toast('空中反推不會展開：推力桿在 REV 範圍時 FADEC 只給慢車。'); }
+            levRender(true);
+        },
+        // 一次一檔：REV MAX、REV IDLE、IDLE、CL、FLX/MCT、TOGA
+        stepTla(dir, i) {
+            const both = i === null || i === undefined;
+            const cur = both ? (dir > 0 ? Math.max(F.tla[0], F.tla[1]) : Math.min(F.tla[0], F.tla[1])) : F.tla[i];
+            const nx = dir > 0 ? TLA_STEPS.find((d) => d > cur + 0.6) : TLA_STEPS.slice().reverse().find((d) => d < cur - 0.6);
+            if (nx === undefined) return;
+            lv.setTla(both ? null : i, nx);
+            if (A.snd && A.snd.clack) A.snd.clack();
+        },
+        // 襟翼手柄 0–4（0、1、2、3、FULL）。1 檔：地面或 100 節以下是 1+F；從 2 以上收到 1 而且不到 210 節也是 1+F；
+        // 空中從 0 放到 1 是 CONF 1（DSC-27-30-20）
+        setFlaps(n) {
+            n = clamp(Math.round(n), 0, 4);
+            const prev = F.flapLever || 0;
+            if (n === prev) return;
+            const air = F.phase === 'AIR';
+            if (n === 1) {
+                if (!air || F.ias <= 100) F.conf1F = true;
+                else if (prev >= 2) F.conf1F = F.ias < 210;
+                else F.conf1F = false;
+            }
+            // 縫翼 α/速度鎖：收到 0 時攻角大於 8.5° 或速度小於 148 節，縫翼不收（地面 60 節以下不作用）
+            if (n === 0 && prev > 0 && (F.aoa > 8.5 || F.ias < 148) && !(!air && F.ias < 60)) F.slatLock = true;
+            if (air && n < prev) F.toVls = false;   // 收過一段襟翼：VLS 從 1.13 VS 變成 1.23 VS
+            F.flapLever = n;
+            if (A.snd && A.snd.flap) A.snd.flap();
+            levRender(true);
+        },
+        stepFlaps(d) { lv.setFlaps((F.flapLever || 0) + d); },
+        // 起落架手柄：地面鎖在 DOWN（DSC-32-10-40）
+        setGear(p) {
+            if (p !== 'UP' && p !== 'DOWN') return;
+            if (p === F.gearLever) return;
+            if (p === 'UP' && F.phase !== 'AIR') { A.toast('地面上起落架手柄鎖在 DOWN（主起落架避震器壓縮時有連鎖）。'); return; }
+            F.gearLever = p;
+            if (F.phase === 'AIR' && F.ias >= 260) A.toast('空速 260 節以上起落架不會動（放下限制 250 節、收起 220 節）。');
+            if (A.snd && A.snd.clunk) A.snd.clunk();
+            levRender(true);
+        },
+        toggleGear() { lv.setGear(F.gearLever === 'UP' ? 'DOWN' : 'UP'); },
+        // 減速板手柄 0（RET）–1（FULL）；拉起來（armSpd）＝地面擾流板預位，只有在 RET 才拉得起來
+        setSpdBrk(v) {
+            F.spdBrk = clamp(Math.round(v * 20) / 20, 0, 1);
+            if (F.spdBrk > 0.05) F.spdArm = false;
+            levRender(true);
+        },
+        armSpd(on) {
+            if (F.spdBrk > 0.05) return false;
+            F.spdArm = on === undefined ? !F.spdArm : !!on;
+            if (A.snd && A.snd.click) A.snd.click();
+            levRender(true);
+            return true;
+        },
+        stepSpdBrk(d) {
+            const marks = [0, 0.5, 1];
+            const cur = F.spdBrk;
+            const nx = d > 0 ? marks.find((m) => m > cur + 0.01) : marks.slice().reverse().find((m) => m < cur - 0.01);
+            if (nx === undefined) { if (d < 0) lv.armSpd(); return; }
+            lv.setSpdBrk(nx);
+        },
+        // AUTO/BRK 鈕（DSC-32-30-20）：LO、MED、MAX；按亮著的那個就解除。要綠系統液壓（正常煞車）和直流電
+        setAutoBrk(m) {
+            if (!['OFF', 'LO', 'MED', 'MAX'].includes(m)) return false;
+            if (m !== 'OFF' && m === F.autoBrk) m = 'OFF';
+            const hy = A.sys.state && A.sys.state.hyd;
+            if (m !== 'OFF' && (!F.power || !hy || hy.g < 1500)) { A.toast('自動煞車沒有預位：要有電和綠系統液壓（正常煞車）。'); return false; }
+            F.autoBrk = m; F.abActive = false; F.abDecel = false; F.abT = 0;
+            if (A.snd && A.snd.click) A.snd.click();
+            levRender(true);
+            return true;
+        },
+        // 停留煞車手柄
+        setParkBrk(on) {
+            F.parkBrk = on === undefined ? !F.parkBrk : !!on;
+            if (A.snd && A.snd.clack) A.snd.clack();
+            levRender(true);
+        }
+    };
+
+    // ---------- 襟翼、起落架、減速板（每一步）----------
+    function leverStep(dt) {
+        const air = F.phase === 'AIR';
+        const hy = (A.sys.state && A.sys.state.hyd) || { g: 0, b: 0, y: 0 };
+        const ok = (v) => (v >= 1500 ? 1 : 0);
+        // 1+F 在 210 節自動收回襟翼（CONF 1）；CONF 1 減速到 100 節以下襟翼自動放到 10°（DSC-27-30-10）
+        if (F.flapLever === 1) {
+            if (F.conf1F && air && F.ias >= 210) { F.conf1F = false; A.toast('CONF 1+F：速度到 210 節，襟翼自動收回（CONF 1）。'); }
+            else if (!F.conf1F && F.ias <= 100) F.conf1F = true;
+        }
+        // 縫翼 α/速度鎖解除：攻角小於 7.6° 而且速度大於 154 節
+        if (F.slatLock && (F.flapLever !== 0 || (F.aoa < 7.6 && F.ias > 154) || (!air && F.ias < 60))) F.slatLock = false;
+        const k = leverConf();
+        let sT = SURF[k][0];
+        if (F.slatLock) sT = Math.max(sT, Math.min(F.slatPos, SURF[1][0]));
+        // 縫翼由綠、藍液壓推動，襟翼由綠、黃液壓：少一套就半速（DSC-27-30-10）
+        F.slatPos = approach(F.slatPos, sT, SLAT_RATE * [0, 0.5, 1][ok(hy.g) + ok(hy.b)], dt);
+        F.flapPos = approach(F.flapPos, SURF[k][1], FLAP_RATE * [0, 0.5, 1][ok(hy.g) + ok(hy.y)], dt);
+        F.flapConf = CONF_N[k];
+        // 起落架：綠系統液壓；空速 260 節以上不動
+        const up = F.gearLever === 'UP';
+        if (ok(hy.g) && (!air || F.ias < 260)) F.gearPos = approach(F.gearPos, up ? 0 : 1, 1 / (up ? GEAR_UP_T : GEAR_DN_T), dt);
+        F.gearDown = F.gearPos >= 0.999;
+        // 減速板（DSC-27-10-20）：CONF FULL、推力桿超過 MCT、A.FLOOR、α PROT 時不能伸出；伸出中遇到就收回，
+        // 要把手柄收回 RET 再拉才會再伸出。AP 接著時最多半格。
+        let sb = 0;
+        if (air) {
+            const inhib = F.flapLever === 4 || F.tla.some((v) => v > TLA.FLX + 0.6) || F.aFloor || F.ias < speeds().aprot;
+            if (inhib && F.spdBrk > 0.05) F.sbLatch = true;
+            if (F.spdBrk <= 0.05) F.sbLatch = false;
+            sb = F.sbLatch ? 0 : Math.min(F.spdBrk, apOn() ? 0.5 : 1);
+        }
+        const slowRet = apOn() && (F.ias > 315 || machOf(F.ias, F.alt) > 0.75);   // 這時從全開收回約 25 秒
+        F.sbEff = approach(F.sbEff, sb, sb > F.sbEff ? 1.2 : slowRet ? 0.04 : 0.8, dt);
+        // 地面擾流板：落地時預位（或減速板手柄不在 RET）而且推力桿都在 IDLE 以下，或拉了反推 → 全開；
+        // 預位、推力桿在 CL 以下 → 部分展開。中止起飛：超過 72 節才展開。解除預位或推力桿超過 20° 收回。
+        if (F.phase === 'ROLL' || F.phase === 'GND') {
+            const t = F.tla;
+            const armed = F.spdArm || F.spdBrk > 0.05;
+            const idle = t.every((v) => v <= 0.6);
+            const revSel = t.some(isRev) && t.every((v) => v <= TLA.FLX + 0.6);
+            if (F.phase === 'ROLL') {
+                if (F.rto) { if (((F.spdArm && idle) || revSel) && (F.ias > 72 || F.gsCmd > 0)) F.gsCmd = 1; }
+                else if ((armed && idle) || revSel) F.gsCmd = 1;
+                else if (F.spdArm && t.every((v) => v <= TLA.CL + 0.6) && F.gsCmd < 0.5) F.gsCmd = 0.5;
+            }
+            if ((!armed && !revSel) || t.some((v) => v > 20)) F.gsCmd = 0;
+        } else F.gsCmd = 0;
+        F.gndSpl = approach(F.gndSpl, F.gsCmd, 2.5, dt);
+        F.gndSplrArm = F.spdArm;
+        // 自動煞車（DSC-32-30-10）：預位條件不見了就解除；地面擾流板展開指令出現時作動（MAX 要輪速 40 節以上），
+        // MED 2 秒、LO 4 秒後才開始煞；地面擾流板收回就停止（仍然預位）
+        if (F.autoBrk !== 'OFF' && (!F.power || hy.g < 1500)) { F.autoBrk = 'OFF'; F.abActive = false; }
+        if (F.autoBrk !== 'OFF' && F.phase === 'ROLL' && F.gsCmd >= 1 && (F.autoBrk !== 'MAX' || F.ias > 40 || F.abActive)) {
+            F.abT += dt;
+            F.abActive = F.abT >= (F.autoBrk === 'MAX' ? 0 : F.autoBrk === 'MED' ? 2 : 4);
+        } else if (F.gsCmd < 1 || F.phase !== 'ROLL') { F.abActive = false; F.abT = 0; }
+    }
+    // 自動煞車的目標減速度（g）：LO 1.7 m/s²、MED 3 m/s²、MAX 最大煞車
+    const AB_G = { LO: 1.7 / 9.81, MED: 3 / 9.81, MAX: 0.45 };
+
+    // ---------- 推力：A/THR 狀態、模式、每具發動機的 N1 指令（每一步）----------
+    function thrustStep(dt) {
+        const R = n1Rating();
+        const eng = (A.sys.state && A.sys.state.eng) || [];
+        const run = [0, 1].map((i) => !!eng[i] && eng[i].s === 'run');
+        const nRun = (run[0] ? 1 : 0) + (run[1] ? 1 : 0);
+        const aeo = nRun === 2;
+        const t = F.tla;
+        const air = F.phase === 'AIR';
+        const onGnd = !air;
+        // 反推：地面、推力桿在 REV 範圍就展開（約 1.5 秒）
+        for (let i = 0; i < 2; i++) F.rev[i] = approach(F.rev[i], onGnd && run[i] && isRev(t[i]) ? 1 : 0, 0.7, dt);
+        // FLX：地面輸入了 FLEX 溫度、推力桿在 FLX/MCT；之後要推到 TOGA 或收到 CL 才變成 MCT（DSC-70-30-40）
+        if (F.phase === 'GND') F.flxMode = R.flexOk;
+        else if (F.flxMode && (t.some((v) => v > TLA.TOGA - 0.6) || t.every((v) => v <= TLA.CL + 0.6))) F.flxMode = false;
+        // 自動 TOGA：地面、襟翼放下、沒有 FLEX、推力桿在 FLX/MCT——3 秒後 ENG THR LEVERS NOT SET，8 秒後自動 TOGA；
+        // 推力桿到 TOGA 或 CL、或拉反推就解除
+        if (F.autoToga && (t.some((v) => v > TLA.TOGA - 0.6 || near(v, TLA.CL) || isRev(v)))) F.autoToga = false;
+        const atCond = F.phase !== 'ROLL' && onGnd && (F.slatPos > 1 || F.flapPos > 1) && !R.flexOk && t.some((v) => near(v, TLA.FLX)) && !t.some((v) => v > TLA.TOGA - 0.6);
+        F.autoTogaT = atCond && !F.autoToga ? F.autoTogaT + dt : 0;
+        if (F.autoTogaT >= 8) { F.autoToga = true; F.autoTogaT = 0; }
+        F.thrLvrNotSet = atCond && F.autoTogaT >= 3;
+        const lev = t.map((v) => leverN1(v, R, onGnd));
+        // 兩支推力桿收到 IDLE（收的那一刻）：A/THR 正常斷開（A.FLOOR 作動中不算；推力桿本來就在 IDLE 時
+        // A.FLOOR／TOGA LK 接上的 A/THR 要用 instinctive pb 斷開）
+        const allIdle = t.every((v) => v <= 0.6);
+        if (F.athr && allIdle && !F.idlePrev && !F.aFloor) athrOff('idle');
+        F.idlePrev = allIdle;
+        // 推力鎖：推力桿動了就解除
+        if (F.thrLk && (!F.thrLkTla || t.some((v, i) => Math.abs(v - F.thrLkTla[i]) > 0.6))) F.thrLk = false;
+        // A/THR 作動範圍（DSC-22_30-50-30）：兩支都在 IDLE 以上到 CL；或一支在這個範圍、另一支在 IDLE 或 CL 到 MCT 之間
+        // （FLEX 起飛不算）；單發：運轉那具的推力桿在 IDLE 以上到 MCT
+        const inA = (v) => v > 0.6 && v <= TLA.CL + 0.6;
+        const mid = (v) => v > TLA.CL + 0.6 && v <= TLA.FLX + 0.6 && !F.flxMode;
+        const opT = aeo ? Math.max(t[0], t[1]) : nRun === 1 ? t[run[0] ? 0 : 1] : 0;
+        let range = false;
+        if (aeo) range = (inA(t[0]) && inA(t[1])) || (inA(t[0]) && (near(t[1], 0) || mid(t[1]))) || (inA(t[1]) && (near(t[0], 0) || mid(t[0])));
+        // 單發：FLEX 起飛中發動機失效時，推力桿還在 FLX/MCT 不會作動——要先收到 FLX/MCT 以下再推回來（DSC-22_30-50-30）
+        else if (nRun === 1) range = opT > 0.6 && opT <= TLA.FLX + 0.6 && !(F.flxMode && near(opT, TLA.FLX));
+        const sp = speeds();
+        if (air && dt > 0) alphaFloor(sp, nRun);
+        F.athrActive = F.athr && nRun > 0 && (range || F.aFloor || F.togaLk);
+        if (F.retard && air && !apOn()) F.retard = false;   // RETARD 時最後一具 AP 斷開：回到 SPEED
+        if (!F.athr) F.retard = false;
+        // 模式（DSC-22_30-50-50）
+        let mode = '', cmd = null, lim = false;
+        if (F.athrActive) {
+            if (F.aFloor) { mode = 'A.FLOOR'; cmd = R.toga; }
+            else if (F.togaLk) { mode = 'TOGA LK'; cmd = R.toga; }
+            else if (F.retard || F.phase === 'ROLL') { mode = 'THR IDLE'; cmd = R.idle; }
+            else {
+                lim = aeo ? t.every((v) => v < TLA.CL - 0.6) : opT < TLA.FLX - 0.6;
+                if (['SRS', 'CLB', 'OP CLB'].includes(F.vert)) {
+                    if (aeo && near(opT, TLA.CL)) { mode = 'THR CLB'; cmd = R.cl; }
+                    else if (!aeo && near(opT, TLA.FLX)) { mode = 'THR MCT'; cmd = R.mct; }
+                    else { mode = 'THR LVR'; cmd = Math.max(lev[0], lev[1]); }
+                } else if (['OP DES', 'DES'].includes(F.vert)) { mode = 'THR IDLE'; cmd = R.idle; }
+                else { mode = lim ? 'THR LVR' : usingMach() ? 'MACH' : 'SPEED'; cmd = speedN1(R, sp); }
+            }
+        }
+        F.athrMode = mode;
+        F.athrLimited = F.athrActive && lim;
+        // A/THR 武裝、推力桿在作動範圍以上：MAN TOGA／MAN FLX／MAN MCT／MAN THR
+        let man = '';
+        if (F.athr && !F.athrActive) man = opT > TLA.TOGA - 0.6 ? 'TOGA' : near(opT, TLA.FLX) ? (F.flxMode ? 'FLX' : 'MCT') : 'THR';
+        F.manThr = man;
+        F.toThr = opT > TLA.TOGA - 0.6 || F.autoToga ? 'TOGA' : near(opT, TLA.FLX) && F.flxMode ? 'FLX' : '';
+        // 每具發動機的 N1 指令：推力鎖 → 鎖住的值；A.FLOOR／TOGA LK → TOGA；反推（展開前是反推慢車）；
+        // A/THR 作動 → A/THR 的指令，最多到推力桿位置的推力；其他 → 推力桿位置
+        F.n1c = [0, 1].map((i) => {
+            if (F.thrLk && F.thrLkN1) return F.thrLkN1[i];
+            if (F.athrActive && (F.aFloor || F.togaLk)) return R.toga;
+            if (isRev(t[i])) return onGnd ? (F.rev[i] > 0.95 ? lev[i] : R.revIdle) : R.idle;
+            if (F.autoToga) return R.toga;
+            if (F.athrActive && cmd !== null) return clamp(cmd, R.idle, Math.max(R.idle, lev[i]));
+            return lev[i];
+        });
+        // 舊的單一推力值（a320-sys.js 的引擎模型沒有讀 n1Cmd 時用它；聲音也用它）：換算成同樣的 N1
+        const th = F.n1c.map((n, i) => (run[i] ? Math.pow(clamp((n - 19.5) / (93 - 19.5), 0, 1), 2) : 0));
+        F.thrust = nRun ? (th[0] + th[1]) / nRun : 0;
+        // TOGA 檔（重飛用：從別的位置推到 TOGA 的那一刻）
+        const toga = t.some((v) => v > TLA.TOGA - 0.6);
+        if (toga && !F.togaPrev) F.togaEdge = true;
+        if (!toga) F.togaEdge = false;
+        F.togaPrev = toga;
+        // LVR CLB／LVR MCT／LVR ASYM（DSC-22_30-50-30）：A/THR 武裝或作動、離地 100 呎以上
+        let lvr = '';
+        if (F.athr && air && agl() > 100 && !F.aFloor && !F.togaLk) {
+            if (aeo) {
+                const below = t.every((v) => v < TLA.CL - 0.6);
+                const above = t.some((v) => v > TLA.CL + 0.6);
+                const toPh = !F.thrRedDone && t.some((v) => v >= TLA.FLX - 0.6);   // 推力減小高度之前的 MAN TOGA／FLX
+                if ((below || above) && !toPh) lvr = 'LVR CLB';
+                else if (!below && !above && !near(t[0], t[1]) && t.some((v) => near(v, TLA.CL)) && !t.some((v) => v <= 0.6)) lvr = 'LVR ASYM';
+            } else if (nRun === 1 && (opT < TLA.FLX - 0.6 || (F.thrRedDone && opT > TLA.FLX + 0.6))) lvr = 'LVR MCT';
+        }
+        F.lvrMsg = lvr;
+        const want = lvr === 'LVR CLB' || lvr === 'LVR MCT';
+        if (want && !F.lvrClb) F.lvrChT = 0;
+        F.lvrClb = want;
+        // 閃 LVR CLB 時每 5 秒單響；推力桿在 CL 以下時 MASTER CAUT 也閃（DSC-22_30-80-20）
+        if (want && dt > 0) { F.lvrChT -= dt; if (F.lvrChT <= 0) { F.lvrChT = 5; lvrChime(); } }
+        if (!want || !F.athrLimited) lvrCautOff();
+    }
+    // A/THR SPEED/MACH：算出要多少推力才能用平順的加速度到目標速度，換成 N1
+    function speedN1(R, sp) {
+        const tgt = targetIas();
+        const a = clamp((tgt - F.ias) * 0.3 - (F.iasTr || 0) * 0.5, -1.5, 1.5);
+        let need;
+        if (F.phase === 'AIR') {
+            const tas = Math.max(60, tasFromIas(F.ias, F.alt));
+            need = dragW(F.ias, sp.gd) + clamp(F.vs / (tas * 101.27), -0.35, 0.35) + a / G_KT;
+        } else need = 0.03 + a / G_KT;
+        return n1Of(Math.max(0, need) / tmaxW(), R);
+    }
+    // A.FLOOR（DSC-22_40-30、DSC-22_30-50-50）：攻角超過 α FLOOR（這裡用對應的速度，減速越快越早觸發）→ TOGA，
+    // 不管推力桿和 A/THR；條件消失、速度回到 VLS 以上 → TOGA LK（TOGA 鎖住），斷開 A/THR 才解除。
+    // 離地到進場 100 呎都有；M .60 以上、單發且襟翼放下、替代／直接法則時沒有。
+    function alphaFloor(sp, nRun) {
+        const law = !A.sys.flightCtlOK || A.sys.flightCtlOK();
+        const avail = F.power && A.sys.apPower() && nRun > 0 && law && machOf(F.ias, F.alt) < 0.6 &&
+            !(nRun < 2 && (F.slatPos > 1 || F.flapPos > 1)) && !(agl() < 100 && F.vs <= 0) && F.vlsT > 1;
+        const trig = sp.afloor + Math.max(0, -(F.iasTr || 0)) * 1.5;
+        if (!F.aFloor && avail && F.ias < trig) {
+            F.aFloor = true; F.togaLk = false; F.thrLk = false; F.athr = true; F.retard = false;
+            emit('aFloor');
+            A.toast('A.FLOOR：攻角太大，自動加到 TOGA 推力（不管推力桿在哪裡）。速度回到 VLS 以上會變成 TOGA LK，要按推力桿上的 A/THR 斷開鈕才解除。');
+        }
+        if (F.aFloor && (!avail || F.ias >= sp.vls)) { F.aFloor = false; F.togaLk = true; }
+    }
+    function lvrChime() {
+        const caut = F.athrLimited;
+        if (!emit('lvrClb', { msg: F.lvrMsg, caut })) return;   // ECAM 接手了（preventDefault）
+        const st = A.sys.state;
+        if (A.snd && A.snd.chime && st && st.buses && st.buses.dcbat) A.snd.chime(1);
+        if (caut && A.fault && A.fault.master) { A.fault.master.caut = true; F.lvrCaut = true; }
+    }
+    function lvrCautOff() {
+        if (!F.lvrCaut) return;
+        F.lvrCaut = false;
+        const fw = A.fault && A.fault.fwc;
+        if (A.fault && A.fault.master && !(fw && (fw.athr || Object.keys(fw.amber || {}).length))) A.fault.master.caut = false;
+    }
+    // L/G GEAR NOT DOWN 的觸發條件（PRO-ABN-LG）：起落架沒放下鎖住、離地 750 呎以下，而且
+    // 兩具 N1 都不到 75%（單發時運轉那具不到 97%），或襟翼在 1 以上、不是起飛推力。給 ECAM 用；起落架手柄的紅色箭頭也照這個亮。
+    fcu.gearNotDown = function () {
+        if (F.phase !== 'AIR' || F.gearDown || agl() >= 750) return false;
+        const run = A.sys.state.eng.filter((x) => x.s === 'run');
+        const lowN1 = run.length === 2 ? run.every((x) => x.n1 < 75) : run.length === 1 ? run[0].n1 < 97 : true;
+        const toPwr = F.tla.some((v) => v >= TLA.FLX - 0.6);
+        // 'N1'＝推力低的條件、'FLAPS'＝襟翼條件（這時聲音只能用 EMER CANC 停），false＝沒有觸發
+        return lowN1 ? 'N1' : F.flapLever >= 1 && !toPwr ? 'FLAPS' : false;
+    };
+    // 目前的慢車 N1（地面 19.5 %；空中隨高度、襟翼放下時是進場慢車），給 E/WD 的 IDLE 指示
+    fcu.idleN1 = () => n1Rating().idle;
+    // 推力桿位置對應的 N1（E/WD 的藍色圓圈）
+    fcu.tlaN1 = (i) => leverN1((F.tla || [0, 0])[i] || 0, n1Rating(), F.phase !== 'AIR');
+    // 目前的最大 N1（TOGA），E/WD 的琥珀色 N1 上限
+    fcu.n1Max = () => n1Rating().toga;
+    /* /LEV */
+
     // ---------- 飛行模型 ----------
     fcu.step = function (dt) {
         F.power = A.sys.power();
@@ -775,24 +1336,60 @@
         // AP 和 A/THR 要交流電（FMGC）：只剩電池或 ELEC EMER CONFIG 時斷開（非正常斷開）
         if (apOn() && !A.sys.apPower()) disengageAll('power');
         if (F.athr && (!F.power || !A.sys.apPower())) athrOff('power');
-        if (F.phase === 'GND') { F.thrust = approach(F.thrust, 0, 1, dt); F.ias = 0; return; }
+        leverStep(dt);
+        thrustStep(dt);
+        const R = n1Rating();
+        if (F.phase === 'GND') {
+            F.ias = 0;
+            // 推力桿推到 FLX/MCT 或 TOGA：開始起飛滾行（檢查沒過就等推力桿收回再試）
+            const fwd = F.tla.some((v) => v >= TLA.FLX - 0.6);
+            if (fwd && !F.toBlocked) beginTakeoff();
+            else if (!fwd) F.toBlocked = false;
+            return;
+        }
 
         const engines = A.sys.enginesRunning();
         if (F.phase === 'TO') {
-            F.thrust = approach(F.thrust, 1, 0.6, dt);
-            F.ias += 5.5 * dt;
+            // 推力桿收回 IDLE（或拉反推）：中止起飛
+            if (F.tla.every((v) => v <= 0.6)) {
+                F.phase = 'ROLL'; F.rto = true; F.lat = ''; F.vert = '';
+                A.toast('中止起飛（REJECTED TAKEOFF）：推力收回慢車' + (F.ias > 72 && F.spdArm ? '、地面擾流板展開' : '') + '，拉反推、煞車。');
+                return;
+            }
+            // 停留煞車拉著：飛機不會動（ECAM 的 CONFIG PARK BRK 由 a320-ecam／fault 負責）
+            if (F.parkBrk) {
+                if (F.ias < 1 && !F.pbToast) { F.pbToast = true; A.toast('停留煞車（PARK BRK）還拉著，飛機不會動：放開停留煞車（P 鍵）。'); }
+                F.ias = Math.max(0, F.ias - G_KT * 0.45 * dt);
+                return;
+            }
+            F.pbToast = false;
+            // 起飛滾行：推力／重量減掉滾動摩擦和空氣阻力
+            const aero = (0.025 + 0.0004 * F.slatPos + 0.0007 * F.flapPos) * Math.pow(F.ias / 150, 2);
+            F.ias = Math.max(0, F.ias + G_KT * (thrustW(R) - 0.015 - aero) * dt);
             const v = tasFromIas(F.ias, 0);
             F.x += (Math.max(0, v + windVec().x) / 3600) * dt;
             if (F.ias >= (F.vr || 150)) {
-                F.phase = 'AIR'; F.alt = F.elev + 1; F.gearDown = true; A.toast('V1、抬輪。');
+                F.phase = 'AIR'; F.alt = F.elev + 1; F.vlsT = 0;
+                F.autoBrk = 'OFF'; F.abActive = false;   // 自動煞車離地後解除
+                A.toast('V1、抬輪。正爬升後把起落架手柄收到 UP（G 鍵）。');
                 // 沒有 SRS（沒輸入 V2）：機長自己拉起來爬升，5 秒後 V/S 接上（用當時的垂直速度）
                 if (F.vert !== 'SRS') { F.vs = 1800; F.vsAt = 5; }
             }
             return;
         }
         if (F.phase === 'ROLL') {
-            F.ias = Math.max(0, F.ias - 2.8 * dt);
-            F.thrust = approach(F.thrust, 0, 0.5, dt);
+            // 減速：煞車（沒有自動煞車時當作機組輕踩；地面擾流板展開後輪子壓得比較緊）、空氣阻力（擾流板加倍）、
+            // 反推（負推力）。自動煞車作動時把總減速度調到 LO／MED 的目標，MAX 是最大煞車；停留煞車拉著就是全力煞車。
+            const aero = (0.025 + 0.0004 * F.slatPos + 0.0007 * F.flapPos) * (1 + F.gndSpl) * Math.pow(F.ias / 150, 2);
+            const thrW = thrustW(R);
+            const other = 0.015 + aero - thrW;
+            let brake = F.belly ? 0.35 : 0.05 + 0.04 * F.gndSpl;
+            if (F.abActive) brake = F.autoBrk === 'MAX' ? AB_G.MAX : clamp(AB_G[F.autoBrk] - other, 0, 0.5);
+            if (F.parkBrk) brake = 0.45;
+            if (F.ias <= 0.5) brake = 0;
+            F.decelG = brake + other;
+            F.abDecel = F.abActive && F.decelG >= 0.8 * AB_G[F.autoBrk];
+            F.ias = clamp(F.ias - G_KT * F.decelG * dt, 0, 170);
             F.hdg += wrap180(RWY_HDG - F.hdg) * Math.min(1, dt * 1.5);
             F.y += (0 - F.y) * Math.min(1, dt * 0.6);
             F.x += (F.ias / 3600) * dt;
@@ -802,11 +1399,17 @@
                 apOffEvent('rollout');
                 A.toast('減速到 30 節以下：機長斷開 AP，接手滑行。');
             }
-            if (F.ias < 3) { F.phase = 'GND'; F.ias = 0; F.lat = ''; F.gearDown = true; A.toast('已停止。可以再按「起飛」，或換一個情境。'); }
+            if (!F.revRemind && F.ias < 70 && F.tla.some((v) => v < TLA.REVI - 1)) { F.revRemind = true; A.toast('70 節：反推收回 REV IDLE（T 鍵往前一格），停下來前收回 IDLE。'); }
+            if (F.ias < 3 && thrW <= 0.02) {
+                F.phase = 'GND'; F.ias = 0; F.lat = ''; F.rto = false; F.retard = false; F.belly = false;
+                F.autoBrk = 'OFF'; F.abActive = false; F.abDecel = false;   // 機組踩煞車：自動煞車解除
+                A.toast('已停止。推力桿收回 IDLE、減速板收回 RET（解除地面擾流板預位）、收襟翼。可以再按「起飛」，或換一個情境。');
+            }
             return;
         }
 
         // ---- 空中 ----
+        F.vlsT += dt;
         if (apOn() && A.sys.attOK() < 1) { disengageAll('att'); A.toast('AP 斷開：姿態資料消失。'); }
         checkArmed();
         checkFailure();
@@ -815,10 +1418,20 @@
         // 兩具 AP 只能在進場時一起用：離開進場模式就剩 AP1
         if (F.ap1 && F.ap2 && !dualApOK()) { F.ap2 = false; A.toast('已不在 ILS 進場或重飛模式：AP2 斷開，留下 AP1。'); }
 
-        // 推力減小高度（THR RED，離地 1500 呎）：MAN TOGA／FLX 還在（推力桿還在 TOGA），第 3 行閃 LVR CLB；
-        // 這裡沒有推力桿，4 秒後當作機組已把推力桿收到 CL，A/THR 開始工作
-        if (F.toThr && agl() >= THR_RED && !F.lvrT) { F.lvrT = 4; emit('lvrClb'); }
-        if (F.lvrT > 0) { F.lvrT = Math.max(0, F.lvrT - dt); if (!F.lvrT) F.toThr = ''; }
+        // 推力減小高度（THR RED，離地 1500 呎）：推力桿還在 TOGA／FLX 時第 3 行閃 LVR CLB（thrustStep），要機組收到 CL
+        if (!F.thrRedDone && agl() >= THR_RED) {
+            F.thrRedDone = true;
+            if (F.athr && F.tla.some((v) => v > TLA.CL + 0.6)) A.toast('THR RED：FMA 閃 LVR CLB，把推力桿收到 CL（Shift＋T 往後一格，或拖曳推力桿），A/THR 才開始控制推力（THR CLB）。');
+        }
+        // 推力桿推到 TOGA：SRS GA（襟翼手柄至少在 1，不在起飛 SRS）
+        if (F.togaEdge) { F.togaEdge = false; if (F.flapLever > 0 && !(F.vert === 'SRS' && !F.ga)) engageGa(); }
+        // FMS 進場階段：下降中、離地 7200 呎以下放了襟翼
+        if (!F.fmsAppr && !F.ga && F.thrRedDone && F.vert !== 'SRS' && F.flapLever > 0 && F.vs < -300 && agl() < 7200) F.fmsAppr = true;
+        // 教學提示：進場低於 1000 呎還沒放起落架（真的警告 L/G GEAR NOT DOWN 由 ECAM 負責，見 fcu.gearNotDown）
+        if (!F.gearRemind && apprPhase() && F.gearPos < 1 && F.vs < -200 && agl() < 1000) {
+            F.gearRemind = true;
+            A.toast('起落架還沒放下！把起落架手柄放到 DOWN（G 鍵）。');
+        }
 
         // 起飛 SRS 時一具發動機失效：速度目標記住失效那一刻的速度（限制在 V2 到 V2＋15）
         if (F.vert === 'SRS' && !F.ga && engines < 2 && F.srsMem === null) F.srsMem = clamp(F.ias, v2Speed(), v2Speed() + 15);
@@ -852,7 +1465,7 @@
                 F.vert = F.altSel > F.alt + 100 ? (F.spdMgd ? 'CLB' : 'OP CLB') : 'ALT';
                 if (F.vert === 'ALT') F.holdAlt = F.altSel;
                 F.ga = false;
-                A.toast(wasGa ? '離地 1500 呎：加速高度，推力收回 CLB，轉成爬升到 FCU 高度；橫向維持 GA TRK。推 HDG 旋鈕接 NAV，或拉出 HDG 繞回來，再按 APPR 重新進場。' : '1500 呎：轉成爬升模式。');
+                A.toast(wasGa ? '離地 1500 呎：加速高度，轉成爬升到 FCU 高度；橫向維持 GA TRK。推 HDG 旋鈕接 NAV，或拉出 HDG 繞回來，再按 APPR 重新進場。' : '1500 呎：轉成爬升模式。到 F 速度收襟翼 1、S 速度收到 0（Shift＋F）。');
             } else if (!F.warnedAp) {
                 F.warnedAp = true;
                 A.toast('1500 呎了還沒接 AP：按 AP1，不然飛機只會維持目前的爬升率。');
@@ -868,29 +1481,42 @@
             F.ias += F.gust - g0;
         } else F.gust = 0;
 
+        const sp = speeds();
         const tgt = targetIas();
         const tas = tasFromIas(F.ias, F.alt);
         const gs = Math.max(40, F.gsKt || tas);
+        // 能量：推力／重量（發動機實際 N1）和阻力／重量
+        const thrW = thrustW(R);
+        // 地面效應：離地 80 呎以下誘導阻力變小（拉平時速度不會掉太多）
+        const dw = dragW(F.ias, sp.gd) * (0.45 + 0.55 * clamp(agl() / 80, 0, 1));
+        // 用俯仰控制速度的模式（SRS、CLB、OP CLB、OP DES、DES）：速度照目標，推力多寡改變爬升／下降率——
+        // 在正常的推力（爬升 CL、下降慢車、乾淨構型）時就是原本的路徑，推力少就爬得慢，減速板、襟翼、起落架讓下降變陡
+        const pitchMode = (apOn() || F.vert === 'SRS') && ['SRS', 'CLB', 'OP CLB', 'OP DES', 'DES'].includes(F.vert);
 
         // 垂直速度
-        const cmd = F.handFly ? (agl() < 40 ? flareCmd() : pathCmd(gs)) : vertCmd(tgt, gs);
+        let cmd = F.handFly ? (agl() < 40 ? flareCmd() : pathCmd(gs)) : vertCmd(tgt, gs);
+        if (pitchMode) {
+            if (F.vert === 'SRS' || F.vert === 'CLB' || F.vert === 'OP CLB') {
+                const ref = F.vert === 'SRS' ? 0.2 : Math.max(0.012, fracOf(R.cl, R) * tmaxW() - dw);
+                cmd *= clamp((thrW - dw) / ref, -1.5, 1.6);
+            } else cmd *= clamp((dw - thrW) / dragW(F.ias, sp.gd, true), 0.1, 3);
+        }
         const manual = !apOn() && F.vert !== 'SRS' && !F.handFly;
-        if (!manual || F.vert === 'SRS') F.vs += (cmd - F.vs) * Math.min(1, dt / 1.4);
-        // 只剩一具發動機：爬升率受限，高度超過 FL205 就會慢慢飄降
-        if (engines === 1) { if (F.alt >= 20450 && F.vs > -700) F.vs = -700; else F.vs = Math.min(F.vs, 900); }
+        if (!manual) F.vs += (cmd - F.vs) * Math.min(1, dt / 1.4);
 
         // 速度
-        if (engines === 0) { athrOff('engines'); F.ias = Math.max(170, F.ias - 1.2 * dt); }
-        else if (F.athr || F.vert === 'SRS') F.ias = approach(F.ias, tgt, F.ias < tgt ? 1.6 : 2.2, dt);
-
-        // 推力（只是顯示用）
-        let thr;
-        if (!engines) thr = 0;
-        else if (F.toThr) thr = F.toThr === 'FLX' ? 0.92 : 1;   // 推力桿在 TOGA／FLX
-        else if (F.vert === 'SRS' || F.vert === 'OP CLB' || F.vert === 'CLB') thr = 0.95;
-        else if (F.vert === 'OP DES' || F.vert === 'DES') thr = 0.04;
-        else thr = clamp(0.62 + F.alt / 100000 * 0.35 + F.vs / 4000 * 0.25 + clamp((tgt - F.ias) / 40, -0.1, 0.2), 0.08, 0.97);
-        F.thrust = approach(F.thrust, thr, 0.25, dt);
+        if (engines === 0) athrOff('engines');
+        if (pitchMode) F.ias = approach(F.ias, tgt, F.ias < tgt ? 1.6 : 2.2, dt);
+        else F.ias += G_KT * (thrW - dw - clamp(F.vs / (Math.max(60, tas) * 101.27), -0.35, 0.35)) * dt;
+        // α MAX（正常法則的高攻角保護）：速度不會再低，飛機用掉高度來保住速度
+        if (F.ias < sp.amax && F.vlsT > 2) {
+            F.ias = sp.amax;
+            if (!pitchMode) F.vs = Math.min(F.vs, (thrW - dw) * Math.max(60, tas) * 101.27);
+        }
+        // α PROT：AP 斷開（高攻角保護作動）
+        if (apOn() && F.vlsT > 10 && agl() > 100 && F.ias < sp.aprot - 1) { disengageAll('aprot'); A.toast('速度掉到 α PROT：AP 斷開（高攻角保護）。加推力、放低機頭。'); }
+        // 自動降落 RETARD（DSC-22_30-50-50）：LAND、FLARE、A/THR SPEED，約 30 呎 A/THR 收到慢車；10 呎報 RETARD，機組把推力桿收到 IDLE
+        if (!F.retard && F.athrActive && apOn() && F.vert === 'FLARE' && agl() < 30 && !F.aFloor && !F.togaLk) F.retard = true;
 
         // 橫向
         const guided = apOn() || F.lat === 'RWY' || F.lat === 'GA TRK' || F.handFly;
@@ -925,15 +1551,10 @@
             if (Math.hypot(dx, dy) < 1.6 || (ahead < 0 && Math.hypot(dx, dy) < 8)) F.wp++;
         }
 
-        // 姿態角（顯示用）
+        // 姿態角（顯示用）：攻角大約和 (VS／速度)² 成正比（1.28 VS 時約 6°）
         const gamma = Math.atan2(F.vs, tas * 101.27) * R2D;
-        const aoa = clamp(3 + (200 - F.ias) * 0.04, 1.5, 8);
-        F.pitch = gamma + aoa;
-
-        // 起落架（照機組的做法）：離地後正爬升、高於 50 呎就收；進場低於 2300 呎放下；其他時候維持原狀
-        const apprGear = LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert) || F.handFly;
-        if (!apprGear && F.vs > 300 && agl() > 50) F.gearDown = false;
-        else if (apprGear && agl() < 2300 && F.vs <= 300) F.gearDown = true;
+        F.aoa = clamp(12 * Math.pow(sp.vs / Math.max(60, F.ias), 2) - 1.5, 0, 16);
+        F.pitch = gamma + F.aoa;
 
         if (F.alt <= F.elev && F.vs <= 0) { land(F.vs); return; }
 
@@ -979,13 +1600,33 @@
             default: return '';
         }
     }
+    /* LEV */
+    // 推力的說明（A/THR 和推力桿）
+    function thrHelp() {
+        if (F.phase === 'GND') return F.power ? '推力桿推到 FLX/MCT（有 FLEX 溫度）或 TOGA 開始起飛滾行；起飛前放開停留煞車、襟翼放 1 以上、減速板拉起預位地面擾流板、AUTO/BRK 按 MAX。' : '';
+        if (F.thrLk) return 'THR LK（第 3 行閃）：A/THR 非正常斷開，推力鎖在斷開前的值（ECAM ENG THRUST LOCKED）。動一下推力桿就解除，之後推力照推力桿位置。';
+        if (F.aFloor) return 'A.FLOOR：攻角太大，不管推力桿在哪裡都是 TOGA 推力。';
+        if (F.togaLk) return 'TOGA LK：A.FLOOR 條件消失，TOGA 推力鎖住；按推力桿上的 A/THR 斷開鈕解除，推力回到推力桿位置。';
+        let s = '';
+        if (F.athr && !F.athrActive) {
+            const m = F.manThr === 'FLX' ? `MAN FLX ${F.flex}` : 'MAN ' + F.manThr;
+            s = `${m}：推力桿在 CL 以上，推力照推力桿，A/THR 只是武裝（藍色）。` + (F.thrRedDone ? '把推力桿收到 CL，A/THR 開始控制。' : `離地 ${THR_RED} 呎（THR RED）閃 LVR CLB 時收到 CL。`);
+        } else if (F.athrActive) {
+            const m = F.athrMode;
+            s = F.athrLimited ? 'THR LVR：兩支推力桿都在 CL 以下，A/THR 的推力被推力桿位置限制（ECAM AUTO FLT A/THR LIMITED）。把推力桿推回 CL。'
+                : m === 'THR CLB' ? 'A/THR：THR CLB，推力在爬升推力（CL 檔是 A/THR 的最大推力）。'
+                    : m === 'THR IDLE' ? (F.retard ? 'A/THR：RETARD，推力收到慢車；聽到 RETARD 就把推力桿收到 IDLE（A/THR 斷開）。' : 'A/THR：THR IDLE，推力在慢車，用俯仰控制速度。')
+                        : m === 'THR LVR' ? 'A/THR：THR LVR，推力照推力桿位置（推力桿不在 CL 檔）。'
+                            : `A/THR：${m}，推力在 IDLE 到 CL 之間自動調整來維持目標速度。`;
+        } else if (F.phase === 'AIR' || F.phase === 'ROLL') s = '手動推力：A/THR 沒有接上，推力照推力桿位置' + (F.phase === 'AIR' ? '，速度要自己用推力桿控制。' : '。');
+        if (F.lvrMsg === 'LVR ASYM') s += ' LVR ASYM：兩支推力桿位置不一樣。';
+        return s;
+    }
+    /* /LEV */
     function modeHelp() {
         const a = [vertHelp(), latHelp()].filter(Boolean);
-        if (F.lvrT > 0 && F.phase === 'AIR') a.push('LVR CLB（第 3 行閃）：到了推力減小高度，要把推力桿收到 CL，A/THR 才開始工作。');
-        else if (F.toThr && F.phase === 'AIR') a.push(`推力：MAN ${F.toThr === 'FLX' ? 'FLX ' + F.flex : 'TOGA'}，推力桿在 ${F.toThr === 'FLX' ? 'FLX／MCT' : 'TOGA'}，A/THR 只是武裝（藍色）；離地 ${THR_RED} 呎（THR RED）收回 CLB。`);
-        else if (F.athr && F.phase === 'AIR') {
-            a.push(['OP CLB', 'CLB'].includes(F.vert) ? 'A/THR：THR CLB，推力固定在爬升推力。' : ['OP DES', 'DES'].includes(F.vert) ? 'A/THR：THR IDLE，推力在慢車。' : `A/THR：${usingMach() ? 'MACH' : 'SPEED'}，推力自動調整來維持目標速度。`);
-        }
+        const th = thrHelp();
+        if (th) a.push(th);
         if (F.phase === 'AIR') {
             const cap = capability();
             if (cap) {
@@ -1003,7 +1644,7 @@
     // ---------- 畫面：FCU ----------
     let ui = null;
     let cache = {};
-    fcu.invalidate = function () { cache = {}; };
+    fcu.invalidate = function () { cache = {}; levCache = {}; };
 
     function winText(kind) {
         if (!F.power) return '';
@@ -1153,24 +1794,27 @@
         fmaLine(e.b, o.l2, o.c2);
         fmaLine(e.d, o.l3, o.c3, o.blink3);
         e.top.classList.toggle('box', !!o.box);
+        e.top.classList.toggle('abox', !!o.abox);   // LEV：A.FLOOR／TOGA LK 的琥珀色閃框
     }
     function renderFMA() {
         if (!fmaEls) return;
         if (!F.power || !A.sys.dispPower('pfd1')) { fmaSpan(false); for (let i = 0; i < 5; i++) fmaSet(i, {}); return; }
-        // 推力：推力桿在 TOGA／FLX 時是 MAN TOGA／MAN FLX（白色、永久白框，FLX 溫度藍色），
-        // 過了推力減小高度在第 3 行閃 LVR CLB，推力桿收到 CL 之後才是 A/THR 的模式
-        const toThr = F.toThr && (F.phase === 'TO' || F.phase === 'AIR');
-        const lvr = F.lvrT > 0 && F.phase === 'AIR';
-        if (toThr) {
+        /* LEV */
+        // 推力（第 1 欄，DSC-22_30-80-20）：A.FLOOR／TOGA LK（綠字、琥珀色閃框）；A/THR 武裝時 MAN TOGA／MAN FLX +nn（溫度藍色）／
+        // MAN MCT／MAN THR（白色、永久白框）；作動時 A/THR 模式（綠）；第 3 行 LVR CLB／LVR MCT（白、閃）、LVR ASYM（琥珀）、
+        // THR LK（琥珀、閃）
+        const lvr = F.lvrMsg;
+        const l3 = F.thrLk ? 'THR LK' : lvr;
+        const lc3 = F.thrLk || lvr === 'LVR ASYM' ? 'a' : 'w';
+        const bl3 = F.thrLk || lvr === 'LVR CLB' || lvr === 'LVR MCT';
+        if (F.athrActive && (F.aFloor || F.togaLk)) fmaSet(0, { l1: F.aFloor ? 'A.FLOOR' : 'TOGA LK', c1: 'g', abox: true });
+        else if (F.athr && !F.athrActive && F.manThr) {
             fmaSet(0, {
-                l1: 'MAN', c1: 'w', l2: F.toThr === 'FLX' ? [['FLX ', 'w'], [String(F.flex), 'b']] : 'TOGA', c2: 'w', box: true,
-                l3: lvr ? 'LVR CLB' : '', c3: 'w', blink3: lvr
+                l1: 'MAN', c1: 'w', l2: F.manThr === 'FLX' ? [['FLX ', 'w'], [(F.flex >= 0 ? '+' : '') + F.flex, 'b']] : F.manThr, c2: 'w', box: true,
+                l3, c3: lc3, blink3: bl3
             });
-        } else {
-            let thr = '';
-            if (F.athr && F.phase === 'AIR') thr = ['OP CLB', 'CLB'].includes(F.vert) ? 'THR CLB' : ['OP DES', 'DES'].includes(F.vert) ? 'THR IDLE' : usingMach() ? 'MACH' : 'SPEED';
-            fmaSet(0, { l1: thr, c1: 'g' });
-        }
+        } else fmaSet(0, { l1: F.athrActive ? F.athrMode : '', c1: 'g', l3, c3: lc3, blink3: bl3 });
+        /* /LEV */
         // 垂直
         let v1 = F.vert, armedV = '';
         if (v1 === 'ALT*' && crzTarget()) v1 = 'ALT CRZ*';
@@ -1200,9 +1844,8 @@
         fmaSet(3, { l1: c1, c1: 'w', l2: c2, c2: 'w', l3: c3, c3: 'b' });
         // 自動駕駛、FD、A/THR
         const apTxt = F.ap1 && F.ap2 ? 'AP1+2' : F.ap1 ? 'AP1' : F.ap2 ? 'AP2' : '';
-        // A/THR：推力桿不在 CL 範圍（起飛、重飛 TOGA／FLX，LVR CLB 閃的時候）只是武裝，藍色
-        const athrArmed = F.phase !== 'AIR' || toThr;
-        fmaSet(4, { l1: apTxt, c1: 'w', l2: '1 FD 2', c2: 'w', l3: F.athr ? 'A/THR' : '', c3: athrArmed ? 'b' : 'w' });
+        // A/THR：作動白色、武裝（推力桿在作動範圍以上）藍色
+        fmaSet(4, { l1: apTxt, c1: 'w', l2: '1 FD 2', c2: 'w', l3: F.athr ? 'A/THR' : '', c3: F.athrActive ? 'w' : 'b' });
     }
 
     // ---------- 畫面：PFD（照 A320 PFD 的符號）----------
@@ -1215,14 +1858,6 @@
     const PXH = 4.4;     // 每度航向
     const TT = 70, TB = 250;   // 速度帶、高度帶的上下緣
 
-    // 速度限制（沒有模擬襟翼，進場、起飛和低速時當作襟翼已放）
-    function speedLimits() {
-        const conf = F.phase !== 'AIR' || F.gearDown || F.apprArm || LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert) ||
-            F.handFly || F.ga || F.vert === 'SRS' || (F.ias < 200 && agl() < 10000);
-        if (conf) return { vmax: F.gearDown ? 200 : 215, vls: 123, gd: null };
-        const hi = Math.max(0, (F.alt - 20000) / 1000);
-        return { vmax: Math.min(340, iasFromMach(0.82, F.alt)), vls: 178 + hi * 1.2, gd: 205 + hi };
-    }
     // V/S 刻度：1000 呎／分以內比較疏，6000 封頂
     const vsY = (v) => {
         const a = Math.abs(v);
@@ -1322,6 +1957,15 @@
         pfd.aprot = svgEl('rect', { x: 96, width: 7, fill: 'url(#pfAprot)' }, pfd.spdTape);
         pfd.amax = svgEl('rect', { x: 96, width: 7, class: 'pf-amax' }, pfd.spdTape);
         pfd.gd = svgEl('circle', { cx: 101, r: 3.5, class: 'pf-gd' }, pfd.spdTape);
+        /* LEV：F、S（綠字）、VFE NEXT（琥珀色 =）、V1（青色 1）、VR（青色圓圈） */
+        pfd.fMk = svgEl('g', {}, pfd.spdTape);
+        svgEl('line', { x1: 96, x2: 101, y1: 0, y2: 0, class: 'pf-fsl' }, pfd.fMk);
+        pfd.fTxt = svgEl('text', { x: 102, y: 4.5, class: 'pf-fs' }, pfd.fMk);
+        pfd.vfeN = svgEl('path', { d: 'M97,-2.2 H105 M97,2.2 H105', class: 'pf-vfen' }, pfd.spdTape);
+        pfd.v1 = svgEl('text', { x: 98, y: 4.5, class: 'pf-v1' }, pfd.spdTape);
+        pfd.v1.textContent = '1';
+        pfd.vr = svgEl('circle', { cx: 101, r: 3.5, class: 'pf-vr' }, pfd.spdTape);
+        /* /LEV */
         pfd.spdTgt = svgEl('polygon', { points: '97,0 109,-7 109,7', class: 'pf-tgt' }, sg);
         svgEl('line', { x1: 30, y1: TT, x2: 104, y2: TT, class: 'pf-edge' }, svg);
         svgEl('line', { x1: 30, y1: TB, x2: 104, y2: TB, class: 'pf-edge' }, svg);
@@ -1427,20 +2071,42 @@
         // 速度帶
         const ias = Math.max(30, F.ias);
         pfd.spdTape.setAttribute('transform', `translate(0 ${(CY + ias * PXK).toFixed(2)})`);
-        const lim = speedLimits();
+        /* LEV：速度帶的速度（DSC-31-40）——VMAX 紅黑條、VLS 琥珀條（頂端）、α PROT 黑琥珀條、α MAX 紅條，
+           綠點（乾淨構型）、F（襟翼手柄 2、3）、S（手柄 1）、VFE NEXT（FL200 以下）、起飛時 V1「1」和 VR 圓圈。
+           VLS 從接地到離地 10 秒不顯示。 */
+        const lim = speeds();
         const vis = (on2) => (on2 ? '' : 'none');
-        pfd.vmax.setAttribute('y', (-420 * PXK).toFixed(1));
+        const yk = (v) => (-v * PXK).toFixed(1);
+        pfd.vmax.setAttribute('y', yk(420));
         pfd.vmax.setAttribute('height', ((420 - lim.vmax) * PXK).toFixed(1));
         pfd.vmax.style.display = vis(air || F.phase === 'TO');
-        pfd.vls.setAttribute('y', (-lim.vls * PXK).toFixed(1));
-        pfd.vls.setAttribute('height', (8 * PXK).toFixed(1));
-        pfd.aprot.setAttribute('y', (-(lim.vls - 8) * PXK).toFixed(1));
-        pfd.aprot.setAttribute('height', (9 * PXK).toFixed(1));
-        pfd.amax.setAttribute('y', (-(lim.vls - 17) * PXK).toFixed(1));
-        pfd.amax.setAttribute('height', ((lim.vls - 47) * PXK).toFixed(1));
-        [pfd.vls, pfd.aprot, pfd.amax].forEach((n) => { n.style.display = vis(air); });
-        pfd.gd.style.display = vis(air && lim.gd !== null);
-        if (lim.gd !== null) pfd.gd.setAttribute('cy', (-lim.gd * PXK).toFixed(1));
+        const lowOn = air && F.vlsT >= 10;
+        pfd.vls.setAttribute('y', yk(lim.vls));
+        pfd.vls.setAttribute('height', (Math.max(0, lim.vls - lim.aprot) * PXK).toFixed(1));
+        pfd.aprot.setAttribute('y', yk(lim.aprot));
+        pfd.aprot.setAttribute('height', (Math.max(0, lim.aprot - lim.amax) * PXK).toFixed(1));
+        pfd.amax.setAttribute('y', yk(lim.amax));
+        pfd.amax.setAttribute('height', (Math.max(0, lim.amax - 30) * PXK).toFixed(1));
+        [pfd.vls, pfd.aprot, pfd.amax].forEach((n) => { n.style.display = vis(lowOn); });
+        const clean = F.flapLever === 0 && lim.kA === 0;
+        pfd.gd.style.display = vis(air && clean);
+        pfd.gd.setAttribute('cy', yk(lim.gd));
+        const fs = air && F.flapLever >= 1 && F.flapLever <= 3;
+        pfd.fMk.style.display = vis(fs);
+        if (fs) {
+            const v = F.flapLever === 1 ? lim.s : lim.f;
+            pfd.fMk.setAttribute('transform', `translate(0 ${yk(v)})`);
+            set1(pfd.fTxt, F.flapLever === 1 ? 'S' : 'F');
+        }
+        const vn = air && F.alt < 20000 && lim.vfeNext !== null;
+        pfd.vfeN.style.display = vis(vn);
+        if (vn) pfd.vfeN.setAttribute('transform', `translate(0 ${yk(lim.vfeNext)})`);
+        const toPh = F.phase === 'TO' || F.phase === 'GND';
+        pfd.v1.style.display = vis(toPh && !!F.v1);
+        if (F.v1) pfd.v1.setAttribute('y', (-F.v1 * PXK + 4.5).toFixed(1));
+        pfd.vr.style.display = vis(toPh && !!F.vr);
+        if (F.vr) pfd.vr.setAttribute('cy', yk(F.vr));
+        /* /LEV */
         // 目標速度：管理是洋紅色、選定是青色
         const tgt = air || F.phase === 'TO' ? targetIas(true) : null;
         const tcls = F.spdMgd && !F.spdPreset ? 'pf-tgt m' : 'pf-tgt c';
@@ -1744,6 +2410,276 @@
         set1(nd.msg, F.phase === 'GND' && A.sys.attOK() < 1 ? 'ALIGN IRS' : '');
     }
 
+    /* LEV */
+    // ---------- 畫面：中央座操縱桿（減速板、推力桿、襟翼）和起落架手柄 ----------
+    // 滑鼠拖曳或觸控拖曳手柄；鍵盤：手柄有焦點時方向鍵／Page Up／Page Down／Home／End，
+    // 頁面上（不在輸入框、MCDU、旋鈕上）T／Shift＋T 推力桿前後一檔、F／Shift＋F 襟翼放／收一段、G 起落架、
+    // B／Shift＋B 減速板伸出／收回（收到 RET 再按 Shift＋B 是預位地面擾流板）。
+    let lev = null;
+    let levCache = {};
+    function levSlider(o) {
+        const wrap = el('div', 'lv-slider ' + (o.cls || ''));
+        const slot = el('div', 'lv-slot');
+        const h = el('div', 'lv-handle', o.grip || '');
+        h.tabIndex = 0;
+        h.setAttribute('role', 'slider');
+        h.setAttribute('aria-label', o.label);
+        h.setAttribute('aria-orientation', 'vertical');
+        slot.append(h);
+        const frac = (v) => (o.top - v) / (o.top - o.bottom);
+        if (o.marks) {
+            const sc = el('div', 'lv-scale');
+            sc.setAttribute('aria-hidden', 'true');
+            o.marks.forEach(([v, t, c]) => { const m = el('span', 'lv-mk' + (c ? ' ' + c : ''), t); m.style.top = (frac(v) * 100).toFixed(2) + '%'; sc.append(m); });
+            wrap.append(sc);
+        }
+        wrap.append(slot);
+        o.parent.append(wrap);
+        const valAt = (y) => {
+            const r = slot.getBoundingClientRect();
+            const f = clamp((y - r.top) / Math.max(1, r.height), 0, 1);
+            return o.top - f * (o.top - o.bottom);
+        };
+        let drag = false, start = 0;
+        slot.addEventListener('pointerdown', (e) => {
+            if (e.button !== undefined && e.button !== 0) return;
+            if (o.handleOnly && e.target !== h) return;
+            e.preventDefault();
+            drag = true; start = o.get();
+            try { slot.setPointerCapture(e.pointerId); } catch (err) { /* 舊瀏覽器 */ }
+            h.focus({ preventScroll: true });
+            if (!o.handleOnly) o.drag(valAt(e.clientY), start);
+        });
+        slot.addEventListener('pointermove', (e) => { if (drag) o.drag(valAt(e.clientY), start); });
+        const up = () => { if (drag) { drag = false; if (o.end) o.end(); } };
+        slot.addEventListener('pointerup', up);
+        slot.addEventListener('pointercancel', up);
+        slot.addEventListener('lostpointercapture', up);
+        h.addEventListener('keydown', (e) => { if (o.key(e)) e.preventDefault(); });
+        return { wrap, slot, h, pos(v) { h.style.top = (frac(v) * 100).toFixed(2) + '%'; } };
+    }
+    function buildLevers(host) {
+        if (!host) return;
+        host.textContent = '';
+        lev = { host, linked: true };
+        const sec = (cls, title) => {
+            const s = el('div', 'lv-sec ' + cls);
+            s.append(el('p', 'lv-title', title));
+            host.append(s);
+            return s;
+        };
+        // 減速板
+        let s = sec('lv-sb', 'SPEED BRAKE');
+        lev.arm = el('button', 'lv-arm', 'ARM');
+        lev.arm.type = 'button';
+        lev.arm.setAttribute('aria-label', '減速板手柄拉起：預位地面擾流板（只有在 RET 才拉得起來）');
+        lev.arm.addEventListener('click', () => { if (!lv.armSpd()) A.toast('減速板手柄要先收回 RET 才能拉起來預位。'); });
+        s.append(lev.arm);
+        lev.sb = levSlider({
+            parent: s, cls: 'lv-sb-s', label: '減速板手柄', top: 0, bottom: 1, grip: '',
+            marks: [[0, 'RET'], [0.5, '1/2'], [1, 'FULL']],
+            get: () => F.spdBrk,
+            drag: (v) => { [0, 0.5, 1].forEach((m) => { if (Math.abs(v - m) < 0.07) v = m; }); lv.setSpdBrk(v); },
+            key: (e) => {
+                if (e.key === 'ArrowDown') { lv.setSpdBrk(F.spdBrk + 0.1); return true; }
+                if (e.key === 'ArrowUp') { lv.setSpdBrk(F.spdBrk - 0.1); return true; }
+                if (e.key === 'PageDown') { lv.stepSpdBrk(1); return true; }
+                if (e.key === 'PageUp') { lv.stepSpdBrk(-1); return true; }
+                if (e.key === ' ' || e.key === 'Enter') { lv.armSpd(); return true; }
+                return false;
+            }
+        });
+        lev.sbTxt = el('p', 'lv-read');
+        s.append(lev.sbTxt);
+        // 推力桿
+        s = sec('lv-thr', 'THRUST LEVERS');
+        const box = el('div', 'lv-thr-box');
+        s.append(box);
+        const marks = [[TLA.TOGA, 'TOGA'], [TLA.FLX, 'FLX/MCT'], [TLA.CL, 'CL'], [TLA.IDLE, 'IDLE'], [TLA.REVI, 'REV IDLE', 'rev'], [TLA.REV, 'REV MAX', 'rev']];
+        lev.thr = [0, 1].map((i) => levSlider({
+            parent: box, cls: 'lv-tl', label: `推力桿 ${i + 1}`, top: TLA.TOGA, bottom: TLA.REV, grip: String(i + 1), handleOnly: true,
+            marks: i === 0 ? marks : null,
+            get: () => F.tla[i],
+            drag: (v, start) => {
+                for (const d of TLA_STEPS) if (Math.abs(v - d) < 1.5) { v = d; break; }
+                // 反推只能從 IDLE 拉起反推手柄（DSC-70-90-20-40）
+                if (start > 0.6 && v < 0) v = 0;
+                lv.setTla(lev.linked ? null : i, v);
+            },
+            end: () => { if (A.snd && A.snd.clack) A.snd.clack(); },
+            key: (e) => {
+                const k = lev.linked ? null : i;
+                if (e.key === 'ArrowUp') { lv.setTla(k, F.tla[i] + 1); return true; }
+                if (e.key === 'ArrowDown') { lv.setTla(k, F.tla[i] <= 0.6 && F.tla[i] >= -0.6 ? F.tla[i] : F.tla[i] > 0 ? Math.max(0, F.tla[i] - 1) : F.tla[i] - 1); return true; }
+                if (e.key === 'PageUp') { lv.stepTla(1, k); return true; }
+                if (e.key === 'PageDown') { lv.stepTla(-1, k); return true; }
+                if (e.key === 'Home') { lv.setTla(k, TLA.TOGA); return true; }
+                if (e.key === 'End') { lv.setTla(k, TLA.IDLE); return true; }
+                return false;
+            }
+        }));
+        lev.link = el('button', 'lv-link', '1+2 連動');
+        lev.link.type = 'button';
+        lev.link.setAttribute('aria-pressed', 'true');
+        lev.link.setAttribute('aria-label', '兩支推力桿一起動（關掉可以分開操作）');
+        lev.link.addEventListener('click', () => { lev.linked = !lev.linked; lev.link.setAttribute('aria-pressed', String(lev.linked)); });
+        s.append(lev.link);
+        lev.thrTxt = el('p', 'lv-read');
+        s.append(lev.thrTxt);
+        // 襟翼
+        s = sec('lv-flp', 'FLAPS');
+        lev.flp = levSlider({
+            parent: s, cls: 'lv-fl', label: '襟翼手柄', top: 0, bottom: 4, grip: '',
+            marks: [[0, '0'], [1, '1'], [2, '2'], [3, '3'], [4, 'FULL']],
+            get: () => F.flapLever,
+            drag: (v) => lv.setFlaps(Math.round(v)),
+            key: (e) => {
+                if (e.key === 'ArrowDown' || e.key === 'PageDown') { lv.stepFlaps(1); return true; }
+                if (e.key === 'ArrowUp' || e.key === 'PageUp') { lv.stepFlaps(-1); return true; }
+                return false;
+            }
+        });
+        lev.flpTxt = el('p', 'lv-read');
+        s.append(lev.flpTxt);
+        // 停留煞車手柄
+        lev.pk = el('button', 'lv-park');
+        lev.pk.type = 'button';
+        lev.pk.append(el('span', 'lv-park-l', 'PARK BRK'), el('span', 'lv-park-v'));
+        lev.pk.addEventListener('click', () => lv.setParkBrk());
+        s.append(lev.pk);
+        // 起落架手柄和 LDG GEAR 指示燈
+        s = sec('lv-gear', 'L/G');
+        const ind = el('div', 'lv-gind');
+        ind.setAttribute('aria-hidden', 'true');
+        lev.gl = ['L', 'N', 'R'].map(() => {
+            const c = el('div', 'lv-gl');
+            const u = el('span', 'lv-unlk', 'UNLK');
+            const d = el('span', 'lv-dn', '▼');
+            c.append(u, d);
+            ind.append(c);
+            return { u, d };
+        });
+        s.append(ind);
+        lev.gear = el('button', 'lv-gbtn');
+        lev.gear.type = 'button';
+        lev.gearH = el('span', 'lv-gh');
+        lev.gArrow = el('span', 'lv-garrow', '▼');
+        lev.gArrow.setAttribute('aria-hidden', 'true');
+        lev.gear.append(el('span', 'lv-gup', 'UP'), lev.gearH, el('span', 'lv-gdn', 'DOWN'));
+        lev.gear.addEventListener('click', () => lv.toggleGear());
+        lev.gear.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowUp') { e.preventDefault(); lv.setGear('UP'); }
+            else if (e.key === 'ArrowDown') { e.preventDefault(); lv.setGear('DOWN'); }
+        });
+        s.append(lev.gArrow, lev.gear);
+        lev.gTxt = el('p', 'lv-read');
+        s.append(lev.gTxt);
+        // AUTO/BRK 鈕：上面 DECEL（綠）、下面 ON（藍）
+        const ab = el('div', 'lv-ab');
+        ab.setAttribute('role', 'group');
+        ab.setAttribute('aria-label', '自動煞車 AUTO/BRK');
+        lev.ab = {};
+        ['LO', 'MED', 'MAX'].forEach((m) => {
+            const b = el('button', 'lv-abb');
+            b.type = 'button';
+            const dc = el('span', 'lv-ab-dc', 'DECEL');
+            const on = el('span', 'lv-ab-on', 'ON');
+            b.append(dc, el('span', 'lv-ab-n', m), on);
+            b.addEventListener('click', () => lv.setAutoBrk(m));
+            ab.append(b);
+            lev.ab[m] = { b, dc, on };
+        });
+        s.append(el('p', 'lv-title lv-ab-t', 'AUTO/BRK'), ab);
+        // 讀螢幕的人用
+        lev.live = el('p', 'sr-only');
+        lev.live.setAttribute('aria-live', 'polite');
+        host.append(lev.live);
+
+        // 頁面快捷鍵
+        document.addEventListener('keydown', (e) => {
+            if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+            const tg = e.target;
+            if (tg && (tg.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(tg.tagName) || (tg.closest && tg.closest('.mc-unit')))) return;
+            if (host.closest('[hidden]')) return;
+            const sh = e.shiftKey;
+            const say = (t) => { lev.live.textContent = t; };
+            if (e.code === 'KeyT') { lv.stepTla(sh ? -1 : 1, null); say('推力桿 ' + (fcu.tlaDetent(0) || Math.round(F.tla[0]) + '°')); }
+            else if (e.code === 'KeyF') { lv.stepFlaps(sh ? -1 : 1); say('襟翼手柄 ' + ['0', '1', '2', '3', 'FULL'][F.flapLever]); }
+            else if (e.code === 'KeyG') { lv.toggleGear(); say('起落架手柄 ' + F.gearLever); }
+            else if (e.code === 'KeyP') { lv.setParkBrk(); say('停留煞車 ' + (F.parkBrk ? 'ON' : 'OFF')); }
+            else if (e.code === 'KeyB') { lv.stepSpdBrk(sh ? -1 : 1); say('減速板 ' + (F.spdBrk > 0.05 ? Math.round(F.spdBrk * 100) + '%' : F.spdArm ? 'RET，地面擾流板預位' : 'RET')); }
+            else return;
+            e.preventDefault();
+        });
+        levRender(true);
+    }
+    function levRender(force) {
+        if (!lev || !F.tla) return;   // 情境還沒套用
+        if (force) levCache = {};
+        const set = (k, v, fn) => { if (levCache[k] !== v) { levCache[k] = v; fn(v); } };
+        const pw = !!F.power;
+        // 減速板
+        set('sb', F.spdBrk, (v) => {
+            lev.sb.pos(v);
+            lev.sb.h.setAttribute('aria-valuenow', String(v));
+            lev.sb.h.setAttribute('aria-valuetext', v > 0.05 ? `伸出 ${Math.round(v * 100)}%` : 'RET');
+        });
+        set('arm', F.spdArm, (v) => { lev.arm.setAttribute('aria-pressed', String(v)); lev.sb.wrap.classList.toggle('armed', v); });
+        const sbT = (F.spdArm ? '預位（GND SPLRS ARMED）' : F.spdBrk > 0.05 ? `手柄 ${Math.round(F.spdBrk * 100)}%` : 'RET') +
+            (F.sbEff > 0.02 ? `，減速板 ${Math.round(F.sbEff * 100)}%` : '') + (F.sbLatch && F.spdBrk > 0.05 ? '（被抑制，收回 RET 再拉）' : '') +
+            (F.gndSpl > 0.02 ? `，地面擾流板 ${Math.round(F.gndSpl * 100)}%` : '');
+        set('sbT', sbT, (t) => { lev.sbTxt.textContent = t; });
+        // 推力桿
+        [0, 1].forEach((i) => set('t' + i, F.tla[i], (v) => {
+            lev.thr[i].pos(v);
+            lev.thr[i].h.setAttribute('aria-valuenow', String(v));
+            lev.thr[i].h.setAttribute('aria-valuetext', (fcu.tlaDetent(i) || `${v}°`));
+        }));
+        const det = (i) => fcu.tlaDetent(i) || `${Math.round(F.tla[i])}°`;
+        const e = A.sys.state && A.sys.state.eng;
+        const n1 = (i) => (e && e[i] && e[i].s === 'run' ? e[i].n1.toFixed(1) : '--');
+        const thrT = `${det(0)} / ${det(1)}　N1 ${n1(0)} / ${n1(1)}%` + (F.rev[0] > 0.05 || F.rev[1] > 0.05 ? `　REV ${F.rev.map((r) => (r > 0.95 ? '展開' : r > 0.05 ? '移動中' : '收起')).join(' / ')}` : '');
+        set('thrT', thrT, (t) => { lev.thrTxt.textContent = t; });
+        // 襟翼
+        set('fl', F.flapLever, (v) => {
+            lev.flp.pos(v);
+            lev.flp.h.setAttribute('aria-valuenow', String(v));
+            lev.flp.h.setAttribute('aria-valuetext', ['0', '1', '2', '3', 'FULL'][v]);
+        });
+        const moving = Math.abs(F.slatPos - SURF[leverConf()][0]) > 0.3 || Math.abs(F.flapPos - SURF[leverConf()][1]) > 0.3;
+        const flT = `CONF ${F.flapConf}　S ${Math.round(F.slatPos)}° F ${Math.round(F.flapPos)}°${moving ? '（移動中）' : ''}`;
+        set('flT', flT, (t) => { lev.flpTxt.textContent = t; });
+        // 起落架：UNLK 紅＝不在選定位置鎖住（移動中）；▼ 綠＝放下鎖住；紅色箭頭＝L/G GEAR NOT DOWN
+        set('gl', F.gearLever, (v) => {
+            lev.gear.classList.toggle('up', v === 'UP');
+            lev.gear.setAttribute('aria-label', `起落架手柄：${v === 'UP' ? 'UP（收起）' : 'DOWN（放下）'}，點一下切換`);
+        });
+        const unlk = pw && ((F.gearLever === 'UP' && F.gearPos > 0.001) || (F.gearLever === 'DOWN' && F.gearPos < 0.999));
+        const dn = pw && F.gearPos >= 0.999;
+        set('gi', `${unlk}${dn}`, () => lev.gl.forEach((g) => { g.u.classList.toggle('on', unlk); g.d.classList.toggle('on', dn); }));
+        const arrow = pw && !!fcu.gearNotDown && fcu.gearNotDown();
+        set('ga', arrow, (v) => lev.gArrow.classList.toggle('on', v));
+        const gT = F.gearPos >= 0.999 ? '放下鎖住' : F.gearPos <= 0.001 ? '收上鎖住' : `移動中 ${Math.round(F.gearPos * 100)}%`;
+        set('gT', gT, (t) => { lev.gTxt.textContent = t; });
+        // AUTO/BRK、PARK BRK
+        ['LO', 'MED', 'MAX'].forEach((m) => {
+            const on = pw && F.autoBrk === m, dc = on && F.abDecel;
+            set('ab' + m, `${on}${dc}`, () => {
+                lev.ab[m].on.classList.toggle('on', on);
+                lev.ab[m].dc.classList.toggle('on', dc);
+                lev.ab[m].b.setAttribute('aria-pressed', String(on));
+                lev.ab[m].b.setAttribute('aria-label', `自動煞車 ${m}${on ? '，已預位' : ''}${dc ? '，DECEL' : ''}`);
+            });
+        });
+        set('pk', F.parkBrk, (v) => {
+            lev.pk.classList.toggle('on', v);
+            lev.pk.lastChild.textContent = v ? 'ON' : 'OFF';
+            lev.pk.setAttribute('aria-pressed', String(v));
+            lev.pk.setAttribute('aria-label', `停留煞車手柄：${v ? 'ON（拉起）' : 'OFF'}，點一下切換`);
+        });
+    }
+    /* /LEV */
+
     // ---------- 總渲染 ----------
     let help = null, readout = null;
     fcu.build = function (h) {
@@ -1751,6 +2687,7 @@
         buildFMA(h.fma);
         buildPFD(h.pfd);
         buildND(h.map);
+        buildLevers(h.levers || document.getElementById('ckLevers'));   // LEV：a320.html 裡的中央座操縱桿區塊
         help = h.help;
         readout = h.readout;
         const rngTxt = () => { if (h.ndRange) h.ndRange.textContent = F.range + ' NM'; };
@@ -1774,7 +2711,7 @@
         fcu.syncEfis();
     };
 
-    fcu.renderFast = function () { renderPFD(); renderND(); };
+    fcu.renderFast = function () { renderPFD(); renderND(); levRender(false); };
     fcu.renderSlow = function () {
         renderPanel();
         renderFMA();
@@ -1798,7 +2735,7 @@
         if (F.phase === 'ROLL') return 'DONE';
         if (F.phase === 'TO' || (F.vert === 'SRS' && !F.ga)) return 'TAKE OFF';
         if (F.ga) return 'GO AROUND';
-        if (F.apprArm || LAT_APP.includes(F.lat) || VERT_APP.includes(F.vert) || F.handFly) return 'APPR';
+        if (apprPhase() || VERT_APP.includes(F.vert)) return 'APPR';
         if (['CLB', 'OP CLB'].includes(F.vert) || F.vs > 500) return 'CLB';
         if (['DES', 'OP DES'].includes(F.vert) || F.vs < -500) return 'DES';
         return 'CRZ';
@@ -1853,8 +2790,16 @@
         setTransFl(fl) { if (fl > 0) F.transFl = fl; },   // PERF APPR 的過渡高度層（例如 110）
         getTransFl: () => F.transFl,
         v2Default: () => v2Speed(),
-        vapp: () => 123 + 5 + Math.min(15, Math.round(Math.max(0, fcu.windComp().head) / 3)),
-        windComp: () => fcu.windComp()
+        windComp: () => fcu.windComp(),
+        /* LEV：重量和速度（MCDU INIT B、PERF TAKE OFF／APPR） */
+        vapp: () => speeds().vapp,
+        speeds: () => speeds(),
+        getV1: () => F.v1, setV1(v) { F.v1 = v; },
+        getZfw: () => F.zfw, setZfw(t) { F.zfw = typeof t === 'number' ? t : null; },   // 噸；null＝沒輸入（用 58.0 假設）
+        gw: () => grossWt(),
+        getLdgConf3: () => !!F.ldgConf3, setLdgConf3(on) { F.ldgConf3 = !!on; },
+        getVappSel: () => F.vappSel, setVapp(v) { F.vappSel = typeof v === 'number' ? v : null; }
+        /* /LEV */
     };
 
     fcu.canTakeoff = () => F.phase === 'GND' && F.power && A.sys.enginesRunning() === 2;

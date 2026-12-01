@@ -1,5 +1,6 @@
 // A320 頂板：系統狀態和邏輯（簡化版，只做教學示意，不是真實飛機資料）。
-// 時間壓縮：ADIRS 對準 25 秒（實機約 10 分鐘）、APU 啟動 15 秒、引擎啟動 14 秒。模擬速度 4×、10× 會再加快。
+// 時間壓縮：ADIRS 對準 25 秒（實機約 10 分鐘）、APU 啟動 15 秒。發動機啟動照實機時間（約 50 秒到慢車）。
+// 模擬速度 4×、10× 會再加快。
 (function (root) {
     'use strict';
 
@@ -8,11 +9,12 @@
     const el = U.el;
     const sys = A.sys = {};
 
-    const ALIGN_T = 25, APU_T = 15, START_T = 14, DOWN_T = 60, IDLE_N2 = 58.5, IDLE_N1 = 19.5;
+    const ALIGN_T = 25, APU_T = 15, DOWN_T = 60, IDLE_N2 = 58.5, IDLE_N1 = 19.5;
     // 發動機數字照 CFM56-5B 的大概範圍：TOGA N1 約 93%、巡航 82–86%；EGT 上限起飛 950 °C、啟動 725 °C。
-    // LIGHT_PR：N2 到慢車的幾成時噴油點火（約 22% N2）。EGT 單位 °C，燃油流量 KG/H（每具）。
-    // 慢車（FCOM）：N1 19.5 %、N2 58.5 %、EGT 390 °C、FF 275 KG/H
-    const N1_MAX = 93, LIGHT_PR = 22 / IDLE_N2, AMB = 20, IDLE_EGT = 390, START_PEAK = 640, FF_IDLE = 275, FF_TOGA = 3700;
+    // EGT 單位 °C，燃油流量 KG/H（每具）。慢車（FCOM）：N1 19.5 %、N2 58.5 %、EGT 390 °C、FF 275 KG/H
+    const N1_MAX = 93, AMB = 20, IDLE_EGT = 390, FF_IDLE = 275, FF_TOGA = 3700;
+    // 運轉中 N2 跟 N1 的關係（慢車 19.5／58.5、巡航 84／92、TOGA 93／約 97）
+    const n2ForN1 = (n1) => IDLE_N2 + (n1 - IDLE_N1) * 0.52;
     const CAB_WARN = 9550;   // 客艙高度超過這個值：CAB PR EXCESS CAB ALT
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
     const psi = (h) => 14.7 * Math.pow(1 - 6.8756e-6 * h, 5.2559);
@@ -41,7 +43,8 @@
             }),
             sel: {
                 ir1: 'OFF', ir2: 'OFF', ir3: 'OFF', xbleed: 'AUTO', mode: 'NORM', m1: 'OFF', m2: 'OFF',
-                strobe: 'AUTO', beacon: 'OFF', wing: 'OFF', navlogo: 'OFF', rwyto: 'OFF', landl: 'OFF', landr: 'OFF', nose: 'OFF',
+                // 著陸燈平常收起（RETRACT）：OFF 是放出但不亮，E/WD 會顯示 LDG LT 備忘（DSC-33）
+                strobe: 'AUTO', beacon: 'OFF', wing: 'OFF', navlogo: 'OFF', rwyto: 'OFF', landl: 'RETR', landr: 'RETR', nose: 'OFF',
                 seat: 'OFF', nosmk: 'OFF', emer: 'ARM',
                 evacCapt: 'CAPT', door: 'NORM', audioIntRad: 'INT', ldgElev: 'AUTO', ovhd: 'OFF', iceInd: 'OFF', cabVs: 'UP', cargoFwd: 'MED', cargoAft: 'MED', tempC: 'MED', tempF: 'MED', tempA: 'MED', flow: 'NORM', cabMode: 'AUTO', wipC: 'OFF', wipF: 'OFF', dome: 'OFF', ann: 'BRT'
             },
@@ -57,7 +60,16 @@
             idgDisc: [false, false],   // IDG 已斷開（不可逆，換情境才重設）
             // FIRE 按鈕按下、滅火瓶放出的時間（st.t 秒），給程序計時用；放開 FIRE 按鈕時 pushedAt 變回 null
             fire: { 1: { pushedAt: null, agent1At: null, agent2At: null }, 2: { pushedAt: null, agent1At: null, agent2At: null }, apu: { pushedAt: null, agentAt: null } },
-            eng: [{ s: 'off', n2: 0, n1: 0, egt: 20, ff: 0 }, { s: 'off', n2: 0, n1: 0, egt: 20, ff: 0 }],
+            // seq：進行中的啟動程序（自動、手動、乾轉），availUntil：AVAIL 指示到什麼時候，ignNext：下次自動啟動用的點火器
+            eng: [0, 1].map(() => ({ s: 'off', n2: 0, n1: 0, egt: 20, ff: 0, seq: null, availUntil: 0, availAir: false, ignNext: 'A' })),
+            // 啟動故障（給 ECAM）：'NOLIGHT'|'HOT'|'HUNG'|'STARTER'|'LO_AIR'|'THR_LVR'|null；NEW START IN PROGRESS
+            engStartFault: [null, null], engStartFaultAt: [null, null], engNewStart: [false, false],
+            startFlt: [null, null],            // 注入的啟動故障 { kind, n }
+            // 啟動器限制（LIM-ENG）：這次循環違反了什麼 'PAUSE'|'COOL'|null；lastOff 上次啟動閥關閉時間、failed 連續失敗循環
+            starterLimit: [null, null],
+            starter: [0, 1].map(() => ({ lastOff: -1e9, failed: 0, coolUntil: 0 })),
+            // 啟動時 PACK 閥自動關閉（DSC-21-10-50、DSC-70-80-40）
+            packStart: { modeAt: null, lastReq: [-1e9, -1e9], closed: [false, false] },
             apu: { s: 'off', n: 0, egt: 20 },
             ir: [{ p: 0 }, { p: 0 }, { p: 0 }],
             bat: [100, 100],
@@ -73,6 +85,15 @@
     // ---------- 外部查詢 ----------
     const thrust = () => (A.fcu && A.fcu.state.thrust) || 0;
     const onGround = () => !A.fcu || A.fcu.state.phase !== 'AIR';
+    // 運轉中發動機要跟的 N1：LEV 的 A.fcu.n1Cmd(i)；沒有（或不是數字）就用 fcu.state.thrust（0–1）換算
+    function n1Target(i, th) {
+        const f = A.fcu;
+        if (f && typeof f.n1Cmd === 'function') {
+            const v = Number(f.n1Cmd(i));
+            if (Number.isFinite(v)) return clamp(v, IDLE_N1, 104);
+        }
+        return IDLE_N1 + (N1_MAX - IDLE_N1) * Math.sqrt(clamp(th, 0, 1));
+    }
     // sys.power：有直流電（DC ESS／電池）。頂板燈號和 FCU 面板本身用這個。
     sys.power = () => !!st.buses.dcess;
     // 顯示器（DU）要交流電：PFD1／ND1／E/WD／MCDU1 在 AC ESS，SD／PFD2／ND2／MCDU2 在 AC BUS 2。地面只有電池時全部不亮。
@@ -98,7 +119,51 @@
     }, 0);
     sys.flightCtlOK = () => (st.pb.fac1 || st.pb.fac2) && (st.pb.elac1 || st.pb.elac2);
     sys.apuAvail = () => st.apu.s === 'run';
+
+    // ---- 發動機啟動的查詢（給 ECAM、聲音、教學）----
+    // AVAIL：地面成功啟動後穩定顯示 10 秒；空中重新點火後閃 1 分鐘；推力桿推離慢車就消失（DSC-70-90-40）
+    sys.engAvail = (i) => { const e = st.eng[i]; return e.s === 'run' && st.t < e.availUntil; };
+    sys.engAvailPulse = (i) => sys.engAvail(i) && !!st.eng[i].availAir;
+    // ''|'CRANK'|'IGN'|'FUEL'|'LIGHT'|'AVAIL'|'ABORT'
+    sys.engStartPhase = (i) => {
+        const e = st.eng[i], sq = e.seq;
+        if (!sq) return sys.engAvail(i) ? 'AVAIL' : '';
+        if (sq.aborted) return 'ABORT';
+        if (sq.lit) return 'LIGHT';
+        if (sq.hp && sq.ign) return 'FUEL';
+        if (sq.ign) return 'IGN';
+        return 'CRANK';
+    };
+    // 細節（ENG SD 頁：點火器 A／B、啟動閥、HP 燃油閥；ECAM：故障、NEW START IN PROGRESS、啟動器限制）
+    sys.engStart = (i) => {
+        const e = st.eng[i], sq = e.seq, c = st.starter[i];
+        return {
+            phase: sys.engStartPhase(i), kind: sq ? sq.kind : '', inFlight: !!sq && sq.air,
+            ign: sq ? sq.ign : '', startValve: !!sq && sq.sv, hpValve: !!sq && sq.hp, lit: !!sq && sq.lit,
+            attempt: sq ? sq.att : 0, dryCrank: !!sq && sq.dry > 0, fuelStage: sq ? sq.stage : 0,
+            fault: st.engStartFault[i], faultText: st.engStartFault[i] ? sys.START_FAULT_TEXT[st.engStartFault[i]] : '',
+            newStart: !!st.engNewStart[i], faultLight: engFaultLt(i), n2Grey: !!sq && !sq.aborted,
+            starterLimit: st.starterLimit[i], coolLeft: Math.max(0, c.coolUntil - st.t), pauseLeft: Math.max(0, PAUSE_T - (st.t - c.lastOff)),
+            failedCycles: c.failed, avail: sys.engAvail(i), availPulse: sys.engAvailPulse(i)
+        };
+    };
+    // ENG n FAULT 燈（MASTER 旁）：自動啟動中止、或地面自動啟動偵測到故障（DSC-70-90-20）
+    function engFaultLt(i) {
+        const sq = st.eng[i].seq, f = st.engStartFault[i];
+        if (!sq) return false;
+        return sq.aborted || (sq.kind === 'AUTO' && !sq.air && !!f && f !== 'THR_LVR');
+    }
+    // 注入啟動故障（下一次啟動才會發生，成功啟動或 clear 後消失）：kind 'NOLIGHT'|'HOT'|'HUNG'；
+    // n＝幾次嘗試（NOLIGHT）或幾段減油（HOT／HUNG）之後才好，預設一直都在（FADEC 最後中止）
+    sys.injectStartFault = (i, kind, n) => {
+        if (!/^(NOLIGHT|HOT|HUNG)$/.test(kind)) return false;
+        st.startFlt[i] = { kind, n: n > 0 ? n : Infinity };
+        return true;
+    };
+    sys.clearStartFault = (i) => { st.startFlt[i] = null; };
     sys.anyAC = () => st.buses.ac1 || st.buses.ac2;
+    // PTU 正在一邊替另一邊加壓（給 ECAM 的 HYD PTU 備忘）
+    sys.ptuRunning = () => !!st.ptuRun;
 
     // 地面電源車接著就一直可用；發動機發電機上線時自動優先供電，EXT PWR 不會自己斷開
     const extAvailNow = () => st.extAvail && onGround();
@@ -111,13 +176,325 @@
         return own || (p.xfeed && other);
     };
 
+    // ===== ENG 啟動（FADEC 控制，CFM56-5B）=====
+    // 自動啟動：ENG MODE IGN/START、MASTER ON → 啟動閥打開（要有引氣壓力）、N2 上升；地面 N2 16 % 點火（第一次只用一個點火器，
+    // 每次啟動 A／B 輪流；重試時兩個都用），22 % 開 HP 燃油閥（空中：馬上點火、15 % 給油），給油後最多 15 秒點著（EGT、N1 上升），
+    // N2 50 % 啟動閥關閉、地面點火停止，慢慢加速到慢車後顯示 AVAIL（地面 10 秒，空中閃 1 分鐘）。
+    // 地面自動啟動的保護：點不著、熱啟動、懸掛（N2 停住）、啟動氣壓太低、啟動器時間過長 → 中止（關 HP 閥、關點火），
+    // 自動乾轉排掉燃油蒸氣，最多三次嘗試（點不著）或分段減油（熱啟動、懸掛）。空中和手動啟動 FADEC 只警告不中止
+    // （手動啟動唯一例外：地面 50 % N2 之前 EGT 超過 725 °C）。
+    const IGN_N2 = 16, FUEL_N2 = 22, FUEL_N2_AIR = 15, SV_CLOSE_N2 = 50, N2_MOT = 26, REENG_N2 = 20;
+    const LIGHT_MAX = 18, DRY_T = 30, START_EGT = 725, MAX_ATT = 3, STARTER_MAX = 120, LO_AIR = 21;
+    const PAUSE_T = 20, COOL_T = 900, COOL_N = 4, AVAIL_GND = 10, AVAIL_AIR = 60;
+    // ECAM 的 ENG n START FAULT 第二行（給 a320-ecam.js／a320-fault.js 用，駕駛艙英文）
+    sys.START_FAULT_TEXT = {
+        NOLIGHT: 'IGNITION FAULT', HOT: 'EGT OVERLIMIT', HUNG: 'STALL', STARTER: 'STARTER TIME EXCEEDED',
+        LO_AIR: 'LO START AIR PRESS', THR_LVR: 'THR LEVER NOT AT IDLE'
+    };
+
+    // 推力桿在慢車（LEV 的 A.fcu.tlaDetent 存在就用它；倒推也算「沒有往前推」）
+    function leverIdle(i) {
+        const f = A.fcu;
+        if (f && typeof f.tlaDetent === 'function') { const d = f.tlaDetent(i); return d === 'IDLE' || d === 'REV'; }
+        if (f && typeof f.n1Cmd === 'function') { const v = Number(f.n1Cmd(i)); if (Number.isFinite(v)) return v <= IDLE_N1 + 1; }
+        // 沒有推力桿模型：地面看 fcu.state.thrust；空中 A/THR 會推它，不能當成桿位
+        return !onGround() || thrust() < 0.05;
+    }
+
+    function setFault(i, kind) {
+        if (st.engStartFault[i] === kind) return;
+        st.engStartFault[i] = kind;
+        st.engStartFaultAt[i] = st.t;
+        const txt = { NOLIGHT: '點不著火', HOT: 'EGT 超過啟動限制', HUNG: 'N2 停住不再加速（懸掛）', STARTER: '啟動器時間過長', LO_AIR: '啟動氣壓太低', THR_LVR: '推力桿不在 IDLE' }[kind];
+        A.toast(`ENG ${i + 1} START FAULT：${txt}。`);
+    }
+
+    function newSeq(i, kind) {
+        const e = st.eng[i];
+        const air = !onGround();
+        const sq = {
+            kind, air, t: 0, att: 1, svCmd: !air || e.n2 < REENG_N2, sv: false, cyc: false, ign: '', hp: false, lit: false,
+            ignT: null, fuelT: null, litT: null, delay: 2.5 + Math.random() * 2, dry: 0, final: false, aborted: false,
+            stage: 0, stageT: -1e9, mark: e.n2, markT: 0, svRun: 0, loAirT: 0, ignSel: 'AB'
+        };
+        if (kind === 'AUTO' && !air) { sq.ignSel = e.ignNext; e.ignNext = e.ignNext === 'A' ? 'B' : 'A'; }
+        e.seq = sq;
+        e.s = 'start';
+        st.engStartFault[i] = null;
+        st.engNewStart[i] = false;
+        st.starterLimit[i] = null;
+        // THR LEVER NOT AT IDLE：要有 LEV 的推力桿位置才判斷（沒有時 fcu.state.thrust 在 A/THR 下不代表桿位）
+        if (A.fcu && typeof A.fcu.tlaDetent === 'function' && !leverIdle(i) && kind !== 'CRANK') setFault(i, 'THR_LVR');
+        return sq;
+    }
+
+    // 啟動器循環（LIM-ENG）：一次自動啟動（最多三次嘗試）算一個循環；地面兩個循環之間要停 20 秒；
+    // 連續四次失敗的循環之後要冷卻 15 分鐘。真機不會擋，只是限制：這裡照樣啟動，記下違反的項目（教學模式提示）。
+    function starterBegin(i) {
+        const c = st.starter[i];
+        const sq = st.eng[i].seq;
+        if (sq.air) return;
+        let v = null;
+        if (st.t < c.coolUntil) v = 'COOL';
+        else if (st.t - c.lastOff < PAUSE_T) v = 'PAUSE';
+        st.starterLimit[i] = v;
+        if (v === 'COOL') A.toast(`ENG ${i + 1}：連續四次啟動失敗後，啟動器要冷卻 15 分鐘（還差 ${Math.ceil((c.coolUntil - st.t) / 60)} 分鐘）。這次啟動違反啟動器限制。`);
+        else if (v === 'PAUSE') A.toast(`ENG ${i + 1}：兩次啟動循環之間要停 20 秒讓啟動器冷卻（才過了 ${Math.floor(st.t - c.lastOff)} 秒）。這次啟動違反啟動器限制。`);
+    }
+
+    function starterEnd(i, ok) {
+        const c = st.starter[i];
+        const sq = st.eng[i].seq;
+        if (!sq || !sq.cyc) return;
+        sq.cyc = false;
+        if (sq.air) return;
+        c.lastOff = st.t;
+        if (ok) c.failed = 0;
+        else if (sq.kind !== 'CRANK') {
+            c.failed++;
+            if (c.failed >= COOL_N) { c.coolUntil = st.t + COOL_T; c.failed = 0; }
+        }
+    }
+
+    // 結束啟動程序（MASTER OFF、MAN START OFF、FIRE 按鈕）：關燃油、點火、啟動閥
+    function endSeq(i) {
+        const e = st.eng[i];
+        if (!e.seq) return;
+        starterEnd(i, false);
+        e.seq = null;
+        st.engNewStart[i] = false;
+        if (e.s !== 'run') e.s = e.n2 > 0.5 ? 'down' : 'off';
+    }
+
+    // 地面自動啟動的中止：關 HP 閥和點火，啟動器繼續帶轉（自動乾轉）；retry＝乾轉完再試一次
+    function abortAttempt(i, kind, retry) {
+        const sq = st.eng[i].seq;
+        setFault(i, kind);
+        sq.hp = false; sq.ign = ''; sq.lit = false;
+        sq.dry = DRY_T;
+        sq.final = !retry;
+        st.engNewStart[i] = !!retry;
+        A.toast(retry ? `ENG ${i + 1}：FADEC 中止這次嘗試，自動乾轉 30 秒後重新啟動（NEW START IN PROGRESS）。`
+            : `ENG ${i + 1}：FADEC 中止啟動，自動乾轉 30 秒排掉燃油蒸氣。完成後把 ENG MASTER ${i + 1} 撥到 OFF。`);
+    }
+
+    // FADEC 結束中止程序：關啟動閥，等飛行員把 MASTER 撥到 OFF（FAULT 燈亮）
+    function abortFinal(i) {
+        const e = st.eng[i], sq = e.seq;
+        sq.hp = false; sq.ign = ''; sq.lit = false; sq.svCmd = false; sq.sv = false; sq.aborted = true; sq.dry = 0;
+        st.engNewStart[i] = false;
+        starterEnd(i, false);
+    }
+
+    // 注入的啟動故障是否還在作用（n：失敗幾次嘗試／幾段減油後才好；預設一直都在）
+    function faultOn(i, kind) {
+        const f = st.startFlt[i], sq = st.eng[i].seq;
+        if (!f || f.kind !== kind || !sq) return false;
+        if (kind === 'NOLIGHT') return sq.att <= f.n;
+        return sq.stage < f.n;
+    }
+
+    const startEgt = (n2) => (n2 <= 40 ? 560 + 60 * clamp((n2 - FUEL_N2) / 18, 0, 1) : 620 - 230 * clamp((n2 - 40) / (IDLE_N2 - 40), 0, 1));
+
+    function seqStep(i, dt) {
+        const e = st.eng[i], sq = e.seq;
+        const n = i + 1;
+        const master = st.sel['m' + n] === 'ON';
+        const air = st.air[i === 0 ? 'L' : 'R'];
+        const auto = sq.kind === 'AUTO';
+        const gndAuto = auto && !sq.air;
+        sq.t += dt;
+
+        // 手動啟動、乾轉：燃油和點火跟著開關走（FADEC 只監視）
+        if (sq.kind === 'MAN') {
+            sq.hp = master && !sq.aborted;
+            if (sq.hp && sq.fuelT === null) sq.fuelT = sq.t;
+            if (!sq.hp) { sq.fuelT = null; sq.lit = false; }
+            sq.ign = sq.hp && e.n2 < SV_CLOSE_N2 ? 'AB' : '';
+            if (sq.ign && sq.ignT === null) sq.ignT = sq.t;
+            if (!sq.ign && !sq.lit) sq.ignT = null;
+        } else if (sq.kind === 'CRANK') {
+            sq.hp = master;   // 濕轉（維修用）：有燃油沒有點火
+            sq.ign = '';
+            sq.lit = false;
+        }
+
+        // 啟動閥：地面新的循環要等 N2 低於 20 % 才打開；要有引氣壓力才打得開
+        if (sq.svCmd && !sq.cyc) {
+            if (sq.air || e.n2 < REENG_N2) { sq.cyc = true; starterBegin(i); }
+        }
+        sq.sv = sq.svCmd && sq.cyc && air >= 15;
+        const af = clamp((air - 10) / 22, 0, 1);
+        const mot = N2_MOT * af;
+
+        if (gndAuto && sq.dry > 0) {
+            // 自動乾轉中：沒有燃油、沒有點火
+            sq.dry -= dt;
+            if (sq.dry <= 0) {
+                sq.dry = 0;
+                if (sq.final) abortFinal(i);
+                else {
+                    sq.att++;
+                    sq.ignT = null; sq.fuelT = null; sq.litT = null; sq.svRun = 0;
+                    sq.delay = 2.5 + Math.random() * 2;
+                }
+            }
+        } else if (auto && !sq.aborted) {
+            // 自動啟動的步驟（DSC-70-80-40）
+            if (!sq.ign && (sq.air || (e.n2 >= IGN_N2 && e.n2 < SV_CLOSE_N2))) {
+                sq.ign = sq.air || sq.att > 1 ? 'AB' : sq.ignSel;
+                sq.ignT = sq.t;
+            }
+            if (sq.ign && !sq.hp && e.n2 >= (sq.air ? FUEL_N2_AIR : FUEL_N2)) { sq.hp = true; sq.fuelT = sq.t; }
+        }
+
+        // 點著：給油後 2.5–4.5 秒（注入「點不著」就不會點著）
+        if (sq.hp && !sq.lit && sq.ign && sq.fuelT !== null && sq.t - sq.fuelT >= sq.delay && !faultOn(i, 'NOLIGHT')) {
+            sq.lit = true; sq.litT = sq.t; sq.mark = e.n2; sq.markT = sq.t;
+            if (st.engNewStart[i] && st.engStartFault[i] === 'NOLIGHT') st.engNewStart[i] = false;
+        }
+        const hot = sq.lit && faultOn(i, 'HOT');
+        const hung = sq.lit && faultOn(i, 'HUNG');
+
+        // N2
+        if (sq.lit) {
+            let rc = e.n2 < SV_CLOSE_N2 ? 0.55 + 0.04 * (e.n2 - FUEL_N2) : 1.6 * (IDLE_N2 + 1.1 - e.n2) / 9.6;
+            if (hung) rc *= clamp((33 - e.n2) / 4, 0, 1);
+            const rs = sq.sv ? 0.14 * af * Math.max(0, mot - e.n2) : 0;
+            e.n2 += Math.max(0, rc + rs) * dt;
+        } else if (sq.sv) {
+            if (e.n2 < mot) e.n2 += 0.14 * Math.max(0.15, af) * (mot - e.n2) * dt;
+            else e.n2 = approach(e.n2, mot, 1 + 0.03 * e.n2, dt);
+        } else e.n2 = Math.max(0, e.n2 - (1 + 0.03 * e.n2) * dt);
+
+        // N1、EGT、FF
+        const x = clamp((e.n2 - 24) / (IDLE_N2 - 24), 0, 1);
+        e.n1 = approach(e.n1, sq.lit ? 0.1 * e.n2 * (1 - x) + IDLE_N1 * Math.pow(x, 1.6) : 0.1 * e.n2, 4, dt);
+        if (sq.lit) {
+            const tgt = startEgt(e.n2) + (hot ? 330 : 0) + (hung ? 60 : 0);
+            e.egt += clamp((tgt - e.egt) * dt / 2, -40 * dt, 70 * dt);
+        } else e.egt = approach(e.egt, AMB, 8, dt);
+        if (sq.hp) {
+            const ffT = (sq.lit ? 120 + (FF_IDLE - 120) * clamp((e.n2 - FUEL_N2) / (IDLE_N2 - FUEL_N2), 0, 1) : 110) * (hot ? 1.25 : 1) * (1 - 0.08 * sq.stage);
+            e.ff = approach(e.ff, ffT, 150, dt);
+        } else e.ff = approach(e.ff, 0, 400, dt);
+
+        // ---- FADEC 監視（DSC-70-80-40 PROTECTION、PRO-ABN-ENG START FAULT）----
+        if (!sq.aborted && !(gndAuto && sq.dry > 0)) {
+            // 點不著：點火後 18 秒內沒有點著
+            if (sq.ign && !sq.lit && sq.ignT !== null && sq.t - sq.ignT > LIGHT_MAX) {
+                if (gndAuto) abortAttempt(i, 'NOLIGHT', sq.att < MAX_ATT);
+                else setFault(i, 'NOLIGHT');
+            }
+            // 熱啟動：快超過 725 °C 時地面自動啟動分段減油（NEW START IN PROGRESS），還是超過就中止
+            if (sq.lit && e.n2 < SV_CLOSE_N2) {
+                if (gndAuto && sq.stage < 2 && e.egt >= 680 + 20 * sq.stage && sq.t - sq.stageT > 0.5) {
+                    sq.stage++; sq.stageT = sq.t; setFault(i, 'HOT'); st.engNewStart[i] = true;
+                }
+                if (e.egt > START_EGT) {
+                    if (gndAuto) abortAttempt(i, 'HOT', false);
+                    else if (sq.kind === 'MAN' && !sq.air) { setFault(i, 'HOT'); sq.aborted = true; sq.hp = false; sq.ign = ''; sq.lit = false; sq.svCmd = false; starterEnd(i, false); A.toast(`ENG ${i + 1}：手動啟動 EGT 超過 725 °C，FADEC 中止啟動。`); }
+                    else setFault(i, 'HOT');
+                }
+            }
+            // 懸掛：點著以後 N2 在 50 % 以下約 5 秒加速不到 1 %
+            if (sq.lit && !sq.aborted && e.n2 < SV_CLOSE_N2 && sq.t - sq.markT >= 5) {
+                if (e.n2 - sq.mark < 1 && sq.t - sq.litT > 4) {
+                    if (gndAuto && sq.stage < 2) { sq.stage++; sq.stageT = sq.t; setFault(i, 'HUNG'); st.engNewStart[i] = true; }
+                    else if (gndAuto) abortAttempt(i, 'HUNG', false);
+                    else setFault(i, 'HUNG');
+                }
+                sq.mark = e.n2; sq.markT = sq.t;
+            }
+            // 啟動氣壓太低：啟動閥該開著、壓力低於 21 PSI 超過 5 秒
+            if (sq.svCmd && sq.cyc && air < LO_AIR && e.n2 < SV_CLOSE_N2) sq.loAirT += dt; else sq.loAirT = 0;
+            if (sq.loAirT > 5 && !sq.aborted) {
+                if (gndAuto) { setFault(i, 'LO_AIR'); abortFinal(i); } else setFault(i, 'LO_AIR');
+            }
+            // 啟動器時間過長：一次嘗試（或乾轉）啟動閥連續開超過 2 分鐘
+            if (sq.sv) sq.svRun += dt;
+            if (sq.svRun > STARTER_MAX && !sq.aborted && !sq.air) {
+                if (gndAuto) { setFault(i, 'STARTER'); abortFinal(i); } else setFault(i, 'STARTER');
+            }
+        }
+        if (st.engStartFault[i] === 'THR_LVR' && leverIdle(i)) st.engStartFault[i] = null;
+
+        // N2 50 %：啟動閥關閉，地面點火停止；之後慢慢加速到慢車
+        if (sq.lit && e.n2 >= SV_CLOSE_N2 && sq.svCmd) {
+            sq.svCmd = false;
+            starterEnd(i, true);
+            if (!sq.air) sq.ign = '';
+            st.engNewStart[i] = false;
+        }
+        if (sq.lit && e.n2 >= IDLE_N2) {
+            e.n2 = IDLE_N2; e.n1 = Math.max(e.n1, IDLE_N1);
+            starterEnd(i, true);
+            e.s = 'run';
+            e.seq = null;
+            e.availUntil = st.t + (sq.air ? AVAIL_AIR : AVAIL_GND);
+            e.availAir = sq.air;
+            st.engNewStart[i] = false;
+            if (st.engStartFault[i] !== 'THR_LVR') st.engStartFault[i] = null;
+            if (st.startFlt[i]) st.startFlt[i] = null;
+            A.toast(`ENG ${i + 1} AVAIL：已達慢車（N1 ${IDLE_N1}%、N2 ${IDLE_N2}%、EGT 約 ${IDLE_EGT} °C、FF 約 ${FF_IDLE} KG/H）。`);
+            return;
+        }
+        if (sq.aborted) e.s = e.n2 > 0.5 ? 'down' : 'off';
+        else e.s = 'start';
+    }
+
+    // MAN START／ENG MODE 的組合：手動啟動（IGN/START＋MAN START ON）、乾轉（CRANK＋MAN START ON）
+    function manCtl(i) {
+        const e = st.eng[i], n = i + 1;
+        const man = !!st.pb['manStart' + n], mode = st.sel.mode;
+        const master = st.sel['m' + n] === 'ON';
+        const want = man && (mode === 'IGN/START' || mode === 'CRANK') && st.buses.dcbat && !st.pb['fire' + n];
+        const kind = mode === 'CRANK' ? 'CRANK' : 'MAN';
+        const sq = e.seq;
+        if (!sq) {
+            if (want && e.s !== 'run' && !master) newSeq(i, kind);
+            return;
+        }
+        if (sq.kind === 'AUTO') return;
+        if (want) { if (!sq.aborted && !sq.lit) sq.kind = kind; return; }
+        // MAN START OFF（或 ENG MODE 回 NORM）：MASTER 也 OFF 時中止手動啟動／停止乾轉
+        if (!master || sq.kind === 'CRANK' || sq.aborted) endSeq(i);
+    }
+
+    // 啟動時的 PACK 閥（DSC-21-10-50 PACK pb-sw、DSC-70-80-40）：
+    // ENG MODE 撥到 IGN/START（或 CRANK）時，還沒運轉那一側的 PACK 閥馬上關閉；30 秒內沒有把 MASTER 撥到 ON 就重新打開。
+    // MASTER ON（或 MAN START ON）、啟動閥開著、N2 < 50 % 時保持關閉；地面上要延遲 30 秒才重新打開
+    // （避免第二具發動機啟動時多關一次）。X BLEED 開著時兩個 PACK 閥都關。ENG MODE 回 NORM：恢復正常。
+    function packStartStep() {
+        const ps = st.packStart, e = st.eng;
+        const mode = st.sel.mode;
+        const startMode = mode === 'IGN/START' || mode === 'CRANK';
+        if (!startMode) ps.modeAt = null;
+        else if (ps.modeAt === null) ps.modeAt = st.t;
+        const gnd = onGround();
+        const side = [0, 1].map((i) => {
+            if (!startMode) return false;
+            const sq = e[i].seq;
+            const starting = !!sq && sq.svCmd && !sq.aborted && e[i].n2 < SV_CLOSE_N2;
+            if (starting) { ps.lastReq[i] = st.t; return true; }
+            const win = !sq && e[i].s !== 'run' && st.t - ps.modeAt < 30;
+            return win || (gnd && st.t - ps.lastReq[i] < 30);
+        });
+        const any = side[0] || side[1];
+        ps.closed = st.xbleedOpen ? [any, any] : side;
+        return ps.closed;
+    }
+
     function startBlocker(i) {
         if (!st.buses.dcbat) return '沒有電，發動機啟動不了。';
         const ef = st.flt['eng' + (i + 1) + 'fail'];
         if (ef && !ef.restartable) return `ENG ${i + 1} 已經損壞，無法重新啟動。`;
         if (i === 0 ? st.pb.fire1 : st.pb.fire2) return `ENG ${i + 1} FIRE 按鈕被按下，發動機鎖住了：先把它放開。`;
-        if (st.sel.mode !== 'IGN/START') return 'ENG MODE 要先撥到 IGN/START，MASTER 才會開始啟動。';
-        if (st.air[i === 0 ? 'L' : 'R'] < 25) return '沒有足夠的引氣：先開 APU 和 APU BLEED（或用另一具發動機的引氣）。';
+        const e = st.eng[i];
+        const man = !!st.pb['manStart' + (i + 1)];
+        // 空中 ENG MASTER OFF 再 ON（風車轉速夠）：FADEC 不管旋鈕在哪裡都會自動重新點火（DSC-70-80-30）
+        const quick = !onGround() && e.s === 'down' && e.n2 >= 10;
+        if (st.sel.mode !== 'IGN/START' && !(st.sel.mode === 'CRANK' && man) && !quick) return 'ENG MODE 要先撥到 IGN/START，MASTER 才會開始啟動。';
         if (!sys.anyAC()) return '燃油泵需要交流電。';
         if (!pumpsOK(i)) return '這一側的燃油泵全都關了，先把燃油泵打開。';
         return '';
@@ -127,15 +504,26 @@
         const key = 'm' + (i + 1);
         const e = st.eng[i];
         if (v === 'ON') {
-            if (e.s === 'run' || e.s === 'start') { st.sel[key] = 'ON'; return; }
+            if (e.s === 'run' || (e.seq && !e.seq.aborted)) {
+                if (st.sel[key] !== 'ON' && e.seq && e.seq.kind === 'MAN') A.toast(`ENG ${i + 1} 手動啟動：MASTER ON，HP 燃油閥打開、點火器 A 和 B 都點火。給油後 15 秒內要看到 EGT 上升。`);
+                if (st.sel[key] !== 'ON' && e.seq && e.seq.kind === 'CRANK') A.toast(`ENG ${i + 1} 濕轉（維修用）：有燃油、沒有點火。`);
+                st.sel[key] = 'ON';
+                return;
+            }
             const why = startBlocker(i);
             if (why) { st.sel[key] = 'OFF'; A.toast(`ENG ${i + 1} MASTER 沒有啟動：${why}`); return; }
             st.sel[key] = 'ON';
-            e.s = 'start';
-            A.toast(`ENG ${i + 1} 啟動中，N2 升到慢車約需 ${START_T} 秒。`);
+            const man = !!st.pb['manStart' + (i + 1)];
+            if (e.seq) endSeq(i);
+            newSeq(i, man ? (st.sel.mode === 'CRANK' ? 'CRANK' : 'MAN') : 'AUTO');
+            if (st.air[i === 0 ? 'L' : 'R'] < LO_AIR) A.toast(`ENG ${i + 1}：引氣壓力不夠，啟動閥打不開（LO START AIR PRESS）。先開 APU 和 APU BLEED，或用另一具發動機的引氣（X BLEED）。`);
+            else A.toast(`ENG ${i + 1} 啟動中：N2 16 % 點火、22 % 給油，約 50 秒到慢車。`);
         } else {
             st.sel[key] = 'OFF';
-            if (e.s === 'run' || e.s === 'start') { e.s = 'down'; }
+            const sq = e.seq;
+            // 手動啟動／乾轉時 MASTER OFF 只關燃油和點火，啟動閥要等 MAN START OFF 才關
+            if (sq && (sq.kind === 'AUTO' || sq.aborted)) endSeq(i);
+            else if (e.s === 'run') e.s = 'down';
         }
     }
 
@@ -155,8 +543,11 @@
         const th = thrust();
         if (A.fault) A.fault.step(dt);
         // FIRE 按鈕關掉 LP 燃油閥：發動機斷油停車。ENG MASTER／APU MASTER SW 不會自己動，要飛行員照程序關。
-        if (p.fire1 && (e[0].s === 'run' || e[0].s === 'start')) e[0].s = 'down';
-        if (p.fire2 && (e[1].s === 'run' || e[1].s === 'start')) e[1].s = 'down';
+        for (let i = 0; i < 2; i++) {
+            if (!(i ? p.fire2 : p.fire1)) continue;
+            if (e[i].seq) endSeq(i);
+            if (e[i].s === 'run' || e[i].s === 'start') e[i].s = 'down';
+        }
         if (p.fireapu && (a.s === 'start' || a.s === 'run')) a.s = 'down';
         const fl = A.fcu && A.fcu.state;
         const air = !!fl && fl.phase === 'AIR';
@@ -167,26 +558,23 @@
         // 發動機
         for (let i = 0; i < 2; i++) {
             const en = e[i];
-            const side = i === 0 ? 'L' : 'R';
-            if (en.s === 'start') {
-                if (st.air[side] >= 20) en.n2 += (IDLE_N2 / START_T) * dt;
-                if (en.n2 >= IDLE_N2) { en.n2 = IDLE_N2; en.s = 'run'; A.toast(`ENG ${i + 1} 已達慢車。`); }
-                const pr = clamp(en.n2 / IDLE_N2, 0, 1);
-                en.n1 = IDLE_N1 * pr * pr;
-                // 約 22% N2 才噴油點火：點火之前 EGT 不會升
-                const lit = pr >= LIGHT_PR;
-                const egtT = !lit ? AMB : pr < 0.7 ? AMB + (START_PEAK - AMB) * (pr - LIGHT_PR) / (0.7 - LIGHT_PR) : START_PEAK - (START_PEAK - IDLE_EGT) * (pr - 0.7) / 0.3;
-                en.egt = approach(en.egt, egtT, lit ? 150 : 5, dt);
-                en.ff = lit ? 150 + (FF_IDLE - 150) * pr : 0;
+            manCtl(i);
+            if (en.seq) {
+                seqStep(i, dt);
             } else if (en.s === 'run') {
-                const n1 = IDLE_N1 + (N1_MAX - IDLE_N1) * Math.sqrt(clamp(th, 0, 1));
-                const n2 = IDLE_N2 + (n1 - IDLE_N1) * 0.45;
-                en.n1 = approach(en.n1, n1, 14, dt);
-                en.n2 = approach(en.n2, n2, 10, dt);
-                const k = clamp((en.n1 - IDLE_N1) / (N1_MAX - IDLE_N1), 0, 1);
+                // 推力：LEV 的 A.fcu.n1Cmd(i)（推力桿或 A/THR 指令的 N1），沒有就照舊用 fcu.state.thrust 換算
+                const n1 = n1Target(i, th);
+                // 加速：低轉速慢、中高轉速快（慢車到 TOGA 約 6–7 秒）；減速約 11 %/秒；接近目標時平順收斂
+                const up = n1 > en.n1;
+                const rate = up ? 5.5 + 13 * clamp((en.n1 - 20) / 50, 0, 1) : 11;
+                en.n1 = approach(en.n1, n1, Math.min(rate, Math.abs(n1 - en.n1) * 2.5 + 0.3), dt);
+                en.n2 = approach(en.n2, n2ForN1(en.n1), 15, dt);
+                const k = clamp((en.n1 - IDLE_N1) / (N1_MAX - IDLE_N1), 0, 1.15);
                 en.egt = approach(en.egt, IDLE_EGT + 430 * k * k, 80, dt);
                 // 燃油流量：TOGA 海平面約 3700 KG/H，高空空氣稀薄就少很多（FL350 巡航約 1250）
                 en.ff = FF_IDLE + (FF_TOGA - FF_IDLE) * Math.pow(k, 3.2) * (0.25 + 0.75 * delta);
+                // AVAIL 指示：推力桿往前推離慢車就消失
+                if (en.availUntil > st.t && !leverIdle(i)) en.availUntil = 0;
             } else if (en.s === 'down') {
                 // 停車：從慢車約 35 秒、從大推力約 45 秒轉到 0
                 const n2 = Math.max(0, en.n2 - (IDLE_N2 / DOWN_T + en.n2 * 0.03) * dt);
@@ -272,9 +660,14 @@
         let y = (e[1].n2 >= 50 && p.hydEng2 && !p.fire2 && !fY) || (p.hydYel && b.ac2 && !leakY) ? 3000 : 0;
         const bl = p.hydBlue && b.ac2 && (e[0].n2 >= 50 || e[1].n2 >= 50) ? 3000 : (st.rat && air && ias >= 100 ? 2600 : 0);
         // PTU 只傳遞液壓「動力」，兩個系統的油不相通：沒油的那一側它救不回來；空轉過熱後就失效（ptuOvht）
-        if (p.ptu && !st.flt.ptuOvht) {
-            if (g < 500 && y > 2000 && b.dcbat && !leakG) g = 2500;
-            else if (y < 500 && g > 2000 && b.dcbat && !leakY) y = 2500;
+        // 第一具發動機啟動時 PTU 被抑制（DSC-29-20 PTU pb-sw：地面、只有一個 ENG MASTER ON、停留煞車拉著），
+        // 第二具啟動時才會動一下（自動測試）
+        const oneMaster = (st.sel.m1 === 'ON') !== (st.sel.m2 === 'ON');
+        const ptuInhib = !air && oneMaster && !!(A.fcu && A.fcu.state && A.fcu.state.parkBrk);
+        st.ptuRun = false;
+        if (p.ptu && !st.flt.ptuOvht && !ptuInhib) {
+            if (g < 500 && y > 2000 && b.dcbat && !leakG) { g = 2500; st.ptuRun = true; }
+            else if (y < 500 && g > 2000 && b.dcbat && !leakY) { y = 2500; st.ptuRun = true; }
         }
         h.g = approach(h.g, g, 1500, dt);
         h.b = approach(h.b, bl, 1500, dt);
@@ -314,8 +707,9 @@
         // 客艙高度：任何一個 PACK 有引氣（左右發動機、APU、X BLEED 都可以）就能維持增壓
         // PACK 閥：ENG FIRE 按鈕會關掉那一側的；空中只剩電池時（EMER GEN 沒在供電）PACK 閥不能動作
         const packPwr = b.dcbat && !(air && b.batOnly);
-        st.packFlow[0] = p.pack1 && !p.fire1 && st.air.L >= 15 && packPwr;
-        st.packFlow[1] = p.pack2 && !p.fire2 && st.air.R >= 15 && packPwr;
+        const pc = packStartStep();
+        st.packFlow[0] = p.pack1 && !p.fire1 && st.air.L >= 15 && packPwr && !pc[0];
+        st.packFlow[1] = p.pack2 && !p.fire2 && st.air.R >= 15 && packPwr && !pc[1];
         const pres = (st.packFlow[0] || st.packFlow[1]) && !st.flt.decomp;
         const cabTgt = pres ? Math.min(alt, 1500 + alt * 0.16) : alt;
         if (st.cabAlt === null) st.cabAlt = cabTgt;
@@ -339,7 +733,8 @@
         if (id === 'm1') return setMaster(0, v), sys.refresh();
         if (id === 'm2') return setMaster(1, v), sys.refresh();
         st.sel[id] = v;
-        if (id === 'mode' && v === 'IGN/START') A.toast('ENG MODE：IGN/START。接著把 ENG MASTER 撥到 ON。');
+        if (id === 'mode' && v === 'IGN/START') A.toast('ENG MODE：IGN/START（PACK 閥自動關閉）。接著把 ENG MASTER 撥到 ON（自動啟動），或先按 MAN START（手動啟動）。');
+        if (id === 'mode' && v === 'CRANK') A.toast('ENG MODE：CRANK。MASTER 保持 OFF，按 MAN START ON 乾轉（只有啟動器帶轉，沒有點火、沒有燃油），至少 30 秒。');
         sys.refresh();
     }
 
@@ -381,6 +776,13 @@
             ? 'APU FIRE 按鈕按下：APU 停機，關閉燃油和引氣，SQUIB 燈亮。APU MASTER SW 要自己關。再按一次可放開。'
             : 'FIRE 按鈕按下：關閉該側的燃油（LP 閥）、引氣、液壓和發電機，SQUIB 燈亮，發動機斷油停車。ENG MASTER 要自己撥到 OFF。再按一次可放開。');
         if (id === 'apumaster' && p.apumaster) A.toast('APU MASTER SW ON。接著按 START。');
+        const ms = /^manStart(1|2)$/.exec(id);
+        if (ms && p[id]) {
+            const m = st.sel.mode;
+            A.toast(m === 'CRANK' ? `ENG ${ms[1]} 乾轉：啟動閥打開，N2 升到最大帶轉轉速（約 25 %）。結束時 MAN START OFF、ENG MODE NORM。`
+                : m === 'IGN/START' ? `ENG ${ms[1]} 手動啟動：啟動閥打開。N2 到 22 %（或最大帶轉轉速、至少 20 %）時把 MASTER ${ms[1]} 撥到 ON。`
+                    : 'MAN START 要配合 ENG MODE：IGN/START（手動啟動）或 CRANK（乾轉）才有作用。');
+        }
         if (id === 'apumaster' && !p.apumaster && st.apu.s === 'run') A.toast('APU 關閉中。');
         sys.refresh();
     }
@@ -957,7 +1359,7 @@
         const fireTest = (st.flash.fireTest || 0) > st.t;
         (refs.engLt || []).forEach((x, i) => {
             x.fire.set(pw && (fireDet(st, i + 1) || fireTest), false);
-            x.flt.set(false, false);
+            x.flt.set(pw && engFaultLt(i), false);
         });
         const lv = refs.live;
         if (lv.adirs) lv.adirs.textContent = pw ? 'IR ' + [0, 1, 2].map((i) => (st.sel['ir' + (i + 1)] === 'NAV' ? (st.ir[i].p >= 1 ? 'OK' : Math.round(st.ir[i].p * 100) + '%') : st.sel['ir' + (i + 1)] === 'ATT' ? 'ATT' : '--')).join(' ') : '';
@@ -975,7 +1377,10 @@
             const pr = (h) => 14.7 * Math.pow(1 - 6.8756e-6 * h, 5.2559);
             lv.cab.textContent = pw ? `客艙高度 ${Math.round(cab / 50) * 50} 呎　壓差 ${Math.max(0, pr(cab) - pr(alt)).toFixed(1)} psi` : '';
         }
-        if (lv.eng) lv.eng.textContent = `N2 ${st.eng[0].n2.toFixed(0)}% / ${st.eng[1].n2.toFixed(0)}%`;
+        if (lv.eng) {
+            const ph = (i) => { const s2 = sys.engStart(i); return s2.phase ? ` ${s2.phase}${s2.ign ? ' IGN ' + s2.ign.split('').join('+') : ''}` : ''; };
+            lv.eng.textContent = `N2 ${st.eng[0].n2.toFixed(0)}%${ph(0)} / ${st.eng[1].n2.toFixed(0)}%${ph(1)}`;
+        }
     };
 
     // ---------- 情境 ----------

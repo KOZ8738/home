@@ -1321,3 +1321,77 @@
     .ew-pulse { animation: none; }
 }
 /* /ECM */
+/* EFI ---------- EFIS 控制面板（機長側）、PFD／ND 畫布、FMA 字型與 10 秒白框、FCU 的 TRK-FPA 鈕 ---------- */
+.ck-pfd .efi-cv,
+.ck-nd .efi-cv { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.ck-pfd.off .efi-cv,
+.ck-nd.off .efi-cv { opacity: 0; }
+
+/* FMA：ECAM 字型，字的大小跟著 PFD 寬度（a320-fcu.js 設 --efi-fma-fs） */
+.ck-fma.efi-fs .ck-fma-l1,
+.ck-fma.efi-fs .ck-fma-l2,
+.ck-fma.efi-fs .ck-fma-l3 {
+    min-height: 1.3em;
+    font-family: var(--a320-ecam-font, monospace);
+    font-size: var(--efi-fma-fs, 0.74rem);
+    font-weight: 400;
+    line-height: 1.3em;
+}
+.ck-fma p.efi-nb { width: fit-content; max-width: 100%; margin-inline: auto; padding-inline: 0.25em; box-shadow: inset 0 0 0 1px var(--p-white); }
+.ck-fma-top.efi-nbt { border-color: var(--p-white); }
+
+/* FCU：HDG／TRK、V/S／FPA 字樣跟著 TRK-FPA 鈕亮 */
+.ck-fcu .g-hdg .ck-fcu-lab span:not(.on),
+.ck-fcu .g-vs .ck-fcu-lab span:not(.on) { color: var(--p-dim); }
+.ck-fb.efi-trkfpa { font-size: 0.62rem; letter-spacing: 0.02em; }
+.ck-fb.efi-trkfpa[aria-pressed="true"] { color: var(--p-white); }
+
+/* EFIS 控制面板 */
+.efi-own { margin-bottom: var(--space-300); background-color: #1f2124; }
+.efi-cp {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: var(--space-300);
+    align-items: start;
+    color: var(--p-ink);
+}
+.efi-grp { display: flex; flex-direction: column; align-items: center; gap: var(--space-100); min-width: 0; }
+.efi-baro { display: grid; grid-template-columns: auto auto; justify-items: center; align-items: start; column-gap: var(--space-100); }
+.efi-baro .efi-cap,
+.efi-baro .efi-win { grid-column: 1 / -1; }
+.efi-cap { font-size: 0.7rem; font-weight: 800; color: var(--p-white); letter-spacing: 0.06em; }
+.efi-win {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    gap: 6px;
+    min-width: 104px;
+    padding: 6px 10px;
+    border: 1px solid #000;
+    border-radius: var(--radius);
+    background-color: #08090a;
+    box-shadow: inset 0 0 0 1px #2a2c30;
+    color: var(--p-orange);
+    font-family: var(--a320-ecam-font, monospace);
+    font-variant-numeric: tabular-nums;
+}
+.efi-win-l { font-size: 0.7rem; }
+.efi-win-v { min-width: 3.2em; font-size: 1.15rem; text-align: right; }
+.efi-fdls { flex-direction: row; align-items: flex-start; padding-top: 22px; }
+.efi-opts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.efi-opts .ck-fb { width: 58px; height: 44px; font-size: 0.66rem; }
+.efi-sels { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-300); }
+.efi-rot { width: auto; }
+.efi-rot-opts { flex-wrap: wrap; justify-content: center; max-width: 220px; }
+.efi-navsel { flex-direction: row; align-items: flex-start; gap: var(--space-100); }
+.efi-navsel .ck-sel { width: 112px; }
+
+@media (max-width: 900px) {
+    .efi-cp { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .efi-nd { grid-column: 1 / -1; order: 3; }
+}
+@media (max-width: 520px) {
+    .efi-cp { grid-template-columns: minmax(0, 1fr); }
+    .efi-fdls { padding-top: 0; }
+}
+/* /EFI */

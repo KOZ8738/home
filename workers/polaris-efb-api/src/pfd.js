@@ -7,6 +7,9 @@
    Messages: the PC's frames are passed on as they are (the last one goes to a device that joins); {"ping":n} is answered
    {"pong":n} (for the latency shown); the relay tells the PC how many devices watch ({"subs":n}, so it reads and sends
    only while someone does) and the devices whether the PC is there ({"pub":true|false}).
+   A diversion (Nearest › Direct, Dec 2026): {"dv":{icao,name,la,lo,from,at,fid}|null,"dvAt":ms} from any of the pilot's
+   devices; the newest is kept (stored, small) and passed to the others, and given to a device that joins, so Cabin on a
+   second screen and the PFD on the iPad steer to the same airport. An older one than the relay has is answered with it.
    Share my flight (src/share.js): while the pilot shares the flight, a viewer of the shared page counts as one more
    device for 30 s after each look (/last), and a point every 30 s is kept for the track (deleted when sharing stops). */
 import { sessionOf, wsTicket, wsTicketUser, navWsTicketUser } from './auth.js';
@@ -68,11 +71,29 @@ export class PfdRelay {
     this.ctx.acceptWebSocket(server, [role]);
     if (role === 'pub') { this.send(server, { hello: 1, subs: this.socks('sub').length }); this.tellSubs(true); }
     else { this.send(server, { hello: 1, pub: this.socks('pub').length > 0 }); if (this.last) this.send(server, this.last); this.tellPub(); }
+    const dv = await this.getDv(); if (dv && dv.at) this.send(server, { dv: dv.d, dvAt: dv.at });
     return new Response(null, { status: 101, webSocket: client });
   }
-  webSocketMessage(ws, msg) {
+  async getDv() { if (this.dv === undefined) this.dv = (await this.ctx.storage.get('dv')) || null; return this.dv; }
+  async onDv(ws, msg) {
+    let j; try { j = JSON.parse(msg); } catch (e) { return; }
+    const at = Math.round(+j.dvAt || 0); if (!(at > 0) || at > Date.now() + 600_000) return;
+    const cur = await this.getDv();
+    if (cur && cur.at >= at) { if (cur.at > at) this.send(ws, { dv: cur.d, dvAt: cur.at }); return; }
+    const s = (v, n) => String(v == null ? '' : v).slice(0, n), num = (v) => (isFinite(+v) ? +v : null), x = j.dv;
+    let d = null;
+    if (x && typeof x === 'object') {
+      if (num(x.la) == null || num(x.lo) == null || !s(x.icao, 8)) return;
+      d = { icao: s(x.icao, 8), name: s(x.name, 80), la: num(x.la), lo: num(x.lo), at: num(x.at) || at, fid: s(x.fid, 64) };
+      if (x.from && num(x.from.la) != null && num(x.from.lo) != null) d.from = { la: num(x.from.la), lo: num(x.from.lo) };
+    }
+    this.dv = { d, at }; await this.ctx.storage.put('dv', this.dv);
+    for (const w of this.ctx.getWebSockets()) if (w !== ws && w.readyState === 1) this.send(w, { dv: d, dvAt: at });
+  }
+  async webSocketMessage(ws, msg) {
     if (typeof msg !== 'string' || msg.length > 4000) return;
     if (msg.startsWith('{"ping"')) { this.send(ws, '{"pong"' + msg.slice(7)); return; }
+    if (msg.startsWith('{"dv"')) { await this.onDv(ws, msg); return; }
     if (this.ctx.getTags(ws)[0] !== 'pub') return;
     this.last = msg; this.lastAt = Date.now();
     for (const w of this.socks('sub')) this.send(w, msg);

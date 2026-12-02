@@ -1922,10 +1922,11 @@ document.addEventListener("pointerdown",e=>{const p=document.getElementById("wxP
 /* Map pop-ups open and close with a short animation. Every pop-up is shown and hidden through its `hidden` property,
    so that one setter is wrapped for these elements: showing plays the opening frames, hiding plays the closing ones
    and only then hides the element. Turned off when the device asks for reduced motion. */
-{const ANIM="#mlPanel,#wxPanel,#mapInfo,#msPanel,#rePanel,#ovPanel,#ovBar,#radarBar,#mtChip,#mapNote";
- const FROM={"#mlPanel":"translateY(-6px) scale(.96)","#wxPanel":"translateY(-6px) scale(.96)","#msPanel":"translateY(-8px)","#rePanel":"translateY(-8px)","#mtChip":"translateY(-8px)","#ovPanel":"translateY(-8px)"};
- const tf=el=>{for(const k in FROM)if(el.matches(k))return FROM[k];return"translateY(10px)"};
- const reduce=()=>{try{return matchMedia("(prefers-reduced-motion: reduce)").matches}catch(e){return false}};
+{const ANIM="#mlPanel,#wxPanel,#mapInfo,#msPanel,#rePanel,#ovPanel,#ovBar,#radarBar,#mtChip,#mapNote,#fpPanel";/* + the Flight panel (Dec 2026) */
+ const FROM={"#mlPanel":"translateY(-6px) scale(.96)","#wxPanel":"translateY(-6px) scale(.96)","#msPanel":"translateY(-8px)","#rePanel":"translateY(-8px)","#mtChip":"translateY(-8px)","#ovPanel":"translateY(-8px)","#fpPanel":"translateX(-22px)"};
+ const tf=el=>{if(el.id==="fpPanel"){let up=false;try{up=/lpUp/.test(getComputedStyle(el).animationName)||(mapSize().w||innerWidth)<=640}catch(e){}if(up)return"translateY(28px)"}
+   for(const k in FROM)if(el.matches(k))return FROM[k];return"translateY(10px)"};
+ const reduce=()=>{try{return matchMedia("(prefers-reduced-motion: reduce)").matches||document.documentElement.classList.contains("a11y-rm")}catch(e){return false}};
  const D=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"hidden");
  if(D&&D.set&&D.get&&Element.prototype.animate)Object.defineProperty(HTMLElement.prototype,"hidden",{configurable:true,enumerable:D.enumerable,
   get(){return this._efbOut?true:D.get.call(this)},
@@ -8316,7 +8317,7 @@ function updMapNote(){const n=$("#mapNote");if(!n)return;n.hidden=true;mlStatus(
     if(ML.apt&&MAP.z>=11&&Object.keys(TX.data).length)at.push('Airports © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)');a.innerHTML=at.join(" · ")}}
 V.map=()=>{const x=O(),{pts}=routePts();const L=[["apt","Taxiways"],["apts","Airports"],["wx","METAR"],["fir","FIR boundaries"],/* AERO */["aero","Aeronautical"],["oaip","openAIP airspace"],["cna","AIP airspace: China, Japan"],["radar","Radar"],["sig","SIGMET / AIRMET / CWA"],["traffic","Polaris traffic"],["vatsim","VATSIM traffic"],["vec","Detail map"]];
   return `<div class="mapwrap"><svg id="mapBase" class="mapsvg mapbase" aria-hidden="true"></svg><canvas id="atcCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="sigCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="mapCv" class="mapcv" aria-hidden="true"></canvas><canvas id="atcTop" class="mapcv sigcv" aria-hidden="true"></canvas><svg id="mapSvg" class="mapsvg" role="img" aria-label="Route map"></svg>
-   <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button><button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
+   <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button><button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow||!!MAP._meFly}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
    <div class="ovpanel" id="ovPanel" hidden></div><div class="ovbar" id="ovBar" hidden></div><section class="assheet" id="asSheet" aria-label="Airport" hidden></section>
    <div class="maplayers" id="mlPanel" role="group" aria-label="Map layers" hidden><span class="ml-h">Base map</span><div class="ml-base" role="group" aria-label="Base map">${[["map","Map"],["sat","Satellite"],["ifrh","IFR High"],["ifrl","IFR Low"],["vfr","VFR"],["faah","FAA High"],["faal","FAA Low"],["faav","FAA VFR"]].map(b=>`<button data-mlbase="${b[0]}" aria-pressed="${(ML.base||"map")===b[0]}">${b[1]}</button>`).join("")}</div><button class="ml-row ml-auto" data-mlauto aria-pressed="${!!ML.ifrAuto}"><span>Automatic IFR High/Low<small class="ml-s" data-mls="ifrauto"></small></span><i></i></button><span class="ml-h">Map layers</span>${L.filter(l=>!["apt","wx","radar","sig"].includes(l[0])).map(l=>`<button class="ml-row" data-ml="${l[0]}" aria-pressed="${!!ML[l[0]]}"><span>${l[1]}<small class="ml-s" data-mls="${l[0]}"></small></span><i></i></button>`).join("")}</div><div class="maplayers wxpanel" id="wxPanel" role="group" aria-label="Weather" hidden><span class="ml-h">Weather</span>${L.filter(l=>["radar","wx","sig"].includes(l[0])).map(l=>`<button class="ml-row" data-ml="${l[0]}" aria-pressed="${!!ML[l[0]]}"><span>${l[1]}<small class="ml-s" data-mls="${l[0]}"></small></span><i></i></button>`).join("")}<span class="ml-h">Winds aloft <small class="ml-s" data-mls="wind"></small></span><div class="ml-base ml-wind" role="group" aria-label="Winds aloft level">${[["off","Off"],["auto","Plan"],["100","FL100"],["180","FL180"],["240","FL240"],["300","FL300"],["340","FL340"],["390","FL390"]].map(b=>`<button data-mlwind="${b[0]}" aria-pressed="${String(ML.wind==null||ML.wind===false?"off":ML.wind)===b[0]}">${b[1]}</button>`).join("")}</div><span class="ml-h">PIREPs <small class="ml-s" data-mls="pirep"></small></span><div class="ml-base ml-pr" role="group" aria-label="PIREPs">${[["off","Off"],["all","All"],["rte","Near route"]].map(b=>`<button data-mlpr="${b[0]}" aria-pressed="${(ML.pirep||"off")===b[0]}">${b[1]}</button>`).join("")}</div><span class="ml-h">Model weather <small class="ml-s" data-mls="gwx"></small></span><div class="ml-base ml-gwx" role="group" aria-label="Weather layer">${GWX_FIELDS.map(b=>`<button data-mlgwx="${b[0]}" aria-pressed="${(ML.gwx||"off")===b[0]}">${b[1]}</button>`).join("")}</div><div class="ml-base ml-gwxlv" role="group" aria-label="Level"${GWX_LVF.includes(ML.gwx)?"":" hidden"}>${GWX_LVS.map(b=>`<button data-mlgwxlv="${b[0]}" aria-pressed="${(+ML.gwxLv||250)===b[0]}">${b[1]}</button>`).join("")}</div></div>
    <div class="radarbar" id="radarBar" hidden></div><div class="mapnote" id="mapNote" hidden></div><section class="panel mapinfo" id="mapInfo" hidden></section><button class="mapattr-i" id="mapAttrI" type="button" aria-label="Map credits" aria-expanded="false">i</button><div class="mapattr" id="mapAttr"></div></div>`};
@@ -8431,7 +8432,7 @@ function rmFly(t){rmFlyStop(false);if(typeof inrStop==="function")inrStop();if(t
     RMF.set={c:MAP.c,z:MAP.z};RMF.raf=requestAnimationFrame(step)};
   RMF.set=null;RMF.raf=requestAnimationFrame(step)}
 /* the pilot's hand wins: a touch or the wheel on the map, or + / − / ME, stop the flight */
-["pointerdown","wheel"].forEach(ev=>document.addEventListener(ev,e=>{if(!RMF.raf||cur!=="map")return;const t=e.target;if((typeof inrOnMap==="function"&&inrOnMap(e))||(t&&t.closest&&t.closest("#mapIn,#mapOut,#mapMe")))rmFlyStop()},{passive:true,capture:true}));
+["pointerdown","wheel"].forEach(ev=>document.addEventListener(ev,e=>{if(!RMF.raf||cur!=="map")return;const t=e.target;if((typeof inrOnMap==="function"&&inrOnMap(e))||(t&&t.closest&&t.closest("#mapIn,#mapOut,#mapMe")&&!(MAP._meFly&&t.closest("#mapMe"))))rmFlyStop()},{passive:true,capture:true}));/* ME during its own flight: the click cancels it */
 {const _z=mapZoomSmooth;mapZoomSmooth=function(){rmFlyStop(false);return _z.apply(this,arguments)}}
 {const _f=ovFly;ovFly=function(){rmFlyStop(false);return _f.apply(this,arguments)}}
 document.head.insertAdjacentHTML("beforeend",`<style>/* RTM */
@@ -8743,7 +8744,7 @@ document.addEventListener("click",async e=>{
   if(t.id==="chBack"){CH.sel=null;chDrop();render();return}
   if(t.id==="mapIn"||t.id==="mapOut"){mapZoomSmooth(t.id==="mapIn"?1:-1);return}
   if(t.id==="mapFit"){MAP.follow=false;/* RTM: a smooth flight to the whole route */rmFlyFit();const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","false");return}
-  if(t.id==="mapMe"){const me=mapMine();if(!me)return;mapFollowSet(!MAP.follow);if(MAP.follow){MAP.z=Math.max(MAP.z,me.groundspeed<60?15:9);mapFollow()}drawMap();updMapNote();return}
+  if(t.id==="mapMe"){if(MAP._meFly){MAP._meFly=0;rmFlyStop(false);mapFollowSet(false);drawMap();updMapNote();return}const me=mapMine();if(!me)return;if(MAP.follow||typeof meFly!=="function"||!meFly(me)){mapFollowSet(!MAP.follow);if(MAP.follow){MAP.z=Math.max(MAP.z,me.groundspeed<60?15:9);mapFollow()}drawMap();updMapNote()}return}
   
   if(t.dataset.ml){const k=t.dataset.ml;ML[k]=!ML[k];store.set("mapL",ML);if(k==="tiles")MAP.tileFail=false;t.setAttribute("aria-pressed",String(ML[k]));if(MAP.sel&&((k==="traffic"&&MAP.sel.t==="ac")||(k==="sig"&&MAP.sel.t==="sig"))){MAP.sel=null;mapInfo()}mapLoadAll();drawMap();updMapNote();return}
   if(t.id==="mapX"){MAP.sel=null;mapInfo();drawMap();return}
@@ -14304,8 +14305,8 @@ async function bpPubSync(){const want=bpLocal()&&typeof authOn==="function"&&aut
   if(!want){const w=BP.pub;BP.pub=null;BP.subs=0;if(w)try{w.close()}catch(e){}bpReadSync();return}
   if(BP.pub||BP.pubBusy)return;BP.pubBusy=1;
   try{const w=new WebSocket(bpWsUrl("pub",await bpTicket()));BP.pub=w;let pi=0;
-    w.onopen=()=>{pi=setInterval(()=>{if(w.readyState===1)w.send(JSON.stringify({ping:Math.round(performance.now())}))},4000)};
-    w.onmessage=e=>{let j;try{j=JSON.parse(e.data)}catch(_){return}if(j.subs!=null){BP.subs=j.subs;bpReadSync();bpHud()}if(j.pong!=null)BP.pubRtt=performance.now()-j.pong};
+    w.onopen=()=>{pi=setInterval(()=>{if(w.readyState===1)w.send(JSON.stringify({ping:Math.round(performance.now())}))},4000);if(store.get("bpDivAt",0))nrDvSend()};
+    w.onmessage=e=>{let j;try{j=JSON.parse(e.data)}catch(_){return}if(j.dv!==undefined){nrDvIn(j);return}if(j.subs!=null){BP.subs=j.subs;bpReadSync();bpHud()}if(j.pong!=null)BP.pubRtt=performance.now()-j.pong};
     w.onclose=e=>{clearInterval(pi);if(BP.pub!==w)return;BP.pub=null;BP.subs=0;bpReadSync();setTimeout(bpPubSync,e.code===4000?60000:5000)}}
   catch(e){setTimeout(bpPubSync,15000)}finally{BP.pubBusy=0}}
 function bpPubSend(f){const w=BP.pub;if(!w||w.readyState!==1||!BP.subs)return;try{const o=Object.assign({l:BP.pubRtt!=null?Math.round(BP.pubRtt/2):null},f);delete o._r;w.send(JSON.stringify(o))}catch(e){}}
@@ -14315,8 +14316,8 @@ async function bpSubSync(){const want=bpWant()&&!bpLocal()&&typeof authOn==="fun
   if(!want){if(BP.sub&&!BP.subClose)BP.subClose=setTimeout(()=>{BP.subClose=0;const w=BP.sub;BP.sub=null;if(w)try{w.close()}catch(e){}},8000);return}
   clearTimeout(BP.subClose);BP.subClose=0;if(BP.sub||BP.subBusy)return;BP.subBusy=1;
   try{const w=new WebSocket(bpWsUrl("sub",await bpTicket()));BP.sub=w;let pi=0;
-    w.onopen=()=>{const ping=()=>{if(w.readyState===1)w.send(JSON.stringify({ping:Math.round(performance.now())}))};ping();pi=setInterval(ping,2000);bpHud()};
-    w.onmessage=e=>{let j;try{j=JSON.parse(e.data)}catch(_){return}
+    w.onopen=()=>{const ping=()=>{if(w.readyState===1)w.send(JSON.stringify({ping:Math.round(performance.now())}))};ping();pi=setInterval(ping,2000);bpHud();if(store.get("bpDivAt",0))nrDvSend()};
+    w.onmessage=e=>{let j;try{j=JSON.parse(e.data)}catch(_){return}if(j.dv!==undefined){nrDvIn(j);return}
       if(j.pong!=null){const r=performance.now()-j.pong;BP.rtt=BP.rtt==null?r:BP.rtt*.7+r*.3;return}
       if(j.pub!=null){BP.pubThere=j.pub;bpHud();return}if(j.subs!=null||j.hello)return;
       if(j.t&&j.p!=null&&!bpLocal()){if(j.ld)bpLanded(j.ld);bpIn(j,"cloud")}};
@@ -14809,6 +14810,15 @@ function nrHtml(){const L=Date.now()-NR.at>4000||!NR.list.length?nrCompute():NR.
   return `<div class="nr-h"><div><b>Nearest airports</b><small>${esc(from)} · runway ${fmt(need)} ft for the ${need>7000?"A350":"A321"}</small></div><button class="nr-x" data-nrx aria-label="Close">×</button></div>
     ${dvH}<div class="nr-list">${rows||`<p class="nr-empty">${typeof APTS!=="undefined"&&APTS.a?"No airports within 900 NM.":"Loading airports…"}</p>`}</div>`}
 const nrT=m=>m<60?Math.round(m)+" min":Math.floor(m/60)+" h "+pad(Math.round(m%60));
+/* the diversion on all the pilot's devices (Dec 2026): sent through the Backup PFD relay, which keeps the newest and gives
+   it to a device that joins; the newest wins, and one for another flight plan is not taken */
+function nrDvSend(){try{const w=[BP.sub,BP.pub].find(x=>x&&x.readyState===1);if(!w)return;w.send(JSON.stringify({dv:NR.div||null,dvAt:store.get("bpDivAt",0)||0}))}catch(e){}}
+function nrDvIn(j){const at=+j.dvAt||0,d=j.dv&&typeof j.dv==="object"?j.dv:null;if(!(at>(store.get("bpDivAt",0)||0)))return;
+  if(d&&(d.la==null||d.lo==null||!d.icao||(d.fid&&bpPlan()&&d.fid!==O().id)))return;
+  NR.div=d;store.set("bpDiv",d);store.set("bpDivAt",at);if(typeof BP!=="undefined")BP.leg=null;try{nrPaint()}catch(e){}try{if(cur==="map")drawMap()}catch(e){}}
+/* a diversion left from an earlier flight goes when another plan is loaded (on this device; each device does the same) */
+function nrStale(){const d=NR.div;if(!d||!bpPlan())return;const id=O().id,gen=(N((ofp.params||{}).time_generated)||0)*1000;
+  if(d.fid?d.fid!==id:(gen&&N(d.at)<gen)){NR.div=null;store.set("bpDiv",null);if(typeof BP!=="undefined")BP.leg=null}}
 function nrPaint(){if(!NR.open)return;document.querySelectorAll(".nr-panel").forEach(el=>{const h=nrHtml();if(el._h!==h){el._h=h;el.innerHTML=h}})}
 setInterval(()=>{if(NR.open&&!document.hidden)nrPaint()},5000);
 /* the panel: in the Map and in the PFD */
@@ -14821,9 +14831,9 @@ function nrPlace(){const host=cur==="map"?$("#view .mapwrap"):cur==="pfd"?$("#vi
   else if(!NR.open&&p&&!p.classList.contains("lp-out")){if(motionOff())p.remove();else{p.classList.add("lp-out");setTimeout(()=>p.remove(),210)}}}
 {const _r=render;render=function(){const v=_r.apply(this,arguments);if(cur==="map"||cur==="pfd")nrPlace();return v}}
 document.addEventListener("click",e=>{const t=e.target.closest("[data-nr],[data-nrx],[data-nrgo],[data-nrcancel]");if(!t)return;
-  if(t.dataset.nrgo){const a=NR.list.find(x=>x.icao===t.dataset.nrgo),p=nrPos();if(!a||!p)return;NR.div={icao:a.icao,name:a.name,la:a.la,lo:a.lo,from:{la:p.la,lo:p.lo},at:Date.now()};store.set("bpDiv",NR.div);if(typeof BP!=="undefined")BP.leg=null;
+  if(t.dataset.nrgo){const a=NR.list.find(x=>x.icao===t.dataset.nrgo),p=nrPos();if(!a||!p)return;NR.div={icao:a.icao,name:a.name,la:a.la,lo:a.lo,from:{la:p.la,lo:p.lo},at:Date.now(),fid:bpPlan()?O().id:""};store.set("bpDiv",NR.div);store.set("bpDivAt",NR.div.at);if(typeof BP!=="undefined")BP.leg=null;nrDvSend();
     toast("Diverting to "+a.icao+" · "+Math.round(a.d)+" NM");nrPaint();return}
-  if(t.dataset.nrcancel!=null){NR.div=null;store.set("bpDiv",null);if(typeof BP!=="undefined")BP.leg=null;toast("Diversion cancelled · back to the flight plan");nrPaint();return}
+  if(t.dataset.nrcancel!=null){NR.div=null;store.set("bpDiv",null);store.set("bpDivAt",Date.now());if(typeof BP!=="undefined")BP.leg=null;nrDvSend();toast("Diversion cancelled · back to the flight plan");nrPaint();return}
   NR.open=t.dataset.nrx!=null?false:!NR.open;if(NR.open){nrCompute();const s=$("#bpSheet");if(s)s.hidden=true;const d=$("#bpDiag");if(d)d.hidden=true}nrPlace();if(cur==="map")try{drawMap()}catch(er){}});
 /* the PFD steers to the diversion: course from where it was set, to the airport */
 {const _n=bpNavUpd;bpNavUpd=function(f){const dv=NR.div;if(!dv||!f||f.la==null)return _n.apply(this,arguments);const pos={la:f.la,lo:f.lo},A=dv.from||pos,B={la:dv.la,lo:dv.lo};
@@ -15877,30 +15887,87 @@ if(typeof BP!=="undefined"){BP.wantX=BP.wantX||[];BP.wantX.push(()=>cur==="cabin
 {const _ac=appChrome;appChrome=function(id){const r=_ac.apply(this,arguments);if(id==="cabin")screenEl.dataset.layout="full";return r}}
 const cbLive=()=>typeof bpFresh==="function"&&bpFresh()?bpState(performance.now()):null;
 const cbTrk=s=>bpWrap(((s.k!=null?s.k:s.h)||0)+(s.mv||0));
+/* this flight's take-off and landing (Dec 2026), from the simulator's frames, kept with the flight's id so the last
+   flight's landing never carries into the next: a take-off counts once airborne 30 s (a bounce or a touch-and-go keeps
+   the first one), a landing is the first touchdown after a real flight, and leaving again more than 10 minutes after
+   landing is another departure */
+const CBF=Object.assign({fid:"",off:0,land:0},store.get("cbFlt",null)||{},{g:null,up:0,air:0});
+function cbFltSave(){store.set("cbFlt",{fid:CBF.fid,off:CBF.off,land:CBF.land})}
+function cbFrame(f){if(!f||f.g==null||!bpPlan())return;const fid=O().id,now=Date.now(),g=f.g?1:0;
+  if(CBF.fid!==fid){Object.assign(CBF,{fid,off:0,land:0,up:0,air:0,g:null});cbFltSave()}
+  /* frames again after a gap (a second screen that slept): what happened meanwhile was not seen */
+  const rx=f._r||performance.now();if(CBF.t&&rx-CBF.t>10000)CBF.g=null;CBF.t=rx;
+  if(CBF.g===null&&!g)CBF.air=1;/* first seen in the air: a flight under way, its take-off not seen */
+  else if(CBF.g===1&&!g){if(CBF.land&&now-CBF.land>600000){CBF.off=0;CBF.land=0;cbFltSave()}CBF.up=now;CBF.air=0}
+  if(!g&&CBF.up&&!CBF.air&&now-CBF.up>30000){CBF.air=1;if(!CBF.off)CBF.off=CBF.up;CBF.land=0;cbFltSave()}
+  /* a landing at the destination (or the diversion airport); back at the departure, or the simulator moved to a gate, is not an arrival */
+  if(CBF.g===0&&g&&CBF.air){CBF.air=0;if(cbNear(cbDst(),f,15)||cbNear(O().d,f,15)){CBF.land=now;cbFltSave()}}
+  CBF.g=g}
+if(typeof BP!=="undefined"&&BP.onFrame)BP.onFrame.push(cbFrame);
+{const _l=loadOfp;loadOfp=function(){const r=_l.apply(this,arguments);try{nrStale()}catch(e){}return r}}try{nrStale()}catch(e){}
+{const _n=bpNavUpd;bpNavUpd=function(f){const r=_n.apply(this,arguments);if(BP.nav)BP.nav.pid=bpPlan()?O().id:"";return r}}
+/* the PFD's way to go, if it is this plan's (for a moment after another plan is loaded it is still the last one's), and
+   not a diversion Cabin does not take */
+const cbNav=()=>{const n=BP.nav;if(!n||n.rem==null||!bpPlan()||n.pid!==O().id)return null;if(n.div&&!cbDv())return null;return n};
+const cbOffT=()=>bpPlan()&&CBF.fid===O().id?CBF.off:0;
+function cbLandT(){if(!bpPlan())return 0;const id=O().id;if(CBF.fid===id&&(CBF.land||CBF.air))return CBF.land;
+  const L=store.get("bpLand:"+id,null),t=L&&N(L.t),off=cbOffT();return t&&Date.now()-t<12*3600e3&&(!off||t>off)?t:0}
+const cbNear=(a,s,nm)=>{const la=N(a&&a.pos_lat),lo=N(a&&a.pos_long);return !!s&&la!=null&&lo!=null&&bpGd({la:s.la,lo:s.lo},{la,lo})*BP_NM<(nm||6)};
+/* a diversion (Nearest › Direct): Cabin names the airport it is going to, counts the way there and draws it; only one set
+   during this flight, not one left from an earlier flight */
+function cbDv(){try{const d=typeof NR!=="undefined"?NR.div:null;if(!d||!d.icao||d.la==null||d.lo==null||!bpPlan())return null;const at=N(d.at)||0,off=cbOffT(),gen=(N((ofp.params||{}).time_generated)||0)*1000;
+  if(d.fid?d.fid!==O().id:gen&&at<gen)return null;return Date.now()-at>12*3600e3||(off&&at<off-60000)?null:d}catch(e){return null}}
+function cbDst(){const d=cbDv();return d?{icao_code:d.icao,name:d.name,pos_lat:d.la,pos_long:d.lo,dv:1}:O().d}
+const cbDtz=()=>{const d=cbDst();return cbTz(d,d.dv?"v":"d")};
+const cbAtDst=s=>!!s&&cbNear(cbDst(),s)&&!cbNear(O().o,s);
+/* where the diversion left the route: the leg, and the distance along the plan there */
+function cbDvCut(d){const P=cbPlanD(),k=d.icao+"|"+d.at+"|"+P.id;if(CB.dvc&&CB.dvc.k===k)return CB.dvc;const f=d.from||{la:d.la,lo:d.lo},R=P.L;let j=0,bs=1e9,at=0;
+  for(let i=0;i<R.length-1;i++){const A={la:R[i][1],lo:R[i][0]},B={la:R[i+1][1],lo:R[i+1][0]},q=bpXt(A,B,f),out=q.at<0?-q.at:q.at>q.len?q.at-q.len:0,sc=Math.abs(q.xtk)+out*1.5;
+    if(sc<bs){bs=sc;j=i;at=P.D[i]+Math.max(0,Math.min(q.len,q.at))}}
+  return CB.dvc={k,j,at}}
+/* the plan's time (s from take-off) at a distance along it: the nav log's times, else in proportion */
+function cbPlanT(P,d,ete,len){const T=P.T||[];if(T.length<2)return ete*Math.max(0,Math.min(1,d/len));if(d<=T[0][0])return T[0][1];
+  for(let i=1;i<T.length;i++)if(d<=T[i][0]){const a=T[i-1],b=T[i],k=b[0]>a[0]?(d-a[0])/(b[0]-a[0]):1;return a[1]+(b[1]-a[1])*k}return T[T.length-1][1]}
 /* the part of the flight */
 /* on the ground: boarding until the aircraft moves (pushback counts), taxiing until it has stood still for 5 minutes;
    after landing, taxiing to the gate, then arrived once it has stood still for a minute */
 function cbPhase(s){if(!s)return"plan";
-  if(s.g){const now=Date.now();if(s.gs>=3)CB.movAt=now;const mv=now-CB.movAt,ld=bpTd(),id=O().id;
-    if(ld&&now-ld<1800000&&(!BP.liftAt||ld>BP.liftAt))return mv<60000?"taxiin":"arrived";
+  if(s.g){const now=Date.now();if(s.gs>=3)CB.movAt=now;const mv=now-CB.movAt,ld=cbLandT(),id=O().id;
+    if(ld&&now-ld<1800000)return mv<60000?"taxiin":"arrived";
     const G=CB.stand,jump=CB.gPos&&bpGd(CB.gPos,s)*BP_NM>2;CB.gPos={la:s.la,lo:s.lo};
     if(!G||G.id!==id||jump||(BP.liftAt&&BP.liftAt>G.t))CB.stand={id,la:s.la,lo:s.lo,t:now};
     const away=CB.stand.id===id&&bpGd(CB.stand,s)*BP_NM>.25;return mv<(away?1200000:300000)?"taxi":"board"}
-  const J=cbJourney(s);if(J&&J.toc!=null&&J.flown<J.toc-5&&s.vs>-300)return"climb";if(J&&J.tod!=null&&J.flown>J.tod-3)return"descent";if(s.vs>800)return"climb";if(s.vs<-800)return"descent";if(CB.ph==="descent"&&(s.alt<20000||(J&&J.rem<150)))return"descent";return"cruise"}
+  const J=cbJourney(s),cr=N(O().g.initial_altitude)||0;if(J&&J.toc!=null&&J.flown<J.toc-5&&s.vs>-300)return"climb";if(J&&J.tod!=null&&J.flown>J.tod-3)return"descent";
+  /* climbing only below the planned level, descending only within reach of the destination (about 4 NM a thousand feet):
+     a step climb or a step descent in the cruise is still the cruise */
+  if(s.vs>800&&(!cr||s.alt<cr-1500))return"climb";if(s.vs<-800&&(!J||J.rem<s.alt/1000*4+40))return"descent";if(CB.ph==="descent"&&(s.alt<20000||(J&&J.rem<150)))return"descent";return"cruise"}
 /* the route, longitudes made continuous, with the distance of every point from the start, and top of climb / descent */
-function cbPlanD(){const x=O();if(!bpPlan())return null;if(CB.pd&&CB.pd.id===x.id)return CB.pd;let prev=null,acc=0,last=null,toc=null,tod=null;const L=[];
-  const add=(la,lo,n)=>{la=N(la);lo=N(lo);if(la==null||lo==null)return;if(prev!=null){while(lo-prev>180)lo-=360;while(lo-prev<-180)lo+=360}prev=lo;if(last)acc+=bpGd(last,{la,lo})*BP_NM;last={la,lo};
-    if(n==="TOC")toc=acc;else if(n==="TOD")tod=acc;else L.push([lo,la])};
-  add(x.o.pos_lat,x.o.pos_long,"");for(const f of x.fixes||[]){const n=S(f.ident);if(n===S(x.d.icao_code))continue;add(f.pos_lat,f.pos_long,n)}add(x.d.pos_lat,x.d.pos_long,"");
-  CB.pd={id:x.id,L,len:acc,toc,tod};return CB.pd}
-function cbSplit(R,s){if(!s||!R.length||!BP.nav||BP.leg==null)return{done:[],todo:R};const i=Math.min(BP.leg,R.length-2);let lo=s.lo;const ref=R[i][0];while(lo-ref>180)lo-=360;while(lo-ref<-180)lo+=360;
+function cbPlanD(){const x=O();if(!bpPlan())return null;if(CB.pd&&CB.pd.id===x.id)return CB.pd;let prev=null,acc=0,last=null,toc=null,tod=null;const L=[],D=[],T=[[0,0]];
+  const add=(la,lo,n,tt)=>{la=N(la);lo=N(lo);if(la==null||lo==null)return;if(prev!=null){while(lo-prev>180)lo-=360;while(lo-prev<-180)lo+=360}prev=lo;if(last)acc+=bpGd(last,{la,lo})*BP_NM;last={la,lo};
+    if(n==="TOC")toc=acc;else if(n==="TOD")tod=acc;else{L.push([lo,la]);D.push(acc)}if(tt!=null&&tt>0&&acc>T[T.length-1][0]&&tt>=T[T.length-1][1])T.push([acc,tt])};
+  add(x.o.pos_lat,x.o.pos_long,"");for(const f of x.fixes||[]){const n=S(f.ident);if(n===S(x.d.icao_code))continue;add(f.pos_lat,f.pos_long,n,N(f.time_total))}add(x.d.pos_lat,x.d.pos_long,"",N((ofp.times||{}).est_time_enroute));
+  CB.pd={id:x.id,L,D,T,len:acc,toc,tod};return CB.pd}
+function cbSplit(R,s){const dv=cbDv();if(dv&&s&&R.length>1){const c=cbDvCut(dv),i=Math.min(c.j,R.length-2),w=(v,ref)=>{while(v-ref>180)v-=360;while(v-ref<-180)v+=360;return v},f=dv.from||{la:s.la,lo:s.lo};
+    const fl=w(f.lo,R[i][0]),lo=w(s.lo,fl),tl=w(dv.lo,lo);return{done:R.slice(0,i+1).concat([[fl,f.la],[lo,s.la]]),todo:cbGc([lo,s.la],[tl,dv.la],48),lo,dv:[tl,dv.la]}}
+  if(!s||!R.length||!cbNav()||cbNav().div||BP.leg==null)return{done:[],todo:R};const i=Math.min(BP.leg,R.length-2);let lo=s.lo;const ref=R[i][0];while(lo-ref>180)lo-=360;while(lo-ref<-180)lo+=360;
   return{done:R.slice(0,i+1).concat([[lo,s.la]]),todo:[[lo,s.la]].concat(R.slice(i+1)),lo}}
 /* the journey: flown and to go (NM), the times */
-function cbJourney(s){const P=cbPlanD();if(!P)return null;const x=O(),tm=ofp.times||{},len=P.len||N(x.g.route_distance)||1;let rem=len;
-  if(s&&BP.nav&&BP.nav.rem!=null)rem=Math.min(len,BP.nav.rem);if(s&&s.g&&!(BP.liftAt&&(!BP.landAt||BP.liftAt>BP.landAt)))rem=BP.landAt&&BP.landAt>(BP.liftAt||0)?0:len;
-  const flown=Math.max(0,len-rem),ete=N(tm.est_time_enroute);let left=null;if(s&&!s.g&&s.gs>60)left=rem/s.gs*3600;else if(ete)left=ete*rem/len;
-  const off=BP.liftAt&&!s?.g?BP.liftAt:null,eta=left!=null&&s&&!s.g?Date.now()+left*1000:N(tm.sched_in)?N(tm.sched_in)*1000:null;
-  return{len,rem,flown,f:Math.max(0,Math.min(1,flown/len)),left,ete,eta,off,toc:P.toc,tod:P.tod}}
+function cbJourney(s){const P=cbPlanD();if(!P)return null;const x=O(),tm=ofp.times||{},ete=N(tm.est_time_enroute),dv=s?cbDv():null;let len=P.len||N(x.g.route_distance)||1,rem=len,flown,toc=P.toc,tod=P.tod;
+  if(dv){/* diverting: flown to where the diversion began and on from there; to go, to the diversion airport */
+    const c=cbDvCut(dv);flown=c.at+bpGd(dv.from||{la:s.la,lo:s.lo},{la:s.la,lo:s.lo})*BP_NM;rem=cbNav()&&cbNav().div?cbNav().rem:bpGd({la:s.la,lo:s.lo},{la:dv.la,lo:dv.lo})*BP_NM;
+    len=Math.max(1,flown+rem);tod=null;if(toc!=null&&toc>flown)toc=null}
+  else if(s&&cbNav())rem=Math.min(len,cbNav().rem);
+  /* on the ground: nothing to go once landed (or standing at the destination), all of it before the take-off */
+  if(s&&s.g)rem=cbLandT()||cbAtDst(s)?0:dv?rem:len;
+  if(!dv||s&&s.g)flown=Math.max(0,len-rem);
+  /* when we land: by the plan's own times while climbing and descending (the ground speed then is not the trip's);
+     the cruise to the top of descent at the ground speed now */
+  let left=null;if(s&&!s.g&&s.gs>60){left=rem/s.gs*3600;
+    if(!dv&&ete){const tl=d=>cbPlanT(P,d,ete,P.len||len);if(toc!=null&&flown<toc)left=Math.max(0,ete-tl(flown));
+      else if(tod!=null&&flown<tod)left=(tod-flown)/s.gs*3600+Math.max(0,ete-tl(tod));else if(tod!=null)left=Math.max(0,ete-tl(flown))}}
+  else if(ete)left=ete*rem/len;
+  const off=s&&!s.g?cbOffT()||null:null,eta=left!=null&&s&&!s.g?Date.now()+left*1000:N(tm.sched_in)?N(tm.sched_in)*1000:null;
+  return{len,rem,flown,f:Math.max(0,Math.min(1,flown/len)),left,ete,eta,off,toc,tod,dv:!!dv}}
 /* night on the earth: the line where the sun sets, closed toward the dark pole */
 function cbNight(ms){const {dec,eot}=sunPos(ms),d=new Date(ms),m=d.getUTCHours()*60+d.getUTCMinutes()+d.getUTCSeconds()/60,ss=(720-m-eot)/4,td=Math.tan(dec)||1e-6,pts=[];
   for(let lo=-180;lo<=180;lo+=3){const la=Math.atan(-Math.cos((lo-ss)*Math.PI/180)/td)*180/Math.PI;pts.push([lo,Math.max(-85,Math.min(85,la))])}
@@ -15908,9 +15975,12 @@ function cbNight(ms){const {dec,eot}=sunPos(ms),d=new Date(ms),m=d.getUTCHours()
 /* places and times */
 const cbCC=cc=>{try{return new Intl.DisplayNames(["en"],{type:"region"}).of(cc)||cc}catch(e){return cc}};
 function cbApt(ic){if(typeof APTS==="undefined")return null;if(!APTS.a){try{aptsLoad("a")}catch(e){}return null}return APTS.a.find(q=>q[0]===ic)||null}
-function cbCity(a){const ic=S(a&&a.icao_code),r=cbApt(ic);if(r&&r[7])return String(r[7]).replace(/^(.+?)\s*\(\1\)$/,"$1");return S(a&&a.name).replace(/\s+(Intl|International|Airport).*$/i,"")||ic}
+function cbCity(a){const ic=S(a&&a.icao_code),r=cbApt(ic);if(r&&r[7])return String(r[7]).replace(/^(.+?)\s*\(\1\)$/,"$1");
+  /* without the airport list (signed out, offline): the network's own city, else the plan's name in ordinary capitals */
+  const n=typeof CB_NET!=="undefined"&&CB_NET.find(q=>q[0]===ic);if(n)return n[2];const nm=S(a&&a.name).replace(/\s+(Intl|International|Airport).*$/i,"");return nm?cbTitle(nm):ic}
+const cbTitle=t=>/[a-z]/.test(t)?t:t.toLowerCase().replace(/(^|[\s\-\/'(.])([a-z\u00e0-\u00ff])/g,(m,a,b)=>a+b.toUpperCase());
 function cbCountry(a){const r=cbApt(S(a&&a.icao_code));return r&&r[6]?cbCC(r[6]):""}
-function cbTz(a,which){const t=ofp.times||{},z=N(which==="o"?t.orig_timezone:t.dest_timezone);let tz=typeof aptTz==="function"?aptTz(a):null;
+function cbTz(a,which){const t=ofp.times||{},z=which==="o"?N(t.orig_timezone):which==="d"?N(t.dest_timezone):null;let tz=typeof aptTz==="function"?aptTz(a):null;
   if(!tz&&z!=null&&Number.isInteger(z)&&Math.abs(z)<=14)tz="Etc/GMT"+(z<=0?"+":"-")+Math.abs(z);if(!tz){const h=Math.round((N(a&&a.pos_long)||0)/15);tz="Etc/GMT"+(h<=0?"+":"-")+Math.abs(h)}return tz}
 const cbLonTz=lo=>{const h=Math.round(lo/15);return "Etc/GMT"+(h<=0?"+":"-")+Math.abs(h)};
 function cbClock(tz,d){const p=tzP(tz,d||new Date());return p?pad(p.h)+":"+pad(p.m):"--:--"}
@@ -15935,15 +16005,15 @@ function cbCompass(s){const t=s?Math.round(cbTrk(s)):null,T=[];for(let i=0;i<72;
 function cbArc(f){f=Math.max(0,Math.min(1,f||0));const th=Math.PI*(1-f),px=(24*Math.cos(th)).toFixed(1),py=(-24*Math.sin(th)).toFixed(1);
   return `<svg class="cb-arc" viewBox="-31 -31 62 36" aria-hidden="true"><path class="r" d="M-24 0A24 24 0 0 1 24 0"/>${f>0?`<path class="f" d="M-24 0A24 24 0 0 1 ${px} ${py}"/>`:""}<path class="pl" d="${CB_PL}" transform="translate(${px} ${py}) rotate(${Math.round(f*180)}) scale(.62)"/></svg>`}
 function cbHead(s,J){const x=O(),p=CB.ph,so=N((ofp.times||{}).sched_out);
-  if(p==="arrived"||p==="taxiin")return["Arrived in",cbCity(x.d)];if(CB_PRE.includes(p)||p==="taxi")return[J&&J.ete?"Flight time "+cbHm(J.ete):so?"Departs "+cbClock(cbTz(x.o,"o"),new Date(so*1000)):"Flying to",cbCity(x.d)];
-  return[J&&J.left!=null?"Landing in "+cbHm(J.left):"Flying to",cbCity(x.d)]}
-function cbStats(s,J){const x=O(),tz=cbTz(x.d,"d"),st=(l,v,u,sub)=>`<div class="cb-st"><small>${l}</small><b>${v}${u?`<i>${u}</i>`:""}</b>${sub?`<span>${sub}</span>`:""}</div>`;
+  if(p==="arrived"||p==="taxiin")return["Arrived in",cbCity(cbDst())];if(CB_PRE.includes(p)||p==="taxi")return[J&&J.ete?"Flight time "+cbHm(J.ete):so?"Departs "+cbClock(cbTz(x.o,"o"),new Date(so*1000)):"Flying to",cbCity(x.d)];
+  return[J&&J.left!=null?(J.dv?"Diverting · landing in ":"Landing in ")+cbHm(J.left):J&&J.dv?"Diverting to":"Flying to",cbCity(cbDst())]}
+function cbStats(s,J){const x=O(),tz=cbDtz(),st=(l,v,u,sub)=>`<div class="cb-st"><small>${l}</small><b>${v}${u?`<i>${u}</i>`:""}</b>${sub?`<span>${sub}</span>`:""}</div>`;
   return st("Ground speed",s?cbK(s.gs*1.852):"–",s?"km/h":"",s?cbK(s.gs*1.15078)+" mph":"")+st("Altitude",s?cbK(s.alt*.3048):"–",s?"m":"",s?cbK(s.alt)+" ft":"")
     +st("Distance to go",J?cbK(J.rem*1.852):"–",J?"km":"",J?cbK(J.rem*1.15078)+" mi":"")+st("Time at destination",cbClock(tz),"",esc(cbDay(tz)))}
 function cbMore(s,J){const x=O(),ov=cbOver(s),hw=s&&s.wsp!=null&&!s.g?-s.wsp*Math.cos(((s.wd||0)-cbTrk(s))*Math.PI/180):null,R=[],row=(l,v,sub)=>`<div class="cb-row"><span>${l}</span><b>${v}</b>${sub?`<small>${sub}</small>`:""}</div>`;
   if(ov)R.push(row("Now over",esc(ov.t),ov.sub?esc(ov.sub):""));{const G=cbGate();if(G)R.push(row("Arrival gate",esc(G.gate),G.term?"Terminal "+esc(G.term):""))}if(s&&s.oat!=null)R.push(row("Outside",Math.round(s.oat)+" °C",Math.round(s.oat*9/5+32)+" °F"));
   if(hw!=null&&Math.abs(hw)>=3)R.push(row(hw>0?"Tailwind":"Headwind",cbK(Math.abs(hw)*1.852)+" km/h",cbK(Math.abs(hw))+" kt"));if(J&&J.off&&s&&!s.g)R.push(row("Flying for",cbHm((Date.now()-J.off)/1000)));
-  const A=[[cbCity(x.o),cbTz(x.o,"o")],[cbCity(x.d),cbTz(x.d,"d")],["Your time",LOCAL_TZ]];
+  const A=[[cbCity(x.o),cbTz(x.o,"o")],[cbCity(cbDst()),cbDtz()],["Your time",LOCAL_TZ]];
   return R.join("")+`<div class="cb-cks">${A.map(([n,tz])=>`<div><span>${esc(n)}</span><b>${cbClock(tz)}</b></div>`).join("")}</div>`}
 function cbCard(){const s=cbLive(),J=cbJourney(s),[k,c]=cbHead(s,J);
   return `<section class="cb-card${CB.card?" open":""}"><button class="cb-hdl" data-cb="card" aria-expanded="${CB.card}" aria-label="${CB.card?"Fewer details":"More details"}"><i></i></button>
@@ -15957,18 +16027,28 @@ const cbLogo=()=>typeof AU_LOGO!=="undefined"?AU_LOGO:"";
    at boarding the Polaris logo over it and how boarding is going (GSX); the heading types itself out */
 function cbHeroKick(){const p=CB.ph;return CB_PRE.includes(p)?"Welcome aboard":p==="arrived"||p==="taxiin"?"Welcome to":p==="descent"?"We are arriving in":"Enjoy your journey"}
 function cbHeroPage(){const x=O(),lg=CB_PRE.includes(CB.ph)?cbLogo():"";
-  return `<div class="cb-hero">${lg?`<img class="cb-hlogo" src="${lg}" alt="Polaris Airways">`:""}<div class="cb-ht"><p class="cb-hk">${esc(cbHeroKick())}</p><h1>${esc(cbCity(x.d))}</h1></div><div class="cb-hlive"></div>
+  return `<div class="cb-hero">${lg?`<img class="cb-hlogo" src="${lg}" alt="Polaris Airways">`:""}<div class="cb-ht"><p class="cb-hk">${esc(cbHeroKick())}</p><h1 data-t="${esc(cbCity(cbDst()))}">${esc(cbCity(cbDst()))}</h1></div><div class="cb-hlive"></div>
     <button class="cb-hx" data-cb="route">Explore map${CB_IC.arrow}</button></div>`}
-function cbHeroLive(){const x=O(),tz=cbTz(x.d,"d"),m=decodeMetar(S(x.w&&x.w.dest_metar)||S(x.d.metar)),A=[`<span><b>${cbClock(tz)}</b> local time</span>`];
+function cbHeroLive(){const x=O(),tz=cbDtz(),m=cbDv()?null:decodeMetar(S(x.w&&x.w.dest_metar)||S(x.d.metar)),A=[`<span><b>${cbClock(tz)}</b> local time</span>`];
   if(m&&m.temp!=null)A.push(`<span><b>${Math.round(m.temp)}°</b> ${esc(condText(m))}</span>`);{const G=["descent","taxiin","arrived"].includes(CB.ph)?cbGate():null;if(G)A.push(`<span><b>Gate ${esc(G.gate)}</b>${G.term?" Terminal "+esc(G.term):""}</span>`)}
   if(CB_PRE.includes(CB.ph)){const g=typeof GX!=="undefined"&&GX.v&&typeof gxLive==="function"&&gxLive()&&(typeof gxMine!=="function"||gxMine())?GX.v:null,P=typeof gxPlanned==="function"?gxPlanned():{pax:0};
     if(g&&(g.board>=4||g.paxB>0)){const tot=g.pax||P.pax,f=tot?Math.min(1,(g.paxB||0)/tot):g.board===6?1:0;A.push(`<span class="cb-hbd"><b>${g.board===6?"Boarding complete":"Boarding"}</b> ${cbK(g.paxB||0)}${tot?" of "+cbK(tot):""}<em role="progressbar" aria-valuenow="${Math.round(f*100)}" aria-valuemin="0" aria-valuemax="100"><i style="width:${(f*100).toFixed(1)}%"></i></em></span>`)}
     else if(P.pax)A.push(`<span><b>${cbK(P.pax)}</b> passengers</span>`)}
   return A.join("")}
-function cbHeroPaint(){const mid=$("#cbMid");if(!mid)return;if(CB.intro){if(mid._h!==""){mid._h="";mid.innerHTML=""}return}const key=O().id+"|"+cbHeroKick()+"|"+CB_PRE.includes(CB.ph);let pg=mid.querySelector(".cb-hero");
-  if(!pg||mid._wid!==key){mid._h=null;mid._wid=key;mid.innerHTML=cbHeroPage();pg=mid.querySelector(".cb-hero");cbType(pg.querySelector(".cb-ht"))}
+function cbHeroPaint(){const mid=$("#cbMid");if(!mid)return;if(CB.intro){if(mid._h!==""){mid._h="";mid.innerHTML=""}return}const key=O().id+"|"+cbHeroKick()+"|"+CB_PRE.includes(CB.ph)+"|"+S(cbDst().icao_code);let pg=mid.querySelector(".cb-hero");
+  if(!pg||mid._wid!==key){mid._h=null;mid._wid=key;mid.innerHTML=cbHeroPage();pg=mid.querySelector(".cb-hero");cbHeroFit(pg);if(CB.typedK!==key){CB.typedK=key;cbType(pg.querySelector(".cb-ht"))}}
   const g=pg.querySelector(".cb-hlive"),h=cbHeroLive();if(g&&g._h!==h){g._h=h;g.innerHTML=h}}
-const cbRM=()=>{try{return matchMedia("(prefers-reduced-motion: reduce)").matches}catch(e){return false}};
+/* the destination's name as large as fits: its longest word measured, the size brought down to the width */
+function cbHeroFit(pg){const h=pg&&pg.querySelector("h1"),mid=$("#cbMid");if(!h||!mid)return;
+  if(!mid._ro&&window.ResizeObserver){mid._ro=new ResizeObserver(()=>{const q=mid.querySelector(".cb-hero");if(q)cbHeroFit(q)});mid._ro.observe(mid)}
+  if(mid.clientWidth<120||mid.clientHeight<120)return;/* not laid out yet (a page still loading): fitted when it is */h.style.fontSize="";const cs=getComputedStyle(mid),av=mid.clientWidth-parseFloat(cs.paddingLeft||0)-parseFloat(cs.paddingRight||0)-12;
+  const lw=String(h.dataset.t||h.textContent).split(/\s+/).reduce((a,b)=>b.length>a.length?b:a,"");if(!lw||av<=0)return;const sp=document.createElement("span");sp.style.cssText="position:absolute;visibility:hidden;white-space:nowrap;left:0;top:0";sp.textContent=lw;h.appendChild(sp);const w=sp.getBoundingClientRect().width;sp.remove();
+  if(w>av){const fs=parseFloat(getComputedStyle(h).fontSize);if(fs>0)h.style.fontSize=Math.max(20,Math.floor(fs*av/w))+"px"}
+  /* and in the height left for the page (a long name on three lines ran into the views) */
+  for(let i=0;i<4;i++){const room=mid.getBoundingClientRect().bottom-pg.getBoundingClientRect().top,over=pg.getBoundingClientRect().height-room;if(room<=40||over<=2)break;
+    const hh=h.getBoundingClientRect().height,fs=parseFloat(getComputedStyle(h).fontSize);if(!(hh>0&&fs>20))break;h.style.fontSize=Math.max(20,Math.floor(fs*Math.max(.5,(hh-over)/hh)))+"px"}}
+window.addEventListener("resize",()=>{if(cur==="cabin")cbHeroFit(document.querySelector("#cbMid .cb-hero"))});
+const cbRM=()=>{try{return matchMedia("(prefers-reduced-motion: reduce)").matches||document.documentElement.classList.contains("a11y-rm")}catch(e){return false}};
 function cbType(root){if(!root||cbRM())return;if(CB.twDone)CB.twDone();const W=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.data.trim()?1:2}),L=[];
   for(let n=W.nextNode();n;n=W.nextNode()){L.push({n,t:n.data,ms:n.parentElement.closest("h1,h2")?55:22});n.data=""}
   const c=document.createElement("span");c.className="cb-caret";c.setAttribute("aria-hidden","true");root.setAttribute("aria-busy","true");let i=0,p=0,tm=0;
@@ -15979,10 +16059,13 @@ function cbType(root){if(!root||cbRM())return;if(CB.twDone)CB.twDone();const W=d
 /* the opening at boarding, after the website's Network page: the logo, WELCOME on slot-machine reels (alternately
    rolling up and down, stopping one after another), the map turning from the departure to the whole route */
 const CB_WORD="WELCOME",CB_REEL=7200,CB_STAG=300,CB_HOLD=10600;
-function cbIntroDue(){if(!bpPlan()||cbRM()||CB.intro||cur!=="cabin")return false;const x=O(),s=cbLive(),ph=cbPhase(s);if(!CB_PRE.includes(ph)||store.get("cbWel","")===x.id)return false;
+function cbIntroDue(){if(!bpPlan()||cbRM()||CB.intro||cur!=="cabin")return false;const x=O(),s=cbLive();
+  /* not before the simulator has had a moment to answer: opened in the cruise, the plan alone would say boarding */
+  if(CBF.fid===x.id&&(CBF.air||(CBF.off&&!CBF.land)))return false;
+  if(!s&&Date.now()-(CB.openAt||0)<(BP.pubThere||(typeof bpLocal==="function"&&bpLocal())?12000:BP.pubThere===false?0:4000))return false;const ph=cbPhase(s);if(!CB_PRE.includes(ph)||store.get("cbWel","")===x.id)return false;
   if(s){const near=a=>{const la=N(a&&a.pos_lat),lo=N(a&&a.pos_long);return la!=null&&lo!=null&&bpGd({la:s.la,lo:s.lo},{la,lo})*BP_NM<6};if(near(x.d)&&!near(x.o))return false}
   const so=N((ofp.times||{}).sched_out);return !(ph==="plan"&&so&&Date.now()/1000>so+3600)}
-function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!bpPlan())return;CB.intro={t:[]};CB.next=Date.now()+CB_HOLD+20000;
+function cbIntro(auto){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!bpPlan())return;CB.intro={t:[],auto:!!auto};CB.introBox=box;CB.next=Date.now()+CB_HOLD+20000;
   cbSet("home",false);el.classList.add("cb-introon");box.classList.remove("show","out");box.hidden=false;
   const w=box.querySelector(".cb-iword"),A="ABCDEFGHIJKLMNOPQRSTUVWXYZ";w.classList.remove("go");w.setAttribute("aria-label",CB_WORD);
   w.innerHTML=[...CB_WORD].map((ch,i)=>{const n=26+i*3+Math.floor(Math.random()*6),r=Array.from({length:n},()=>`<i>${A[Math.floor(Math.random()*26)]}</i>`).join(""),up=i%2===0;
@@ -15992,7 +16075,7 @@ function cbIntro(){const box=$("#cbIntro"),el=$("#cb");if(!box||!el||CB.intro||!
 /* the opening's camera: the whole earth, turning down to the curve of it ahead of the aircraft */
 function cbIntroCam(){const m=CB.map,I=CB.intro;if(!m||!CB.laid||!I||I.cam)return;I.cam=1;const cam=cbHeroCam(m),P=cbPlanD(),o=P&&P.L.length?P.L[0]:null;if(!o)return;
   m.jumpTo({center:[o[0]+40,o[1]-12],zoom:CB.globe?1.1:Math.max(.8,(cam.zoom||3)-2.4),pitch:0,bearing:0,padding:CB_Z0});
-  m.easeTo(Object.assign({},cam,{duration:CB_HOLD-400,easing:t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2}))}
+  if(cbRM()){m.jumpTo(cam);return}m.easeTo(Object.assign({},cam,{duration:CB_HOLD-400,easing:t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2}))}
 function cbIntroEnd(){const I=CB.intro;if(!I||I.end)return;I.end=1;store.set("cbWel",O().id);I.t.forEach(clearTimeout);const box=$("#cbIntro");if(box)box.classList.add("out");
   I.t=[setTimeout(()=>{if(box){box.hidden=true;box.classList.remove("show","out")}const el=$("#cb");if(el)el.classList.remove("cb-introon");CB.intro=null;CB.next=Date.now()+20000;if(cur==="cabin")cbSet("home",false)},450)]}
 /* the Polaris network (as on the website's Network page): from the home base at San Francisco to every airport.
@@ -16012,7 +16095,7 @@ function cbNetGeo(){if(CB.netG)return CB.netG;const h=CB_NET[0],F=[],A=[];
   for(const a of CB_NET){let lo=a[4];while(lo-h[4]>180)lo-=360;while(lo-h[4]<-180)lo+=360;F.push({type:"Feature",properties:{k:a[5],l:a[1]+(a[6]?"\n"+a[6]:""),r:a[5]==="b"?0:a[5]==="o"?1:2},geometry:{type:"Point",coordinates:[lo,a[3]]}});
     if(a!==h)A.push({type:"Feature",properties:{k:a[5]},geometry:{type:"LineString",coordinates:cbGc([h[4],h[3]],[a[4],a[3]],56)}})}
   return CB.netG={pts:{type:"FeatureCollection",features:F},arcs:{type:"FeatureCollection",features:A}}}
-function cbNetCard(){const x=O(),n={b:0,o:0,d:0};CB_NET.forEach(a=>n[a[5]]++);const o=S(x.o.iata_code)||S(x.o.icao_code),d=S(x.d.iata_code)||S(x.d.icao_code),B=CB_NET.filter(a=>a[5]==="b").map(a=>a[2]);
+function cbNetCard(){const x=O(),n={b:0,o:0,d:0};CB_NET.forEach(a=>n[a[5]]++);const o=S(x.o.iata_code)||S(x.o.icao_code),D=cbDst(),d=S(D.iata_code)||S(D.icao_code),B=CB_NET.filter(a=>a[5]==="b").map(a=>a[2]);
   return `<section class="cb-card cb-netc"><p class="cb-k">Polaris network</p><h2 class="cb-cn">${CB_NET.length} airports</h2><ul class="cb-nl">
     <li>${CB_NETI.b}<span>Bases<small>${esc(B.slice(0,-1).join(", "))} and ${esc(B[B.length-1])}</small></span><b>${n.b}</b></li><li>${CB_NETI.o}<span>Outstations</span><b>${n.o}</b></li>
     <li>${CB_NETI.d}<span>Destinations</span><b>${n.d}</b></li>${o&&d?`<li><i class="cb-nlt" aria-hidden="true"></i><span>Today</span><b>${esc(o)} – ${esc(d)}</b></li>`:""}</ul></section>`}
@@ -16020,7 +16103,7 @@ function cbNetCard(){const x=O(),n={b:0,o:0,d:0};CB_NET.forEach(a=>n[a[5]]++);co
 function cbNetCam(m){const W=m.getContainer().clientWidth,H=m.getContainer().clientHeight,lf=W>=900?Math.min(400,W*.3):0,R=Math.max(90,Math.min((H-260)*.48,(W-lf)*.42));
   return{center:[CB.netLo,28],zoom:CB.globe?Math.max(.2,Math.log2(R*2*Math.PI/512)):1,pitch:0,bearing:0,padding:{left:lf,right:0,top:0,bottom:W<600?Math.min(200,H*.22):Math.min(120,H*.12)}}}
 /* the control tower: which airport, where on it the aircraft is, the traffic around it */
-function cbTxIc(s){const x=O();let best=null,bd=12;for(const a of [x.o,x.d,x.a]){const ic=S(a&&a.icao_code),la=N(a&&a.pos_lat),lo=N(a&&a.pos_long);if(!ic||la==null||lo==null)continue;const dd=bpGd({la:s.la,lo:s.lo},{la,lo})*BP_NM*1.852;if(dd<bd){bd=dd;best=ic}}return best}
+function cbTxIc(s){const x=O();let best=null,bd=12;for(const a of [x.o,x.d,x.a,cbDv()?cbDst():null]){const ic=S(a&&a.icao_code),la=N(a&&a.pos_lat),lo=N(a&&a.pos_long);if(!ic||la==null||lo==null)continue;const dd=bpGd({la:s.la,lo:s.lo},{la,lo})*BP_NM*1.852;if(dd<bd){bd=dd;best=ic}}return best}
 function cbRwyEnd(w,t){const P=String(w.ref).split("/").map(q=>q.trim()).filter(Boolean);if(P.length<2)return P[0]||"";const dd=q=>{const n=parseInt(q,10);if(!(n>0))return 999;const a=Math.abs(n*10-t)%360;return Math.min(a,360-a)};return dd(P[1])<dd(P[0])?P[1]:P[0]}
 function cbWhere(s){const ic=cbTxIc(s),d=ic&&typeof TX!=="undefined"?TX.data[ic]:null;if(!d)return null;if(CB.wh&&CB.wh.ic===ic&&Date.now()-CB.whAt<900)return CB.wh.t?CB.wh:null;
   const kx=Math.cos(s.la*Math.PI/180)*111320,ky=110540,P=q=>[(q[0]-s.lo)*kx,(q[1]-s.la)*ky];
@@ -16033,7 +16116,7 @@ function cbWhere(s){const ic=cbTxIc(s),d=ic&&typeof TX!=="undefined"?TX.data[ic]
 function cbTfcNear(s,km){const L=[];if(typeof VS==="undefined"||!VS.list||!s)return{n:0,near:null,L};const own=S((ofp.atc||{}).callsign).toUpperCase();
   for(const p of VS.list){if(Math.abs(p.la-s.la)>.1)continue;const dd=bpGd({la:s.la,lo:s.lo},{la:p.la,lo:p.lo})*BP_NM*1852;if(dd>km*1000||dd<40||(own&&p.c===own))continue;L.push(Object.assign({d:dd},p))}
   L.sort((a,b)=>a.d-b.d);return{n:L.length,near:L[0]||null,L}}
-function cbTwrCard(){const s=cbLive();if(!s)return"";const x=O(),ph=CB.ph,dep=ph==="board"||ph==="taxi"||ph==="plan",w=cbWhere(s),T=cbTfcNear(s,6),a=dep?x.o:x.d,rw=S(dep?x.o.plan_rwy:x.d.plan_rwy);
+function cbTwrCard(){const s=cbLive();if(!s)return"";const x=O(),ph=CB.ph,dep=ph==="board"||ph==="taxi"||ph==="plan",w=cbWhere(s),T=cbTfcNear(s,6),a=dep?x.o:cbDst(),rw=S(dep?x.o.plan_rwy:cbDv()?"":x.d.plan_rwy);
   const k={board:"At the gate",taxi:"Taxiing",taxiin:"Taxiing to the gate",arrived:"Arrived"}[ph]||"On the ground",row=(l,v,sub)=>`<div class="cb-row"><span>${l}</span><b>${v}</b>${sub?`<small>${sub}</small>`:""}</div>`;
   return `<section class="cb-card cb-twrc"><p class="cb-k">${k}</p><h2 class="cb-cn">${esc(w?w.t:cbCity(a))}</h2><div class="cb-more">${row("Airport",esc(cbCity(a)))}${dep&&rw?row("Departure runway",esc(rw)):""}
     ${(G=>!dep&&G?row("Your gate",esc(G.gate),G.term?"Terminal "+esc(G.term):""):"")(cbGate())}${T.n?row("Aircraft nearby",String(T.n),"on VATSIM"):""}${T.near?row("Nearest",esc(T.near.c),cbK(T.near.d)+" m"):""}</div></section>`}
@@ -16062,21 +16145,21 @@ function cbZmap(){const m=CB.map;if(!m||!CB.laid)return;CB.ts0=CB.ts0||{};for(co
   if(!(l.id in CB.ts0)){const v=m.getLayoutProperty(l.id,"text-size");CB.ts0[l.id]=v==null?null:JSON.parse(JSON.stringify(v))}const v=CB.ts0[l.id];if(v==null)continue;const nv=cbScale(v,CB.z);if(nv!=null)try{m.setLayoutProperty(l.id,"text-size",nv)}catch(e){}}}
 /* the journey along the bottom (after Cathay's): no box, a thin line from departure to arrival, the milestones on it */
 function cbTimeline(){const x=O(),s=cbLive(),J=cbJourney(s);if(!J)return"";const p=CB.ph,pc=v=>(Math.max(0,Math.min(1,v/J.len))*100).toFixed(2)+"%",so=N((ofp.times||{}).sched_out),ot=cbTz(x.o,"o");
-  const l=CB_PRE.includes(p)||p==="taxi"?(so?"Departs "+cbClock(ot,new Date(so*1000))+" local":"Not departed yet"):J.off?"Departed "+cbHm((Date.now()-J.off)/1000)+" ago":BP.liftAt?"Departed "+cbClock(ot,new Date(BP.liftAt))+" local":"Departed";
-  const r=p==="arrived"||p==="taxiin"?(bpTd()?"Arrived "+cbClock(cbTz(x.d,"d"),new Date(bpTd()))+" local":"Arrived"):J.left!=null?"Arriving in "+cbHm(J.left):"";
+  const l=CB_PRE.includes(p)||p==="taxi"?(so?"Departs "+cbClock(ot,new Date(so*1000))+" local":"Not departed yet"):J.off?"Departed "+cbHm((Date.now()-J.off)/1000)+" ago":cbOffT()?"Departed "+cbClock(ot,new Date(cbOffT()))+" local":"Departed";
+  const r=p==="arrived"||p==="taxiin"?(cbLandT()?"Arrived "+cbClock(cbDtz(),new Date(cbLandT()))+" local":"Arrived"):J.left!=null?"Arriving in "+cbHm(J.left):"";
   const M=[];if(J.toc!=null)M.push([J.toc,"climb","Top of climb"]);if(J.tod!=null)M.push([J.tod,"desc","Top of descent"]);
   return `<div class="cb-tl"><div class="cb-tle"><b>${esc(cbCity(x.o))}</b><span>${l}</span></div>
     <div class="cb-tlb"><i style="width:${(J.f*100).toFixed(2)}%"></i>${M.map(([v,ic,t])=>`<em class="${J.flown>=v?"on":""}" style="left:${pc(v)}" title="${t}" aria-label="${t}">${CB_IC[ic]}</em>`).join("")}<span class="cb-tlp" style="left:${(J.f*100).toFixed(2)}%"><svg viewBox="-12 -12 24 24" aria-hidden="true"><path d="${CB_PL}" transform="rotate(90)"/></svg></span></div>
-    <div class="cb-tle r"><b>${esc(cbCity(x.d))}</b><span>${r}</span></div></div>`}
+    <div class="cb-tle r"><b>${esc(cbCity(cbDst()))}</b><span>${r}</span></div></div>`}
 /* the head-up display over the cockpit view */
 function cbHud(){const s=cbLive();if(!s)return"";const t=Math.round(cbTrk(s));return `<div class="cb-hud"><div class="cb-hh">${pad(Math.round(t/10)%36||36)}<small>${pad(t).padStart(3,"0")}°</small></div><div class="cb-hl"><small>GS</small>${cbK(s.gs)}<small>kt</small></div><div class="cb-hr"><small>ALT</small>${cbK(Math.round(s.alt/10)*10)}<small>ft</small></div><div class="cb-hv">${s.vs>0?"▲":s.vs<0?"▼":""} ${cbK(Math.abs(Math.round(s.vs/50)*50))} fpm</div></div>`}
 /* the page */
 function cbPill(){const s=cbLive(),J=cbJourney(s),p=CB.ph,so=N((ofp.times||{}).sched_out);let t;
   if(p==="arrived"||p==="taxiin")t="Arrived";else if(p==="taxi")t="Taxiing";else if(CB_PRE.includes(p))t=so?"Departs "+cbClock(cbTz(O().o,"o"),new Date(so*1000)):"Boarding";else t=J&&J.left!=null?cbHm(J.left):"In flight";
-  return `<span class="cb-pill"><svg viewBox="-12 -12 24 24" aria-hidden="true"><path d="${CB_PL}" transform="rotate(90)"/></svg>${esc(t)}</span>`}
-function cbFlight(){const x=O();return `<b>${esc(S((ofp.atc||{}).callsign)||x.flight)}</b><span>${esc(cbCity(x.o))} to ${esc(cbCity(x.d))}</span>`}
-V.cabin=()=>{queueMicrotask(cbMount);const ok=bpPlan();CB.ph=cbPhase(cbLive());if(!CB_MODES.includes(CB.mode))CB.mode="home";if(CB.intro){CB.intro.t.forEach(clearTimeout);CB.intro=null}const lg=cbLogo();
-  return `<div class="cb" id="cb" data-mode="${CB.mode}" data-ph="${CB.ph}" style="--cbz:${CB.z}"><div class="cb-stars" aria-hidden="true"></div><div class="cb-map" id="cbMap"></div><div class="cb-attr">Imagery NASA Blue Marble · Black Marble (GIBS) · Terrain Mapzen/AWS · Airports OpenStreetMap · not for navigation</div><div class="cb-shade"></div><div id="cbHud"></div>
+  return `<span class="cb-pill"><svg viewBox="-12 -12 24 24" aria-hidden="true"><path d="${CB_PL}" transform="rotate(90)"/></svg><span>${esc(t)}</span></span>`}
+function cbFlight(){const x=O();return `<b>${esc(S((ofp.atc||{}).callsign)||x.flight)}</b><span>${esc(cbCity(x.o))} to ${esc(cbCity(cbDst()))}</span>`}
+V.cabin=()=>{queueMicrotask(cbMount);const ok=bpPlan();CB.ph=cbPhase(cbLive());if(!CB_MODES.includes(CB.mode))CB.mode="home";const lg=cbLogo();
+  return `<div class="cb${CB.intro?" cb-introon":""}" id="cb" data-mode="${CB.mode}" data-ph="${CB.ph}" style="--cbz:${CB.z}"><div class="cb-stars" aria-hidden="true"></div><div class="cb-map" id="cbMap"></div><div class="cb-attr">Imagery NASA Blue Marble · Black Marble (GIBS) · Terrain Mapzen/AWS · Airports OpenStreetMap · not for navigation</div><div class="cb-shade"></div><div id="cbHud"></div>
   <div class="cb-intro" id="cbIntro" hidden>${lg?`<img class="cb-ilogo" src="${lg}" alt="Polaris Airways">`:""}<div class="cb-iword" role="img"></div><button class="cb-iskip" data-cb="skip">Skip</button></div>
   <header class="cb-top"><div id="cbPill">${ok?cbPill():""}</div><div class="cb-fl" id="cbFl">${ok?cbFlight():""}</div>
     <div class="cb-tr"><button class="cb-i cb-hello" data-cb="hello" aria-label="Play the welcome again">${CB_IC.star}</button><button class="cb-i cb-bt" data-cb="snd" data-on="${CBM.on}" aria-expanded="false" aria-controls="cbMp" aria-label="${CBM.on?"Polaris Sound connected":"Polaris Sound"}"><span class="bt">${CBM_BT}</span></button>${(on=>`<button class="cb-i" data-cb="pa" aria-pressed="${on}" aria-label="${on?"Chimes on":"Chimes off"}">${on?CB_IC.bell:CB_IC.belloff}</button>`)(store.get("cbPa",true)!==false)}<button class="cb-i" data-cb="text" aria-label="Text size: ${["standard","large","largest"][CB_Z.indexOf(CB.z)]}">${CB_IC.text}</button><button class="cb-i" data-cb="auto" aria-pressed="${CB.auto}" aria-label="${CB.auto?"Views follow the flight":"Views stay put"}">${CB.auto?CB_IC.pause:CB_IC.play}</button>${document.fullscreenEnabled?`<button class="cb-i" data-cb="fs" aria-label="Full screen">${CB_IC.fs}</button>`:""}</div></header>
@@ -16085,15 +16168,22 @@ V.cabin=()=>{queueMicrotask(cbMount);const ok=bpPlan();CB.ph=cbPhase(cbLive());i
 /* MapLibre 5 (the globe) for Cabin alone: while it loads, the global name keeps whatever the rest of the EFB put there;
    if it cannot load, Cabin falls back to the EFB's own map library and a flat map */
 const CB_LIB=["https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js","https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js"];
-function cbLib(){if(CB.libP)return CB.libP;CB.libP=new Promise((res,rej)=>{let i=0,got=null,keep=window.maplibregl;const had=Object.prototype.hasOwnProperty.call(window,"maplibregl");
+function cbLib(){if(CB.libP)return CB.libP;if(CB.v5No&&Date.now()-CB.v5No<300000)return vecLib();CB.libP=new Promise((res,rej)=>{let i=0,got=null,keep=window.maplibregl;const had=Object.prototype.hasOwnProperty.call(window,"maplibregl");
     const done=()=>{try{delete window.maplibregl}catch(e){}if(keep!==undefined)window.maplibregl=keep};
     try{Object.defineProperty(window,"maplibregl",{configurable:true,get(){return keep},set(v){let ver="";try{ver=v&&v.getVersion?String(v.getVersion()):""}catch(e){}if(/^5\./.test(ver))got=v;else keep=v}})}catch(e){}
     const next=()=>{const u=CB_LIB[i++];if(!u){done();rej(new Error("no globe"));return}const sc=document.createElement("script");sc.src=u;sc.onload=()=>{if(got){done();res(got)}else next()};sc.onerror=next;document.head.appendChild(sc)};next()})
-  .catch(()=>{CB.libP=null;CB.v4=true;return vecLib()});return CB.libP}
-function cbMount(){const el=$("#cbMap");if(!el)return;cbAwake(true);cbPaint(true);cbmRender();if(typeof muLoad==="function")muLoad();if(cbIntroDue())cbIntro();if(!CB.next)CB.next=Date.now()+15000;if(CB.map&&CB.map.getContainer()===el)return;if(CB.map){try{CB.map.remove()}catch(e){}CB.map=null}CB.laid=false;
+  .catch(()=>{CB.libP=null;CB.v5No=Date.now();return vecLib()});return CB.libP}
+function cbMount(){let el=$("#cbMap");if(!el)return;
+  /* the page built again while Cabin is open (a render): the globe as it was, and the welcome where it had got to */
+  if(CB.map){const old=CB.map.getContainer();if(old&&old!==el&&!old.isConnected){el.replaceWith(old);el=old;try{CB.map.resize()}catch(e){}CB.acK=null;CB.lineK=null;
+    const pid=bpPlan()?O().id:"";if(CB.laid&&CB.mapPid!==pid){CB.mapPid=pid;try{cbData(true);cbView(false)}catch(e){}}}}
+  if(CB.intro&&CB.introBox){const nb=$("#cbIntro");if(nb&&nb!==CB.introBox&&!CB.introBox.isConnected)nb.replaceWith(CB.introBox)}cbAwake(true);cbPaint(true);cbmRender();if(typeof muLoad==="function")muLoad();if(cbIntroDue())cbIntro(true);if(!CB.next)CB.next=Date.now()+15000;if(CB.map&&CB.map.getContainer()===el)return;if(CB.map){try{CB.map.remove()}catch(e){}CB.map=null}CB.laid=false;
   if(typeof vecLib!=="function")return;cbLib().then(lib=>{if(!el.isConnected||(CB.map&&CB.map.getContainer()===el))return;const P=cbPlanD(),c=P&&P.L.length?P.L[0]:[121,25],st=vecStyle0(true);let v="";try{v=String(lib.getVersion())}catch(e){}
     CB.globe=/^5\./.test(v);if(CB.globe)st.projection={type:"globe"};CB.proj=CB.globe?"globe":"mercator";
-    const m=new lib.Map({container:el,style:st,center:c,zoom:1.6,attributionControl:false,interactive:true,maxPitch:85});CB.map=m;const go=()=>{if(CB.map!==m||m._cbLaid)return;m._cbLaid=1;cbLay(m);cbView(true);if(CB.intro)cbIntroCam()};CB.go=go;m.on("load",go)}).catch(()=>{})}
+    const m=new lib.Map({container:el,style:st,center:c,zoom:1.6,attributionControl:false,interactive:true,maxPitch:85});CB.map=m;cbNoMap(false);const go=()=>{if(CB.map!==m||m._cbLaid)return;m._cbLaid=1;cbLay(m);cbView(true);if(CB.intro)cbIntroCam()};CB.go=go;m.on("load",go)}).catch(()=>{if(el.isConnected)cbNoMap(true)})}
+/* 14: no map library (offline, blocked) or no WebGL: say so over the stars, the cards and the journey still there */
+function cbNoMap(on){const c=$("#cb");if(!c)return;let n=$("#cbNoMap");if(!on){if(n)n.remove();return}if(n)return;n=document.createElement("div");n.id="cbNoMap";n.className="cb-nomap";n.setAttribute("role","status");
+  n.innerHTML="<b>The map could not load</b><span>Check the connection. Cabin tries again the next time it opens.</span>";c.appendChild(n)}
 /* the earth from space under the map's names and borders: NASA Blue Marble by day, Black Marble's city lights for the
    3D views at night (NASA GIBS) */
 const CB_GIBS=(l,ext,t)=>`https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${l}/default/${t?t+"/":""}GoogleMapsCompatible_Level8/{z}/{y}/{x}.${ext}`;
@@ -16143,7 +16233,7 @@ function cbLay(m){const E={type:"FeatureCollection",features:[]},L0=m.getStyle()
   m.addLayer({id:"cb-ac",type:"symbol",source:"cbAc",layout:{"icon-image":"cbPlane","icon-size":["interpolate",["exponential",2],["zoom"],13,1,15,1.3,16,["*",2.5,["coalesce",["get","sz"],1]],18,["*",10,["coalesce",["get","sz"],1]]],"icon-rotate":["get","h"],"icon-rotation-alignment":"map","icon-allow-overlap":true,"icon-ignore-placement":true}});
   const DEM={type:"raster-dem",tiles:["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],encoding:"terrarium",tileSize:256,maxzoom:15};m.addSource("cbDem",DEM);m.addSource("cbHs",Object.assign({},DEM));
   try{m.addLayer({id:"cb-hs",type:"hillshade",source:"cbHs",layout:{visibility:"none"},paint:{"hillshade-exaggeration":.35,"hillshade-shadow-color":"rgba(0,0,0,.6)","hillshade-highlight-color":"rgba(255,255,255,.35)"}},"cb-night")}catch(e){}
-  CB.laid=true;CB.txIc="";CB.tfcK="";CB.ts0=null;if(CB.z!==1)cbZmap();cbData(true)}
+  CB.laid=true;CB.mapPid=bpPlan()?O().id:"";CB.txIc="";CB.tfcK="";CB.ts0=null;if(CB.z!==1)cbZmap();cbData(true)}
 /* the eye for the 3D views: out of the right-hand window, or ahead from the cockpit (a camera a little above the
    aircraft looking along its track), lower when lower */
 function cbEye(m,s,mode){const t=cbTrk(s),k=s.g?.4:Math.max(.6,Math.min(1,(s.alt||0)/30000)),z=s.g?13:Math.max(8.4,11.2-Math.log2(Math.max(1500,s.alt||0)/1500)*.75);
@@ -16151,14 +16241,15 @@ function cbEye(m,s,mode){const t=cbTrk(s),k=s.g?.4:Math.max(.6,Math.min(1,(s.alt
   const c=bpDest({la:s.la,lo:s.lo},t,(14*k)/BP_NM);return{center:[c.lo,c.la],bearing:t,pitch:80,zoom:z}}
 /* the route, the part flown, the aircraft; the 3D views follow the aircraft */
 function cbData(force){const m=CB.map;if(!m||!CB.laid)return;const P=cbPlanD(),R=P?P.L:[],s=cbLive(),sp=cbSplit(R,s),x=O();
-  const now=Date.now(),lk=R.length+"|"+(BP.leg||0)+"|"+(sp.lo!=null?sp.lo.toFixed(2):"")+"|"+(s?s.la.toFixed(2):"");
+  const now=Date.now(),lk=R.length+"|"+(BP.leg||0)+"|"+((cbDv()||{}).icao||"")+"|"+(sp.lo!=null?sp.lo.toFixed(2):"")+"|"+(s?s.la.toFixed(2):"");
   if(force||(lk!==CB.lineK&&now-(CB.lineAt||0)>1000)){CB.lineK=lk;CB.lineAt=now;
     m.getSource("cbTodo").setData({type:"Feature",geometry:{type:"LineString",coordinates:sp.todo.length>1?sp.todo:[[0,0],[0,0]]}});
     m.getSource("cbDone").setData({type:"Feature",geometry:{type:"LineString",coordinates:sp.done.length>1?sp.done:[[0,0],[0,0]]}})}
-  if(force&&R.length)m.getSource("cbEnds").setData({type:"FeatureCollection",features:[[R[0],cbCity(x.o)],[R[R.length-1],cbCity(x.d)]].map(([c,n])=>({type:"Feature",properties:{n},geometry:{type:"Point",coordinates:c}}))});
+  const dvE=cbDv(),ek=x.id+"|"+(dvE?dvE.icao:"");if((force||ek!==CB.endK)&&R.length){CB.endK=ek;const L=R[R.length-1],end=dvE?(sp.dv||[(v=>{while(v-L[0]>180)v-=360;while(v-L[0]<-180)v+=360;return v})(dvE.lo),dvE.la]):L;
+    m.getSource("cbEnds").setData({type:"FeatureCollection",features:[[R[0],cbCity(x.o)],[end,cbCity(cbDst())]].map(([c,n])=>({type:"Feature",properties:{n},geometry:{type:"Point",coordinates:c}}))})}
   const three=CB_3D.includes(CB.mode);
   if(s){const h=s.g&&s.gs<3?bpWrap((s.h||0)+(s.mv||0)):cbTrk(s),lo=sp.lo!=null?sp.lo:s.lo,ak=three?"3d":lo.toFixed(5)+","+s.la.toFixed(5)+","+Math.round(h);if(force||ak!==CB.acK){CB.acK=ak;m.getSource("cbAc").setData(three?{type:"FeatureCollection",features:[]}:{type:"Feature",properties:{h,sz:cbSz()},geometry:{type:"Point",coordinates:[lo,s.la]}})}
-    if(CB.mode==="close")m.jumpTo({center:[lo,s.la]});
+    if(CB.mode==="close"&&!m.isEasing())m.jumpTo({center:[lo,s.la]});
     if(s.g){const ic=cbTxIc(s);if(ic&&typeof TX!=="undefined"&&TX.data[ic]&&CB.txIc!==ic){CB.txIc=ic;const G=cbTxGeo(TX.data[ic]);m.getSource("cbTx").setData(G);m.getSource("cbTxL").setData(G)}}
     if(CB.mode==="tower"&&!m.isEasing()){const e=cbTwrEye(s),b=CB.brg==null?e.bearing:CB.brg+(((e.bearing-CB.brg)+540)%360-180)*.03,c=bpDest({la:s.la,lo},b,cbTwrAhead()/1852/BP_NM);CB.brg=b;m.jumpTo({center:[c.lo,c.la],bearing:b})}
     if(three&&!m.isEasing()){const e=cbEye(m,s,CB.mode),b=CB.brg==null?e.bearing:CB.brg+(((e.bearing-CB.brg)+540)%360-180)*.05;CB.brg=b;m.jumpTo({center:e.center,bearing:b})}}
@@ -16169,14 +16260,21 @@ const CB_SPACE={"sky-color":"#02050C","horizon-color":"#3D7BC4","fog-color":"#02
 const cbCardW=W=>Math.min(330*CB.z,W*.36);
 const CB_Z0={top:0,bottom:0,left:0,right:0};
 /* the whole route in the frame, clear of the card */
-function cbRouteCam(m){const P=cbPlanD(),R=P?P.L:[],s=cbLive();if(!R.length)return null;let w=180,e=-180,so=90,n=-90;for(const [x,y] of R.concat(s?[[s.lo,s.la]]:[])){w=Math.min(w,x);e=Math.max(e,x);so=Math.min(so,y);n=Math.max(n,y)}
+function cbRouteCam(m){const P=cbPlanD(),R=P?P.L:[],s=cbLive();if(!R.length)return null;let w=180,e=-180,so=90,n=-90;
+  /* the route's longitudes run on past 180° (Tokyo to San Francisco: 139 to 237); the aircraft and a diversion airport are put on the same run */
+  const mid=(Math.min(...R.map(q=>q[0]))+Math.max(...R.map(q=>q[0])))/2,wr=v=>{while(v-mid>180)v-=360;while(v-mid<-180)v+=360;return v},dv=cbDv(),X=[];
+  if(s)X.push([wr(s.lo),s.la]);if(dv)X.push([wr(dv.lo),dv.la]);
+  for(const [x,y] of R.concat(X)){w=Math.min(w,x);e=Math.max(e,x);so=Math.min(so,y);n=Math.max(n,y)}
   const W=m.getContainer().clientWidth,H=m.getContainer().clientHeight,lf=W>=900?cbCardW(W)+40:0,pd={top:Math.min(150,H*.2),bottom:W<600?Math.min(330,H*.42):Math.min(240,H*.3),left:Math.min(70,W*.07)+lf,right:Math.min(70,W*.07)};
-  if(W-pd.left-pd.right<140)pd.left=pd.right;if(H-pd.top-pd.bottom<120)pd.bottom=Math.max(0,H-pd.top-120);let cam=null;try{cam=m.cameraForBounds([[w,so],[e,n]],{padding:pd})}catch(er){}return cam?Object.assign({},cam,{zoom:Math.min(cam.zoom,7)}):null}
+  if(W-pd.left-pd.right<140)pd.left=pd.right;if(H-pd.top-pd.bottom<120)pd.bottom=Math.max(0,H-pd.top-120);let cam=null;
+  /* the bounds are fitted with the map's own padding cleared: left from the journey page (its top padding is half the
+     screen), the globe found no room and the view did not move */
+  const p0=m.getPadding();try{m.setPadding(CB_Z0);cam=m.cameraForBounds([[w,so],[e,n]],{padding:pd,bearing:0,pitch:0})}catch(er){}finally{try{m.setPadding(p0)}catch(er){}}return cam?Object.assign({},cam,{zoom:Math.min(cam.zoom,7)}):null}
 /* the journey page: from low over the aircraft (or the departure), looking along the way, the curve of the earth low
    on the screen and space above it for the name */
 function cbHeroCam(m){const P=cbPlanD(),R=P?P.L:[],s=cbLive(),W=m.getContainer().clientWidth,H=m.getContainer().clientHeight;
   if(!R.length)return{center:[121,25],zoom:1.6,pitch:0,bearing:0,padding:CB_Z0};if(!CB.globe){const c=cbRouteCam(m);return Object.assign(c||{},{pitch:0,bearing:0,padding:CB_Z0})}
-  const here=s?{la:s.la,lo:s.lo}:{la:R[0][1],lo:R[0][0]},d=R[R.length-1],b=bpBrg(here,{la:d[1],lo:d[0]});
+  const here=s?{la:s.la,lo:s.lo}:{la:R[0][1],lo:R[0][0]},dv=cbDv(),d=dv?[dv.lo,dv.la]:R[R.length-1],b=bpBrg(here,{la:d[1],lo:d[0]});
   return{center:[here.lo,here.la],bearing:b,pitch:72,zoom:W<600?2.9:H>W*1.1?3.2:3.5,padding:{top:Math.round(H*(W<600?.6:.56)),bottom:0,left:0,right:0}}}
 function cbView(first){const m=CB.map;const el=$("#cb");if(el)el.dataset.mode=CB.mode;if(!m||!CB.laid)return;const P=cbPlanD(),R=P?P.L:[],s=cbLive(),three=CB_3D.includes(CB.mode)&&s,tower=CB.mode==="tower"&&s&&s.g,net=CB.mode==="network";
   const want=CB.globe&&!(three||tower)?"globe":"mercator";if(want!==CB.proj){try{m.setProjection({type:want});CB.proj=want}catch(e){}}
@@ -16188,11 +16286,11 @@ function cbView(first){const m=CB.map;const el=$("#cb");if(el)el.dataset.mode=CB
   const vis=(L,on)=>{for(const id of L)if(m.getLayer(id))m.setLayoutProperty(id,"visibility",on?"visible":"none")};
   vis(["cb-hs"],three);vis(["cb-todo","cb-done"],!three&&!tower);vis(["cb-ends","cb-endl"],!tower&&!net);vis(["cb-sat"],!tower);vis(["cb-net-arc","cb-net-pt","cb-net-l"],net);vis(["cb-tfc","cb-tfcl"],tower);
   vis(["cb-tx-apron","cb-tx-rwya","cb-tx-bldg","cb-tx-twy","cb-tx-stop","cb-tx-rwy","cb-tx-rcl","cb-tx-tcl","cb-tx-hold","cb-tx-holdpt","cb-tx-stand","cb-tx-standl","cb-tx-twyl","cb-tx-rend"],tower);CB.brg=null;
-  if(CB.intro)return;const d=first?0:2600,W=m.getContainer().clientWidth;
+  if(CB.intro)return;const d=first||cbRM()?0:2600,W=m.getContainer().clientWidth;
   if(three){const e=cbEye(m,s,CB.mode);m.easeTo(Object.assign(e,{padding:CB_Z0,duration:d}));return}
   if(tower){const e=cbTwrEye(s),lo=cbSplit(R,s).lo,c=bpDest({la:s.la,lo:lo!=null?lo:s.lo},e.bearing,cbTwrAhead()/1852/BP_NM);m.easeTo(Object.assign(e,{center:[c.lo,c.la],padding:CB_Z0,duration:d}));return}
   if(net){m.easeTo(Object.assign(cbNetCam(m),{duration:d}));return}
-  if(CB.mode==="home"){m.easeTo(Object.assign(cbHeroCam(m),{duration:first?0:3400}));return}
+  if(CB.mode==="home"){m.easeTo(Object.assign(cbHeroCam(m),{duration:first||cbRM()?0:3400}));return}
   if(CB.mode==="close"&&s){m.easeTo({center:[s.lo,s.la],zoom:s.g?11:5.4,pitch:s.g?0:45,bearing:s.g?0:cbTrk(s),padding:{top:0,bottom:W<600?260:120,left:W>=900?cbCardW(W)+40:0,right:0},duration:d});return}
   if(!R.length){m.easeTo({center:[121,25],zoom:1.6,pitch:0,bearing:0,padding:CB_Z0,duration:d});return}
   const cam=cbRouteCam(m);if(cam)m.easeTo(Object.assign({},cam,{pitch:0,bearing:0,padding:CB_Z0,duration:d}))}
@@ -16231,13 +16329,17 @@ function cbTick(t){if(cur!=="cabin"){CB.raf=0;cbAwake(false);return}CB.raf=reque
   const now=Date.now();if(now-CB.info>1000){CB.info=now;cbPaint()}
   const ph=cbPhase(cbLive());if(ph!==CB.ph){CB.ph=ph;CB.step=-1;CB.next=0}
   if(CB.mode==="tower"&&!CB_GND.includes(ph)){CB.idle=0;CB.next=now+16000;cbSet("route",false)}
-  if(!CB.intro&&now-CB.introChk>4000){CB.introChk=now;if(cbIntroDue())cbIntro()}
+  if(!CB.intro&&now-CB.introChk>1000){CB.introChk=now;if(cbIntroDue())cbIntro(true)}
+  if(CB.intro&&CB.intro.auto&&!CB.intro.end&&cbLive()&&["climb","cruise","descent","taxiin","arrived"].includes(ph))cbIntroEnd();
   if(CB.map&&!CB.laid&&CB.go&&now-(CB.goAt||0)>1000){CB.goAt=now;try{if(CB.map.isStyleLoaded())CB.go()}catch(e){}}
   /* the network turns slowly westward, from where a hand left it */
-  const m=CB.map;if(CB.mode==="network"&&m&&CB.laid&&CB.globe&&!CB.intro){if(now-CB.idle<8000){try{CB.netLo=m.getCenter().lng}catch(e){}}else if(!m.isEasing()){CB.netLo=((CB.netLo-dt*.0025)%360+540)%360-180;m.jumpTo({center:[CB.netLo,28]})}}
+  const m=CB.map;if(CB.mode==="network"&&m&&CB.laid&&CB.globe&&!CB.intro&&!cbRM()){if(now-CB.idle<8000){try{CB.netLo=m.getCenter().lng}catch(e){}}else if(!m.isEasing()){CB.netLo=((CB.netLo-dt*.0025)%360+540)%360-180;m.jumpTo({center:[CB.netLo,28]})}}
   if(CB.auto&&!CB.intro&&now-CB.idle>90000&&now>=CB.next){const Q=CB_SEQ[ph]||CB_SEQ.plan,live=!!cbLive();let q=null;for(let i=0;i<Q.length;i++){CB.step=((CB.step==null?-1:CB.step)+1)%Q.length;const c=Q[CB.step];if(live||!CB_LIVE.includes(c[0])){q=c;break}}
     if(q){if(q[0]!==CB.mode)cbSet(q[0],false);CB.next=now+q[1]*1000}}}
-{const _r=render;render=function(){const v=_r.apply(this,arguments);if(cur==="cabin"){if(!CB.raf)CB.raf=requestAnimationFrame(cbTick)}else if(CB.map&&!(CB.map.getContainer()||{}).isConnected){try{CB.map.remove()}catch(e){}CB.map=null;CB.laid=false;cbAwake(false)}return v}}
+{const _r=render;render=function(){const v=_r.apply(this,arguments);if(cur==="cabin"){clearTimeout(CB.leaveT);if(!CB.inCab){CB.inCab=1;CB.openAt=Date.now()}if(!CB.raf)CB.raf=requestAnimationFrame(cbTick)}
+  else if(CB.inCab||CB.map){CB.inCab=0;CB.typedK="";if(typeof CBPA!=="undefined")CBPA.pend=null;if(CB.intro){CB.intro.t.forEach(clearTimeout);CB.intro=null}cbAwake(false);clearTimeout(CB.leaveT);
+    /* after the window has closed (Home), or at once if the page has gone (another app) */
+    const gone=()=>{if(cur==="cabin"||!CB.map)return;try{CB.map.remove()}catch(e){}CB.map=null;CB.laid=false};if(CB.map&&!(CB.map.getContainer()||{}).isConnected)gone();else CB.leaveT=setTimeout(gone,700)}return v}}
 /* the screen stays on while Cabin is open */
 async function cbAwake(on){try{if(on){if(!CB.lock&&navigator.wakeLock&&document.visibilityState==="visible"){CB.lock=await navigator.wakeLock.request("screen");CB.lock.addEventListener("release",()=>{CB.lock=null})}}else if(CB.lock){const l=CB.lock;CB.lock=null;await l.release()}}catch(e){}}
 document.addEventListener("visibilitychange",()=>{if(cur==="cabin"&&document.visibilityState==="visible")cbAwake(true)});
@@ -16247,7 +16349,7 @@ document.addEventListener("click",e=>{if(cur!=="cabin")return;if(e.target.closes
   if(k==="hello"){if(bpPlan()){store.set("cbWel","");CB.idle=0;cbIntro()}return}
   if(k==="snd"){cbmToggle();return}
   if(k==="card"){CB.card=!CB.card;store.set("cbCard",CB.card);cbPaint(true);return}
-  if(k==="text"){const i=(CB_Z.indexOf(CB.z)+1)%CB_Z.length,nm=["standard","large","largest"][i];CB.z=CB_Z[i];store.set("cbText",CB.z);const el=$("#cb");if(el)el.style.setProperty("--cbz",CB.z);t.setAttribute("aria-label","Text size: "+nm);cbZmap();setTimeout(()=>{if(CB.map)try{CB.map.resize()}catch(er){}cbView(false)},80);return}
+  if(k==="text"){const i=(CB_Z.indexOf(CB.z)+1)%CB_Z.length,nm=["standard","large","largest"][i];CB.z=CB_Z[i];store.set("cbText",CB.z);const el=$("#cb");if(el)el.style.setProperty("--cbz",CB.z);t.setAttribute("aria-label","Text size: "+nm);cbZmap();setTimeout(()=>{if(CB.map)try{CB.map.resize()}catch(er){}cbView(false);cbHeroFit(document.querySelector("#cbMid .cb-hero"))},80);return}
   if(k==="auto"){CB.auto=!CB.auto;CB.idle=0;CB.next=Date.now()+12000;t.setAttribute("aria-pressed",String(CB.auto));t.setAttribute("aria-label",CB.auto?"Views follow the flight":"Views stay put");t.innerHTML=CB.auto?CB_IC.pause:CB_IC.play;return}
   if(k==="fs"){try{if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen()}catch(er){}setTimeout(()=>{if(CB.map)CB.map.resize()},400);return}
   if(CB_LIVE.includes(k)&&!cbLive()){toast("This view needs the aircraft: start the simulator link (Backup PFD)");return}if(k==="tower"&&!cbLive().g){toast("The tower view is for the ground");return}cbSet(k,true)});
@@ -16332,15 +16434,23 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .cb-iword .strip{display:flex;flex-direction:column;transform:translateY(calc(var(--from)*1.12em));transition:transform var(--d) cubic-bezier(.42,.08,.28,1)}
 .cb-iword .strip i{display:block;height:1.12em;line-height:1.12em;font-style:normal;text-align:center}.cb-iword.go .strip{transform:translateY(calc(var(--to)*1.12em))}
 .cb-intro.show .cb-ilogo{opacity:1;transform:none}.cb-intro.show .cb-iword{opacity:1}.cb-intro.out{opacity:0}
+@media (prefers-reduced-motion:reduce){.cb-iword .strip,.cb-ilogo,.cb-iword,.cb-intro,.cb-card,.cb-hero{transition:none!important;animation:none!important}.cb-tlp{transition:none}}
 .cb-iskip{position:absolute;right:max(20px,3vw);bottom:calc(22px + env(safe-area-inset-bottom));border:1px solid rgba(255,255,255,.32);background:rgba(8,14,28,.66);color:#E6EDF6;font:500 12px/1 var(--f-os);letter-spacing:.08em;padding:9px 14px;border-radius:999px;cursor:pointer}
 .cb-top,.cb-bot,.cb-mid,#cbHud{transition:opacity .6s ease}#cb.cb-introon .cb-top,#cb.cb-introon .cb-bot,#cb.cb-introon .cb-mid,#cb.cb-introon #cbHud{opacity:0;pointer-events:none}
 @media (max-width:760px){.cb-fl{visibility:hidden}}
-@media (max-width:600px){.cb-top{grid-template-columns:auto 1fr auto;padding-left:16px;padding-right:16px}.cb-i{width:38px;height:38px}.cb-tr{gap:6px}.cb-pill{height:36px;font-size:14px;padding:0 14px 0 11px}
+#cbPill{min-width:0}.cb-pill{max-width:100%;box-sizing:border-box}.cb-pill>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cb-hero h1{max-width:100%;overflow-wrap:anywhere}
+.cb-nomap{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);z-index:2;display:flex;flex-direction:column;gap:4px;align-items:center;text-align:center;max-width:calc(100% - 48px);padding:14px 20px;border-radius:16px;background:var(--cb-card);border:1px solid var(--cb-line);font:400 14px var(--f-os);color:var(--cb-sub)}.cb-nomap b{font:600 16px var(--f-os);color:#fff}
+#cb[data-mode="home"] .cb-nomap{top:auto;bottom:220px;transform:translateX(-50%)}
+@media (max-width:600px){.cb-top{grid-template-columns:minmax(0,1fr) auto;padding-left:16px;padding-right:16px}.cb-fl{display:none}.cb-i{width:38px;height:38px}.cb-tr{gap:6px}.cb-pill{height:36px;font-size:14px;padding:0 14px 0 11px}
   .cb-mid{inset:calc(var(--sbh,0px) + 100px) 0 168px 0;padding:0 14px}#cb[data-mode="route"] .cb-mid,#cb[data-mode="close"] .cb-mid,#cb[data-mode="network"] .cb-mid,#cb[data-mode="tower"] .cb-mid{align-items:flex-end}
   .cb-card{width:100%;padding:4px 16px 12px}.cb-ch,.cb-nl li small{display:none}.cb-cn{font-size:24px;margin-bottom:8px}.cb-st{padding:9px 0}.cb-st b{font-size:21px}.cb-chip{width:auto}
   .cb-hk{font-size:17px}.cb-hlive{font-size:13px;gap:6px 18px}
   .cb-bot{padding:0 16px calc(20px + env(safe-area-inset-bottom));gap:10px}.cb-views{align-self:center}.cb-views button{padding:4px}.cb-vl{display:none}
   .cb-tl{gap:12px}.cb-tle b{font-size:14px}.cb-tle span{font-size:11px}.cb-attr{left:16px;right:16px;bottom:2px;text-align:center;font-size:7.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cb-twrc .cb-more{display:none}}
+/* a phone: full screen is the browser's own there, and the buttons come closer */
+@media (max-width:480px){.cb-tr .cb-i[data-cb="fs"]{display:none}}
+@media (max-width:420px){.cb-top{gap:8px;padding-left:12px;padding-right:12px}.cb-i{width:34px;height:34px}.cb-tr{gap:4px}.cb-pill{gap:6px;padding:0 11px 0 9px}.cb-i svg{width:18px;height:18px}}
 </style>`.replace(/font-size:(\d+(?:\.\d+)?px)/g,"font-size:calc($1*var(--cbz,1))").replace(/(font:(?:[a-z0-9-]+\s+)*?)(clamp\([^)]*\)|\d+(?:\.\d+)?px)/g,(m,a,b)=>a+"calc("+b+"*var(--cbz,1))"));
 /* ===== Cabin, more of an airline's seatback screen (Nov 2026) =====
    - "Flight", a page about the flight as the seatback screens have one: where from and to with the local times, the
@@ -16360,7 +16470,7 @@ const CB_AC={A21N:["Airbus A321neo",44.51,35.8,"CFM LEAP-1A or Pratt & Whitney P
   A359:["Airbus A350-900",66.8,64.75,"Rolls-Royce Trent XWB-84"],A35K:["Airbus A350-1000",73.79,64.75,"Rolls-Royce Trent XWB-97"],B77W:["Boeing 777-300ER",73.86,64.8,"GE Aerospace GE90-115B"],
   B789:["Boeing 787-9",62.81,60.12,"GEnx-1B or Rolls-Royce Trent 1000"],B38M:["Boeing 737 MAX 8",39.52,35.92,"CFM LEAP-1B"]};
 /* the gate the crew were sent for this flight (GATE ASSIGNMENT / GATE CHANGE, AOC): { gate, term, t } */
-function cbGate(){try{const L=(typeof MSG!=="undefined"&&MSG.aoc&&MSG.aoc.msgs)||[],x=O(),arr=S(x.d.icao_code),cs=(S((ofp.atc||{}).callsign)||x.flight||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
+function cbGate(){try{if(cbDv())return null;const L=(typeof MSG!=="undefined"&&MSG.aoc&&MSG.aoc.msgs)||[],x=O(),arr=S(x.d.icao_code),cs=(S((ofp.atc||{}).callsign)||x.flight||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
   if(!cs||!arr||!bpPlan())return null;let best=null;
   for(const m of L){if(!/^GATE (ASSIGNMENT|CHANGE)$/.test(m.title||"")||Date.now()-m.t>12*3600e3)continue;const b=String(m.body||""),l1=b.split("\n")[0]||"";
     if(l1.split(" ")[0]!==cs||!l1.includes("-"+arr))continue;const g=b.match(/(?:^|\n)GATE ([A-Z0-9]+)(?: +TERMINAL +(\S+))?/);if(!g||(best&&best.t>m.t))continue;best={t:m.t,gate:g[1],term:g[2]||""}}
@@ -16372,7 +16482,7 @@ function cbInfoCard(){const x=O(),tm=ofp.times||{},so=N(tm.sched_out),si=N(tm.sc
   const row=(l,v,sub)=>`<div class="cb-row"><span>${l}</span><b>${v}</b>${sub?`<small>${sub}</small>`:""}</div>`,G=cbGate(),svc=cbSvc(S(x.g.flight_number));
   return `<section class="cb-card cb-infc"><p class="cb-k">${svc?esc(svc)+" · ":""}About your flight</p><h2 class="cb-cn">${esc(S((ofp.atc||{}).callsign)||x.flight)}</h2><div class="cb-icols"><div><div class="cb-more">
     ${row("From",esc(cbCity(x.o)),so?"Departs "+cbClock(ot,new Date(so*1000))+" local · "+esc(cbDay(ot,new Date(so*1000))):"")}
-    ${row("To",esc(cbCity(x.d)),si?"Arrives "+cbClock(dt,new Date(si*1000))+" local · "+esc(cbDay(dt,new Date(si*1000))):"")}
+    ${row("To",esc(cbCity(x.d)),si?"Arrives "+cbClock(dt,new Date(si*1000))+" local · "+esc(cbDay(dt,new Date(si*1000))):"")}${cbDv()?row("Diverting to",esc(cbCity(cbDst())),esc(S(cbDv().icao))):""}
     ${dh?row("Time difference",(dh>0?"+":"−")+Math.abs(dh)+" h",esc(cbCity(x.d))+" is "+(dh>0?"ahead of ":"behind ")+esc(cbCity(x.o))):row("Time difference","None","Same time as "+esc(cbCity(x.o)))}
     ${blk?row("Flight time",cbHm(blk),"Gate to gate"):""}${nm?row("Distance",cbK(nm*1.852)+" km",cbK(nm*1.15078)+" mi · "+cbK(nm)+" nm"):""}
     ${fl?row("Cruising altitude",cbK(fl*.3048)+" m",cbK(fl)+" ft"+(mach?" · Mach "+esc(mach.replace(/^0?\./,"0.")):"")):""}
@@ -16385,8 +16495,8 @@ function cbAudio(){try{const AC=window.AudioContext||window.webkitAudioContext;i
 function cbChime(){if(store.get("cbPa",true)===false)return;const c=cbAudio();if(!c||c.state!=="running")return;
   try{const t0=c.currentTime+.03;[[880,0],[698.46,.55]].forEach(([f,d])=>{const o=c.createOscillator(),g=c.createGain();o.type="sine";o.frequency.value=f;
     g.gain.setValueAtTime(0,t0+d);g.gain.linearRampToValueAtTime(.16,t0+d+.015);g.gain.exponentialRampToValueAtTime(.0006,t0+d+1.8);o.connect(g);g.connect(c.destination);o.start(t0+d);o.stop(t0+d+1.9)})}catch(e){}}
-function cbPaText(ph){const x=O(),city=cbCity(x.d),tz=cbTz(x.d,"d"),G=cbGate(),s=cbLive(),J=cbJourney(s);let wx="";
-  try{const m=decodeMetar(S(x.w&&x.w.dest_metar)||S(x.d.metar));if(m&&m.temp!=null)wx=Math.round(m.temp)+" °C"+(condText(m)?", "+String(condText(m)).toLowerCase():"")}catch(e){}
+function cbPaText(ph){const x=O(),city=cbCity(cbDst()),tz=cbDtz(),G=cbGate(),s=cbLive(),J=cbJourney(s);let wx="";
+  if(!cbDv())try{const m=decodeMetar(S(x.w&&x.w.dest_metar)||S(x.d.metar));if(m&&m.temp!=null)wx=Math.round(m.temp)+" °C"+(condText(m)?", "+String(condText(m)).toLowerCase():"")}catch(e){}
   const gate=G?" We will arrive at gate "+G.gate+(G.term?", terminal "+G.term:"")+".":"";
   if(ph==="cruise"){const pl=N(x.g.initial_altitude),ft=s&&!s.g?(pl&&Math.abs(s.alt-pl)<2000?pl:Math.round(s.alt/1000)*1000):0;return["From the flight deck",(ft>=10000?"We have reached our cruising altitude of "+cbK(ft)+" feet, "+cbK(ft*.3048)+" metres. ":"")+(J&&J.left!=null?"We will land in "+city+" in about "+cbHm(J.left)+".":"Sit back and enjoy the flight.")]}
   if(ph==="descent")return["We are starting our descent","We will land in "+city+(J&&J.left!=null?" in about "+cbHm(J.left):" soon")+". The local time there is "+cbClock(tz)+(wx?" and it is "+wx:"")+"."+gate];
@@ -16399,8 +16509,9 @@ function cbPaShow(t){const el=$("#cb");if(!el||!t)return;let b=$("#cbPa");if(!b)
 function cbPaHide(){const b=$("#cbPa");if(!b)return;clearTimeout(CBPA.t);b.classList.remove("in");b.classList.add("out");setTimeout(()=>{if(b.classList.contains("out"))b.hidden=true},400)}
 /* each turn of the flight once a flight, and only going forward (not on opening Cabin, not when a phase flickers) */
 const CB_PA_FROM={cruise:["climb"],descent:["climb","cruise"],taxiin:["climb","cruise","descent"],arrived:["taxiin"]};
-function cbPaPhase(ph,prev){const id=O().id,k=id+":"+ph;if(!bpPlan()||CBPA.done[k]||!(CB_PA_FROM[ph]||[]).includes(prev))return;CBPA.done[k]=1;if(CB.intro)return;const t=cbPaText(ph);if(t)cbPaShow(t)}
-{const _t=cbTick;cbTick=function(t){const r=_t.apply(this,arguments);if(cur==="cabin"){if(CBPA.ph!=null&&CB.ph!==CBPA.ph)cbPaPhase(CB.ph,CBPA.ph);CBPA.ph=CB.ph}else CBPA.ph=null;return r}}
+function cbPaPhase(ph,prev){const id=O().id,k=id+":"+ph;if(!bpPlan()||CBPA.done[k]||!(CB_PA_FROM[ph]||[]).includes(prev))return;CBPA.done[k]=1;if(CB.intro){CBPA.pend={id,ph};return}const t=cbPaText(ph);if(t)cbPaShow(t)}
+{const _t=cbTick;cbTick=function(t){const r=_t.apply(this,arguments);if(cur==="cabin"){const pid=bpPlan()?O().id:"";if(CBPA.pid!==pid){CBPA.pid=pid;CBPA.ph=null;CBPA.pend=null}if(CBPA.ph!=null&&CB.ph!==CBPA.ph)cbPaPhase(CB.ph,CBPA.ph);CBPA.ph=CB.ph;
+    if(CBPA.pend&&!CB.intro){const q=CBPA.pend;CBPA.pend=null;if(bpPlan()&&q.id===O().id&&q.ph===CB.ph){const x=cbPaText(q.ph);if(x)cbPaShow(x)}}}else CBPA.ph=null;return r}}
 /* sound may only start after a tap: the first one on the Cabin wakes the chime */
 document.addEventListener("pointerdown",()=>{if(cur==="cabin"&&store.get("cbPa",true)!==false)cbAudio()},true);
 document.addEventListener("click",e=>{if(cur!=="cabin")return;if(e.target.closest("#cbPa")){cbPaHide();return}const t=e.target.closest('[data-cb="pa"]');if(!t)return;
@@ -16409,7 +16520,17 @@ document.addEventListener("click",e=>{if(cur!=="cabin")return;if(e.target.closes
 /* the aircraft standing at the destination, after its flight: arrived, not boarding again */
 {const _p=cbPhase;cbPhase=function(s){const r=_p.apply(this,arguments);if(!s||!s.g||(r!=="board"&&r!=="taxi"))return r;
   const x=O(),near=a=>{const la=N(a&&a.pos_lat),lo=N(a&&a.pos_long);return la!=null&&lo!=null&&bpGd({la:s.la,lo:s.lo},{la,lo})*BP_NM<6};
-  return near(x.d)&&!near(x.o)?(Date.now()-CB.movAt<60000?"taxiin":"arrived"):r}}
+  return (near(x.d)||near(cbDst()))&&!near(x.o)?(Date.now()-CB.movAt<60000?"taxiin":"arrived"):r}}
+/* the part of the flight settles before it changes (Dec 2026): a moment's spike of vertical speed, or a short gap in the
+   simulator's feed, no longer turns the views, chimes or announces. Between climb, cruise and descent a new part must hold
+   25 s, between the ground and the air 4 s; through a gap in the feed (up to 2 minutes) the last part stays */
+const CBH={fid:"",ph:"",cand:"",at:0,seen:0},CB_AIR=["climb","cruise","descent"];
+{const _p=cbPhase;cbPhase=function(s){const raw=_p.apply(this,arguments),now=Date.now(),fid=bpPlan()?O().id:"",H=CBH;
+  if(H.fid!==fid){Object.assign(H,{fid,ph:"",cand:"",at:now,seen:0,rx:typeof BP!=="undefined"?BP.lastRx:0});return raw}
+  if(!H.ph&&s&&typeof BP!=="undefined"&&BP.lastRx===H.rx)return raw;
+  if(!s){if(H.ph&&H.ph!=="plan"&&now-H.seen<120000)return H.ph;H.ph=H.cand="plan";return"plan"}
+  H.seen=now;if(raw===H.ph){H.cand=raw;return raw}if(H.cand!==raw){H.cand=raw;H.at=now}
+  const need=!H.ph||H.ph==="plan"?0:CB_AIR.includes(raw)&&CB_AIR.includes(H.ph)?25000:4000;if(now-H.at>=need)H.ph=raw;return H.ph}}
 document.head.insertAdjacentHTML("beforeend",`<style>
 .cb-infc{width:min(calc(680px*var(--cbz,1)),62vw);padding-top:16px}.cb-infc .cb-cn{margin-bottom:6px}
 .cb-icols{display:grid;grid-template-columns:1fr 1fr;gap:0 26px;align-items:start}
@@ -16447,7 +16568,7 @@ function cbmX(){if(CBM.pairing)return `<div class="isx-bt pairing"><div class="m
     <div class="mp-right"><p class="mp-status"><i>${CBM_BT}</i><span>Polaris Sound</span></p><button type="button" class="mp-conn" data-ma="conn">Disconnect</button></div></div>
   ${now?`<div class="mp-now"><div class="mp-cover"></div><div class="mp-meta"><b></b><small></small>
     <div class="mp-prog" aria-hidden="true"><div class="mp-bar"><i></i></div><span class="t0">0:00</span><span class="t1">0:00</span></div></div></div>
-    <div class="mp-ctl"><button type="button" class="mp-volbtn" data-ma="vol" aria-label="Volume" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="v-spk" d="M3.5 9h4l5-4.2v14.4l-5-4.2h-4z"/><path class="v-w1" d="M15.5 9.3a3.8 3.8 0 0 1 0 5.4"/><path class="v-w2" d="M18.2 6.6a7.6 7.6 0 0 1 0 10.8"/><path class="v-x" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
+    <div class="mp-ctl"><button type="button" class="mp-volbtn" data-ma="vol" aria-label="Volume" aria-expanded="false"${CBM_VOLOK?"":' style="visibility:hidden" tabindex="-1" aria-hidden="true"'}><svg viewBox="0 0 24 24" aria-hidden="true"><path class="v-spk" d="M3.5 9h4l5-4.2v14.4l-5-4.2h-4z"/><path class="v-w1" d="M15.5 9.3a3.8 3.8 0 0 1 0 5.4"/><path class="v-w2" d="M18.2 6.6a7.6 7.6 0 0 1 0 10.8"/><path class="v-x" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
       <div class="mp-transport"><button type="button" data-ma="prev" aria-label="Previous track"><svg viewBox="0 0 24 24"><path d="M11.5 6v12L3 12zM21 6v12l-8.5-6z"/></svg></button><button type="button" data-ma="play" class="mp-play" aria-label="Play"><svg viewBox="0 0 24 24"><path class="i-play" d="M7 4.5v15L19.5 12z"/><path class="i-pause" d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z"/></svg></button><button type="button" data-ma="next" aria-label="Next track"><svg viewBox="0 0 24 24"><path d="M12.5 6v12L21 12zM3 6v12l8.5-6z"/></svg></button></div>
       <div class="mp-fine" hidden><input type="range" min="0" max="100" step="1" aria-label="Volume"><output aria-live="off">0%</output></div></div>`
     :`<ul class="mp-list"></ul>`}</div>`}
@@ -16463,31 +16584,41 @@ function cbmProg(){const x=cbmBox();if(!x||typeof muA==="undefined")return;const
   x.querySelector(".t0").textContent=muFmt(muA.currentTime);x.querySelector(".t1").textContent=muFmt(d)}
 /* the volume is the Music app's own */
 function cbmVolSync(){const x=cbmBox();if(!x)return;const r=x.querySelector(".mp-fine input");if(!r)return;const pct=Math.round((isFinite(MU.vol)?MU.vol:.8)*100);if(document.activeElement!==r)r.value=pct;r.style.setProperty("--v",pct+"%");x.querySelector(".mp-fine output").textContent=pct+"%";x.querySelector(".mp-volbtn").dataset.level=pct===0?"0":pct<50?"1":"2"}
-function cbmSetVol(v){MU.vol=Math.min(1,Math.max(0,v));clearInterval(CBM.fade);muA.volume=MU.vol;store.set("muVol",MU.vol);cbmVolSync()}
+function cbmSetVol(v){MU.vol=Math.min(1,Math.max(0,v));clearInterval(CBM.fade);CBM.fade=0;muA.volume=MU.vol;cbmVolTo(MU.vol);store.set("muVol",MU.vol);cbmVolSync()}
 function cbmVol(open){const x=cbmBox();if(!x||!x.querySelector(".mp-ctl"))return;if(open==null)open=!x.classList.contains("vol-open");x.classList.toggle("vol-open",open);x.querySelector(".mp-volbtn").setAttribute("aria-expanded",String(open));x.querySelector(".mp-fine").hidden=!open;
   x.querySelector(".mp-transport").toggleAttribute("inert",open);if(open){cbmVolSync();x.querySelector(".mp-fine input").focus({preventScroll:true})}}
 /* playing, with a fade in and out (timed by the clock, so a busy page does not stretch it) */
-function cbmFade(to,ms,done){clearInterval(CBM.fade);const from=muA.volume,t0=performance.now();CBM.fade=setInterval(()=>{const k=Math.min(1,(performance.now()-t0)/ms);muA.volume=Math.min(1,Math.max(0,from+(to-from)*k));if(k>=1){clearInterval(CBM.fade);if(done)done()}},40)}
+function cbmFade(to,ms,done){clearInterval(CBM.fade);const from=cbmVolNow(),t0=performance.now();CBM.fade=setInterval(()=>{const k=Math.min(1,(performance.now()-t0)/ms);cbmVolTo(from+(to-from)*k);if(k>=1){clearInterval(CBM.fade);CBM.fade=0;if(done)done()}},40)}
 function cbmOn(){CBM.on=true;store.set("cbSnd",true)}
+/* iPhone and iPad keep an audio element's volume at the device's own (it reads 1 whatever is set): there the player has no
+   volume slider (the device's buttons), and the fades are instant. (Web Audio could fade it, but the player is the Music
+   app's too, and through Web Audio iOS stops it when the screen locks.) */
+const CBM_VOLOK=(()=>{try{const a=document.createElement("audio");a.volume=.5;return Math.abs(a.volume-.5)<.01}catch(e){return true}})();
+const cbmVolNow=()=>muA.volume;
+function cbmVolTo(v){muA.volume=Math.min(1,Math.max(0,v))}
+/* in the tap itself (Safari lets sound start only there): the element starts, silent, while the island "pairs" */
+function cbmUnlock(){try{if(typeof muA==="undefined"||!muTracks().length)return;if(!muA.dataset.src)muSet(MU.idx,false);if(muA.paused){CBM.ut={src:muA.dataset.src,t:muA.currentTime||0};cbmVolTo(0);muA.muted=true;const p=muA.play();if(p&&p.catch)p.catch(()=>{muA.muted=false})}}catch(e){}}
 const cbmV=()=>isFinite(MU.vol)?MU.vol:.8;
 async function cbmPlay(){if(!muTracks().length){toast("No music yet. Add tracks in the Music app.");cbmRender();return}if(!muA.dataset.src)muSet(MU.idx,false);
-  try{muA.volume=0;await muA.play();cbmOn();cbmFade(cbmV(),800)}catch(e){muA.volume=cbmV();toast("Tap play to start the music")}cbmRender()}
-function cbmPause(){cbmFade(0,600,()=>{muA.pause();muA.volume=cbmV();cbmRender()})}
+  try{if(muA.paused||muA.muted)cbmVolTo(0);if(muA.muted&&CBM.ut&&CBM.ut.src===muA.dataset.src)try{muA.currentTime=CBM.ut.t}catch(e){}CBM.ut=null;await muA.play();muA.muted=false;cbmOn();cbmFade(cbmV(),800)}catch(e){muA.muted=false;cbmVolTo(cbmV());toast("Tap play to start the music")}cbmRender()}
+function cbmPause(){cbmFade(0,600,()=>{muA.pause();muA.muted=false;cbmVolTo(cbmV());cbmRender()})}
 function cbmShowView(v){CBM.view=v;if(window.islUpdate)window.islUpdate();cbmRender()}
 /* "pairing" in the open island, then the player floats in */
-function cbmPair(){if(CBM.pairing)return;if(typeof muLoad==="function")muLoad();
+function cbmPair(){if(CBM.pairing)return;if(typeof muLoad==="function")muLoad();cbmUnlock();
   if(!cbmIsl()){cbmOn();cbmPlay();toast("Polaris Sound connected · turn on the Dynamic Island in Settings to see the player");return}
   CBM.pairing=true;CBM.view="now";CBM.t.forEach(clearTimeout);window.islOpen(true);cbmRender();
   CBM.t=CBM_PAIR.map(([at,tx])=>setTimeout(()=>{const m=cbmQ(".mp-pair p");if(m)m.textContent=tx},at)).concat([setTimeout(()=>{CBM.pairing=false;cbmOn();if(window.islUpdate)window.islUpdate();cbmRender();cbmReveal();cbmPlay()},CBM_PAIR_MS)])}
 function cbmReveal(){const x=cbmBox();if(!x||cbRM())return;try{[".mp-cover",".mp-meta b",".mp-meta small",".mp-prog",".mp-ctl"].forEach((s,i)=>{const el=x.querySelector(s);if(el)el.animate([{opacity:0,transform:"translateY(10px) scale(.96)"},{opacity:1,transform:"none"}],{duration:460,delay:160+i*70,easing:"cubic-bezier(.2,.8,.2,1)",fill:"backwards"})})}catch(e){}}
-function cbmDisconnect(){CBM.t.forEach(clearTimeout);CBM.pairing=false;CBM.on=false;store.set("cbSnd",false);if(cbmPlaying())cbmPause();if(window.islOpen)window.islOpen(false);cbmRender()}
+function cbmDisconnect(){CBM.t.forEach(clearTimeout);const silent=CBM.pairing&&muA.muted;CBM.pairing=false;CBM.on=false;store.set("cbSnd",false);if(silent){muA.pause();muA.muted=false;if(CBM.ut&&CBM.ut.src===muA.dataset.src)try{muA.currentTime=CBM.ut.t}catch(e){}CBM.ut=null;cbmVolTo(cbmV())}else if(cbmPlaying())cbmPause();if(window.islOpen)window.islOpen(false);cbmRender()}
 /* the Bluetooth button: pair, or open and close the player in the island */
-function cbmToggle(){if(!CBM.on&&!CBM.pairing){cbmPair();return}if(!cbmIsl())return;window.islOpen(!window.islIsOpen());setTimeout(cbmRender,0)}
+function cbmToggle(){if(!CBM.on&&!CBM.pairing){cbmPair();return}
+  if(!cbmIsl()){if(CBM.pairing)return;if(cbmPlaying()){cbmDisconnect();toast("Polaris Sound disconnected")}else{cbmUnlock();cbmPlay()}return}
+  window.islOpen(!window.islIsOpen());setTimeout(cbmRender,0)}
 document.addEventListener("click",e=>{const b=e.target.closest("#isl .isx-bt button");if(!b)return;const a=b.dataset.ma;
   if(b.dataset.mv){cbmShowView(b.dataset.mv);return}
   if(a==="conn"){cbmDisconnect();return}
-  if(b.dataset.mi!=null){const i=+b.dataset.mi;if(i===MU.idx&&cbmPlaying()){cbmPause();return}muSet(i,false);cbmPlay();return}
-  if(a==="vol"){cbmVol();return}if(a==="play"){if(cbmPlaying())cbmPause();else cbmPlay();return}
+  if(b.dataset.mi!=null){const i=+b.dataset.mi;if(i===MU.idx&&cbmPlaying()){cbmPause();return}muSet(i,false);cbmUnlock();cbmPlay();return}
+  if(a==="vol"){cbmVol();return}if(a==="play"){if(cbmPlaying())cbmPause();else{cbmUnlock();cbmPlay()}return}
   if(a==="next"||a==="prev"){if(a==="prev"&&muA.currentTime>3){muA.currentTime=0;return}if(!muTracks().length)return;cbmOn();muStep(a==="next"?1:-1);cbmRender()}});
 document.addEventListener("input",e=>{if(e.target.matches&&e.target.matches("#isl .isx-bt input[type=range]"))cbmSetVol(+e.target.value/100)});
 document.addEventListener("wheel",e=>{const c=e.target.closest&&e.target.closest("#isl .isx-bt .mp-ctl");if(!c)return;const x=cbmBox();if(!x.classList.contains("vol-open")&&!e.target.closest(".mp-volbtn"))return;e.preventDefault();if(e.deltaY)cbmSetVol(Math.round(cbmV()*100-Math.sign(e.deltaY))/100)},{passive:false});
@@ -19040,6 +19171,73 @@ document.addEventListener("change",e=>{const t=e.target;if(!t||!t.matches||!t.ma
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-nvobsx]");if(!t)return;const o=XS.obs||{};nvObsSend({on:!!o.on,port:o.port||4455,pw:""})});
 
 try{wzApply()}catch(e){}
+
+/* ---------- Motion, part 2 (Dec 2026) ----------
+   1. The Map's panels close the way they open. Most of them already did (the hidden setter above); the Flight panel
+      joins that list. Taxi route, Share and Drawing are taken out (remove) when closed, and the chart bar empties itself
+      as it hides, so for these a copy of what was on screen is left in their place for the closing motion, then removed.
+      The copy has no ids, is inert and hidden from assistive tech, so nothing finds it, taps it or reads it.
+   2. The toast comes in from below and fades out the same way. 3. Charts: a chart slides in from the right when opened;
+      "‹ List" brings the list back from the left (on a phone), or fades the panel (side by side). 4. ME flies to the
+      aircraft the way FIT flies to the route, and starts following it when it gets there (a touch on the way stops
+      both). All of it is off with Reduce motion. */
+const FXO_SEL="#txrPanel,#shPanel,#anPanel,#ovBar,#toast";
+const fxoOff=()=>reduced()||document.documentElement.classList.contains("a11y-rm");
+/* where each scrolling part of a panel was, so the copy shows the same lines */
+document.addEventListener("scroll",e=>{const t=e.target;if(t&&t.nodeType===1&&t.closest&&t.closest(FXO_SEL))t._fxoY=t.scrollTop},true);
+function fxoGhost(el,parent,next){try{if(fxoOff()||!parent||!parent.isConnected||!el||el.classList.contains("fxo")||!el.childNodes.length)return;
+    const g=el.cloneNode(true);g.removeAttribute("hidden");g.removeAttribute("id");g.querySelectorAll("[id]").forEach(n=>n.removeAttribute("id"));
+    g.setAttribute("aria-hidden","true");g.inert=true;g.classList.add("fxo",el.id==="toast"?"fxo-toast":"fxo-pop");
+    parent.insertBefore(g,next&&next.parentNode===parent?next:null);
+    const A=[el,...el.querySelectorAll("*")],B=[g,...g.querySelectorAll("*")];A.forEach((a,i)=>{if(a._fxoY&&B[i])B[i].scrollTop=a._fxoY});
+    let gone=false;const done=()=>{if(gone)return;gone=true;g.remove()};g.addEventListener("animationend",e=>{if(e.target===g)done()});setTimeout(done,450)}catch(e){}}
+/* Taxi route, Share and Drawing: closed by taking the panel out */
+{const _u=txrUi;txrUi=function(){const el=document.getElementById("txrPanel"),p=el&&el.parentNode,n=el&&el.nextSibling,h=el&&!el.hidden;const r=_u.apply(this,arguments);if(el&&h&&!el.isConnected)fxoGhost(el,p,n);return r}}
+{const _u=shUi;shUi=function(){const el=document.getElementById("shPanel"),p=el&&el.parentNode,n=el&&el.nextSibling,h=el&&!el.hidden;const r=_u.apply(this,arguments);if(el&&h&&!el.isConnected)fxoGhost(el,p,n);return r}}
+{const _u=anUi;anUi=function(){const el=document.getElementById("anPanel"),p=el&&el.parentNode,n=el&&el.nextSibling,h=el&&!el.hidden;const r=_u.apply(this,arguments);if(el&&h&&!el.isConnected)fxoGhost(el,p,n);return r}}
+/* the chart bar: the copy is made before it empties; its own (now empty) closing frames are skipped to the end */
+{const _u=ovUi;ovUi=function(){const bar=document.getElementById("ovBar");let made=false;
+    if(bar&&!bar.hidden&&bar.childNodes.length&&!(typeof OV!=="undefined"&&OV.sel)&&!fxoOff()){fxoGhost(bar,bar.parentNode,bar.nextSibling);made=true}
+    const r=_u.apply(this,arguments);if(made&&bar._efbOut&&!bar.childNodes.length)try{bar._efbOut.finish()}catch(e){}return r}}
+/* the toast: in from below (CSS), out as a copy */
+toast=function(msg){const t=$("#toast");if(!t)return;document.querySelectorAll(".fxo-toast").forEach(g=>g.remove());t.textContent=msg;t.hidden=false;clearTimeout(toast._t);toast._t=setTimeout(()=>{fxoGhost(t,t.parentNode,t.nextSibling);t.hidden=true},2400)};
+/* 3. Charts: open and back */
+const CHFX={k:"",at:0,run:null};
+document.addEventListener("click",e=>{if(cur!=="charts"||fxoOff()||!e.target.closest)return;const t=e.target.closest("#view [data-chpdf],#view #chBack");if(!t)return;CHFX.k=t.id==="chBack"?"back":"open";CHFX.at=Date.now();setTimeout(()=>{CHFX.k=""},0)},true);
+{const _r=render;render=function(){const v=_r.apply(this,arguments);try{if(cur!=="charts"){CHFX.run=null}
+    else if(CHFX.k&&Date.now()-CHFX.at<600){const k=CHFX.k;CHFX.k="";
+      const pn=document.querySelector("#view .chpanel"),ls=document.querySelector("#view .chlist"),wide=!!(pn&&pn.offsetParent);/* side by side: the panel stays on screen with no chart */
+      const el=k==="open"?pn:wide?pn:ls,cls=k==="open"?"chfx-r":wide?"chfx-f":"chfx-l";
+      if(el){el.classList.remove("chfx-r","chfx-l","chfx-f");el.style.animationDelay="";void el.offsetWidth;el.classList.add(cls);CHFX.run={sel:el===pn?".chpanel":".chlist",cls,t0:performance.now(),dur:cls==="chfx-f"?220:280}}}
+    /* the chart's own render once it has loaded (a new #view): the slide goes on from where it was */
+    else if(CHFX.run){const r=CHFX.run,dt=performance.now()-r.t0;if(dt>=r.dur)CHFX.run=null;else{const el=document.querySelector("#view "+r.sel);
+      if(el&&!el.classList.contains(r.cls)){el.style.animationDelay=(-Math.round(dt))+"ms";el.classList.add(r.cls)}}}}catch(e){}return v}}
+document.addEventListener("animationend",e=>{const t=e.target;if(t&&t.classList&&(t.classList.contains("chpanel")||t.classList.contains("chlist"))){t.classList.remove("chfx-r","chfx-l","chfx-f");t.style.animationDelay=""}});
+/* 4. ME: true when a flight to the aircraft has started (follow starts when it lands). MAP._meFly is the flight under
+   way (the button shows pressed, ME again cancels it); any other flight (FIT, route mode) or a newer ME ends its watch. */
+{const _f=rmFly;rmFly=function(){MAP._meFly=0;return _f.apply(this,arguments)}}
+function meFly(me){if(fxoOff()||typeof rmFly!=="function"||cur!=="map")return false;const z=Math.min(ZMAX,Math.max(MAP.z,me.groundspeed<60?15:9)),T={lat:me.lat,lon:me.lon,z};
+  const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","true");rmFly(T);const g=MAP._meFly=(MAP._meGen=(MAP._meGen||0)+1);
+  const land=()=>{if(MAP._meFly!==g){const b=$("#mapMe");if(b&&!MAP._meFly)b.setAttribute("aria-pressed",String(!!MAP.follow));return}
+    if(RMF.raf){requestAnimationFrame(land);return}MAP._meFly=0;
+    let dl=MAP.c?Math.abs(MAP.c.lon-T.lon)%360:999;if(dl>180)dl=360-dl;
+    const there=!!MAP.c&&cur==="map"&&Math.abs(MAP.c.lat-Math.max(-85,Math.min(85,T.lat)))<1e-6&&dl<1e-6&&Math.abs(MAP.z-Math.max(mapMinZ(),T.z))<1e-6;
+    if(there){mapFollowSet(true);mapFollow();drawMap();updMapNote()}else mapFollowSet(false)};
+  requestAnimationFrame(land);return true}
+document.head.insertAdjacentHTML("beforeend",`<style>
+.fxo{pointer-events:none!important;animation:fxoPop .14s cubic-bezier(.4,0,1,1) forwards!important}
+.fxo.fxo-toast{animation:fxoToast .2s ease-in forwards!important}
+@keyframes fxoPop{to{opacity:0;translate:0 -8px}}
+@keyframes fxoToast{to{opacity:0;translate:0 6px}}
+.toast:not([hidden]):not(.fxo){animation:fxoToastIn .24s cubic-bezier(.2,.9,.3,1)}
+@keyframes fxoToastIn{from{opacity:0;translate:0 10px}}
+#view .chpanel.chfx-r{animation:vwR .28s cubic-bezier(.2,.85,.25,1)}
+#view .chlist.chfx-l{animation:vwL .28s cubic-bezier(.2,.85,.25,1)}
+#view .chpanel.chfx-f{animation:vwFade .22s ease-out}
+@media (prefers-reduced-motion:reduce){.toast,#view .chpanel,#view .chlist{animation:none!important}}
+:root.a11y-rm .toast,:root.a11y-rm #view .chpanel,:root.a11y-rm #view .chlist{animation:none!important}
+</style>`);
+
 
 })();
 

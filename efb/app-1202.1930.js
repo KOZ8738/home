@@ -2304,7 +2304,7 @@ function corPtPoly(la,lo,P,nm){const mo=nm/(60*Math.max(.05,Math.cos(la*Math.PI/
 function corUi(){const p=document.getElementById("wxPanel");if(!p)return;let avail=false;try{avail=!ofp._sample&&routePts().pts.length>1}catch(e){}
   let sec=p.querySelector(".cor-sec");if(!sec){p.querySelector(".ml-h").insertAdjacentHTML("afterend",`<div class="cor-sec"><span class="ml-h">Route corridor <small class="ml-s" data-mls="cor"></small></span><div class="ml-base ml-cor" role="group" aria-label="Corridor width each side of the route">${[25,50,100].map(n=>`<button data-cornm="${n}" aria-pressed="${COR.nm===n}">${n} NM</button>`).join("")}</div></div>`);sec=p.querySelector(".cor-sec")}
   sec.hidden=!avail;const on=avail&&corOn(),st=sec.querySelector('[data-mls="cor"]');
-  if(st){let t="";if(avail){if(!on)t="Route mode off";else{const h=corSigs(),n=h?h.filter(x=>x&&x.hit).length:0;t="Each side"+(ML.sig&&h?" · "+n+" SIGMET"+(n===1?"":"s")+" on route":"")+(COR.shift?" · times from now":"")}}if(st.textContent!==t)st.textContent=t}
+  if(st){let t="";if(avail){if(!on)t="Route mode off (Flight › Settings)";else{const h=corSigs(),n=h?h.filter(x=>x&&x.hit).length:0;t="Each side"+(ML.sig&&h?" · "+n+" SIGMET"+(n===1?"":"s")+" on route":"")+(COR.shift?" · times from now":"")}}if(st.textContent!==t)st.textContent=t}
   sec.querySelectorAll("[data-cornm]").forEach(b=>{const v=String(+b.dataset.cornm===COR.nm);if(b.getAttribute("aria-pressed")!==v)b.setAttribute("aria-pressed",v)})}
 {const _ms=mlStatus;mlStatus=function(){const r=_ms.apply(this,arguments);try{corUi()}catch(e){}return r}}
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-cornm]");if(!t)return;const n=+t.dataset.cornm;if(![25,50,100].includes(n)||n===COR.nm)return;
@@ -3838,7 +3838,7 @@ const stIc=(k,bg,fill)=>`<span class="st-ic" style="background:${bg}">${fill?`<s
 /* key, icon, colour, title, header text, search words */
 const ST_SECS=[["general","gear","#8E8E93","General","Software updates and what’s new in the Polaris EFB.","general software update version new changelog"],
   ["notif","bell","#FF3B30","Notifications","Choose which alerts the EFB shows, and how.","notifications alerts mail sound banner dynamic island update"],
-  ["nav","navmap","#30B455","Navigation","The map’s base map and layers, and how it opens.","navigation map base layers ifr vfr satellite airports fir airspace radar traffic follow ruler measure distance nm km kilometres"],
+  ["nav","navmap","#30B455","Navigation","The map’s base map and layers, and how it opens.","navigation map base layers ifr vfr satellite airports fir airspace radar traffic follow ruler measure distance nm km kilometres route mode corridor"],
   ["a11y","access","#0A84FF","Accessibility","Make the EFB easier to read and calmer to use.","accessibility text size larger bold contrast motion animation"],
   ["display","sun","#0A84FF","Display & Brightness","Theme, dimming for night flights, and what stays on screen.","display brightness dim night light red warm theme day night dark light airline polaris colours wallpaper dynamic island screen awake sleep appearance"],
   ["home","apps","#5856D6","Home Screen","Arrange the apps on the Home Screen and in the Dock.","home screen apps dock arrange move reorder layout edit jiggle drag reset"],
@@ -3933,6 +3933,7 @@ V.prefs=()=>{const t=store.get("theme","auto"),log=store.get("log",[]),isl=store
       +grp("",[r("Automatic IFR High / Low","Above FL180 High, below Low, from your live flight or the zoom",`<button class="st-sw" role="switch" aria-checked="${!!ML.ifrAuto}" aria-label="Automatic IFR High / Low" data-nvl="ifrAuto" data-v="${ML.ifrAuto?0:1}"><i></i></button>`)])
       +grp("Layers",LY.map(l=>lsw(l[0],l[1])),"The same switches as the Layers button on the map.")
       +grp("When the map opens",[r("Follow my aircraft","Centres on your live vAMSYS flight and keeps it in view",sw("data-nvfollow",store.get("mapFollowOpen",false)===true,"Follow my aircraft"))])
+      +grp("Route",[r("Route mode","The route stands out and the rest fades; weather is judged along the route corridor. Needs a loaded plan",sw("data-rmset",store.get("rmOn",true)!==false,"Route mode"))],"FIT on the map shows the whole route. The corridor width is in the map’s Weather panel.")
       +(typeof rulSettingsHtml==="function"?rulSettingsHtml({grp,pick}):"")+grp("Sounds",[r("Alert sounds","Chimes and spoken callouts on the Map and the Backup PFD",sw("data-mapsnd",typeof BP!=="undefined"&&BP.set.snd!==false,"Alert sounds"))],"Off, the banners still show.")}
   else if(psec==="a11y"){const ts=store.get("textSize","m");
     main+=grp("Text size",[pick("data-textsize","m",ts==="m","Default",""),pick("data-textsize","l",ts==="l","Large","112%"),pick("data-textsize","xl",ts==="xl","Extra large","125%")],"Larger text applies to the reading apps: Flight Plan, Weather, Checklist, Logbook, Mail and Settings. The map and charts stay at 1:1 so touch and drawing stay exact.")
@@ -8025,8 +8026,46 @@ function loadSig(){if(!vam.url){SIG.err="Set the EFB server in Settings to show 
 function routePts0(){const x=O(),pts=[];let prev=null;const unwrap=lo=>{if(prev!=null){while(lo-prev>180)lo-=360;while(lo-prev<-180)lo+=360}prev=lo;return lo};
   const ap=(a,role)=>{const la=N(a.pos_lat),lo=N(a.pos_long);return la!=null&&lo!=null?{n:S(a.icao_code),lat:la,lon:unwrap(lo),apt:role}:null};
   const o=ap(x.o,"dep");if(o)pts.push(o);
-  x.fixes.forEach(f=>{const la=N(f.pos_lat),lo=N(f.pos_long);if(la!=null&&lo!=null&&S(f.ident)!==S(x.d.icao_code))pts.push({n:S(f.ident),lat:la,lon:unwrap(lo),toc:/^TO[CD]$/.test(S(f.ident))})});
+  x.fixes.forEach(f=>{const la=N(f.pos_lat),lo=N(f.pos_long);if(la!=null&&lo!=null&&S(f.ident)!==S(x.d.icao_code))pts.push({n:S(f.ident),lat:la,lon:unwrap(lo),toc:/^TO[CD]$/.test(S(f.ident)),v:S(f.via_airway).toUpperCase(),ss:S(f.is_sid_star)==="1"})});
   const d=ap(x.d,"arr");if(d)pts.push(d);const al=ap(x.a,"altn");return{pts,altn:al}}
+/* ---------- The route by segment (Dec 2026) ----------
+   The route line takes the colours of the route strip above the map: the SID rose, the en-route part magenta, the STAR
+   green, the approach orange, changing colour at the fix where one ends and the next begins (a STAR's entry fix is
+   reached by the route's own airway, so the green starts after it). Always, route mode or not.
+   rtLegs(pts): for each point i >= 1 the leg that ends there, {k: "sid" | "rte" | "star" | "app", a: the airway's name or
+   ""}. A leg's kind comes from the nav log's "via" (a SID or STAR name, an airway, DCT); on an edited route from the
+   point's own procedure (pk, set by Add to route) or airway (via), and for a plan fix the route still reaches from the
+   plan's fix before it, the nav log's via (as reRoute reads it). The leg into the destination keeps the last one's kind;
+   a TOC/TOD mark the kind of the leg it sits on. */
+function rtLegs(pts){const n=pts.length,K=new Array(n).fill(null);if(n<2)return K;const x=O(),e=reGet();
+  let sid="",star="";try{sid=String(rpCur("sid")||"").toUpperCase();star=String(rpCur("star")||"").toUpperCase()}catch(_){}
+  const proc=new Set((x.fixes||[]).filter(f=>S(f.is_sid_star)==="1").map(f=>S(f.via_airway).toUpperCase()));
+  const kv=(v,i)=>{v=String(v||"").toUpperCase();if(!v||v==="DCT")return{k:"rte",a:""};if(sid&&v===sid)return{k:"sid",a:""};if(star&&v===star)return{k:"star",a:""};
+    if(proc.has(v)||(reProc(v)&&!reAwy(v)))return{k:i<n/2?"sid":"star",a:""};return{k:"rte",a:reAwy(v)?v:""}};
+  if(e&&e.length===n){const nav=(x.fixes||[]).filter(f=>!/^TO[CD]$/.test(S(f.ident))&&S(f.ident)!==S(x.d.icao_code));let prev=-1;
+    const used=new Set(),same=(f,q)=>{if(S(f.ident)!==q.n)return false;const la=N(f.pos_lat),lo=N(f.pos_long);if(la==null||lo==null)return false;let dl=Math.abs(lo-q.lon)%360;if(dl>180)dl=360-dl;return Math.abs(la-q.lat)<.02&&dl<.02};
+    const idx=q=>{if(q.u)return -1;for(let i=Math.max(0,prev+1);i<nav.length;i++)if(!used.has(i)&&same(nav[i],q)){used.add(i);return i}for(let i=0;i<nav.length;i++)if(!used.has(i)&&same(nav[i],q)){used.add(i);return i}return -1};
+    for(let i=1;i<n-1;i++){const q=e[i],k=idx(q);
+      K[i]=q.pk?{k:q.pk==="app"||q.pk==="star"?q.pk:"sid",a:""}:q.via?kv(q.via,i):k>=0&&k===prev+1?kv(nav[k].via_airway,i):{k:"rte",a:""};prev=k>=0?k:-99}}
+  else for(let i=1;i<n-1;i++){const q=pts[i];K[i]=q.toc?null:kv(q.v,i)}
+  for(let i=n-2;i>=1;i--)if(!K[i])K[i]=K[i+1]||{k:"rte",a:""};
+  for(let i=1;i<n-1;i++)if(!K[i])K[i]={k:"rte",a:""};
+  K[n-1]={k:n>2?K[n-2].k:"rte",a:""};K[0]=K[1];return K}
+/* the airway's name on the line (W56): a shield on each stretch long enough to hold one, again every ~420 px along a
+   long one; a label of the placer, so it moves along the stretch to keep clear of the waypoints and their names, and is
+   left out where there is no room */
+function rtShields(pts,K,PP,w,h){let out="";const n=pts.length;
+  for(let i=1;i<n;){const a=K[i]&&K[i].a;if(!a){i++;continue}let j=i;while(j+1<n&&K[j+1]&&K[j+1].a===a)j++;
+    const Q=PP.slice(i-1,j+1),L=[0];for(let m=1;m<Q.length;m++)L.push(L[m-1]+Math.hypot(Q[m][0]-Q[m-1][0],Q[m][1]-Q[m-1][1]));
+    const T=L[L.length-1],sw=Math.round(a.length*7+10),sh=16;
+    if(T>=sw+28){const cnt=Math.min(40,Math.max(1,Math.floor(T/420))),lo=sw/2+10,hi=T-sw/2-10;
+      const at=d=>{let m=1;while(m<L.length-1&&L[m]<d)m++;const f=(d-L[m-1])/((L[m]-L[m-1])||1);return[Q[m-1][0]+(Q[m][0]-Q[m-1][0])*f,Q[m-1][1]+(Q[m][1]-Q[m-1][1])*f]};
+      for(let c=0;c<cnt;c++){const d0=T*(c+.5)/cnt,A=at(d0);if(A[0]<-sw||A[1]<-sh||A[0]>w+sw||A[1]>h+sh)continue;
+        const C=[0,-40,40,-80,80,-130,130].map(o=>{const p=at(Math.min(hi,Math.max(lo,d0+o)));return[p[0]-A[0]-sw/2,p[1]-A[1]-sh/2]});
+        out+=lblAdd({id:"awy:"+a+":"+S(pts[i-1].n)+":"+c,pri:LBL_P.wpt+.2,k:"awy",x:A[0],y:A[1],w:sw,h:sh,c:C,
+          draw:(x0,y0)=>`<g class="awy"><rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${sw}" height="${sh}" rx="4"/><text x="${(x0+sw/2).toFixed(1)}" y="${(y0+sh-4.5).toFixed(1)}" text-anchor="middle">${esc(a)}</text></g>`})}}
+    i=j+1}
+  return out}
 const MSZ={el:null,w:0,h:0,ro:null};
 const mapSize=()=>{let el=MSZ.el;if(!el||!el.isConnected){el=$("#mapSvg");if(!el){MSZ.el=null;return{w:0,h:0}}MSZ.el=el;MSZ.w=el.clientWidth;MSZ.h=el.clientHeight;
   try{if(!MSZ.ro)MSZ.ro=new ResizeObserver(es=>{for(const e of es)if(e.target===MSZ.el){MSZ.w=MSZ.el.clientWidth;MSZ.h=MSZ.el.clientHeight}});else MSZ.ro.disconnect();MSZ.ro.observe(el)}catch(e){MSZ.el=null;return{w:el.clientWidth,h:el.clientHeight}}}
@@ -8136,7 +8175,12 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   /* the latitude/longitude grid: drawn on the map canvas (gratDraw) */
   const _rp=routePts(),{pts,altn}=_rp;const wxm={};wxFor(O()).forEach(a=>{const m=decodeMetar(a[3]);if(m)wxm[S(a[2].icao_code)]=m.cat});
   /* RTM */const _rm=typeof rmOn==="function"&&rmOn();
-  if(pts.length>1){const _pp=pts.map(q=>P(q.lat,q.lon).join(",")).join(" ");/* RTM: a casing under the route keeps it readable on every base map */if(_rm)s+=`<polyline class="rte-case${z>=12?" thin":""}" points="${_pp}"/>`;s+=`<polyline class="rte${z>=12?" thin":""}${_rp.edited?" mod":""}" points="${_pp}"/>`}
+  if(pts.length>1){const _P=pts.map(q=>P(q.lat,q.lon)),_pp=_P.map(p=>p.join(",")).join(" ");/* RTM: a casing under the route keeps it readable on every base map */if(_rm)s+=`<polyline class="rte-case${z>=12?" thin":""}" points="${_pp}"/>`;
+    /* SEG: the route by segment, SID / en route / STAR / approach, and the airways' names */
+    const _c=`${z>=12?" thin":""}${_rp.edited?" mod":""}`;let _K=null;try{_K=rtLegs(pts)}catch(e){MAP._drawErr="route colours: "+mapErrText(e)}
+    if(!_K)s+=`<polyline class="rte${_c}" points="${_pp}"/>`;
+    else{let a=0;for(let i=1;i<pts.length;i++){const k=_K[i].k;if(i===pts.length-1||_K[i+1].k!==k){s+=`<polyline class="rte sg-${k}${_c}" points="${_P.slice(a,i+1).map(p=>p.join(",")).join(" ")}"/>`;a=i}}
+      if(z>=4)try{s+=rtShields(pts,_K,_P,w,h)}catch(e){MAP._drawErr="airway names: "+mapErrText(e)}}}
   s+=aptLabels;
   if(altn&&pts.length){const d=pts[pts.length-1],a=P(d.lat,d.lon),b=P(altn.lat,altn.lon);s+=`<line class="altn" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`}
   /* Declutter: airports always, labels placed where they don't collide; waypoints only when zoomed in and spaced out. */
@@ -8272,20 +8316,21 @@ function updMapNote(){const n=$("#mapNote");if(!n)return;n.hidden=true;mlStatus(
     if(ML.apt&&MAP.z>=11&&Object.keys(TX.data).length)at.push('Airports © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)');a.innerHTML=at.join(" · ")}}
 V.map=()=>{const x=O(),{pts}=routePts();const L=[["apt","Taxiways"],["apts","Airports"],["wx","METAR"],["fir","FIR boundaries"],/* AERO */["aero","Aeronautical"],["oaip","openAIP airspace"],["cna","AIP airspace: China, Japan"],["radar","Radar"],["sig","SIGMET / AIRMET / CWA"],["traffic","Polaris traffic"],["vatsim","VATSIM traffic"],["vec","Detail map"]];
   return `<div class="mapwrap"><svg id="mapBase" class="mapsvg mapbase" aria-hidden="true"></svg><canvas id="atcCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="sigCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="mapCv" class="mapcv" aria-hidden="true"></canvas><canvas id="atcTop" class="mapcv sigcv" aria-hidden="true"></canvas><svg id="mapSvg" class="mapsvg" role="img" aria-label="Route map"></svg>
-   <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button>${/* RTM */rmBtnHtml()}<button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
+   <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button><button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
    <div class="ovpanel" id="ovPanel" hidden></div><div class="ovbar" id="ovBar" hidden></div><section class="assheet" id="asSheet" aria-label="Airport" hidden></section>
    <div class="maplayers" id="mlPanel" role="group" aria-label="Map layers" hidden><span class="ml-h">Base map</span><div class="ml-base" role="group" aria-label="Base map">${[["map","Map"],["sat","Satellite"],["ifrh","IFR High"],["ifrl","IFR Low"],["vfr","VFR"],["faah","FAA High"],["faal","FAA Low"],["faav","FAA VFR"]].map(b=>`<button data-mlbase="${b[0]}" aria-pressed="${(ML.base||"map")===b[0]}">${b[1]}</button>`).join("")}</div><button class="ml-row ml-auto" data-mlauto aria-pressed="${!!ML.ifrAuto}"><span>Automatic IFR High/Low<small class="ml-s" data-mls="ifrauto"></small></span><i></i></button><span class="ml-h">Map layers</span>${L.filter(l=>!["apt","wx","radar","sig"].includes(l[0])).map(l=>`<button class="ml-row" data-ml="${l[0]}" aria-pressed="${!!ML[l[0]]}"><span>${l[1]}<small class="ml-s" data-mls="${l[0]}"></small></span><i></i></button>`).join("")}</div><div class="maplayers wxpanel" id="wxPanel" role="group" aria-label="Weather" hidden><span class="ml-h">Weather</span>${L.filter(l=>["radar","wx","sig"].includes(l[0])).map(l=>`<button class="ml-row" data-ml="${l[0]}" aria-pressed="${!!ML[l[0]]}"><span>${l[1]}<small class="ml-s" data-mls="${l[0]}"></small></span><i></i></button>`).join("")}<span class="ml-h">Winds aloft <small class="ml-s" data-mls="wind"></small></span><div class="ml-base ml-wind" role="group" aria-label="Winds aloft level">${[["off","Off"],["auto","Plan"],["100","FL100"],["180","FL180"],["240","FL240"],["300","FL300"],["340","FL340"],["390","FL390"]].map(b=>`<button data-mlwind="${b[0]}" aria-pressed="${String(ML.wind==null||ML.wind===false?"off":ML.wind)===b[0]}">${b[1]}</button>`).join("")}</div><span class="ml-h">PIREPs <small class="ml-s" data-mls="pirep"></small></span><div class="ml-base ml-pr" role="group" aria-label="PIREPs">${[["off","Off"],["all","All"],["rte","Near route"]].map(b=>`<button data-mlpr="${b[0]}" aria-pressed="${(ML.pirep||"off")===b[0]}">${b[1]}</button>`).join("")}</div><span class="ml-h">Model weather <small class="ml-s" data-mls="gwx"></small></span><div class="ml-base ml-gwx" role="group" aria-label="Weather layer">${GWX_FIELDS.map(b=>`<button data-mlgwx="${b[0]}" aria-pressed="${(ML.gwx||"off")===b[0]}">${b[1]}</button>`).join("")}</div><div class="ml-base ml-gwxlv" role="group" aria-label="Level"${GWX_LVF.includes(ML.gwx)?"":" hidden"}>${GWX_LVS.map(b=>`<button data-mlgwxlv="${b[0]}" aria-pressed="${(+ML.gwxLv||250)===b[0]}">${b[1]}</button>`).join("")}</div></div>
    <div class="radarbar" id="radarBar" hidden></div><div class="mapnote" id="mapNote" hidden></div><section class="panel mapinfo" id="mapInfo" hidden></section><button class="mapattr-i" id="mapAttrI" type="button" aria-label="Map credits" aria-expanded="false">i</button><div class="mapattr" id="mapAttr"></div></div>`};
 
 /* ---------- Route mode (RTM) ----------
-   One tap in the control rail (ROUTE, above FIT) makes the route the protagonist, as a professional EFB shows it: the
+   A switch in Flight › Settings (and Settings › Navigation) makes the route the protagonist, as a professional EFB shows it: the
    route line strong and cased (it reads on the light, dark, satellite and chart base maps alike), waypoint labels
    thinned out by zoom, your own aircraft and the departure, destination and alternate airports (every alternate in the
    OFP: destination, take-off and en route) highlighted; everything else is faded to about 30 %: VATSIM and Polaris
    traffic but your own, FIR lines, airspace, airports not on the plan, ATC areas and the IFR/VFR chart overlays.
    Weather is not faded here (the corridor code, COR, fades it outside the route corridor).
-   On by default once a plan is loaded; the choice is kept. Hidden with no plan. Turning it on, and FIT, fly the map
-   to the whole route (about 0.6 to 0.9 s, ease-in-out, zoom and centre together like a flight; a jump with reduced
+   On by default once a plan is loaded; the choice is kept. (Until Dec 2026 a ROUTE button above FIT; the pilots wanted
+   it in the settings.) Turning it on with the map open, and FIT, fly the map to the whole route (about 0.6 to 0.9 s,
+   ease-in-out, zoom and centre together like a flight; a jump with reduced
    motion); a touch, a drag, the wheel or a zoom button stops the flight where it is.
    Contract (shared with COR): RM.on is the pilot's choice, rmOn() is true when route mode is in effect (on, and a
    plan with route points is loaded); a change redraws the map and sends document "pefb:routemode" {detail:{on}}. */
@@ -8302,7 +8347,6 @@ function rmAlts(){if(RM._ao===ofp)return RM._alts;RM._ao=ofp;const L=[],seen=new
 function rmAltsExtra(pts,altn){const have=new Set(pts.filter(q=>q.apt).map(q=>q.n));if(altn)have.add(altn.n);const ref=pts.length?pts[pts.length-1].lon:0;
   return rmAlts().filter(a=>!have.has(a.n)).map(a=>{let lo=a.lon;while(lo-ref>180)lo-=360;while(lo-ref<-180)lo+=360;return{n:a.n,lat:a.lat,lon:lo,alt:1}})}
 function rmPlanIcaos(){const x=O(),s=new Set([S(x.o.icao_code),S(x.d.icao_code)].map(v=>v.toUpperCase()).filter(Boolean));rmAlts().forEach(a=>s.add(a.n));return[...s]}
-function rmBtnHtml(){const has=rmHas();return `<button class="btn ic" id="rmBtn" aria-pressed="${rmOn()}" aria-label="Route mode" title="Route mode: the route stands out, the rest fades"${has?"":" hidden disabled"}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="18.5" r="2.3"/><circle cx="19" cy="5.5" r="2.3"/><path d="M6.9 17.1 10.6 13l3.1 2.1 3.7-7.6"/></svg><span>ROUTE</span></button>`}
 /* MapLibre layers faded in route mode (their own opacity, times RM.fade; airports of the plan stay full) */
 const RM_VEC=/^(fir-|oaip-|cna-|apt-pt$|apt-name$|ifr-|vfr-(?!hill$|rw$))/;
 const RM_PROPS={line:["line-opacity"],fill:["fill-opacity"],symbol:["text-opacity","icon-opacity"],circle:["circle-opacity","circle-stroke-opacity"],raster:["raster-opacity"]};
@@ -8338,12 +8382,12 @@ function rmVec(on){const m=typeof VEC!=="undefined"&&VEC.map;if(!m||!VEC.ready)r
 /* OVT runs once a frame from the chart painter: route mode steps back before it fades, and comes back after it restores */
 {const _s=ovtSync;ovtSync=function(){const ov=typeof ovtActive==="function"&&ovtActive(),was=typeof OVT!=="undefined"&&OVT.on;if(ov)try{rmVec(false)}catch(e){}
   const r=_s.apply(this,arguments);if(!ov&&was&&!OVT.on)try{rmVec(rmOn())}catch(e){}return r}}
-/* the class on the map, the button, and the event when route mode comes into or out of effect */
+/* the class on the map, and the event when route mode comes into or out of effect */
 function rmSync(){const on=rmOn(),w=document.querySelector(".mapwrap");if(w&&w.classList.contains("rm-on")!==on)w.classList.toggle("rm-on",on);
-  const b=document.getElementById("rmBtn");if(b){const has=rmHas();if(b.hidden===has){b.hidden=!has;b.disabled=!has}const p=String(on);if(b.getAttribute("aria-pressed")!==p)b.setAttribute("aria-pressed",p)}
   if(RM.last!==on){RM.last=on;queueMicrotask(()=>{try{document.dispatchEvent(new CustomEvent("pefb:routemode",{detail:{on}}))}catch(e){}})}}
 function rmSet(on){RM.on=!!on;store.set("rmOn",RM.on);rmSync();if(cur!=="map")return;drawMap();if(rmOn())rmFlyFit()}
-document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("#rmBtn");if(!b||b.disabled)return;rmSet(!RM.on)});
+/* the Route mode switch (Flight › Settings, Settings › Navigation) */
+document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-rmset]");if(!b)return;rmSet(b.dataset.rmset==="1");if(cur!=="map")render()});
 {const _d=drawMap0;drawMap0=function(){try{rmSync()}catch(e){}const r=_d.apply(this,arguments);try{rmVec(rmOn())}catch(e){}return r}}
 
 /* ---------- the flight to the route (route mode on, and FIT) ----------
@@ -8392,13 +8436,17 @@ function rmFly(t){rmFlyStop(false);if(typeof inrStop==="function")inrStop();if(t
 {const _f=ovFly;ovFly=function(){rmFlyStop(false);return _f.apply(this,arguments)}}
 document.head.insertAdjacentHTML("beforeend",`<style>/* RTM */
 :root{--rm-rte:#D0139F;--rm-case:#FFFFFF;--rm-lab:#6E0C55}
+/* SEG: the SID crimson (far enough from the en-route magenta to tell apart), the STAR green, the approach orange; a step
+   deeper on a light map. The route strip's SID, STAR and APP labels take the same colours. */
+:root{--sg-sid:#D42A45;--sg-star:#3B8A2A;--sg-app:#C9650C;--sg-awy-bg:#FFFFFF;--sg-awy-ink:#6E0C55}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--sg-sid:#FF5C72;--sg-star:#7CCB5C;--sg-app:#F39A3B;--sg-awy-bg:#1A0F22;--sg-awy-ink:#F6D8FF}}
+:root[data-theme="dark"]{--sg-sid:#FF5C72;--sg-star:#7CCB5C;--sg-app:#F39A3B;--sg-awy-bg:#1A0F22;--sg-awy-ink:#F6D8FF}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}}
 :root[data-theme="dark"]{--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}
-.screen[data-app="map"] .mapctl #rmBtn:not([hidden]){display:flex;flex-direction:column;gap:1px;align-items:center;font:700 8.5px var(--f-ui)!important;letter-spacing:.06em}
-.screen[data-app="map"] .mapctl #rmBtn svg{width:19px;height:19px}
-.screen[data-app="map"] .mapctl #rmBtn svg circle{fill:currentColor;stroke:none}
-.screen[data-app="map"] .mapctl #rmBtn[hidden]{display:none!important}
-@media (pointer:coarse){.screen[data-app="map"] .mapctl .btn#rmBtn:not([hidden]){border-top:3px solid var(--line)!important}.screen[data-app="map"] .mapctl #rmBtn:not([hidden])+#mapFit{border-top:0!important}}
+.rte.sg-sid{stroke:var(--sg-sid)}.rte.sg-star{stroke:var(--sg-star)}.rte.sg-app{stroke:var(--sg-app)}
+.mapwrap.rm-on .rte.sg-sid{stroke:var(--sg-sid)}.mapwrap.rm-on .rte.sg-star{stroke:var(--sg-star)}.mapwrap.rm-on .rte.sg-app{stroke:var(--sg-app)}
+.awy rect{fill:var(--sg-awy-bg);stroke:var(--magenta);stroke-width:1.4}.mapwrap.rm-on .awy rect{stroke:var(--rm-rte)}
+.awy text{fill:var(--sg-awy-ink);font-size:10.5px;font-weight:700;letter-spacing:.02em}
 .rte-case{fill:none;stroke:var(--rm-case);stroke-width:10;stroke-linejoin:round;stroke-linecap:round;opacity:.9}
 .rte-case.thin{stroke-width:7.5}
 .mapwrap.rm-on .rte{stroke:var(--rm-rte);stroke-width:5;opacity:1}
@@ -11669,7 +11717,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 /* ---------- More ---------- */
 V.more=()=>`<div class="fd">
   <section class="card fd-phone">${cardH("Flight","Also in Flight")}<div class="fd-list">${fdRow('data-ftgo="docs"',FT_I.docs,"Documents","Polaris manuals, SOPs and notices")}${fdRow('data-ftgo="messages"',FT_I.msg,"Messages","ACARS: ATC, dispatch and datalink")}${fdRow('data-ftgo="kneeboard"',FT_I.pad,"Scratch Pad","Notes, forms and handwriting")}</div></section>
-  <section class="card">${cardH("Flight","Instruments and settings")}<div class="fd-list">${fdRow('data-ftgo="pfd"','<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12.5h6l1.5 2h3l1.5-2h6M12 6.5v2"/>',"Backup PFD","Standby flight display, live from the simulator")}${fdRow("data-ftset",ST_I.gear||'<circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>',"Settings","Your SimBrief account, the map and its layers")}</div></section>
+  <section class="card">${cardH("Flight","Instruments and settings")}<div class="fd-list">${fdRow('data-ftgo="pfd"','<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12.5h6l1.5 2h3l1.5-2h6M12 6.5v2"/>',"Backup PFD","Standby flight display, live from the simulator")}${fdRow("data-ftset",ST_I.gear||'<circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>',"Settings","Your SimBrief account, the map, its layers and route mode")}</div></section>
   <p class="fd-foot">© Polaris Airways EFB Beta${EFB_BUILD?" · build "+esc(EFB_BUILD):""}</p></div>`;
 
 /* ---------- Flight › More: a menu above the tab bar (Nov 2026), not a page ----------
@@ -11687,7 +11735,7 @@ function ftmOpen(btn){const bar=ftBar();ftmClose(true);FTM.open=true;btn.setAttr
   const m=document.createElement("div");m.id="ftMenu";m.className="ftm";m.setAttribute("role","menu");m.setAttribute("aria-label","More");
   m.innerHTML=`<div class="ftm-h">${ofp._sample?"No plan loaded":esc(x.flight)+" · "+esc(S(x.o.icao_code))+" → "+esc(S(x.d.icao_code))}</div>`
     +(hid.length?`<div class="ftm-g">${hid.map(([k,t,v])=>item(`data-ftmgo="${v}"`,FT_I[k],t,"",k==="msg"?nmsg:0)).join("")}</div>`:"")
-    +`<div class="ftm-g">${item('data-ftmgo="pfd"',FTM_PFD,"Backup PFD","Standby display, live from the simulator")}${item("data-ftmset",ST_I.gear,"Settings","Your SimBrief account, the map and its layers")}</div>`
+    +`<div class="ftm-g">${item('data-ftmgo="pfd"',FTM_PFD,"Backup PFD","Standby display, live from the simulator")}${item("data-ftmset",ST_I.gear,"Settings","Your SimBrief account, the map, its layers and route mode")}</div>`
     +`<div class="ftm-f">Polaris Airways EFB Beta${typeof EFB_BUILD!=="undefined"&&EFB_BUILD?" · build "+esc(EFB_BUILD):""}</div>`;
   bar.appendChild(m);
   /* above the More button, its right edge with the button's, and inside the screen */
@@ -17206,7 +17254,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .cx-c:hover{background:var(--panel-2)}
 .cx-c small{font:700 9.5px var(--f-mono);letter-spacing:.06em;color:var(--label)}.cx-c b{font:700 12.5px var(--f-mono);white-space:nowrap}.cx-c em{font:600 10.5px var(--f-mono);font-style:normal;color:var(--label);white-space:nowrap}
 .cx-c.cx-apt small{color:var(--ink)}.cx-c.cx-apt b{color:var(--cyan,#4FC3F7)}
-.cx-c.cx-sid small{color:#D9548E}.cx-c.cx-star small{color:#7DB35F}.cx-c.cx-app small{color:#E8902F}.cx-c.cx-rte small{color:var(--magenta,#D63AF9)}.cx-c.cx-app em{color:#F2C200}.cx-c.cx-rte em{color:var(--magenta,#D63AF9)}
+.cx-c.cx-sid small{color:var(--sg-sid,#D9548E)}.cx-c.cx-star small{color:var(--sg-star,#7DB35F)}.cx-c.cx-app small{color:var(--sg-app,#E8902F)}.cx-c.cx-rte small{color:var(--magenta,#D63AF9)}.cx-c.cx-app em{color:#F2C200}.cx-c.cx-rte em{color:var(--magenta,#D63AF9)}
 .cx-c.cx-add b{color:var(--label);font-weight:600}
 .cx-c.cx-rte b{max-width:220px;overflow:hidden;text-overflow:ellipsis}
 .cx-ar{flex:none;align-self:center;width:7px;height:7px;border-top:1.6px solid var(--label);border-right:1.6px solid var(--label);transform:rotate(45deg);margin:0 3px 0 0;opacity:.6}
@@ -17620,6 +17668,7 @@ V.flset=()=>{
     [lsw("ifrAuto","Automatic IFR High / Low","Above FL180 High, below Low, from your live flight or the zoom",!!ML.ifrAuto)]);
   const lay=grp("Map layers",NAV_LY.map(l=>lsw(l[0],l[1],"",ML[l[0]]!==false)),"The same switches as the Layers button on the map.");
   const open=grp("When the map opens",[r("Follow my aircraft","Centres on your live vAMSYS flight and keeps it in view",sw("data-nvfollow",store.get("mapFollowOpen",false)===true,"Follow my aircraft"))])
+    +grp("Route",[r("Route mode","The route stands out and the rest fades; weather is judged along the route corridor. Needs a loaded plan",sw("data-rmset",store.get("rmOn",true)!==false,"Route mode"))],"FIT on the map shows the whole route. The corridor width is in the map’s Weather panel.")
     +(typeof rulSettingsHtml==="function"?rulSettingsHtml({grp,pick}):"")
     +grp("Sounds",[r("Alert sounds","Chimes and spoken callouts on the Map and the Backup PFD",sw("data-mapsnd",BP.set.snd!==false,"Alert sounds"))],"Off, the banners still show.");
   const all=grp("",[`<button class="st-r st-pick fs-all" data-fsall><span class="st-l">All EFB settings<small>Display, notifications, your account, the simulator PC and more</small></span>${stI("chev")}</button>`]);

@@ -1922,8 +1922,8 @@ document.addEventListener("pointerdown",e=>{const p=document.getElementById("wxP
 /* Map pop-ups open and close with a short animation. Every pop-up is shown and hidden through its `hidden` property,
    so that one setter is wrapped for these elements: showing plays the opening frames, hiding plays the closing ones
    and only then hides the element. Turned off when the device asks for reduced motion. */
-{const ANIM="#mlPanel,#wxPanel,#mapInfo,#msPanel,#rePanel,#ovPanel,#ovBar,#radarBar,#mtChip,#mapNote";
- const FROM={"#mlPanel":"translateY(-6px) scale(.96)","#wxPanel":"translateY(-6px) scale(.96)","#msPanel":"translateY(-8px)","#rePanel":"translateY(-8px)","#mtChip":"translateY(-8px)","#ovPanel":"translateY(-8px)"};
+{const ANIM="#mlPanel,#wxPanel,#mapInfo,#msPanel,#rePanel,#ovPanel,#ovBar,#radarBar,#mtChip,#mapNote,#fpPanel";/* + the Flight panel (Dec 2026) */
+ const FROM={"#mlPanel":"translateY(-6px) scale(.96)","#wxPanel":"translateY(-6px) scale(.96)","#msPanel":"translateY(-8px)","#rePanel":"translateY(-8px)","#mtChip":"translateY(-8px)","#ovPanel":"translateY(-8px)","#fpPanel":"translateX(-22px)"};
  const tf=el=>{for(const k in FROM)if(el.matches(k))return FROM[k];return"translateY(10px)"};
  const reduce=()=>{try{return matchMedia("(prefers-reduced-motion: reduce)").matches}catch(e){return false}};
  const D=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"hidden");
@@ -8026,8 +8026,46 @@ function loadSig(){if(!vam.url){SIG.err="Set the EFB server in Settings to show 
 function routePts0(){const x=O(),pts=[];let prev=null;const unwrap=lo=>{if(prev!=null){while(lo-prev>180)lo-=360;while(lo-prev<-180)lo+=360}prev=lo;return lo};
   const ap=(a,role)=>{const la=N(a.pos_lat),lo=N(a.pos_long);return la!=null&&lo!=null?{n:S(a.icao_code),lat:la,lon:unwrap(lo),apt:role}:null};
   const o=ap(x.o,"dep");if(o)pts.push(o);
-  x.fixes.forEach(f=>{const la=N(f.pos_lat),lo=N(f.pos_long);if(la!=null&&lo!=null&&S(f.ident)!==S(x.d.icao_code))pts.push({n:S(f.ident),lat:la,lon:unwrap(lo),toc:/^TO[CD]$/.test(S(f.ident))})});
+  x.fixes.forEach(f=>{const la=N(f.pos_lat),lo=N(f.pos_long);if(la!=null&&lo!=null&&S(f.ident)!==S(x.d.icao_code))pts.push({n:S(f.ident),lat:la,lon:unwrap(lo),toc:/^TO[CD]$/.test(S(f.ident)),v:S(f.via_airway).toUpperCase(),ss:S(f.is_sid_star)==="1"})});
   const d=ap(x.d,"arr");if(d)pts.push(d);const al=ap(x.a,"altn");return{pts,altn:al}}
+/* ---------- The route by segment (Dec 2026) ----------
+   The route line takes the colours of the route strip above the map: the SID rose, the en-route part magenta, the STAR
+   green, the approach orange, changing colour at the fix where one ends and the next begins (a STAR's entry fix is
+   reached by the route's own airway, so the green starts after it). Always, route mode or not.
+   rtLegs(pts): for each point i >= 1 the leg that ends there, {k: "sid" | "rte" | "star" | "app", a: the airway's name or
+   ""}. A leg's kind comes from the nav log's "via" (a SID or STAR name, an airway, DCT); on an edited route from the
+   point's own procedure (pk, set by Add to route) or airway (via), and for a plan fix the route still reaches from the
+   plan's fix before it, the nav log's via (as reRoute reads it). The leg into the destination keeps the last one's kind;
+   a TOC/TOD mark the kind of the leg it sits on. */
+function rtLegs(pts){const n=pts.length,K=new Array(n).fill(null);if(n<2)return K;const x=O(),e=reGet();
+  let sid="",star="";try{sid=String(rpCur("sid")||"").toUpperCase();star=String(rpCur("star")||"").toUpperCase()}catch(_){}
+  const proc=new Set((x.fixes||[]).filter(f=>S(f.is_sid_star)==="1").map(f=>S(f.via_airway).toUpperCase()));
+  const kv=(v,i)=>{v=String(v||"").toUpperCase();if(!v||v==="DCT")return{k:"rte",a:""};if(sid&&v===sid)return{k:"sid",a:""};if(star&&v===star)return{k:"star",a:""};
+    if(proc.has(v)||(reProc(v)&&!reAwy(v)))return{k:i<n/2?"sid":"star",a:""};return{k:"rte",a:reAwy(v)?v:""}};
+  if(e&&e.length===n){const nav=(x.fixes||[]).filter(f=>!/^TO[CD]$/.test(S(f.ident))&&S(f.ident)!==S(x.d.icao_code));let prev=-1;
+    const used=new Set(),same=(f,q)=>{if(S(f.ident)!==q.n)return false;const la=N(f.pos_lat),lo=N(f.pos_long);if(la==null||lo==null)return false;let dl=Math.abs(lo-q.lon)%360;if(dl>180)dl=360-dl;return Math.abs(la-q.lat)<.02&&dl<.02};
+    const idx=q=>{if(q.u)return -1;for(let i=Math.max(0,prev+1);i<nav.length;i++)if(!used.has(i)&&same(nav[i],q)){used.add(i);return i}for(let i=0;i<nav.length;i++)if(!used.has(i)&&same(nav[i],q)){used.add(i);return i}return -1};
+    for(let i=1;i<n-1;i++){const q=e[i],k=idx(q);
+      K[i]=q.pk?{k:q.pk==="app"||q.pk==="star"?q.pk:"sid",a:""}:q.via?kv(q.via,i):k>=0&&k===prev+1?kv(nav[k].via_airway,i):{k:"rte",a:""};prev=k>=0?k:-99}}
+  else for(let i=1;i<n-1;i++){const q=pts[i];K[i]=q.toc?null:kv(q.v,i)}
+  for(let i=n-2;i>=1;i--)if(!K[i])K[i]=K[i+1]||{k:"rte",a:""};
+  for(let i=1;i<n-1;i++)if(!K[i])K[i]={k:"rte",a:""};
+  K[n-1]={k:n>2?K[n-2].k:"rte",a:""};K[0]=K[1];return K}
+/* the airway's name on the line (W56): a shield on each stretch long enough to hold one, again every ~420 px along a
+   long one; a label of the placer, so it moves along the stretch to keep clear of the waypoints and their names, and is
+   left out where there is no room */
+function rtShields(pts,K,PP,w,h){let out="";const n=pts.length;
+  for(let i=1;i<n;){const a=K[i]&&K[i].a;if(!a){i++;continue}let j=i;while(j+1<n&&K[j+1]&&K[j+1].a===a)j++;
+    const Q=PP.slice(i-1,j+1),L=[0];for(let m=1;m<Q.length;m++)L.push(L[m-1]+Math.hypot(Q[m][0]-Q[m-1][0],Q[m][1]-Q[m-1][1]));
+    const T=L[L.length-1],sw=Math.round(a.length*7+10),sh=16;
+    if(T>=sw+28){const cnt=Math.min(40,Math.max(1,Math.floor(T/420))),lo=sw/2+10,hi=T-sw/2-10;
+      const at=d=>{let m=1;while(m<L.length-1&&L[m]<d)m++;const f=(d-L[m-1])/((L[m]-L[m-1])||1);return[Q[m-1][0]+(Q[m][0]-Q[m-1][0])*f,Q[m-1][1]+(Q[m][1]-Q[m-1][1])*f]};
+      for(let c=0;c<cnt;c++){const d0=T*(c+.5)/cnt,A=at(d0);if(A[0]<-sw||A[1]<-sh||A[0]>w+sw||A[1]>h+sh)continue;
+        const C=[0,-40,40,-80,80,-130,130].map(o=>{const p=at(Math.min(hi,Math.max(lo,d0+o)));return[p[0]-A[0]-sw/2,p[1]-A[1]-sh/2]});
+        out+=lblAdd({id:"awy:"+a+":"+S(pts[i-1].n)+":"+c,pri:LBL_P.wpt+.2,k:"awy",x:A[0],y:A[1],w:sw,h:sh,c:C,
+          draw:(x0,y0)=>`<g class="awy"><rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${sw}" height="${sh}" rx="4"/><text x="${(x0+sw/2).toFixed(1)}" y="${(y0+sh-4.5).toFixed(1)}" text-anchor="middle">${esc(a)}</text></g>`})}}
+    i=j+1}
+  return out}
 const MSZ={el:null,w:0,h:0,ro:null};
 const mapSize=()=>{let el=MSZ.el;if(!el||!el.isConnected){el=$("#mapSvg");if(!el){MSZ.el=null;return{w:0,h:0}}MSZ.el=el;MSZ.w=el.clientWidth;MSZ.h=el.clientHeight;
   try{if(!MSZ.ro)MSZ.ro=new ResizeObserver(es=>{for(const e of es)if(e.target===MSZ.el){MSZ.w=MSZ.el.clientWidth;MSZ.h=MSZ.el.clientHeight}});else MSZ.ro.disconnect();MSZ.ro.observe(el)}catch(e){MSZ.el=null;return{w:el.clientWidth,h:el.clientHeight}}}
@@ -8137,7 +8175,12 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   /* the latitude/longitude grid: drawn on the map canvas (gratDraw) */
   const _rp=routePts(),{pts,altn}=_rp;const wxm={};wxFor(O()).forEach(a=>{const m=decodeMetar(a[3]);if(m)wxm[S(a[2].icao_code)]=m.cat});
   /* RTM */const _rm=typeof rmOn==="function"&&rmOn();
-  if(pts.length>1){const _pp=pts.map(q=>P(q.lat,q.lon).join(",")).join(" ");/* RTM: a casing under the route keeps it readable on every base map */if(_rm)s+=`<polyline class="rte-case${z>=12?" thin":""}" points="${_pp}"/>`;s+=`<polyline class="rte${z>=12?" thin":""}${_rp.edited?" mod":""}" points="${_pp}"/>`}
+  if(pts.length>1){const _P=pts.map(q=>P(q.lat,q.lon)),_pp=_P.map(p=>p.join(",")).join(" ");/* RTM: a casing under the route keeps it readable on every base map */if(_rm)s+=`<polyline class="rte-case${z>=12?" thin":""}" points="${_pp}"/>`;
+    /* SEG: the route by segment, SID / en route / STAR / approach, and the airways' names */
+    const _c=`${z>=12?" thin":""}${_rp.edited?" mod":""}`;let _K=null;try{_K=rtLegs(pts)}catch(e){MAP._drawErr="route colours: "+mapErrText(e)}
+    if(!_K)s+=`<polyline class="rte${_c}" points="${_pp}"/>`;
+    else{let a=0;for(let i=1;i<pts.length;i++){const k=_K[i].k;if(i===pts.length-1||_K[i+1].k!==k){s+=`<polyline class="rte sg-${k}${_c}" points="${_P.slice(a,i+1).map(p=>p.join(",")).join(" ")}"/>`;a=i}}
+      if(z>=4)try{s+=rtShields(pts,_K,_P,w,h)}catch(e){MAP._drawErr="airway names: "+mapErrText(e)}}}
   s+=aptLabels;
   if(altn&&pts.length){const d=pts[pts.length-1],a=P(d.lat,d.lon),b=P(altn.lat,altn.lon);s+=`<line class="altn" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`}
   /* Declutter: airports always, labels placed where they don't collide; waypoints only when zoomed in and spaced out. */
@@ -8393,8 +8436,17 @@ function rmFly(t){rmFlyStop(false);if(typeof inrStop==="function")inrStop();if(t
 {const _f=ovFly;ovFly=function(){rmFlyStop(false);return _f.apply(this,arguments)}}
 document.head.insertAdjacentHTML("beforeend",`<style>/* RTM */
 :root{--rm-rte:#D0139F;--rm-case:#FFFFFF;--rm-lab:#6E0C55}
+/* SEG: the SID crimson (far enough from the en-route magenta to tell apart), the STAR green, the approach orange; a step
+   deeper on a light map. The route strip's SID, STAR and APP labels take the same colours. */
+:root{--sg-sid:#D42A45;--sg-star:#3B8A2A;--sg-app:#C9650C;--sg-awy-bg:#FFFFFF;--sg-awy-ink:#6E0C55}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--sg-sid:#FF5C72;--sg-star:#7CCB5C;--sg-app:#F39A3B;--sg-awy-bg:#1A0F22;--sg-awy-ink:#F6D8FF}}
+:root[data-theme="dark"]{--sg-sid:#FF5C72;--sg-star:#7CCB5C;--sg-app:#F39A3B;--sg-awy-bg:#1A0F22;--sg-awy-ink:#F6D8FF}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}}
 :root[data-theme="dark"]{--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}
+.rte.sg-sid{stroke:var(--sg-sid)}.rte.sg-star{stroke:var(--sg-star)}.rte.sg-app{stroke:var(--sg-app)}
+.mapwrap.rm-on .rte.sg-sid{stroke:var(--sg-sid)}.mapwrap.rm-on .rte.sg-star{stroke:var(--sg-star)}.mapwrap.rm-on .rte.sg-app{stroke:var(--sg-app)}
+.awy rect{fill:var(--sg-awy-bg);stroke:var(--magenta);stroke-width:1.4}.mapwrap.rm-on .awy rect{stroke:var(--rm-rte)}
+.awy text{fill:var(--sg-awy-ink);font-size:10.5px;font-weight:700;letter-spacing:.02em}
 .rte-case{fill:none;stroke:var(--rm-case);stroke-width:10;stroke-linejoin:round;stroke-linecap:round;opacity:.9}
 .rte-case.thin{stroke-width:7.5}
 .mapwrap.rm-on .rte{stroke:var(--rm-rte);stroke-width:5;opacity:1}
@@ -8691,7 +8743,7 @@ document.addEventListener("click",async e=>{
   if(t.id==="chBack"){CH.sel=null;chDrop();render();return}
   if(t.id==="mapIn"||t.id==="mapOut"){mapZoomSmooth(t.id==="mapIn"?1:-1);return}
   if(t.id==="mapFit"){MAP.follow=false;/* RTM: a smooth flight to the whole route */rmFlyFit();const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","false");return}
-  if(t.id==="mapMe"){const me=mapMine();if(!me)return;mapFollowSet(!MAP.follow);if(MAP.follow){MAP.z=Math.max(MAP.z,me.groundspeed<60?15:9);mapFollow()}drawMap();updMapNote();return}
+  if(t.id==="mapMe"){const me=mapMine();if(!me)return;if(MAP.follow||typeof meFly!=="function"||!meFly(me)){mapFollowSet(!MAP.follow);if(MAP.follow){MAP.z=Math.max(MAP.z,me.groundspeed<60?15:9);mapFollow()}drawMap();updMapNote()}return}
   
   if(t.dataset.ml){const k=t.dataset.ml;ML[k]=!ML[k];store.set("mapL",ML);if(k==="tiles")MAP.tileFail=false;t.setAttribute("aria-pressed",String(ML[k]));if(MAP.sel&&((k==="traffic"&&MAP.sel.t==="ac")||(k==="sig"&&MAP.sel.t==="sig"))){MAP.sel=null;mapInfo()}mapLoadAll();drawMap();updMapNote();return}
   if(t.id==="mapX"){MAP.sel=null;mapInfo();drawMap();return}
@@ -17202,7 +17254,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .cx-c:hover{background:var(--panel-2)}
 .cx-c small{font:700 9.5px var(--f-mono);letter-spacing:.06em;color:var(--label)}.cx-c b{font:700 12.5px var(--f-mono);white-space:nowrap}.cx-c em{font:600 10.5px var(--f-mono);font-style:normal;color:var(--label);white-space:nowrap}
 .cx-c.cx-apt small{color:var(--ink)}.cx-c.cx-apt b{color:var(--cyan,#4FC3F7)}
-.cx-c.cx-sid small{color:#D9548E}.cx-c.cx-star small{color:#7DB35F}.cx-c.cx-app small{color:#E8902F}.cx-c.cx-rte small{color:var(--magenta,#D63AF9)}.cx-c.cx-app em{color:#F2C200}.cx-c.cx-rte em{color:var(--magenta,#D63AF9)}
+.cx-c.cx-sid small{color:var(--sg-sid,#D9548E)}.cx-c.cx-star small{color:var(--sg-star,#7DB35F)}.cx-c.cx-app small{color:var(--sg-app,#E8902F)}.cx-c.cx-rte small{color:var(--magenta,#D63AF9)}.cx-c.cx-app em{color:#F2C200}.cx-c.cx-rte em{color:var(--magenta,#D63AF9)}
 .cx-c.cx-add b{color:var(--label);font-weight:600}
 .cx-c.cx-rte b{max-width:220px;overflow:hidden;text-overflow:ellipsis}
 .cx-ar{flex:none;align-self:center;width:7px;height:7px;border-top:1.6px solid var(--label);border-right:1.6px solid var(--label);transform:rotate(45deg);margin:0 3px 0 0;opacity:.6}
@@ -18988,6 +19040,66 @@ document.addEventListener("change",e=>{const t=e.target;if(!t||!t.matches||!t.ma
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-nvobsx]");if(!t)return;const o=XS.obs||{};nvObsSend({on:!!o.on,port:o.port||4455,pw:""})});
 
 try{wzApply()}catch(e){}
+
+/* ---------- Motion, part 2 (Dec 2026) ----------
+   1. The Map's panels close the way they open. Most of them already did (the hidden setter above); the Flight panel
+      joins that list. Taxi route, Share and Drawing are taken out (remove) when closed, and the chart bar empties itself
+      as it hides, so for these a copy of what was on screen is left in their place for the closing motion, then removed.
+      The copy has no ids, is inert and hidden from assistive tech, so nothing finds it, taps it or reads it.
+   2. The toast comes in from below and fades out the same way. 3. Charts: a chart slides in from the right when opened;
+      "‹ List" brings the list back from the left (on a phone), or fades the panel (side by side). 4. ME flies to the
+      aircraft the way FIT flies to the route, and starts following it when it gets there (a touch on the way stops
+      both). All of it is off with Reduce motion. */
+const FXO_SEL="#txrPanel,#shPanel,#anPanel,#ovBar,#toast";
+const fxoOff=()=>reduced()||document.documentElement.classList.contains("a11y-rm");
+/* where each scrolling part of a panel was, so the copy shows the same lines */
+document.addEventListener("scroll",e=>{const t=e.target;if(t&&t.nodeType===1&&t.closest&&t.closest(FXO_SEL))t._fxoY=t.scrollTop},true);
+function fxoGhost(el,parent,next){try{if(fxoOff()||!parent||!parent.isConnected||!el||el.classList.contains("fxo")||!el.childNodes.length)return;
+    const g=el.cloneNode(true);g.removeAttribute("hidden");g.removeAttribute("id");g.querySelectorAll("[id]").forEach(n=>n.removeAttribute("id"));
+    g.setAttribute("aria-hidden","true");g.inert=true;g.classList.add("fxo",el.id==="toast"?"fxo-toast":"fxo-pop");
+    parent.insertBefore(g,next&&next.parentNode===parent?next:null);
+    const A=[el,...el.querySelectorAll("*")],B=[g,...g.querySelectorAll("*")];A.forEach((a,i)=>{if(a._fxoY&&B[i])B[i].scrollTop=a._fxoY});
+    let gone=false;const done=()=>{if(gone)return;gone=true;g.remove()};g.addEventListener("animationend",e=>{if(e.target===g)done()});setTimeout(done,450)}catch(e){}}
+/* Taxi route, Share and Drawing: closed by taking the panel out */
+{const _u=txrUi;txrUi=function(){const el=document.getElementById("txrPanel"),p=el&&el.parentNode,n=el&&el.nextSibling,h=el&&!el.hidden;const r=_u.apply(this,arguments);if(el&&h&&!el.isConnected)fxoGhost(el,p,n);return r}}
+{const _u=shUi;shUi=function(){const el=document.getElementById("shPanel"),p=el&&el.parentNode,n=el&&el.nextSibling,h=el&&!el.hidden;const r=_u.apply(this,arguments);if(el&&h&&!el.isConnected)fxoGhost(el,p,n);return r}}
+{const _u=anUi;anUi=function(){const el=document.getElementById("anPanel"),p=el&&el.parentNode,n=el&&el.nextSibling,h=el&&!el.hidden;const r=_u.apply(this,arguments);if(el&&h&&!el.isConnected)fxoGhost(el,p,n);return r}}
+/* the chart bar: the copy is made before it empties; its own (now empty) closing frames are skipped to the end */
+{const _u=ovUi;ovUi=function(){const bar=document.getElementById("ovBar");let made=false;
+    if(bar&&!bar.hidden&&bar.childNodes.length&&!(typeof OV!=="undefined"&&OV.sel)&&!fxoOff()){fxoGhost(bar,bar.parentNode,bar.nextSibling);made=true}
+    const r=_u.apply(this,arguments);if(made&&bar._efbOut&&!bar.childNodes.length)try{bar._efbOut.finish()}catch(e){}return r}}
+/* the toast: in from below (CSS), out as a copy */
+toast=function(msg){const t=$("#toast");if(!t)return;t.textContent=msg;t.hidden=false;clearTimeout(toast._t);toast._t=setTimeout(()=>{fxoGhost(t,t.parentNode,t.nextSibling);t.hidden=true},2400)};
+/* 3. Charts: open and back */
+const CHFX={k:"",at:0};
+document.addEventListener("click",e=>{if(cur!=="charts"||fxoOff()||!e.target.closest)return;const t=e.target.closest("#view [data-chpdf],#view #chBack");if(!t)return;CHFX.k=t.id==="chBack"?"back":"open";CHFX.at=Date.now()},true);
+{const _r=render;render=function(){const v=_r.apply(this,arguments);try{if(CHFX.k&&cur==="charts"&&Date.now()-CHFX.at<600){const k=CHFX.k;CHFX.k="";
+    const pn=document.querySelector("#view .chpanel"),ls=document.querySelector("#view .chlist"),wide=!!(pn&&pn.offsetParent);/* side by side: the panel stays on screen with no chart */
+    const el=k==="open"?pn:wide?pn:ls,cls=k==="open"?"chfx-r":wide?"chfx-f":"chfx-l";
+    if(el){el.classList.remove("chfx-r","chfx-l","chfx-f");void el.offsetWidth;el.classList.add(cls)}}}catch(e){}return v}}
+document.addEventListener("animationend",e=>{const t=e.target;if(t&&t.classList&&(t.classList.contains("chpanel")||t.classList.contains("chlist")))t.classList.remove("chfx-r","chfx-l","chfx-f")});
+/* 4. ME: true when a flight to the aircraft has started (follow starts when it lands) */
+function meFly(me){if(fxoOff()||typeof rmFly!=="function"||cur!=="map")return false;const z=Math.min(ZMAX,Math.max(MAP.z,me.groundspeed<60?15:9)),T={lat:me.lat,lon:me.lon,z};
+  const b=$("#mapMe");if(b)b.setAttribute("aria-pressed","true");rmFly(T);
+  const land=()=>{if(RMF.raf){requestAnimationFrame(land);return}
+    let dl=MAP.c?Math.abs(MAP.c.lon-T.lon)%360:999;if(dl>180)dl=360-dl;
+    const there=!!MAP.c&&cur==="map"&&Math.abs(MAP.c.lat-Math.max(-85,Math.min(85,T.lat)))<1e-6&&dl<1e-6&&Math.abs(MAP.z-Math.max(mapMinZ(),T.z))<1e-6;
+    if(there){mapFollowSet(true);mapFollow();drawMap();updMapNote()}else mapFollowSet(false)};
+  requestAnimationFrame(land);return true}
+document.head.insertAdjacentHTML("beforeend",`<style>
+.fxo{pointer-events:none!important;animation:fxoPop .14s cubic-bezier(.4,0,1,1) forwards!important}
+.fxo.fxo-toast{animation:fxoToast .2s ease-in forwards!important}
+@keyframes fxoPop{to{opacity:0;translate:0 -8px}}
+@keyframes fxoToast{to{opacity:0;translate:0 6px}}
+.toast:not([hidden]):not(.fxo){animation:fxoToastIn .24s cubic-bezier(.2,.9,.3,1)}
+@keyframes fxoToastIn{from{opacity:0;translate:0 10px}}
+#view .chpanel.chfx-r{animation:vwR .28s cubic-bezier(.2,.85,.25,1)}
+#view .chlist.chfx-l{animation:vwL .28s cubic-bezier(.2,.85,.25,1)}
+#view .chpanel.chfx-f{animation:vwFade .22s ease-out}
+@media (prefers-reduced-motion:reduce){.toast,#view .chpanel,#view .chlist{animation:none!important}}
+:root.a11y-rm .toast,:root.a11y-rm #view .chpanel,:root.a11y-rm #view .chlist{animation:none!important}
+</style>`);
+
 
 })();
 

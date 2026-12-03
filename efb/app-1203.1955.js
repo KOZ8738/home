@@ -8176,12 +8176,17 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
   /* the latitude/longitude grid: drawn on the map canvas (gratDraw) */
   const _rp=routePts(),{pts,altn}=_rp;const wxm={};wxFor(O()).forEach(a=>{const m=decodeMetar(a[3]);if(m)wxm[S(a[2].icao_code)]=m.cat});
   /* RTM */const _rm=typeof rmOn==="function"&&rmOn();
-  if(pts.length>1){const _P=pts.map(q=>P(q.lat,q.lon)),_pp=_P.map(p=>p.join(",")).join(" ");/* RTM: a casing under the route keeps it readable on every base map */if(_rm)s+=`<polyline class="rte-case${z>=12?" thin":""}" points="${_pp}"/>`;
+  if(pts.length>1){const _P=pts.map(q=>P(q.lat,q.lon)),_pp=_P.map(p=>p.join(",")).join(" ");
     /* SEG: the route by segment, SID / en route / STAR / approach, and the airways' names */
     const _c=`${z>=12?" thin":""}${_rp.edited?" mod":""}`;let _K=null;try{_K=rtLegs(pts)}catch(e){MAP._drawErr="route colours: "+mapErrText(e)}
-    if(!_K)s+=`<polyline class="rte${_c}" points="${_pp}"/>`;
-    else{let a=0;for(let i=1;i<pts.length;i++){const k=_K[i].k;if(i===pts.length-1||_K[i+1].k!==k){s+=`<polyline class="rte sg-${k}${_c}" points="${_P.slice(a,i+1).map(p=>p.join(",")).join(" ")}"/>`;a=i}}
-      if(z>=4)try{s+=rtShields(pts,_K,_P,w,h)}catch(e){MAP._drawErr="airway names: "+mapErrText(e)}}}
+    const _sg=[];if(!_K)_sg.push(["",_pp]);
+    else{let a=0;for(let i=1;i<pts.length;i++){const k=_K[i].k;if(i===pts.length-1||_K[i+1].k!==k){_sg.push([" sg-"+k,_P.slice(a,i+1).map(p=>p.join(",")).join(" ")]);a=i}}}
+    const _ln=cl=>_sg.map(g=>`<polyline class="${cl}${g[0]}${_c}" points="${g[1]}"/>`).join("");
+    /* RTM: route mode draws the line as Navigraph does, wide, with a thin darker edge of each segment's own colour in place
+       of a casing: every edge first, then every core over them (so no edge shows across a join), all in one group made
+       see-through once (rte-g), so where two segments overlap, or a core lies on its edge, the line is not darker */
+    s+=_rm?`<g class="rte-g">${_ln("rte-e")}${_ln("rte")}</g>`:_ln("rte");
+    if(_K&&z>=4)try{s+=rtShields(pts,_K,_P,w,h)}catch(e){MAP._drawErr="airway names: "+mapErrText(e)}}
   s+=aptLabels;
   if(altn&&pts.length){const d=pts[pts.length-1],a=P(d.lat,d.lon),b=P(altn.lat,altn.lon);s+=`<line class="altn" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`}
   /* Declutter: airports always, labels placed where they don't collide; waypoints only when zoomed in and spaced out. */
@@ -8198,13 +8203,15 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
     const wd=q.n.length*8.4+(cat?6+cat.length*8.4:0)+2;/* LBL: always shown, at the first free place round the airport */
     labs+=lblAdd({id:"plan:"+q.n,pri:LBL_P.plan+(q.alt?.1:0),must:true,k:"plan",x:X,y:Y,w:wd,h:17,c:lblRing(wd,17,13),draw:ltx("lbl1 "+(q.alt?"altl":"aptl"),wd,17,esc(q.n)+(cat?`<tspan class="wx-${cat}" dx="5">${cat}</tspan>`:""))})});
   mapLayer("metar",()=>{const sk=new Set(apts.map(q=>q.n));const mt=mtDraw(P,z,w,h,V,sk,hit,take,place,tx);marks+=mt.marks;labs+=mt.labs});
-  const showFix=z>=5||RE.on;
+  /* RTM: route mode shows the route's waypoints, and their names, from further out (as Navigraph does): marks from z4,
+     names from z4.5 where the label placer finds room; the marks thinned less than before (they were from z5, names z6) */
+  const showFix=z>=(_rm?4:5)||RE.on;
   if(showFix){const shown=aptXY.map(a=>[a.X,a.Y]);
     pts.filter(q=>!q.apt).forEach(q=>{const [X,Y]=P(q.lat,q.lon);if(X<-20||Y<-20||X>w+20||Y>h+20)return;
-      const near=shown.some(o=>Math.hypot(o[0]-X,o[1]-Y)<(q.toc?18:_rm?(z<6?46:z<8?34:26):24));/* RTM: route mode thins the waypoints more when zoomed out */if(near&&!RE.on)return;shown.push([X,Y]);
+      const near=shown.some(o=>Math.hypot(o[0]-X,o[1]-Y)<(q.toc?18:_rm?(z<5?30:z<6?24:20):24));/* RTM: route mode thins the waypoints more when zoomed out */if(near&&!RE.on)return;shown.push([X,Y]);
       if(q.toc)marks+=`<circle class="toc" cx="${X}" cy="${Y}" r="3.5"/>`;else if(q.u)marks+=`<rect class="ufix" x="${X-4.5}" y="${Y-4.5}" width="9" height="9" transform="rotate(45 ${X} ${Y})"/>`;else marks+=`<path class="fix" d="M${X} ${Y-5}l4.5 8h-9z"/>`;
       boxes.push([X-6,Y-6,X+6,Y+6]);/* LBL */lblObs(X-6,Y-6,X+6,Y+6,LBL_P.wpt);
-      if(z>=6||RE.on){const wd=q.n.length*7.4+2;labs+=lblAdd({id:"wpt:"+q.n+":"+Math.round(q.lat*100)+","+Math.round(q.lon*100),pri:LBL_P.wpt,k:"wpt",x:X,y:Y,w:wd,h:15,c:lblRing(wd,15,8),draw:ltx(q.toc?"tocl":"fixl",wd,15,esc(q.n))})}})}
+      if(z>=(_rm?4.5:6)||RE.on){const wd=q.n.length*7.4+2;labs+=lblAdd({id:"wpt:"+q.n+":"+Math.round(q.lat*100)+","+Math.round(q.lon*100),pri:LBL_P.wpt,k:"wpt",x:X,y:Y,w:wd,h:15,c:lblRing(wd,15,8),draw:ltx(q.toc?"tocl":"fixl",wd,15,esc(q.n))})}})}
   s+=mapLayer("winds",()=>wnDraw(P,z,w,h,V))+mapLayer("pireps",()=>prDraw(P,z,w,h,V))+marks+labs+mapLayer("drawing",()=>typeof anSvg==="function"?anSvg(P,w,h):"")+mapLayer("measure",()=>msSvg(P,w,h))+mapLayer("route edit",()=>reSvg(P,w,h));
   if(ML.traffic&&MAP.live)s+=mapLayer("traffic",()=>{let s="";MAP.live.forEach((f,i)=>{if(!f||!isFinite(f.lat)||!isFinite(f.lon))return;let lo=f.lon;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;const [X,Y]=P(f.lat,lo);if(X<-40||Y<-40||X>w+40||Y>h+40)return;
     const mine=!!(vam.user&&f.pilot&&f.pilot.toLowerCase()===vam.user.toLowerCase());const sel=MAP.sel&&MAP.sel.t==="ac"&&MAP.sel.i===i;
@@ -8445,13 +8452,24 @@ document.head.insertAdjacentHTML("beforeend",`<style>/* RTM */
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}}
 :root[data-theme="dark"]{--rm-rte:#FF5AD9;--rm-case:#05080A;--rm-lab:#FFC4F0}
 .rte.sg-sid{stroke:var(--sg-sid)}.rte.sg-star{stroke:var(--sg-star)}.rte.sg-app{stroke:var(--sg-app)}
-.mapwrap.rm-on .rte.sg-sid{stroke:var(--sg-sid)}.mapwrap.rm-on .rte.sg-star{stroke:var(--sg-star)}.mapwrap.rm-on .rte.sg-app{stroke:var(--sg-app)}
 .awy rect{fill:var(--sg-awy-bg);stroke:var(--magenta);stroke-width:1.4}.mapwrap.rm-on .awy rect{stroke:var(--rm-rte)}
 .awy text{fill:var(--sg-awy-ink);font-size:10.5px;font-weight:700;letter-spacing:.02em}
-.rte-case{fill:none;stroke:var(--rm-case);stroke-width:10;stroke-linejoin:round;stroke-linecap:round;opacity:.9}
-.rte-case.thin{stroke-width:7.5}
-.mapwrap.rm-on .rte{stroke:var(--rm-rte);stroke-width:5;opacity:1}
-.mapwrap.rm-on .rte.thin{stroke-width:3.6}
+/* RTM: the route line in route mode, as Navigraph draws it: about 10 px across (an 8 px core and, in place of a casing, a
+   1 px edge each side a shade darker than the core's own colour), 70% opaque for the whole route at once (rte-g). The
+   cores a little livelier than the strip's colours (--rl-*): at 70% the dark map's navy sea would grey them and the
+   light map's pale ground wash them out. Each edge (--rl-*-e) about half as bright as its core. */
+:root{--rl-rte:#CC0590;--rl-sid:#D20A26;--rl-star:#188500;--rl-app:#E66000;--rl-rte-e:#7A0356;--rl-sid-e:#7E0617;--rl-star-e:#0E5000;--rl-app-e:#8A3A00}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--rl-rte:#FF38C4;--rl-sid:#FF3A4E;--rl-star:#7AD838;--rl-app:#FF901C;--rl-rte-e:#8C1F6C;--rl-sid-e:#8C202B;--rl-star-e:#43771F;--rl-app-e:#8C4F0F}}
+:root[data-theme="dark"]{--rl-rte:#FF38C4;--rl-sid:#FF3A4E;--rl-star:#7AD838;--rl-app:#FF901C;--rl-rte-e:#8C1F6C;--rl-sid-e:#8C202B;--rl-star-e:#43771F;--rl-app-e:#8C4F0F}
+.mapwrap.rm-on .rte-g{opacity:.7}
+.mapwrap.rm-on .rte{stroke:var(--rl-rte);stroke-width:8;opacity:1}
+.mapwrap.rm-on .rte.thin{stroke-width:5.2}
+.mapwrap.rm-on .rte.sg-sid{stroke:var(--rl-sid)}.mapwrap.rm-on .rte.sg-star{stroke:var(--rl-star)}.mapwrap.rm-on .rte.sg-app{stroke:var(--rl-app)}
+.rte-e{fill:none;stroke:var(--rl-rte-e);stroke-width:10;stroke-linejoin:round;stroke-linecap:round}
+.rte-e.thin{stroke-width:7.2}
+.rte-e.sg-sid{stroke:var(--rl-sid-e)}.rte-e.sg-star{stroke:var(--rl-star-e)}.rte-e.sg-app{stroke:var(--rl-app-e)}
+/* an edited route stays dashed in route mode: at 8 px the round caps closed the 4 px gaps; core and edge dashed alike */
+.mapwrap.rm-on .rte.mod,.rte-e.mod{stroke-dasharray:16 9;stroke-linecap:butt}
 .mapwrap.rm-on .altn{stroke-width:2.8}
 .rm-ring{fill:none;stroke:var(--rm-rte);stroke-width:3;opacity:.95}
 .rm-ring.alt{stroke:var(--bronze);stroke-dasharray:4 3}

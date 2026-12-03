@@ -8203,13 +8203,16 @@ function drawMap0(){const el=$("#mapSvg");if(!el)return;const {w,h}=mapSize();if
     const wd=q.n.length*8.4+(cat?6+cat.length*8.4:0)+2;/* LBL: always shown, at the first free place round the airport */
     labs+=lblAdd({id:"plan:"+q.n,pri:LBL_P.plan+(q.alt?.1:0),must:true,k:"plan",x:X,y:Y,w:wd,h:17,c:lblRing(wd,17,13),draw:ltx("lbl1 "+(q.alt?"altl":"aptl"),wd,17,esc(q.n)+(cat?`<tspan class="wx-${cat}" dx="5">${cat}</tspan>`:""))})});
   mapLayer("metar",()=>{const sk=new Set(apts.map(q=>q.n));const mt=mtDraw(P,z,w,h,V,sk,hit,take,place,tx);marks+=mt.marks;labs+=mt.labs});
-  const showFix=z>=5||RE.on;
+  /* RTM: route mode shows the route's waypoints and their names at every zoom (as Navigraph does): an ocean crossing fits
+     the screen only far out. Thinned by the room on screen (a mark at least 20-36 px from the last one shown), names put
+     where the label placer finds room. Outside route mode: marks from z5, names from z6 */
+  const showFix=_rm||z>=5||RE.on;
   if(showFix){const shown=aptXY.map(a=>[a.X,a.Y]);
     pts.filter(q=>!q.apt).forEach(q=>{const [X,Y]=P(q.lat,q.lon);if(X<-20||Y<-20||X>w+20||Y>h+20)return;
-      const near=shown.some(o=>Math.hypot(o[0]-X,o[1]-Y)<(q.toc?18:_rm?(z<6?46:z<8?34:26):24));/* RTM: route mode thins the waypoints more when zoomed out */if(near&&!RE.on)return;shown.push([X,Y]);
+      const near=shown.some(o=>Math.hypot(o[0]-X,o[1]-Y)<(q.toc?18:_rm?(z<4?36:z<5?30:z<6?24:20):24));/* RTM: route mode thins the waypoints more when zoomed out */if(near&&!RE.on)return;shown.push([X,Y]);
       if(q.toc)marks+=`<circle class="toc" cx="${X}" cy="${Y}" r="3.5"/>`;else if(q.u)marks+=`<rect class="ufix" x="${X-4.5}" y="${Y-4.5}" width="9" height="9" transform="rotate(45 ${X} ${Y})"/>`;else marks+=`<path class="fix" d="M${X} ${Y-5}l4.5 8h-9z"/>`;
       boxes.push([X-6,Y-6,X+6,Y+6]);/* LBL */lblObs(X-6,Y-6,X+6,Y+6,LBL_P.wpt);
-      if(z>=6||RE.on){const wd=q.n.length*7.4+2;labs+=lblAdd({id:"wpt:"+q.n+":"+Math.round(q.lat*100)+","+Math.round(q.lon*100),pri:LBL_P.wpt,k:"wpt",x:X,y:Y,w:wd,h:15,c:lblRing(wd,15,8),draw:ltx(q.toc?"tocl":"fixl",wd,15,esc(q.n))})}})}
+      if(_rm||z>=6||RE.on){const wd=q.n.length*7.4+2;labs+=lblAdd({id:"wpt:"+q.n+":"+Math.round(q.lat*100)+","+Math.round(q.lon*100),pri:LBL_P.wpt,k:"wpt",x:X,y:Y,w:wd,h:15,c:lblRing(wd,15,8),draw:ltx(q.toc?"tocl":"fixl",wd,15,esc(q.n))})}})}
   s+=mapLayer("winds",()=>wnDraw(P,z,w,h,V))+mapLayer("pireps",()=>prDraw(P,z,w,h,V))+marks+labs+mapLayer("drawing",()=>typeof anSvg==="function"?anSvg(P,w,h):"")+mapLayer("measure",()=>msSvg(P,w,h))+mapLayer("route edit",()=>reSvg(P,w,h));
   if(ML.traffic&&MAP.live)s+=mapLayer("traffic",()=>{let s="";MAP.live.forEach((f,i)=>{if(!f||!isFinite(f.lat)||!isFinite(f.lon))return;let lo=f.lon;while(lo-MAP.c.lon>180)lo-=360;while(lo-MAP.c.lon<-180)lo+=360;const [X,Y]=P(f.lat,lo);if(X<-40||Y<-40||X>w+40||Y>h+40)return;
     const mine=!!(vam.user&&f.pilot&&f.pilot.toLowerCase()===vam.user.toLowerCase());const sel=MAP.sel&&MAP.sel.t==="ac"&&MAP.sel.i===i;

@@ -208,6 +208,25 @@
     120.350278,
     "Kaohsiung Intl"
    ]
+  },
+  {
+   "gen": 1796444546,
+   "callsign": "AVP1042",
+   "from": "ZBAA",
+   "to": "ZSPD",
+   "type": "A320",
+   "reg": "B-26AH",
+   "out": 1796446500,
+   "fromPos": [
+    40.073333,
+    116.598333,
+    "Capital"
+   ],
+   "toPos": [
+    31.145,
+    121.793333,
+    "Pudong"
+   ]
   }
  ]
 }

@@ -513,7 +513,14 @@ void copy_text(const std::wstring& text) {
   }
   CloseClipboard();
 }
+// Polaris Cam: Report a bug, What's new and the GitHub link lead to Taxi Cam's
+// own public tracker and notes, and the report asks for a zip of this
+// computer's logs and profiles to be attached there. This build is not Taxi
+// Cam's and its author does not support it, so they are left out of it
+// (PolarisCamBuild): not shown, and these do nothing if reached.
 void report_bug() {
+  if (PolarisCamBuild)
+    return;
   win::BugReportContext context;
   {
     const std::lock_guard lock(app_mutex);
@@ -1462,6 +1469,8 @@ bool open_whats_new(std::vector<win::WhatsNewBlock> blocks) {
 // it opens.
 std::wstring notice_before_whats_new;
 void request_whats_new() {
+  if (PolarisCamBuild)
+    return;
   if (changelog_fetcher.busy())
     return;
   if (preview_ui)
@@ -6526,12 +6535,14 @@ void build_controls() {
     else
       button(tr(L"Choose display…"), DoorChooseId, 818, HomeFlightTop + 8, 150, 32);
     // The footer's links: the version, What's new, and at the right Report a
-    // bug and Donate.
-    const auto version_link = button(L"v" TAXI_CAM_VERSION_WIDE, 514, PageLeft, 645, 56, 22);
-    const HWND whats_new_link = button(changelog_fetcher.busy() ? tr(L"Loading…") : tr(L"What's new"), 515, 84, 645, 150, 22);
-    tooltip(version_link, tr(L"Open Taxi Cam on GitHub"));
-    tooltip(whats_new_link, tr(L"See what changed in this version and earlier ones"));
-    button(tr(L"Report a bug"), 512, 716, 645, 160, 22);
+    // bug and Donate. The Polaris Cam build has only Donate (report_bug).
+    if (!PolarisCamBuild) {
+      const auto version_link = button(L"v" TAXI_CAM_VERSION_WIDE, 514, PageLeft, 645, 56, 22);
+      const HWND whats_new_link = button(changelog_fetcher.busy() ? tr(L"Loading…") : tr(L"What's new"), 515, 84, 645, 150, 22);
+      tooltip(version_link, tr(L"Open Taxi Cam on GitHub"));
+      tooltip(whats_new_link, tr(L"See what changed in this version and earlier ones"));
+      button(tr(L"Report a bug"), 512, 716, 645, 160, 22);
+    }
     tooltip(button(tr(L"Donate"), 513, 886, 645, 90, 22), tr(L"Donate via PayPal"));
   } else if (page == CamerasPage) {
     const auto* profile = profiles::find(s.profile);
@@ -6665,7 +6676,8 @@ void build_controls() {
     update_gallery_buttons();
   } else if (page == 4) {
     // What to do about a problem, then the camera tests.
-    button(tr(L"Report a bug"), 512, 738, 82, 220, 34);
+    if (!PolarisCamBuild)
+      button(tr(L"Report a bug"), 512, 738, 82, 220, 34);
     button(tr(L"Open log folder"), 510, 738, 124, 220, 34);
     button(switch_label(tr(L"Scene test"), s.scene_test).c_str(), 229, 42, 232, 200);
     // Calibration bars identify each screen.
@@ -8878,7 +8890,8 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
         // over Settings: its controls would lose their fonts.
         HMENU languages = language_menu();
         AppendMenuW(menu, MF_POPUP | (IsWindowEnabled(hwnd) ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(languages), tr(L"Language"));
-        AppendMenuW(menu, MF_STRING, 512, tr(L"Report a bug"));
+        if (!PolarisCamBuild)
+          AppendMenuW(menu, MF_STRING, 512, tr(L"Report a bug"));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 601, tr(L"Exit"));
         POINT p;
@@ -9113,7 +9126,7 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
         request_whats_new();
         return 0;
       }
-      if (id == 514) {
+      if (id == 514 && !PolarisCamBuild) {
         const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"open", GithubUrl, nullptr, nullptr, SW_SHOWNORMAL));
         if (result <= 32)
           MessageBoxW(hwnd, tr(L"Could not open your browser. Visit https://github.com/rthoms334/taxi-cam."), tr(L"Taxi Cam on GitHub"),

@@ -224,6 +224,9 @@ void test_navdata() {
         !base64_decode("aGVsbG8===", bytes, false) && !base64_decode("aGV=sbG8", bytes, false) && !base64_decode("aGVsbG8*", bytes, false));
   // The servers its key may go to: the EFB server's, and this computer (a test).
   Endpoint e;
+  // Plain http to this computer only once the test allows it (the stand-in relay below has no TLS).
+  CHECK(!parse_navdata_server(L"http://127.0.0.1:8787", e) && !parse_navdata_server(L"http://localhost", e));
+  allow_plain_local_navdata(true);
   CHECK(parse_navdata_server(DefaultNavdataServer, e) && e.host == L"efb-api.koz8738.com" && e.port == 443 && e.secure && !e.local);
   CHECK(parse_navdata_server(L"HTTPS://EFB-API.KOZ8738.COM/", e) && e.host == L"efb-api.koz8738.com" && e.secure);
   CHECK(parse_navdata_server(L"https://koz8738.com", e) && e.host == L"koz8738.com");

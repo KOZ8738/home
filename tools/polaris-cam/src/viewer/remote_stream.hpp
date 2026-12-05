@@ -69,10 +69,13 @@ inline constexpr wchar_t DefaultNavdataServer[] = L"https://efb-api.koz8738.com"
 // its pairing); empty when LOCALAPPDATA is not set.
 std::wstring default_navdata_cloud_path();
 // The EFB server a pairing may send its key to: https:// to koz8738.com or a
-// name under it, or, for a test on this computer, http(s):// to 127.0.0.1 or
-// localhost (with a port). Nothing after the host but one "/". False for any
-// other: the key never goes anywhere else.
+// name under it, or https:// to 127.0.0.1 or localhost (with a port). Nothing
+// after the host but one "/". False for any other: the key never goes anywhere
+// else, and never unencrypted: plain http:// to this computer is taken only
+// after allow_plain_local_navdata(true), which only the stand-in relay's test
+// (remote_stream_test) calls.
 bool parse_navdata_server(std::wstring_view text, Endpoint& out);
+void allow_plain_local_navdata(bool allow) noexcept;
 // nk.<base64url>.<base64url>, as Polaris Navdata takes it.
 bool navdata_key_ok(std::string_view key);
 // The pilot the key is for: "u" of its middle part (base64url JSON), upper

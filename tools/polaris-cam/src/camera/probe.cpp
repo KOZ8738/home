@@ -56,6 +56,9 @@ struct Runtime {
   // Polaris Cam: the farthest the camera views draw, metres; 0 as far as the
   // main view (request_scene_draw_distance, apply_camera_clip).
   std::atomic<float> draw_distance_limit{0.f};
+  // Polaris Cam: broadcasting, so a view whose main-view far is still unknown
+  // takes fallback_main_clip instead of its own 1000 m (request_scene_far_fallback).
+  std::atomic<bool> far_fallback{false};
   // Protected by mutex; never used directly by a native engine call.
   MountPair requested_mounts = default_mounts();
   const profiles::AircraftProfile* requested_profile = &profiles::A380;
@@ -124,6 +127,12 @@ struct Runtime {
   // clip_cameras is the camera they belong to.
   CameraClip main_clip{};
   std::uint64_t main_clip_epoch = 0, main_clip_resets = 0;
+  // Polaris Cam, for the log: calibration matches that read a main-view camera,
+  // the last one's raw values and what became of them (read_failed,
+  // implausible, ok), to tell why main stays 0/0/0 in a session.
+  std::uint64_t main_clip_notes = 0;
+  CameraClip main_clip_seen{};
+  const char* main_clip_note = "none";
   std::array<std::uint64_t, kMaxCameraFeeds> clip_cameras{};
   std::array<CameraClip, kMaxCameraFeeds> own_clips{}, last_clips{};
   std::uint64_t clip_writes = 0;
@@ -596,7 +605,11 @@ bool any_feed(const std::array<bool, kMaxCameraFeeds>& feeds) noexcept {
 // implausible or unreadable camera clears them, so the views keep their own.
 void note_main_view_clip(Runtime& runtime, std::uint64_t camera_address) noexcept {
   CameraClip clip;
-  if (!read_camera_clip(camera_address, clip) || !plausible_camera_clip(clip))
+  ++runtime.main_clip_notes;
+  const bool read = read_camera_clip(camera_address, clip);
+  runtime.main_clip_seen = read ? clip : CameraClip{};
+  runtime.main_clip_note = !read ? "read_failed" : !plausible_camera_clip(clip) ? "implausible" : "ok";
+  if (!read || !plausible_camera_clip(clip))
     clip = {};
   runtime.main_clip = clip;
   runtime.main_clip_epoch = get_aircraft_session_readiness().epoch;
@@ -1176,8 +1189,11 @@ void apply_camera_clip(Runtime& runtime, const ec::OwnedViewSnapshot& view, unsi
     runtime.clip_cameras[feed] = view.camera_address;
     runtime.own_clips[feed] = own;
   }
+  CameraClip main = current_main_clip(runtime);
+  if (!plausible_camera_clip(main) && runtime.far_fallback.load(std::memory_order_relaxed))
+    main = fallback_main_clip(runtime.own_clips[feed]);
   CameraClip target;
-  if (!camera_far_target(runtime.own_clips[feed], current_main_clip(runtime), target)) {
+  if (!camera_far_target(runtime.own_clips[feed], main, target)) {
     runtime.clip_error = "clip_implausible_target";
     return;
   }
@@ -3136,6 +3152,11 @@ void observer(void* manager) noexcept {
       }
       const auto main_clip = current_main_clip(runtime);
       runtime.published.main_clip = {main_clip.near_plane, main_clip.far_plane, main_clip.default_far};
+      runtime.published.main_clip_notes = runtime.main_clip_notes;
+      runtime.published.main_clip_seen = {runtime.main_clip_seen.near_plane, runtime.main_clip_seen.far_plane,
+                                          runtime.main_clip_seen.default_far};
+      runtime.published.main_clip_note = runtime.main_clip_note;
+      runtime.published.far_fallback = runtime.far_fallback.load(std::memory_order_relaxed);
       for (unsigned i = 0; i < kMaxCameraFeeds; ++i) {
         const auto& mount = runtime.feed_mounts[i];
         runtime.published.mount_state[i] = !mount.node ? 0 : mount.lost ? 2 : 1;
@@ -3401,6 +3422,10 @@ void request_scene_rate(unsigned rate, unsigned feeds, unsigned per_frame, unsig
 
 void request_scene_draw_distance(float metres) noexcept {
   state().draw_distance_limit.store(std::isfinite(metres) && metres > 0 ? metres : 0.f, std::memory_order_relaxed);
+}
+
+void request_scene_far_fallback(bool on) noexcept {
+  state().far_fallback.store(on, std::memory_order_relaxed);
 }
 
 bool request_scene_profile(std::uint32_t id) noexcept {

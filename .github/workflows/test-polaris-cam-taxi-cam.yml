@@ -52,6 +52,15 @@ jobs:
           $old = "'src/graphics/scene_frame_output.cpp','src/graphics/scene_runtime.cpp',"
           if (-not $build.Contains($old)) { throw 'build.ps1 does not list its graphics sources as expected.' }
           $build.Replace($old, $old + "'src/graphics/broadcast_output.cpp',") | Set-Content -NoNewline taxi-cam/build.ps1
+          # Polaris Cam leaves out Report a bug (it leads to Taxi Cam's own tracker; PolarisCamBuild in companion.cpp),
+          # so its Help page is checked for having no Report a bug instead of having one
+          $diagnostics = 'taxi-cam/tests/app/companion_diagnostics_test.cpp'
+          $test = Get-Content -Raw $diagnostics
+          $old = 'require(page == DiagnosticsPage && GetDlgItem(window, 512) && GetDlgItem(window, 510) && GetDlgItem(window, 229),'
+          $said = '"Help has Report a bug, Open log folder and the camera tests"'
+          if (-not ($test.Contains($old) -and $test.Contains($said))) { throw 'companion_diagnostics_test.cpp does not check Help as expected.' }
+          $test = $test.Replace($old, 'require(page == DiagnosticsPage && !GetDlgItem(window, 512) && GetDlgItem(window, 510) && GetDlgItem(window, 229),')
+          $test.Replace($said, '"Help has Open log folder and the camera tests, and no Report a bug (Polaris Cam)"') | Set-Content -NoNewline $diagnostics
           git -C taxi-cam status --short
       - name: The compiler Taxi Cam pins
         working-directory: taxi-cam

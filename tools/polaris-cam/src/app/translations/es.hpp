@@ -83,7 +83,6 @@ inline constexpr Translation SpanishTranslations[]{
     {L"Camera request updated. Choose Connect to enable camera output.",
      L"Solicitud de cámara actualizada. Elige Conectar para activar la salida de las cámaras."},
     {L"Cannot open MSFS in this Windows session.", L"No se puede abrir MSFS en esta sesión de Windows."},
-    {L"Cannot read the bridge's exported entry point.", L"No se puede leer el punto de entrada exportado del puente."},
     {L"Cannot read the native bridge startup result. See launcher.log.",
      L"No se puede leer el resultado del inicio del puente nativo. Consulta launcher.log."},
     {L"Cannot read the simulator module list during startup.", L"No se puede leer la lista de módulos del simulador durante el inicio."},

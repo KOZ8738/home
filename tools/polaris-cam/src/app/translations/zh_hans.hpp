@@ -73,7 +73,6 @@ inline constexpr Translation SimplifiedChineseTranslations[]{
     {L"Camera frame rate", L"摄像头帧率"},
     {L"Camera request updated. Choose Connect to enable camera output.", L"摄像头请求已更新。请选择「连接」以启用摄像头画面输出。"},
     {L"Cannot open MSFS in this Windows session.", L"无法在当前 Windows 会话中打开 MSFS。"},
-    {L"Cannot read the bridge's exported entry point.", L"无法读取桥接导出的入口点。"},
     {L"Cannot read the native bridge startup result. See launcher.log.", L"无法读取原生桥接的启动结果。请查看 launcher.log。"},
     {L"Cannot read the simulator module list during startup.", L"启动期间无法读取模拟器模块列表。"},
     {L"Cannot start the loaded bridge.", L"无法启动已加载的桥接。"},

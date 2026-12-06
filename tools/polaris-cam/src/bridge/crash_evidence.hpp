@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -571,95 +572,190 @@ inline constexpr std::uint32_t renderer_fault_pattern_fault_offset = 16;
 // after covers frames 5-12 (+0x3EF47BF..+0x3F1954E on 1.9.12.0).
 inline constexpr std::uint32_t code_window_before = 128 * 1024, code_window_after = 768 * 1024;
 
+// Whether VirtualQuery's region is committed and readable without a fault: no
+// guard or no-access page, and a protection that allows reads.
+inline bool readable_region(const MEMORY_BASIC_INFORMATION& region) noexcept {
+  if (region.State != MEM_COMMIT || (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
+    return false;
+  const auto protection = region.Protect & 0xff;
+  return protection == PAGE_READONLY || protection == PAGE_READWRITE || protection == PAGE_WRITECOPY || protection == PAGE_EXECUTE_READ ||
+         protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+}
+// From `address` up to `limit`: where the run of readable regions starting
+// there ends (`address` itself when its region is not readable), and in `next`
+// where the following region begins. Region by region, by VirtualQuery alone.
+inline std::uint64_t readable_run(std::uint64_t address, std::uint64_t limit, std::uint64_t& next) noexcept {
+  std::uint64_t at = address;
+  next = limit;
+  while (at < limit) {
+    MEMORY_BASIC_INFORMATION region{};
+    if (VirtualQuery(reinterpret_cast<const void*>(at), &region, sizeof(region)) != sizeof(region) || !region.RegionSize)
+      return at;
+    const auto end = reinterpret_cast<std::uint64_t>(region.BaseAddress) + region.RegionSize;
+    if (!readable_region(region)) {
+      next = std::min(end, limit);
+      return at;
+    }
+    at = std::min(end, limit);
+  }
+  return at;
+}
+// The capture kept from an earlier session of the same simulator build: the
+// same image size and link time. It is left as it is, not written again.
+inline bool same_build_capture(const wchar_t* directory, std::uint32_t image_size, std::uint32_t timestamp) noexcept {
+  wchar_t pattern[32768]{};
+  if (std::swprintf(pattern, std::size(pattern), L"%ls\\renderer-fault-code-*.bin", directory) < 0)
+    return false;
+  WIN32_FIND_DATAW entry{};
+  const auto search = FindFirstFileW(pattern, &entry);
+  if (search == INVALID_HANDLE_VALUE)
+    return false;
+  bool same = false;
+  do {
+    if (entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+      continue;
+    wchar_t path[32768]{};
+    if (std::swprintf(path, std::size(path), L"%ls\\%ls", directory, entry.cFileName) < 0)
+      continue;
+    const auto file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+      continue;
+    CodeCaptureHeader header{};
+    DWORD read = 0;
+    LARGE_INTEGER size{};
+    const bool whole = ReadFile(file, &header, sizeof(header), &read, nullptr) && read == sizeof(header) && GetFileSizeEx(file, &size);
+    CloseHandle(file);
+    same = whole && header.magic == CodeCaptureHeader{}.magic && header.version == CodeCaptureHeader{}.version &&
+           header.bytes == sizeof(header) && header.image_size == image_size && header.timestamp == timestamp &&
+           static_cast<std::uint64_t>(size.QuadPart) == std::uint64_t{sizeof(header)} + header.window_bytes;
+  } while (!same && FindNextFileW(search, &entry));
+  FindClose(search);
+  return same;
+}
+
 inline CodeCaptureResult capture_fault_site_code(const wchar_t* directory, HMODULE module, DWORD process) noexcept {
   CodeCaptureResult result;
   if (!directory || !module || !process) {
     result.error = "code_capture_arguments";
     return result;
   }
+  // The headers are copied only from memory VirtualQuery shows readable
+  // (copy_readable), and the sections are scanned region by region: a guard
+  // or no-access page inside a section (anti-tamper, hotpatching) is skipped,
+  // never touched.
   const auto base = reinterpret_cast<const std::uint8_t*>(module);
-  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-  if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 4096) {
+  const auto base_address = reinterpret_cast<std::uint64_t>(module);
+  IMAGE_DOS_HEADER dos{};
+  if (!copy_readable(&dos, base_address, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 || dos.e_lfanew > 4096) {
     result.error = "code_capture_dos_header";
     return result;
   }
-  const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-  if (headers->Signature != IMAGE_NT_SIGNATURE || headers->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
-      headers->FileHeader.NumberOfSections == 0 || headers->FileHeader.NumberOfSections > 96) {
+  IMAGE_NT_HEADERS64 headers{};
+  if (!copy_readable(&headers, base_address + static_cast<std::uint64_t>(dos.e_lfanew), sizeof(headers)) ||
+      headers.Signature != IMAGE_NT_SIGNATURE || headers.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+      headers.FileHeader.NumberOfSections == 0 || headers.FileHeader.NumberOfSections > 96) {
     result.error = "code_capture_nt_header";
     return result;
   }
-  const auto image_size = headers->OptionalHeader.SizeOfImage;
-  const auto* section = IMAGE_FIRST_SECTION(headers);
+  std::array<IMAGE_SECTION_HEADER, 96> sections{};
+  const auto section_table = base_address + static_cast<std::uint64_t>(dos.e_lfanew) + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+                             headers.FileHeader.SizeOfOptionalHeader;
+  if (!copy_readable(sections.data(), section_table, sizeof(IMAGE_SECTION_HEADER) * headers.FileHeader.NumberOfSections)) {
+    result.error = "code_capture_section_table";
+    return result;
+  }
+  const auto image_size = headers.OptionalHeader.SizeOfImage;
+  // One copy per simulator build is enough: about 900 KB, not again each session.
+  if (same_build_capture(directory, image_size, headers.FileHeader.TimeDateStamp)) {
+    result.error = "code_capture_kept";
+    return result;
+  }
   result.searched = true;
-  for (unsigned index = 0; index < headers->FileHeader.NumberOfSections; ++index, ++section) {
-    if (!(section->Characteristics & IMAGE_SCN_MEM_EXECUTE) || !section->Misc.VirtualSize)
+  for (unsigned index = 0; index < headers.FileHeader.NumberOfSections; ++index) {
+    const auto& section = sections[index];
+    if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE) || !section.Misc.VirtualSize)
       continue;
-    const auto begin = section->VirtualAddress;
-    if (begin >= image_size || section->Misc.VirtualSize > image_size - begin || section->Misc.VirtualSize < renderer_fault_pattern.size())
+    const auto begin = section.VirtualAddress;
+    if (begin >= image_size || section.Misc.VirtualSize > image_size - begin || section.Misc.VirtualSize < renderer_fault_pattern.size())
       continue;
-    const auto end = begin + section->Misc.VirtualSize;
-    MEMORY_BASIC_INFORMATION region{};
-    if (VirtualQuery(base + begin, &region, sizeof(region)) != sizeof(region) || region.State != MEM_COMMIT ||
-        !(region.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_READONLY | PAGE_EXECUTE)))
-      continue;
-    const std::uint8_t* cursor = base + begin;
-    const std::uint8_t* limit = base + end - renderer_fault_pattern.size();
-    while (cursor <= limit) {
-      const auto* hit =
-          static_cast<const std::uint8_t*>(std::memchr(cursor, renderer_fault_pattern[0], static_cast<std::size_t>(limit - cursor) + 1));
-      if (!hit)
-        break;
-      if (std::memcmp(hit, renderer_fault_pattern.data(), renderer_fault_pattern.size()) == 0) {
-        const auto match = static_cast<std::uint32_t>(hit - base);
-        const auto window_begin = match > begin + code_window_before ? match - code_window_before : begin;
-        const auto window_end = end - match > code_window_after ? match + code_window_after : end;
-        wchar_t path[32768]{};
-        // One capture is retained: the current session replaces earlier files.
-        if (std::swprintf(path, std::size(path), L"%ls\\renderer-fault-code-*.bin", directory) >= 0) {
-          WIN32_FIND_DATAW entry{};
-          const auto search = FindFirstFileW(path, &entry);
-          if (search != INVALID_HANDLE_VALUE) {
-            do {
-              if (entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-                continue;
-              wchar_t old_path[32768]{};
-              if (std::swprintf(old_path, std::size(old_path), L"%ls\\%ls", directory, entry.cFileName) >= 0)
-                DeleteFileW(old_path);
-            } while (FindNextFileW(search, &entry));
-            FindClose(search);
-          }
-        }
-        if (std::swprintf(path, std::size(path), L"%ls\\renderer-fault-code-%lu.bin", directory, process) < 0) {
-          result.error = "code_capture_path";
-          return result;
-        }
-        const auto file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) {
-          result.error = "code_capture_create";
-          return result;
-        }
-        CodeCaptureHeader header;
-        header.process = process;
-        header.module = reinterpret_cast<std::uint64_t>(base);
-        header.image_size = image_size;
-        header.timestamp = headers->FileHeader.TimeDateStamp;
-        header.match_rva = match + renderer_fault_pattern_fault_offset;
-        header.window_rva = window_begin;
-        header.window_bytes = window_end - window_begin;
-        header.pattern_bytes = static_cast<std::uint32_t>(renderer_fault_pattern.size());
-        DWORD written = 0;
-        const bool ok = WriteFile(file, &header, sizeof(header), &written, nullptr) && written == sizeof(header) &&
-                        WriteFile(file, base + window_begin, header.window_bytes, &written, nullptr) && written == header.window_bytes;
-        CloseHandle(file);
-        result.written = ok;
-        result.match_rva = header.match_rva;
-        result.window_rva = header.window_rva;
-        result.window_bytes = header.window_bytes;
-        result.error = ok ? "" : "code_capture_write";
-        return result;
+    const auto end = begin + section.Misc.VirtualSize;
+    std::uint64_t at = base_address + begin;
+    const std::uint64_t section_end = base_address + end;
+    while (at < section_end) {
+      std::uint64_t next = section_end;
+      const auto run_end = readable_run(at, section_end, next);
+      if (run_end <= at) {
+        // Not readable here: on to the next region of the section.
+        if (next <= at)
+          break;
+        at = next;
+        continue;
       }
-      cursor = hit + 1;
+      // [at, run_end) is wholly readable; a match and its window stay inside it.
+      const auto run_begin = static_cast<std::uint32_t>(at - base_address), run_stop = static_cast<std::uint32_t>(run_end - base_address);
+      if (run_stop - run_begin >= renderer_fault_pattern.size()) {
+        const std::uint8_t* cursor = base + run_begin;
+        const std::uint8_t* limit = base + run_stop - renderer_fault_pattern.size();
+        while (cursor <= limit) {
+          const auto* hit =
+              static_cast<const std::uint8_t*>(std::memchr(cursor, renderer_fault_pattern[0], static_cast<std::size_t>(limit - cursor) + 1));
+          if (!hit)
+            break;
+          if (std::memcmp(hit, renderer_fault_pattern.data(), renderer_fault_pattern.size()) == 0) {
+            const auto match = static_cast<std::uint32_t>(hit - base);
+            const auto window_begin = match - run_begin > code_window_before ? match - code_window_before : run_begin;
+            const auto window_end = run_stop - match > code_window_after ? match + code_window_after : run_stop;
+            wchar_t path[32768]{};
+            // One capture is retained: the current session replaces earlier files.
+            if (std::swprintf(path, std::size(path), L"%ls\\renderer-fault-code-*.bin", directory) >= 0) {
+              WIN32_FIND_DATAW entry{};
+              const auto search = FindFirstFileW(path, &entry);
+              if (search != INVALID_HANDLE_VALUE) {
+                do {
+                  if (entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+                    continue;
+                  wchar_t old_path[32768]{};
+                  if (std::swprintf(old_path, std::size(old_path), L"%ls\\%ls", directory, entry.cFileName) >= 0)
+                    DeleteFileW(old_path);
+                } while (FindNextFileW(search, &entry));
+                FindClose(search);
+              }
+            }
+            if (std::swprintf(path, std::size(path), L"%ls\\renderer-fault-code-%lu.bin", directory, process) < 0) {
+              result.error = "code_capture_path";
+              return result;
+            }
+            const auto file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) {
+              result.error = "code_capture_create";
+              return result;
+            }
+            CodeCaptureHeader header;
+            header.process = process;
+            header.module = base_address;
+            header.image_size = image_size;
+            header.timestamp = headers.FileHeader.TimeDateStamp;
+            header.match_rva = match + renderer_fault_pattern_fault_offset;
+            header.window_rva = window_begin;
+            header.window_bytes = window_end - window_begin;
+            header.pattern_bytes = static_cast<std::uint32_t>(renderer_fault_pattern.size());
+            DWORD written = 0;
+            const bool ok = WriteFile(file, &header, sizeof(header), &written, nullptr) && written == sizeof(header) &&
+                            WriteFile(file, base + window_begin, header.window_bytes, &written, nullptr) && written == header.window_bytes;
+            CloseHandle(file);
+            result.written = ok;
+            result.match_rva = header.match_rva;
+            result.window_rva = header.window_rva;
+            result.window_bytes = header.window_bytes;
+            result.error = ok ? "" : "code_capture_write";
+            return result;
+          }
+          cursor = hit + 1;
+        }
+      }
+      if (run_end >= section_end)
+        break;
+      at = run_end;
     }
   }
   result.error = "code_capture_pattern_absent";

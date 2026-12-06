@@ -15,12 +15,17 @@ class CompanionControl {
       invalidate();
       return result;
     }
+    // Copied out first, then checked: a same-user process that ignores the
+    // mutex could otherwise change the settings between the check and the copy.
     const auto& message = *mailbox.data();
-    if (message.magic == ProtocolMagic && message.version == ProtocolVersion && message.bytes == sizeof(Shared) && message.owner_pid &&
-        valid_settings(message.settings)) {
-      settings_ = message.settings;
-      heartbeat_ = message.owner_heartbeat;
-      owner_pid_ = message.owner_pid;
+    const auto magic = message.magic, version = message.version, bytes = message.bytes;
+    const auto owner = message.owner_pid;
+    const auto heartbeat = message.owner_heartbeat;
+    const Settings settings = message.settings;
+    if (magic == ProtocolMagic && version == ProtocolVersion && bytes == sizeof(Shared) && owner && valid_settings(settings)) {
+      settings_ = settings;
+      heartbeat_ = heartbeat;
+      owner_pid_ = owner;
     } else {
       invalidate();
     }

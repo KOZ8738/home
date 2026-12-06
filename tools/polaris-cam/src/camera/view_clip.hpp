@@ -57,6 +57,17 @@ inline CameraClip limit_camera_far(const CameraClip& target, float limit) noexce
   return plausible_camera_clip(out) ? out : target;
 }
 
+// Polaris Cam: the main view's far pair while broadcasting before it is known.
+// It is read only when body calibration matches the main view's camera, and a
+// session can run without that match (2026-11-29, iniBuilds A350 at RJCC:
+// main=0/0/0 for the whole flight): the views then stayed at their own 1000 m
+// and drew no ground beyond 1 km. MSFS 2024's main view carries 356.7 km
+// (logged as main=0.06/356700/356700); the camera keeps its own near plane.
+inline constexpr float kMainViewFarFallback = 356700.f;
+inline CameraClip fallback_main_clip(const CameraClip& own) noexcept {
+  return {own.near_plane, kMainViewFarFallback, kMainViewFarFallback};
+}
+
 struct CameraClipResult {
   bool complete = false;
   bool write_attempted = false;

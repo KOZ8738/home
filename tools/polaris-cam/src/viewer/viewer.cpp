@@ -13,11 +13,22 @@
 // copied into each window's swap chain. Nothing is compiled or drawn here.
 #include <windows.h>
 #include <windowsx.h>
+#include <objidl.h>
+#include <algorithm>
+// GDI+ draws the window's antialiased shapes; its headers use the min/max macros.
+namespace Gdiplus {
+using std::max;
+using std::min;
+}  // namespace Gdiplus
+#include <gdiplus.h>
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <wincrypt.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -139,6 +150,10 @@ struct Feed {
   IDXGISwapChain1* cell_chain = nullptr;
   HWND output = nullptr;
   IDXGISwapChain1* output_chain = nullptr;
+  // Ends after this window's last copies from the slot named as being read
+  // (end_copies): another slot is named only once the GPU has finished them,
+  // as the bridge may write into a slot as soon as it is no longer named.
+  ID3D11Query* copied = nullptr;
   // A picture is on show. It stays when the camera pauses (the simulator's
   // menu, a loading screen): a broadcast keeps its last picture.
   bool live = false;
@@ -176,6 +191,11 @@ struct App {
   std::uint32_t bridge_guard = guard_off;  // the guard state last noted in the log
   std::uint64_t heartbeat_ms = 0, labels_ms = 0, rate_ms = 0;
   std::wstring status_text;
+  // The colour of the dot by the status: 0 not connected, 1 connected, 2 live, 3 needs a look.
+  int status_tone = 0;
+  // The panel's surfaces as brushes, for the controls that paint their own background.
+  HBRUSH panel_brush = nullptr, card_brush = nullptr, input_brush = nullptr, list_brush = nullptr;
+  HFONT small = nullptr;
   bool filling = false;  // controls are being set from code
   bool ticking = false;  // tick() is running
   // The help line shows the keys (a click on it opens and closes them).
@@ -337,6 +357,94 @@ void save_mounts() {
     WritePrivateProfileStringW(section.c_str(), name, text, path.c_str());
   }
 }
+// --- the back-office link ------------------------------------------------------
+// The link is the cameras' key: whoever holds it can publish to that channel.
+// It is kept apart from polaris-cam.ini (in %APPDATA%, which travels with
+// profile sync and backups), encrypted for this Windows user (DPAPI,
+// CurrentUser) in %LOCALAPPDATA%\Polaris Cam\remote-link.bin, or beside the
+// ini in the folder POLARIS_CAM_SETTINGS names. Without DPAPI it is kept for
+// this run only, never in plain text.
+constexpr wchar_t LinkEntropy[] = L"Polaris Cam back-office link";
+std::wstring link_path() {
+  if (const DWORD length = GetEnvironmentVariableW(L"POLARIS_CAM_SETTINGS", nullptr, 0); length > 1) {
+    const auto ini = ini_path();
+    return ini.substr(0, ini.find_last_of(L'\\') + 1) + L"remote-link.bin";
+  }
+  wchar_t folder[MAX_PATH]{};
+  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, nullptr, SHGFP_TYPE_CURRENT, folder)))
+    return {};
+  std::wstring path = std::wstring(folder) + L"\\Polaris Cam";
+  CreateDirectoryW(path.c_str(), nullptr);
+  return path + L"\\remote-link.bin";
+}
+DATA_BLOB link_entropy() {
+  return {static_cast<DWORD>(sizeof(LinkEntropy)), reinterpret_cast<BYTE*>(const_cast<wchar_t*>(LinkEntropy))};
+}
+// The link as last stored (or read), so that an unchanged link is not written again.
+std::wstring stored_link;
+bool stored_link_known = false;
+std::wstring load_remote_link() {
+  const auto path = link_path();
+  if (path.empty())
+    return {};
+  const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    return {};
+  std::string blob(64 * 1024, '\0');
+  DWORD read = 0;
+  const bool ok = ReadFile(file, blob.data(), static_cast<DWORD>(blob.size()), &read, nullptr) && read > 0 && read < blob.size();
+  CloseHandle(file);
+  if (!ok)
+    return {};
+  DATA_BLOB in{read, reinterpret_cast<BYTE*>(blob.data())}, entropy = link_entropy(), plain{};
+  if (!CryptUnprotectData(&in, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &plain)) {
+    note(L"remote link: could not be decrypted (0x%08lx); it has to be pasted again", GetLastError());
+    return {};
+  }
+  std::wstring url;
+  if (plain.cbData % sizeof(wchar_t) == 0 && plain.cbData <= 8192 * sizeof(wchar_t))
+    url.assign(reinterpret_cast<const wchar_t*>(plain.pbData), plain.cbData / sizeof(wchar_t));
+  SecureZeroMemory(plain.pbData, plain.cbData);
+  LocalFree(plain.pbData);
+  return url;
+}
+// Stores the link (an empty one removes the file). False when it could not be
+// encrypted or written: it is then kept for this run only.
+bool save_remote_link(const std::wstring& url) {
+  if (stored_link_known && url == stored_link)
+    return true;
+  const auto path = link_path();
+  if (path.empty())
+    return false;
+  if (url.empty()) {
+    if (!DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
+      return false;
+  } else {
+    DATA_BLOB in{static_cast<DWORD>(url.size() * sizeof(wchar_t)), reinterpret_cast<BYTE*>(const_cast<wchar_t*>(url.data()))},
+        entropy = link_entropy(), sealed{};
+    if (!CryptProtectData(&in, L"Polaris Cam", &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &sealed)) {
+      note(L"remote link: DPAPI refused it (0x%08lx); kept for this run only", GetLastError());
+      return false;
+    }
+    // Written beside it first, then put in its place: never half a file.
+    const auto temporary = path + L".new";
+    const HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD written = 0;
+    const bool ok = file != INVALID_HANDLE_VALUE && WriteFile(file, sealed.pbData, sealed.cbData, &written, nullptr) && written == sealed.cbData;
+    if (file != INVALID_HANDLE_VALUE)
+      CloseHandle(file);
+    LocalFree(sealed.pbData);
+    if (!ok || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      DeleteFileW(temporary.c_str());
+      note(L"remote link: could not be written; kept for this run only");
+      return false;
+    }
+  }
+  stored_link = url;
+  stored_link_known = true;
+  return true;
+}
+
 void load_settings() {
   const auto path = ini_path();
   auto& s = app.settings;
@@ -348,9 +456,22 @@ void load_settings() {
     s.mask = 1;
   s.windows = GetPrivateProfileIntW(L"general", L"windows", 0, path.c_str()) == 1;
   s.remote = GetPrivateProfileIntW(L"remote", L"enabled", 0, path.c_str()) == 1;
-  wchar_t url[2048]{};
-  GetPrivateProfileStringW(L"remote", L"url", L"", url, 2048, path.c_str());
-  s.remote_url = url;
+  {
+    // Before 0.3.1 the link was in the ini in plain text: moved to the
+    // encrypted file, then taken out of the ini.
+    wchar_t url[2048]{};
+    GetPrivateProfileStringW(L"remote", L"url", L"", url, 2048, path.c_str());
+    if (url[0]) {
+      s.remote_url = url;
+      if (save_remote_link(s.remote_url))
+        WritePrivateProfileStringW(L"remote", L"url", nullptr, path.c_str());
+    } else {
+      s.remote_url = load_remote_link();
+      stored_link = s.remote_url;
+      stored_link_known = true;
+    }
+    SecureZeroMemory(url, sizeof(url));
+  }
   s.memory_guard = GetPrivateProfileIntW(L"general", L"memory_guard", 1, path.c_str()) != 0;
   s.antialias = GetPrivateProfileIntW(L"general", L"antialias", 1, path.c_str()) != 0;
   const auto distance = static_cast<std::uint32_t>(GetPrivateProfileIntW(L"general", L"draw_distance", 0, path.c_str()));
@@ -379,7 +500,7 @@ void save_settings() {
   put(L"draw_distance", s.draw_distance);
   put(L"antialias", s.antialias ? 1 : 0);
   WritePrivateProfileStringW(L"remote", L"enabled", s.remote ? L"1" : L"0", path.c_str());
-  WritePrivateProfileStringW(L"remote", L"url", s.remote_url.c_str(), path.c_str());
+  save_remote_link(s.remote_url);  // not in the ini (load_remote_link)
   save_mounts();
 }
 
@@ -425,6 +546,7 @@ void close_textures(Feed& feed) {
 void close_gpu() {
   remote_stream.release_gpu();  // its copies are on this device
   for (auto& feed : app.feeds) {
+    drop(feed.copied);
     close_textures(feed);
     close_chain(feed.cell_chain);
     close_chain(feed.output_chain);
@@ -541,6 +663,28 @@ bool present(IDXGISwapChain1* chain, ID3D11Texture2D* picture) {
   back->Release();
   const HRESULT status = chain->Present(0, 0);
   return SUCCEEDED(status) || status == DXGI_STATUS_OCCLUDED;
+}
+// After the copies from a camera's texture on show: an event the next slot
+// change waits for (copies_done). Without one (it could not be made), slots
+// change as before.
+void end_copies(Feed& feed) {
+  if (!app.device || !app.context)
+    return;
+  if (!feed.copied) {
+    D3D11_QUERY_DESC desc{};
+    desc.Query = D3D11_QUERY_EVENT;
+    if (FAILED(app.device->CreateQuery(&desc, &feed.copied))) {
+      feed.copied = nullptr;
+      return;
+    }
+  }
+  app.context->End(feed.copied);
+}
+bool copies_done(Feed& feed) {
+  if (!feed.copied || !app.context)
+    return true;
+  // S_FALSE: still copying. A failure (a removed device) does not hold the slot.
+  return app.context->GetData(feed.copied, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_FALSE;
 }
 bool open_textures(Feed& feed, unsigned index, std::uint32_t pid, std::uint32_t generation) {
   for (unsigned slot = 0; slot < Slots; ++slot) {
@@ -705,6 +849,10 @@ void show_newest(unsigned index, std::uint64_t now) {
   auto published = load(announced.published);
   if (!published_frames(static_cast<std::uint64_t>(published)) || published_frames(static_cast<std::uint64_t>(published)) == feed.frames)
     return;
+  // The last picture's copies are still on the GPU: its slot stays named, and
+  // this picture waits for a later pass.
+  if (!copies_done(feed))
+    return;
   // Say which texture is being copied, then make sure it is still the newest:
   // the bridge writes neither the newest nor the one named here.
   for (int round = 0; round < 4; ++round) {
@@ -732,6 +880,8 @@ void show_newest(unsigned index, std::uint64_t now) {
   }
   // The back office's copy, when its turn has come (never waits for the GPU).
   remote_stream.maybe_capture(index, app.device, app.context, feed.textures[slot], feed.width, feed.height, now);
+  end_copies(feed);
+  app.context->Flush();
   feed.frames = published_frames(static_cast<std::uint64_t>(published));
   feed.shown_slot = slot;
   feed.shown_ms = now;
@@ -771,13 +921,16 @@ std::wstring widen(const char* text, std::size_t limit) {
 double gigabytes(std::uint32_t mb) {
   return mb / 1024.0;
 }
+RECT status_dot_rect();
 void update_status(std::uint64_t now) {
   std::wstring text;
   const auto* link = app.link.get();
   wchar_t line[256];
+  int tone = 3;
   if (!link) {
     text = L"無法建立與模擬器之間的共享區。";
   } else if (!bridge_present(now)) {
+    tone = older_bridge(now) ? 3 : 0;
     // The bridge stays loaded in MSFS until MSFS exits: files replaced while
     // it ran change nothing until then.
     if (older_bridge(now))
@@ -791,8 +944,10 @@ void update_status(std::uint64_t now) {
     switch (s.state) {
       case link_idle:
         text = L"已連上模擬器";
+        tone = 1;
         break;
       case link_live: {
+        tone = 2;
         // The size the bridge sends (sent_size), not this window's setting;
         // none while its cameras send different sizes.
         std::uint32_t width = 0, height = 0;
@@ -804,6 +959,8 @@ void update_status(std::uint64_t now) {
         break;
       }
       default: {
+        // On the way (an aircraft loading, cameras starting) unless something stopped it.
+        tone = s.reason == reason_failed || s.reason == reason_aircraft || s.reason == reason_memory ? 3 : 1;
         if (s.reason == reason_memory) {
           std::swprintf(line, 256, L"顯示記憶體快滿了，鏡頭先暫停、畫面停在最後一張；剩餘回到 %.1f GB 以上 %u 秒後自動繼續。",
                         gigabytes(MemoryGuard::ResumeFreeMb), static_cast<unsigned>(MemoryGuard::ResumeHoldMs / 1000));
@@ -817,6 +974,7 @@ void update_status(std::uint64_t now) {
           if (app.feeds[index].failure != FeedFailure::none)
             failed |= 1u << index;
         if (ticked_cameras_all_failed(s.state, s.reason, ticked, failed)) {
+          tone = 3;
           text = L"勾選的鏡頭都無法啟動。關掉再開直播模式可再試。";
           break;
         }
@@ -848,9 +1006,12 @@ void update_status(std::uint64_t now) {
     if (!app.gpu_error.empty())
       text += L"\r\n" + app.gpu_error;
   }
-  if (text != app.status_text) {
+  if (text != app.status_text || tone != app.status_tone) {
     app.status_text = text;
+    app.status_tone = tone;
     SetDlgItemTextW(app.main, IdStatus, text.c_str());
+    const RECT dot = status_dot_rect();
+    InvalidateRect(app.main, &dot, TRUE);
   }
 }
 void fill_mount_fields();
@@ -1008,10 +1169,136 @@ void tick() {
   }
 }
 
+// --- the look -----------------------------------------------------------------
+// A dark window of its own, whatever the system's colours: the page behind the
+// previews, the panel, its cards, the raised fill of a button, hairlines, and
+// the text, state and accent colours.
+namespace look {
+constexpr COLORREF Page = RGB(12, 14, 17), Panel = RGB(19, 21, 25), Card = RGB(27, 30, 36), Raised = RGB(42, 47, 56),
+                   RaisedHot = RGB(54, 60, 71), RaisedDown = RGB(33, 37, 44), Border = RGB(40, 45, 53), BorderStrong = RGB(66, 73, 86),
+                   Input = RGB(15, 17, 21), Well = RGB(8, 9, 11), Text = RGB(236, 238, 242), Muted = RGB(162, 170, 183),
+                   Faint = RGB(110, 118, 131), Accent = RGB(70, 148, 255), AccentHot = RGB(108, 172, 255), Ok = RGB(72, 212, 148),
+                   Warn = RGB(255, 178, 74), Bad = RGB(255, 112, 104), White = RGB(255, 255, 255), None = CLR_INVALID;
+}  // namespace look
+// Antialiased shapes, in device pixels. GDI+ starts on first use and stays
+// for the life of the process.
+bool shapes_ready() {
+  static const bool ready = [] {
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR token{};
+    return Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok;
+  }();
+  return ready;
+}
+Gdiplus::Color shape_color(COLORREF color) {
+  return Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color));
+}
+void round_path(Gdiplus::GraphicsPath& path, float left, float top, float right, float bottom, float radius) {
+  const float d = std::max(0.f, std::min({radius * 2, right - left, bottom - top}));
+  if (d <= 0) {
+    path.AddRectangle(Gdiplus::RectF(left, top, right - left, bottom - top));
+    return;
+  }
+  path.AddArc(left, top, d, d, 180, 90);
+  path.AddArc(right - d, top, d, d, 270, 90);
+  path.AddArc(right - d, bottom - d, d, d, 0, 90);
+  path.AddArc(left, bottom - d, d, d, 90, 90);
+  path.CloseFigure();
+}
+// A rounded rectangle: its fill, then an outline of `width` pixels inside its
+// bounds. look::None leaves either out.
+void round_box(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF outline = look::None, int width = 1) {
+  if (!shapes_ready() || r.right <= r.left || r.bottom <= r.top)
+    return;
+  Gdiplus::Graphics graphics(dc);
+  graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  graphics.TranslateTransform(-0.5f, -0.5f);  // GDI+ puts pixel centres on whole coordinates.
+  const float left = static_cast<float>(r.left), top = static_cast<float>(r.top), right = static_cast<float>(r.right),
+              bottom = static_cast<float>(r.bottom);
+  if (fill != look::None) {
+    Gdiplus::GraphicsPath path;
+    round_path(path, left, top, right, bottom, static_cast<float>(radius));
+    Gdiplus::SolidBrush brush(shape_color(fill));
+    graphics.FillPath(&brush, &path);
+  }
+  if (outline != look::None && width > 0) {
+    const float half = width / 2.f;
+    Gdiplus::GraphicsPath path;
+    round_path(path, left + half, top + half, right - half, bottom - half, std::max(0.f, radius - half));
+    Gdiplus::Pen pen(shape_color(outline), static_cast<float>(width));
+    graphics.DrawPath(&pen, &path);
+  }
+}
+void disc(HDC dc, int cx, int cy, int radius, COLORREF fill, COLORREF outline = look::None) {
+  round_box(dc, {cx - radius, cy - radius, cx + radius, cy + radius}, radius, fill, outline);
+}
+// The tick of a check box, in the box `r`.
+void check_mark(HDC dc, const RECT& r, COLORREF color) {
+  if (!shapes_ready())
+    return;
+  Gdiplus::Graphics graphics(dc);
+  graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  const float w = static_cast<float>(r.right - r.left), h = static_cast<float>(r.bottom - r.top);
+  const float x = static_cast<float>(r.left), y = static_cast<float>(r.top);
+  Gdiplus::Pen pen(shape_color(color), std::max(1.5f, w / 8));
+  pen.SetStartCap(Gdiplus::LineCapRound);
+  pen.SetEndCap(Gdiplus::LineCapRound);
+  pen.SetLineJoin(Gdiplus::LineJoinRound);
+  const Gdiplus::PointF points[3] = {{x + w * 0.24f, y + h * 0.52f}, {x + w * 0.43f, y + h * 0.70f}, {x + w * 0.76f, y + h * 0.32f}};
+  graphics.DrawLines(&pen, points, 3);
+}
+// Surfaces (the page, the panel, cards, fields, button faces) are filled with
+// GDI, like the controls' own backgrounds, so that they stay one surface where
+// a theme tool turns GDI's fills translucent; GDI+ draws only the marks on them.
+void fill(HDC dc, const RECT& r, COLORREF color) {
+  SetDCBrushColor(dc, color);
+  FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+}
+// A rounded surface: GDI's fill, its corners smoothed by an antialiased outline.
+void surface(HDC dc, const RECT& r, int radius, COLORREF face, COLORREF outline) {
+  if (HRGN region = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2)) {
+    SetDCBrushColor(dc, face);
+    FillRgn(dc, region, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    DeleteObject(region);
+  }
+  round_box(dc, r, radius, look::None, outline);
+}
+// Text in `r` in one colour; DT_CALCRECT flags give its size back in `r`.
+void text_in(HDC dc, const wchar_t* text, RECT& r, HFONT font, COLORREF color, UINT flags) {
+  SelectObject(dc, font);
+  SetTextColor(dc, color);
+  SetBkMode(dc, TRANSPARENT);
+  DrawTextW(dc, text, -1, &r, flags | DT_NOPREFIX);
+}
+// The window, its menus and its lists dark, also where the system is light.
+// The menu mode is an unnamed export of uxtheme (SetPreferredAppMode, 1903
+// and later); without it the menus stay as the system draws them.
+void dark_frame(HWND window) {
+  static const bool menus = [] {
+    if (HMODULE theme = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+      using SetMode = int(WINAPI*)(int);
+      using Flush = void(WINAPI*)();
+      if (auto set = reinterpret_cast<SetMode>(reinterpret_cast<void*>(GetProcAddress(theme, MAKEINTRESOURCEA(135)))))
+        set(2);  // force dark
+      if (auto flush = reinterpret_cast<Flush>(reinterpret_cast<void*>(GetProcAddress(theme, MAKEINTRESOURCEA(136)))))
+        flush();
+      return true;
+    }
+    return false;
+  }();
+  (void)menus;
+  const BOOL dark = TRUE;
+  DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));  // DWMWA_USE_IMMERSIVE_DARK_MODE
+  const COLORREF caption = look::Panel, edge = look::Border, title = look::Text;
+  DwmSetWindowAttribute(window, 35, &caption, sizeof(caption));  // DWMWA_CAPTION_COLOR (Windows 11)
+  DwmSetWindowAttribute(window, 34, &edge, sizeof(edge));        // DWMWA_BORDER_COLOR
+  DwmSetWindowAttribute(window, 36, &title, sizeof(title));      // DWMWA_TEXT_COLOR
+}
+
 // --- layout -----------------------------------------------------------------
-constexpr int PanelWidth = 336, Margin = 16, LabelHeight = 24;
-// Where the help line starts, below the last control of the panel (create_controls).
-constexpr int PanelHintTop = 630;
+constexpr int PanelWidth = 360, Margin = 16, LabelHeight = 26;
+// Where the help line starts, below the last card of the panel (create_controls).
+constexpr int PanelHintTop = 728;
 RECT preview_area() {
   RECT client{};
   GetClientRect(app.main, &client);
@@ -1077,15 +1364,70 @@ void layout() {
   GetClientRect(app.main, &client);
   // The help text takes what is left of the panel's height.
   const int hint_top = px(PanelHintTop);
-  SetWindowPos(control(IdHint), nullptr, px(Margin), hint_top, px(PanelWidth - Margin - 8),
+  SetWindowPos(control(IdHint), nullptr, px(20), hint_top, px(PanelWidth - 20 - 16),
                std::max(static_cast<int>(client.bottom) - hint_top - px(Margin), px(20)), SWP_NOZORDER | SWP_NOACTIVATE);
   InvalidateRect(app.main, nullptr, TRUE);
 }
-HWND make(const wchar_t* type, const wchar_t* text, DWORD style, int x, int y, int width, int height, int id, HFONT font = nullptr) {
-  HWND window = CreateWindowExW(std::wcscmp(type, L"EDIT") == 0 ? WS_EX_CLIENTEDGE : 0, type, text, WS_CHILD | WS_VISIBLE | style, px(x), px(y),
-                                px(width), px(height), app.main, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), app.instance, nullptr);
+// The panel's cards (rounded, on the panel), top and bottom at 96 DPI, all
+// from CardLeft to CardRight; the controls sit inside them from x 24 to 336.
+struct CardBand {
+  int top, bottom;
+};
+constexpr int CardLeft = 12, CardRight = PanelWidth - 12, CardRadius = 10;
+constexpr std::array<CardBand, 4> Cards{{{114, 270}, {278, 428}, {436, 578}, {586, 718}}};
+// A text field: the edit sits inside a box the window draws (paint_panel).
+struct InputBox {
+  int id;
+  RECT box;  // at 96 DPI
+};
+std::array<InputBox, 7> input_boxes{};
+std::size_t input_count = 0;
+RECT scaled(const RECT& r) {
+  return {px(r.left), px(r.top), px(r.right), px(r.bottom)};
+}
+// The surface under a point of the panel (device pixels): a card's or the panel's.
+COLORREF surface_at(POINT point) {
+  if (point.x >= px(CardLeft) && point.x < px(CardRight))
+    for (const auto& card : Cards)
+      if (point.y >= px(card.top) && point.y < px(card.bottom))
+        return look::Card;
+  return look::Panel;
+}
+COLORREF surface_of(HWND window) {
+  RECT r{};
+  GetWindowRect(window, &r);
+  MapWindowPoints(nullptr, app.main, reinterpret_cast<POINT*>(&r), 2);
+  return surface_at({(r.left + r.right) / 2, (r.top + r.bottom) / 2});
+}
+// The status dot, left of the status text.
+RECT status_dot_rect() {
+  return {px(16), px(48), px(28), px(60)};
+}
+HWND make(const wchar_t* type, const wchar_t* text, DWORD style, int x, int y, int width, int height, int id, HFONT font = nullptr,
+          COLORREF color = look::None) {
+  HWND window = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, px(x), px(y), px(width), px(height), app.main,
+                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), app.instance, nullptr);
   SendMessageW(window, WM_SETFONT, reinterpret_cast<WPARAM>(font ? font : app.font), TRUE);
+  // A static's text colour (WM_CTLCOLORSTATIC), one more than it so that 0 is none.
+  if (color != look::None)
+    SetWindowLongPtrW(window, GWLP_USERDATA, static_cast<LONG_PTR>(color) + 1);
+  if (std::wcscmp(type, L"COMBOBOX") == 0) {
+    SetWindowTheme(window, L"DarkMode_CFD", nullptr);
+    COMBOBOXINFO info{};
+    info.cbSize = sizeof(info);
+    if (GetComboBoxInfo(window, &info) && info.hwndList)
+      SetWindowTheme(info.hwndList, L"DarkMode_Explorer", nullptr);
+  } else if (std::wcscmp(type, L"EDIT") == 0 || std::wcscmp(type, L"BUTTON") == 0) {
+    // An edit's menu and scroll bar; a button is drawn by draw_button, themed for its hover state.
+    SetWindowTheme(window, L"DarkMode_Explorer", nullptr);
+  }
   return window;
+}
+// A text field in its box (x, y, width, height of the box).
+HWND make_input(int x, int y, int width, int height, int id) {
+  if (input_count < input_boxes.size())
+    input_boxes[input_count++] = {id, {x, y, x + width, y + height}};
+  return make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, x + 9, y + (height - 18) / 2, width - 18, 18, id);
 }
 constexpr std::array<const wchar_t*, 6> FieldNames{L"左右 (m)", L"上下 (m)", L"前後 (m)", L"俯仰 (°)", L"轉向 (°)", L"視角 (°)"};
 // The help line: one line until it is clicked, then the keys.
@@ -1181,33 +1523,32 @@ void fill_controls() {
   fill_mount_fields();
 }
 // The left panel at 96 DPI, top to bottom (x, y, width, height):
-//   title 16,12 134x28 and version 150,20 178x18 (side by side, apart)
-//   status 16,42 312x72: four lines (state, simulator rate, graphics memory, one more)
-//   直播模式 16,118 110x22 | 顯示記憶體快滿時暫停 140,118 188x22
-//   畫質 16,150 | 1080p 64,148 | 720p 140,148 | 抗鋸齒 (FXAA) 214,148 114x22
-//   幀數 16,180 | combo 64,176 72 | fps（每顆鏡頭）142,180
-//   繪製距離 16,210 | combo 90,206 140 | 近一點較省 238,210
-//   鏡頭（勾選的才會渲染）16,240; cameras 1-4 at 264, 292, 320, 348 (22 high, combo 2 above)
-//   鏡頭 N 的位置 16,384 92x20 | select 112,380 76 | 重設 194,379 50x26 | 存為預設… 250,379 78x26
-//   six fields at 414, 446, 478 (25 high; two columns at 16 and 176)
-//   OBS output windows 16,514 300x22
-//   後台監看 16,548 | 傳送到後台 96,546 140x22
-//   後台連線連結 16,578 | link 104,574 224x25
-//   remote status 16,604 312x20
-//   help (HintShort, click for HintKeys) from PanelHintTop = 630 to the bottom
+//   title 20,12 150x30 and version 176,22 160x18 (side by side, apart)
+//   status dot 16,48 and status 34,44 310x64: four lines (state, simulator rate, graphics memory, one more)
+//   card 114-270: 直播模式 (switch) 24,124 | 顯示記憶體快滿時暫停 156,125; a hairline at 158;
+//     畫質 24,175 | 1080p 80,170 64x26 | 720p 144,170 64x26 (one segmented control) | 抗鋸齒 (FXAA) 220,172
+//     幀數 24,208 | combo 80,204 72 | fps（每顆鏡頭）160,208
+//     繪製距離 24,238 | combo 80,234 150 | 近一點較省 238,238
+//   card 278-428: 鏡頭 heading at 288 (paint_panel); cameras 1-4 at 310, 338, 366, 394 (22 high, combo 1 above)
+//   card 436-578: 鏡頭 N 的位置 24,449 | select 120,445 76 | 重設 202,444 52x26 | 存為預設… 258,444 78x26
+//     six fields at 480, 510, 540 (boxes 88x26; two columns, labels at 24 and 182)
+//   card 586-718: OBS output windows (switch) 24,596 | 傳送到後台監看 (switch) 24,624
+//     後台連結 24,661 | link box 92,656 244x26 | remote status 24,690 312x18
+//   help (HintShort, click for HintKeys) from PanelHintTop = 728 to the bottom
 void create_controls() {
-  make(L"STATIC", AppTitle, 0, Margin, 12, 134, 28, -1, app.title);
-  make(L"STATIC", L"原型 " POLARIS_CAM_VERSION_WIDE L"（Taxi Cam " TAXI_CAM_VERSION_WIDE L"）", SS_RIGHT, 150, 20, 178, 18, -1);
+  make(L"STATIC", AppTitle, SS_NOPREFIX, 20, 12, 150, 30, -1, app.title, look::Text);
+  make(L"STATIC", L"原型 " POLARIS_CAM_VERSION_WIDE L"（Taxi Cam " TAXI_CAM_VERSION_WIDE L"）", SS_RIGHT, 176, 22, 160, 18, -1, app.small,
+       look::Faint);
   // Four lines: the state, the simulator's rate, graphics memory, and room for one more.
-  make(L"STATIC", L"", 0, Margin, 42, PanelWidth - Margin - 8, 72, IdStatus);
-  make(L"BUTTON", L"直播模式", BS_AUTOCHECKBOX | WS_TABSTOP, Margin, 118, 110, 22, IdEnable, app.bold);
-  make(L"BUTTON", L"顯示記憶體快滿時暫停", BS_AUTOCHECKBOX | WS_TABSTOP, 140, 118, 188, 22, IdGuard);
-  make(L"STATIC", L"畫質", 0, Margin, 150, 40, 20, -1);
-  make(L"BUTTON", L"1080p", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 64, 148, 72, 22, IdSize1080);
-  make(L"BUTTON", L"720p", BS_AUTORADIOBUTTON, 140, 148, 64, 22, IdSize720);
-  make(L"BUTTON", L"抗鋸齒 (FXAA)", BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP, 214, 148, 114, 22, IdAntialias);
-  make(L"STATIC", L"幀數", WS_GROUP, Margin, 180, 40, 20, -1);
-  HWND fps = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 64, 176, 72, 240, IdFps);
+  make(L"STATIC", L"", 0, 34, 44, PanelWidth - 34 - 16, 64, IdStatus, nullptr, look::Text);
+  make(L"BUTTON", L"直播模式", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 124, 124, 24, IdEnable, app.bold);
+  make(L"BUTTON", L"顯示記憶體快滿時暫停", BS_AUTOCHECKBOX | WS_TABSTOP, 156, 125, 180, 22, IdGuard);
+  make(L"STATIC", L"畫質", 0, 24, 175, 52, 20, -1);
+  make(L"BUTTON", L"1080p", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 80, 170, 64, 26, IdSize1080);
+  make(L"BUTTON", L"720p", BS_AUTORADIOBUTTON, 144, 170, 64, 26, IdSize720);
+  make(L"BUTTON", L"抗鋸齒 (FXAA)", BS_AUTOCHECKBOX | WS_GROUP | WS_TABSTOP, 220, 172, 116, 22, IdAntialias);
+  make(L"STATIC", L"幀數", WS_GROUP, 24, 208, 52, 20, -1);
+  HWND fps = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 80, 204, 72, 240, IdFps);
   // Each item holds its rate as item data (select_fps adds one the list lacks).
   for (const auto value : FpsChoices) {
     wchar_t text[8];
@@ -1216,47 +1557,46 @@ void create_controls() {
     if (item >= 0)
       SendMessageW(fps, CB_SETITEMDATA, static_cast<WPARAM>(item), static_cast<LPARAM>(value));
   }
-  make(L"STATIC", L"fps（每顆鏡頭）", 0, 142, 180, 150, 20, -1);
-  make(L"STATIC", L"繪製距離", WS_GROUP, Margin, 210, 70, 20, -1);
-  HWND distance = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 90, 206, 140, 240, IdDistance);
+  make(L"STATIC", L"fps（每顆鏡頭）", 0, 160, 208, 176, 20, -1, nullptr, look::Faint);
+  make(L"STATIC", L"繪製距離", WS_GROUP, 24, 238, 54, 20, -1);
+  HWND distance = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 80, 234, 150, 240, IdDistance);
   for (const auto& choice : DrawDistances)
     SendMessageW(distance, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice.name));
-  make(L"STATIC", L"近一點較省", 0, 238, 210, 90, 20, -1);
-  make(L"STATIC", L"鏡頭（勾選的才會渲染）", 0, Margin, 240, 300, 20, -1, app.bold);
+  make(L"STATIC", L"近一點較省", 0, 238, 238, 98, 20, -1, nullptr, look::Faint);
+  // The cameras' card: its heading is drawn (paint_panel).
   for (unsigned feed = 0; feed < Feeds; ++feed) {
     wchar_t text[16];
     std::swprintf(text, 16, L"鏡頭 %u", feed + 1);
-    const int y = 264 + static_cast<int>(feed) * 28;
-    make(L"BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP, Margin, y, 70, 22, IdCamera + static_cast<int>(feed));
-    make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 90, y - 2, 238, 240, IdPreset + static_cast<int>(feed));
+    const int y = 310 + static_cast<int>(feed) * 28;
+    make(L"BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP, 24, y, 66, 22, IdCamera + static_cast<int>(feed));
+    make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 92, y - 1, 244, 240, IdPreset + static_cast<int>(feed));
   }
   fill_preset_lists();
-  make(L"STATIC", L"", 0, Margin, 384, 92, 20, IdMountTitle, app.bold);  // "鏡頭 N 的位置" (fill_mount_fields)
-  HWND select = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 112, 380, 76, 200, IdSelect);
+  make(L"STATIC", L"", 0, 24, 449, 94, 20, IdMountTitle, app.bold, look::Text);  // "鏡頭 N 的位置" (fill_mount_fields)
+  HWND select = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 120, 445, 76, 200, IdSelect);
   for (unsigned feed = 0; feed < Feeds; ++feed) {
     wchar_t text[16];
     std::swprintf(text, 16, L"鏡頭 %u", feed + 1);
     SendMessageW(select, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
   }
-  make(L"BUTTON", L"重設", WS_TABSTOP, 194, 379, 50, 26, IdReset);
-  make(L"BUTTON", L"存為預設…", WS_TABSTOP, 250, 379, 78, 26, IdSavePreset);
+  make(L"BUTTON", L"重設", WS_TABSTOP, 202, 444, 52, 26, IdReset);
+  make(L"BUTTON", L"存為預設…", WS_TABSTOP, 258, 444, 78, 26, IdSavePreset);
   // Two columns: position on the left, direction and view angle on the right.
   constexpr std::array<int, 6> Column{0, 0, 0, 1, 1, 1}, Row{0, 1, 2, 0, 1, 2};
   for (unsigned i = 0; i < 6; ++i) {
-    const int x = Margin + Column[i] * 160, y = 414 + Row[i] * 32;
-    make(L"STATIC", FieldNames[i], 0, x, y + 4, 66, 20, -1);
-    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, x + 68, y, 76, 25, IdField + static_cast<int>(i));
+    const int x = 24 + Column[i] * 158, y = 480 + Row[i] * 30;
+    make(L"STATIC", FieldNames[i], 0, x, y + 4, 54, 20, -1);
+    make_input(x + 66, y, 88, 26, IdField + static_cast<int>(i));
   }
-  make(L"BUTTON", L"開啟給 OBS 擷取的輸出視窗", BS_AUTOCHECKBOX | WS_TABSTOP, Margin, 514, 300, 22, IdWindows);
-  // The back office: a tick box, the link it gave, and how sending goes.
-  make(L"STATIC", L"後台監看", 0, Margin, 548, 70, 20, -1, app.bold);
-  make(L"BUTTON", L"傳送到後台", BS_AUTOCHECKBOX | WS_TABSTOP, 96, 546, 140, 22, IdRemote);
-  make(L"STATIC", L"後台連線連結", 0, Margin, 578, 86, 20, -1);
-  HWND url = make(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 104, 574, PanelWidth - 104 - 8, 25, IdRemoteUrl);
+  make(L"BUTTON", L"開啟給 OBS 擷取的輸出視窗", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 596, 312, 24, IdWindows);
+  // The back office: a switch, the link it gave, and how sending goes.
+  make(L"BUTTON", L"傳送到後台監看", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 624, 312, 24, IdRemote);
+  make(L"STATIC", L"後台連結", 0, 24, 661, 64, 20, -1);
+  HWND url = make_input(92, 656, PanelWidth - 24 - 92, 26, IdRemoteUrl);
   // Left empty: the automatic mode, as the pilot Polaris Navdata is paired as (remote_stream.hpp).
-  SendMessageW(url, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"留空＝自動使用 Polaris Navdata 身分；或貼上手動連結"));
-  make(L"STATIC", L"", SS_ENDELLIPSIS | SS_NOPREFIX, Margin, 604, PanelWidth - Margin - 8, 20, IdRemoteStatus);
-  make(L"STATIC", HintShort, SS_NOTIFY, Margin, PanelHintTop, PanelWidth - Margin - 8, 200, IdHint);
+  SendMessageW(url, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"留空＝自動使用 Polaris Navdata 身分"));
+  make(L"STATIC", L"", SS_ENDELLIPSIS | SS_NOPREFIX, 24, 690, PanelWidth - 24 - 24, 18, IdRemoteStatus, app.small);
+  make(L"STATIC", HintShort, SS_NOTIFY, 20, PanelHintTop, PanelWidth - 20 - 16, 200, IdHint, nullptr, look::Faint);
 }
 
 // --- the back office ----------------------------------------------------------
@@ -1587,6 +1927,114 @@ std::wstring preset_name(unsigned feed) {
   const int preset = app.settings.presets[feed];
   return preset >= 0 && preset < CustomPreset ? preset_label(static_cast<std::size_t>(preset)) : std::wstring(L"自訂");
 }
+// The panel behind its controls: the page, the panel, its cards, the drawn
+// headings, the text fields' boxes and the status dot.
+void paint_panel(HDC dc) {
+  RECT client{};
+  GetClientRect(app.main, &client);
+  fill(dc, client, look::Page);
+  const RECT panel{0, 0, px(PanelWidth), client.bottom};
+  fill(dc, panel, look::Panel);
+  fill(dc, {panel.right - 1, 0, panel.right, client.bottom}, look::Border);
+  for (const auto& card : Cards)
+    surface(dc, scaled({CardLeft, card.top, CardRight, card.bottom}), px(CardRadius), look::Card, look::Border);
+  // Under the broadcast switch, apart from the picture settings.
+  fill(dc, scaled({24, 158, 336, 159}), look::Border);
+  RECT heading = scaled({24, 286, 336, 306});
+  text_in(dc, L"鏡頭", heading, app.bold, look::Text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  RECT width = heading;
+  text_in(dc, L"鏡頭", width, app.bold, look::Text, DT_LEFT | DT_SINGLELINE | DT_CALCRECT);
+  heading.left = width.right + px(8);
+  text_in(dc, L"勾選的才會渲染", heading, app.small, look::Faint, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  const HWND focus = GetFocus();
+  for (std::size_t i = 0; i < input_count; ++i) {
+    const bool focused = focus && focus == control(input_boxes[i].id);
+    surface(dc, scaled(input_boxes[i].box), px(6), look::Input, focused ? look::Accent : look::BorderStrong);
+  }
+  constexpr std::array<COLORREF, 4> Tones{look::Faint, look::Accent, look::Ok, look::Warn};
+  const RECT dot = status_dot_rect();
+  disc(dc, (dot.left + dot.right) / 2, (dot.top + dot.bottom) / 2, px(4), Tones[static_cast<std::size_t>(std::clamp(app.status_tone, 0, 3))]);
+}
+// A tick box, a switch, one half of the size's segmented control, or a push
+// button: drawn whole over the button's own drawing (NM_CUSTOMDRAW), so that
+// it keeps its own keys and state.
+LRESULT draw_button(const NMCUSTOMDRAW& draw) {
+  if (draw.dwDrawStage != CDDS_PREPAINT)
+    return CDRF_DODEFAULT;
+  HWND button = draw.hdr.hwndFrom;
+  HDC dc = draw.hdc;
+  const RECT r = draw.rc;
+  const int id = GetDlgCtrlID(button);
+  const auto type = GetWindowLongPtrW(button, GWL_STYLE) & BS_TYPEMASK;
+  const bool hot = draw.uItemState & CDIS_HOT, down = draw.uItemState & CDIS_SELECTED, disabled = draw.uItemState & CDIS_DISABLED;
+  const bool focus = (draw.uItemState & CDIS_FOCUS) && !(SendMessageW(button, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+  const bool checked = Button_GetCheck(button) == BST_CHECKED;
+  const COLORREF under = surface_of(button);
+  fill(dc, r, under);
+  wchar_t text[96]{};
+  GetWindowTextW(button, text, 96);
+  auto font = reinterpret_cast<HFONT>(SendMessageW(button, WM_GETFONT, 0, 0));
+  const COLORREF ink = disabled ? look::Faint : look::Text;
+  const int middle = (r.top + r.bottom) / 2;
+  if (type == BS_AUTORADIOBUTTON || type == BS_RADIOBUTTON) {
+    // One segmented control of the two: each half reaches under the other's
+    // edge, where its own window clips it, and the left one draws the seam.
+    const bool left = id == IdSize1080;
+    const RECT shape{left ? r.left : r.left - px(12), r.top, left ? r.right + px(12) : r.right, r.bottom};
+    const COLORREF face = checked ? (hot ? look::AccentHot : look::Accent) : hot ? look::Raised : look::Input;
+    if (checked)
+      round_box(dc, shape, px(6), face, face);
+    else
+      surface(dc, shape, px(6), face, look::BorderStrong);
+    if (left)  // the seam between the two
+      round_box(dc, {r.right - 1, r.top + 1, r.right, r.bottom - 1}, 0, look::BorderStrong);
+    if (focus)
+      round_box(dc, {r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, px(4), look::None, look::White);
+    RECT label = r;
+    text_in(dc, text, label, checked ? app.bold : font, checked ? look::White : look::Muted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    return CDRF_SKIPDEFAULT;
+  }
+  if (type == BS_AUTOCHECKBOX || type == BS_CHECKBOX) {
+    const bool toggle = id == IdEnable || id == IdWindows || id == IdRemote;
+    RECT label = r;
+    if (toggle) {
+      const int w = px(34), h = px(18), top = middle - h / 2;
+      const RECT track{r.left, top, r.left + w, top + h};
+      const COLORREF face = checked ? (hot ? look::AccentHot : look::Accent) : hot ? look::RaisedHot : look::Raised;
+      round_box(dc, track, h / 2, face, checked ? face : look::BorderStrong);
+      const int knob = h / 2 - px(3);
+      disc(dc, checked ? track.right - h / 2 : track.left + h / 2, middle, knob, checked ? look::White : look::Muted);
+      if (focus)
+        round_box(dc, {track.left - px(2), track.top - px(2), track.right + px(2), track.bottom + px(2)}, h / 2 + px(2), look::None,
+                  look::AccentHot);
+      label.left = track.right + px(10);
+    } else {
+      const int size = px(16), top = middle - size / 2;
+      const RECT box{r.left + px(1), top, r.left + px(1) + size, top + size};
+      if (checked) {
+        const COLORREF face = hot ? look::AccentHot : look::Accent;
+        round_box(dc, box, px(4), face, face);
+        check_mark(dc, box, look::White);
+      } else {
+        round_box(dc, box, px(4), down ? look::Raised : look::Input, hot ? look::Muted : look::BorderStrong);
+      }
+      if (focus)
+        round_box(dc, {box.left - px(2), box.top - px(2), box.right + px(2), box.bottom + px(2)}, px(6), look::None, look::AccentHot);
+      label.left = box.right + px(8);
+    }
+    text_in(dc, text, label, font, checked || toggle ? ink : (disabled ? look::Faint : look::Muted),
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    return CDRF_SKIPDEFAULT;
+  }
+  // A push button.
+  const COLORREF face = down ? look::RaisedDown : hot ? look::RaisedHot : look::Raised;
+  surface(dc, r, px(6), face, focus ? look::AccentHot : look::BorderStrong);
+  RECT label = r;
+  text_in(dc, text, label, font, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  return CDRF_SKIPDEFAULT;
+}
+// Each preview's line above it: a dot for its state, "鏡頭 N", its place,
+// and on the right what it sends; then its frame, the accent for the selected one.
 void paint_main(HDC dc) {
   SetBkMode(dc, TRANSPARENT);
   for (unsigned index = 0; index < Feeds; ++index) {
@@ -1594,40 +2042,66 @@ void paint_main(HDC dc) {
       continue;
     const auto& feed = app.feeds[index];
     RECT label = label_rect(index);
+    label.bottom -= px(4);
     const bool selected = index == app.selected, ticked = (app.settings.mask >> index) & 1u;
-    wchar_t text[160];
-    std::wstring name = preset_name(index);
+    std::wstring name = ticked ? preset_name(index) : std::wstring(L"未勾選");
     name = name.substr(0, name.find(L'（'));
-    if (shows_failure(index))
-      std::swprintf(text, 160, L"鏡頭 %u｜%ls｜失敗", index + 1, name.c_str());
-    else if (feed.live && GetTickCount64() - feed.shown_ms > 2500)
-      std::swprintf(text, 160, L"鏡頭 %u｜%ls｜%u×%u｜暫停中", index + 1, name.c_str(), feed.width, feed.height);
-    else if (feed.live)
-      std::swprintf(text, 160, L"鏡頭 %u｜%ls｜%u×%u｜%.1f fps", index + 1, name.c_str(), feed.width, feed.height, feed.fps);
-    else if (ticked)
-      std::swprintf(text, 160, L"鏡頭 %u｜%ls", index + 1, name.c_str());
-    else
-      std::swprintf(text, 160, L"鏡頭 %u｜未勾選", index + 1);
-    SelectObject(dc, selected ? app.bold : app.font);
-    SetTextColor(dc, selected ? RGB(0, 90, 200) : RGB(40, 40, 40));
-    DrawTextW(dc, text, -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    wchar_t info[96]{};
+    COLORREF dot = look::None, info_color = look::Muted;
+    if (shows_failure(index)) {
+      std::swprintf(info, 96, L"失敗");
+      dot = info_color = look::Bad;
+    } else if (feed.live && GetTickCount64() - feed.shown_ms > 2500) {
+      std::swprintf(info, 96, L"%u×%u　暫停中", feed.width, feed.height);
+      dot = info_color = look::Warn;
+    } else if (feed.live) {
+      std::swprintf(info, 96, L"%u×%u　%.1f fps", feed.width, feed.height, feed.fps);
+      dot = look::Ok;
+    } else if (ticked) {
+      dot = look::Faint;
+    }
+    const int middle = (label.top + label.bottom) / 2;
+    int x = label.left + px(2);
+    if (dot != look::None) {
+      disc(dc, x + px(4), middle, px(4), dot);
+      x += px(16);
+    }
+    wchar_t head[16];
+    std::swprintf(head, 16, L"鏡頭 %u", index + 1);
+    RECT part{x, label.top, label.right, label.bottom}, measured = part;
+    text_in(dc, head, measured, app.bold, look::Text, DT_LEFT | DT_SINGLELINE | DT_CALCRECT);
+    text_in(dc, head, part, app.bold, selected ? look::AccentHot : look::Text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    x = measured.right + px(10);
+    RECT right = label;
+    int info_width = 0;
+    if (info[0]) {
+      RECT size = label;
+      text_in(dc, info, size, app.font, info_color, DT_LEFT | DT_SINGLELINE | DT_CALCRECT);
+      info_width = size.right - size.left;
+      text_in(dc, info, right, app.font, info_color, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+    RECT rest{x, label.top, label.right - info_width - (info_width ? px(12) : 0), label.bottom};
+    text_in(dc, name.c_str(), rest, app.font, ticked ? look::Muted : look::Faint, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     RECT frame = cell_rect(index);
     InflateRect(&frame, px(2), px(2));
-    HBRUSH brush = CreateSolidBrush(selected ? RGB(0, 120, 215) : RGB(200, 200, 200));
-    for (int i = 0; i < px(2); ++i) {
-      FrameRect(dc, &frame, brush);
-      InflateRect(&frame, -1, -1);
+    if (selected) {
+      for (int i = 0; i < px(2); ++i) {
+        SetDCBrushColor(dc, look::Accent);
+        FrameRect(dc, &frame, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        InflateRect(&frame, -1, -1);
+      }
+    } else {
+      InflateRect(&frame, -px(1), -px(1));
+      SetDCBrushColor(dc, look::Border);
+      FrameRect(dc, &frame, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     }
-    DeleteObject(brush);
   }
 }
-constexpr COLORREF PlaceholderColor = RGB(170, 178, 190), FailureColor = RGB(255, 120, 110);
+constexpr COLORREF PlaceholderColor = look::Faint, FailureColor = look::Bad;
 void paint_placeholder(HWND window, HDC dc, const wchar_t* text, COLORREF color = PlaceholderColor) {
   RECT client{};
   GetClientRect(window, &client);
-  HBRUSH brush = CreateSolidBrush(RGB(24, 28, 36));
-  FillRect(dc, &client, brush);
-  DeleteObject(brush);
+  fill(dc, client, look::Well);
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, color);
   SelectObject(dc, app.font);
@@ -1649,11 +2123,13 @@ LRESULT CALLBACK cell_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       const unsigned index = feed_of(window);
       PAINTSTRUCT paint{};
       HDC dc = BeginPaint(window, &paint);
-      const auto& feed = app.feeds[index];
+      auto& feed = app.feeds[index];
       if (feed.live && feed.cell_chain && feed.shown_slot < Slots && feed.textures[feed.shown_slot]) {
         // The picture on show again: its texture is still the one named as
-        // being read, so the bridge has not written over it.
+        // being read, so the bridge has not written over it; the slot stays
+        // named until this copy has finished too.
         present(feed.cell_chain, feed.textures[feed.shown_slot]);
+        end_copies(feed);
       } else if (shows_failure(index)) {
         paint_placeholder(window, dc, failure_text(feed.failure), FailureColor);
       } else {
@@ -1727,9 +2203,11 @@ LRESULT CALLBACK output_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_PAINT: {
       PAINTSTRUCT paint{};
       HDC dc = BeginPaint(window, &paint);
-      const auto& feed = app.feeds[feed_of(window)];
-      if (feed.live && feed.output_chain && feed.shown_slot < Slots && feed.textures[feed.shown_slot])
+      auto& feed = app.feeds[feed_of(window)];
+      if (feed.live && feed.output_chain && feed.shown_slot < Slots && feed.textures[feed.shown_slot]) {
         present(feed.output_chain, feed.textures[feed.shown_slot]);
+        end_copies(feed);
+      }
       else if (feed.output_chain)
         blank(feed.output_chain);
       else  // dark without a word while the camera failed: OBS sends what this shows
@@ -1764,8 +2242,21 @@ LRESULT CALLBACK output_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {
     case WM_COMMAND:
+      if (HIWORD(wparam) == EN_SETFOCUS || HIWORD(wparam) == EN_KILLFOCUS)
+        for (std::size_t i = 0; i < input_count; ++i)
+          if (input_boxes[i].id == LOWORD(wparam)) {
+            RECT box = scaled(input_boxes[i].box);
+            InvalidateRect(window, &box, TRUE);
+          }
       on_command(LOWORD(wparam), HIWORD(wparam));
       return 0;
+    case WM_NOTIFY: {
+      const auto* header = reinterpret_cast<const NMHDR*>(lparam);
+      wchar_t type[16]{};
+      if (header->code == static_cast<UINT>(NM_CUSTOMDRAW) && GetClassNameW(header->hwndFrom, type, 16) && std::wcscmp(type, L"Button") == 0)
+        return draw_button(*reinterpret_cast<const NMCUSTOMDRAW*>(lparam));
+      return 0;
+    }
     case WM_TIMER:
       tick();
       return 0;
@@ -1776,7 +2267,9 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     case WM_GETMINMAXINFO: {
       auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
       // The panel down to its help line (PanelHintTop), one line of it, and the frame.
-      info->ptMinTrackSize = {px(900), px(714)};
+      info->ptMinTrackSize = {px(940), px(PanelHintTop + 20 + Margin) + GetSystemMetricsForDpi(SM_CYCAPTION, app.dpi) +
+                                            2 * GetSystemMetricsForDpi(SM_CYSIZEFRAME, app.dpi) +
+                                            2 * GetSystemMetricsForDpi(SM_CXPADDEDBORDER, app.dpi)};
       return 0;
     }
     case WM_DPICHANGED: {
@@ -1787,12 +2280,9 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
                    SWP_NOZORDER | SWP_NOACTIVATE);
       return 0;
     }
-    case WM_ERASEBKGND: {
-      RECT client{};
-      GetClientRect(window, &client);
-      FillRect(reinterpret_cast<HDC>(wparam), &client, GetSysColorBrush(COLOR_BTNFACE));
+    case WM_ERASEBKGND:
+      paint_panel(reinterpret_cast<HDC>(wparam));
       return 1;
-    }
     case WM_PAINT: {
       PAINTSTRUCT paint{};
       HDC dc = BeginPaint(window, &paint);
@@ -1801,12 +2291,39 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       return 0;
     }
     case WM_CTLCOLORSTATIC: {
-      SetBkMode(reinterpret_cast<HDC>(wparam), TRANSPARENT);
-      return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_BTNFACE));
+      // Its own colour (make), or the labels' muted one, on the surface it sits on.
+      HDC dc = reinterpret_cast<HDC>(wparam);
+      const auto child = reinterpret_cast<HWND>(lparam);
+      const auto color = GetWindowLongPtrW(child, GWLP_USERDATA);
+      SetTextColor(dc, color ? static_cast<COLORREF>(color - 1) : look::Muted);
+      SetBkMode(dc, TRANSPARENT);
+      return reinterpret_cast<LRESULT>(surface_of(child) == look::Card ? app.card_brush : app.panel_brush);
     }
-    case WM_LBUTTONDOWN:
+    case WM_CTLCOLOREDIT: {
+      HDC dc = reinterpret_cast<HDC>(wparam);
+      SetTextColor(dc, look::Text);
+      SetBkColor(dc, look::Input);
+      return reinterpret_cast<LRESULT>(app.input_brush);
+    }
+    case WM_CTLCOLORLISTBOX: {
+      HDC dc = reinterpret_cast<HDC>(wparam);
+      SetTextColor(dc, look::Text);
+      SetBkColor(dc, look::Raised);
+      return reinterpret_cast<LRESULT>(app.list_brush);
+    }
+    case WM_LBUTTONDOWN: {
+      // In a text field's box, around its edit: the edit.
+      const POINT at{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      for (std::size_t i = 0; i < input_count; ++i) {
+        const RECT box = scaled(input_boxes[i].box);
+        if (PtInRect(&box, at)) {
+          SetFocus(control(input_boxes[i].id));
+          return 0;
+        }
+      }
       SetFocus(window);
       return 0;
+    }
     case WM_CLOSE:
       DestroyWindow(window);
       return 0;
@@ -1941,6 +2458,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   type.hInstance = instance;
   type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   type.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+  type.hbrBackground = nullptr;
   type.lpfnWndProc = main_proc;
   type.lpszClassName = MainClass;
   RegisterClassExW(&type);
@@ -1954,10 +2472,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   type.hCursor = LoadCursorW(nullptr, IDC_SIZEALL);
   RegisterClassExW(&type);
 
-  app.main = CreateWindowExW(0, MainClass, AppTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1180, 760, nullptr,
+  app.main = CreateWindowExW(0, MainClass, AppTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1240, 820, nullptr,
                              nullptr, instance, nullptr);
   if (!app.main)
     return 1;
+  dark_frame(app.main);
+  app.panel_brush = CreateSolidBrush(look::Panel);
+  app.card_brush = CreateSolidBrush(look::Card);
+  app.input_brush = CreateSolidBrush(look::Input);
+  app.list_brush = CreateSolidBrush(look::Raised);
   app.dpi = GetDpiForWindow(app.main);
   if (!app.dpi)
     app.dpi = 96;
@@ -1970,16 +2493,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     std::wcscpy(face.lfFaceName, L"Segoe UI");
   if (!face.lfHeight)
     face.lfHeight = -px(12);
+  face.lfQuality = CLEARTYPE_QUALITY;
   app.font = CreateFontIndirectW(&face);
+  {
+    LOGFONTW small = face;
+    small.lfHeight = small.lfHeight * 11 / 12;
+    app.small = CreateFontIndirectW(&small);
+  }
   face.lfWeight = FW_SEMIBOLD;
   app.bold = CreateFontIndirectW(&face);
-  face.lfHeight = face.lfHeight * 3 / 2;
+  face.lfHeight = face.lfHeight * 5 / 3;
+  face.lfWeight = FW_BOLD;
   app.title = CreateFontIndirectW(&face);
   create_controls();
   for (unsigned index = 0; index < Feeds; ++index)
     app.feeds[index].cell = CreateWindowExW(0, CellClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, 16, 9, app.main, nullptr, instance,
                                             reinterpret_cast<void*>(static_cast<UINT_PTR>(index)));
-  SetWindowPos(app.main, nullptr, 0, 0, px(1180), px(760), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+  SetWindowPos(app.main, nullptr, 0, 0, px(1240), px(820), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
   fill_controls();
   layout();
   write_link();

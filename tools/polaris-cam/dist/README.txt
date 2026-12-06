@@ -20,7 +20,7 @@ Polaris Cam @VERSION@（原型）— MSFS 2024 的直播鏡頭
    （Windows 第一次會跳 SmartScreen：「其他資訊」→「仍要執行」。）
    飛機如果還沒在 Taxi Cam 設定過，照它的畫面先把飛機設定好；
    直播鏡頭不會用到駕駛艙螢幕，但 Taxi Cam 要先認得這架飛機才會啟動鏡頭。
-4. 執行 polaris-cam.exe，勾「直播模式」。
+4. 執行 polaris-cam.exe，打開「直播模式」開關。
    幾秒後右邊的預覽出現鏡頭 1 的畫面。
    左上角的狀態會說現在卡在哪一步（還沒 Connect、航班載入中…）。
 
@@ -75,7 +75,7 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 
 三、接到 OBS
 ------------
-1. 勾「開啟給 OBS 擷取的輸出視窗」：每顆勾選的鏡頭各開一個視窗，
+1. 打開「開啟給 OBS 擷取的輸出視窗」開關：每顆勾選的鏡頭各開一個視窗，
    視窗標題是 Polaris Cam 1、Polaris Cam 2…，大小就是畫面本身（例如 1920×1080）。
 2. OBS：來源 → ＋ → 視窗擷取 → 視窗選 [polaris-cam.exe]: Polaris Cam 1
    擷取方式選「Windows 10 (1903 以上)」，取消「擷取游標」。其他鏡頭同樣各加一個來源。
@@ -84,18 +84,20 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
    輸出視窗會記住上次的位置和所在螢幕，下次開啟時回到原處。
 
 後台監看（網站後台看鏡頭畫面）
-  勾「傳送到後台」。下面一行會顯示連線狀態。
-  自動（「後台連線連結」留空）：用這台電腦上 Polaris Navdata 的配對（EFB 的 Ground › Simulator PC）
+  打開「傳送到後台監看」開關。下面一行會顯示連線狀態。
+  自動（「後台連結」留空）：用這台電腦上 Polaris Navdata 的配對（EFB 的 Ground › Simulator PC）
     認出你是哪位機師，不用複製連結；狀態會寫「自動｜你的機師編號」。
     還沒配對時寫「未配對 Polaris Navdata」：在 EFB 配對好，幾秒內會自己連上，不用重開。
     在 EFB 取消配對或登出後寫「Navdata 配對已失效」：重新配對後會自己再連上。
   手動：沒有用 Polaris Navdata 時，照舊把後台複製的連結（Broadcast 的，或你自己的
-    …/live/cam/p/機師編號/…）貼到「後台連線連結」。有貼連結時一律用連結。
+    …/live/cam/p/機師編號/…）貼到「後台連結」。有貼連結時一律用連結。
   只有後台有人在看時才會送畫面，每顆鏡頭最大 960×540：顯示卡有 H.264 硬體編碼器時用 H.264
   （最多每秒 30 張），沒有或失敗時改送 JPEG（約每秒 5 張）。網路慢時只會少送幾張，不會越積越慢。
   不影響直播模式和給 OBS 的輸出視窗。連結就是鏡頭的鑰匙，不要貼給別人。
   Navdata 的配對只有這台電腦的這個 Windows 使用者解得開；Polaris Cam 只拿它向 EFB 伺服器換
   一次性的連線票，不會寫進記錄檔。
+  手動貼的連結也一樣：加密存在 %LOCALAPPDATA%\Polaris Cam\remote-link.bin，只有這台電腦的
+  這個 Windows 使用者解得開，不寫在設定檔裡（舊版存在 polaris-cam.ini 的連結，第一次開新版時會搬過去）。
 
 
 四、這個原型想回答的三件事
@@ -117,6 +119,9 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   抗鋸齒是 Polaris Cam 自己加的 FXAA（見「二、調整」）。曝光與色調跟主畫面一致。
   MSFS 開著 HDR10 輸出時還沒測過，顏色可能不對。
 - 一次最多四顆鏡頭。
+- 不要和正式版 Taxi Cam 裝在同一台電腦：這份 Taxi Cam 和正式版共用 %LOCALAPPDATA%\Taxi Cam、
+  Community 資料夾裡的 taxi-cam-panel-marks 套件，以及 exe.xml 裡的「Taxi Cam」項目，
+  兩邊每次啟動都會改寫對方的。
 - 用的是 MSFS 沒有公開的內部介面，模擬器更新後可能要等新版。
 - 這是注入 MSFS 的程式：防毒軟體可能會擋，MSFS 當掉也可能和它有關。
   測試時請不要同時進行重要的航班。
@@ -124,7 +129,8 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 
 六、出問題時
 ------------
-請把這兩個檔案給我：
+這份 taxi-cam.exe 拿掉了「Report a bug」：那會開 Taxi Cam 作者公開的 GitHub，
+並要你附上記錄檔，這份修改版不是他負責的。請不要回報到那裡，直接把這兩個檔案給我：
   %APPDATA%\Polaris Cam\polaris-cam.log
   %LOCALAPPDATA%\Taxi Cam\bridge.log
 

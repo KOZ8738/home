@@ -110,6 +110,13 @@ struct ProbeSnapshot {
   // refusal ("" when none).
   std::array<std::array<float, 3>, kMaxCameraFeeds> draw_clip{};
   std::array<float, 3> main_clip{};
+  // Polaris Cam: calibration matches that read a main-view camera, the last
+  // one's raw values and its outcome ("none", "read_failed", "implausible",
+  // "ok"), and whether the broadcast's fallback far is on.
+  std::uint64_t main_clip_notes = 0;
+  std::array<float, 3> main_clip_seen{};
+  const char* main_clip_note = "none";
+  bool far_fallback = false;
   // Camera mount on the aircraft Node (node_mount.hpp): whether this image's
   // parent contract resolved (and why not), per-feed state (0 world placement,
   // 1 attached, 2 lost), attach/restore/refusal counts, cameras taken back to
@@ -207,6 +214,10 @@ void request_scene_rate(unsigned rate, unsigned feeds = 2, unsigned per_frame = 
 // update on; 0 as far as the main view, as Taxi Cam's own do. Atomic
 // configuration only, read by the observer (view_clip.hpp, limit_camera_far).
 void request_scene_draw_distance(float metres) noexcept;
+// Polaris Cam: while on (broadcasting), a view whose main-view far is not
+// known yet draws to MSFS 2024's main-view far (fallback_main_clip, capped by
+// the draw distance) instead of its own 1000 m; off, Taxi Cam's rule again.
+void request_scene_far_fallback(bool on) noexcept;
 // Validated configuration mailbox only. The observer applies separate mounts
 // with a fresh verified aircraft pose before their next activation.
 bool request_scene_profile(std::uint32_t id) noexcept;

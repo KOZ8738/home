@@ -29,6 +29,25 @@ std::atomic<UnknownQueueObserver> discover_queue{nullptr};
 // The queue whose first submit this thread is offering to the discovery
 // callback: a call that reached this wrapper for that queue.
 thread_local ID3D12CommandQueue* discovering_queue = nullptr;
+// Queues the observer declined (decline_queue), and when the list was last forgotten.
+std::array<std::atomic<ID3D12CommandQueue*>, kDeclinedQueues> declined{};
+std::atomic<unsigned> declined_next{0};
+std::atomic<std::uint64_t> declined_since{0};
+bool declined_queue(ID3D12CommandQueue* queue) noexcept {
+  const auto now = GetTickCount64();
+  auto since = declined_since.load(std::memory_order_acquire);
+  if (now - since >= kDeclinedRetryMs) {
+    // One thread forgets the list; every queue is offered once more.
+    if (declined_since.compare_exchange_strong(since, now, std::memory_order_acq_rel))
+      for (auto& entry : declined)
+        entry.store(nullptr, std::memory_order_relaxed);
+    return false;
+  }
+  for (const auto& entry : declined)
+    if (entry.load(std::memory_order_relaxed) == queue)
+      return true;
+  return false;
+}
 void** saved_slot = nullptr;
 void** pending_slot = nullptr;
 DWORD pending_protection = 0;
@@ -182,7 +201,7 @@ void STDMETHODCALLTYPE submit(ID3D12CommandQueue* queue, UINT count, ID3D12Comma
   // Published before the slot exchange and immutable after a successful install.
   // A valid call through this wrapper always has an original to forward to.
   auto* entry = find_queue(queue);
-  if (!entry && !inside_wrapper && !discovering_queue) {
+  if (!entry && !inside_wrapper && !discovering_queue && !declined_queue(queue)) {
     if (const auto discover = discover_queue.load(std::memory_order_acquire)) {
       discovering_queue = queue;
       discover(queue);
@@ -307,6 +326,15 @@ bool same_callbacks(const Callbacks& left, const Callbacks& right) noexcept {
 }
 
 }  // namespace
+
+void decline_queue(ID3D12CommandQueue* queue) noexcept {
+  if (!queue)
+    return;
+  for (const auto& entry : declined)
+    if (entry.load(std::memory_order_relaxed) == queue)
+      return;
+  declined[declined_next.fetch_add(1, std::memory_order_relaxed) % kDeclinedQueues].store(queue, std::memory_order_relaxed);
+}
 
 bool set_unknown_queue_observer(UnknownQueueObserver observer) noexcept {
   if (!observer)

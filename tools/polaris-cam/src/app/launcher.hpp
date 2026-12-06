@@ -333,6 +333,54 @@ inline bool amd64_image(HANDLE process, const Module& module, DWORD* timestamp =
   return nt.Signature == IMAGE_NT_SIGNATURE && nt.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
          nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC && nt.OptionalHeader.SizeOfImage == module.bytes;
 }
+// The RVA of a named export of `module` as loaded in `process`, read from that
+// image's own export table, never from the file now at its path: a file
+// replaced by rename while the process still holds the old image would give
+// an offset into other code. 0 when absent, forwarded or out of the image.
+inline std::uint32_t loaded_export_rva(HANDLE process, const Module& module, const char* name) {
+  if (!name || !*name || !module.base || !module.bytes)
+    return 0;
+  IMAGE_DOS_HEADER dos{};
+  IMAGE_NT_HEADERS64 nt{};
+  if (!read_exact(process, module.base, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
+      dos.e_lfanew < static_cast<LONG>(sizeof(dos)) || dos.e_lfanew > 1024 * 1024 ||
+      !read_exact(process, module.base + dos.e_lfanew, &nt, sizeof(nt)) || nt.Signature != IMAGE_NT_SIGNATURE ||
+      nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC || nt.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT)
+    return 0;
+  const auto bytes = module.bytes;
+  const auto inside = [bytes](std::uint64_t rva, std::uint64_t size) { return rva < bytes && size <= bytes - rva; };
+  const auto& directory = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+  IMAGE_EXPORT_DIRECTORY exports{};
+  if (!directory.VirtualAddress || directory.Size < sizeof(exports) || !inside(directory.VirtualAddress, directory.Size) ||
+      !read_exact(process, module.base + directory.VirtualAddress, &exports, sizeof(exports)))
+    return 0;
+  const DWORD names = exports.NumberOfNames, functions = exports.NumberOfFunctions;
+  if (!names || names > 65536 || !functions || functions > 65536 || !inside(exports.AddressOfNames, std::uint64_t{names} * 4) ||
+      !inside(exports.AddressOfNameOrdinals, std::uint64_t{names} * 2) || !inside(exports.AddressOfFunctions, std::uint64_t{functions} * 4))
+    return 0;
+  std::vector<DWORD> name_rvas(names);
+  std::vector<WORD> ordinals(names);
+  if (!read_exact(process, module.base + exports.AddressOfNames, name_rvas.data(), name_rvas.size() * sizeof(DWORD)) ||
+      !read_exact(process, module.base + exports.AddressOfNameOrdinals, ordinals.data(), ordinals.size() * sizeof(WORD)))
+    return 0;
+  const std::size_t length = std::char_traits<char>::length(name);
+  std::vector<char> candidate(length + 1);
+  for (DWORD i = 0; i < names; ++i) {
+    if (!inside(name_rvas[i], length + 1) || !read_exact(process, module.base + name_rvas[i], candidate.data(), length + 1) ||
+        candidate[length] != '\0' || std::char_traits<char>::compare(candidate.data(), name, length) != 0)
+      continue;
+    if (ordinals[i] >= functions)
+      return 0;
+    DWORD rva = 0;
+    if (!read_exact(process, module.base + exports.AddressOfFunctions + std::uint64_t{ordinals[i]} * 4, &rva, sizeof(rva)))
+      return 0;
+    // A forwarder's RVA points into the export directory itself.
+    if (!rva || rva >= bytes || (rva >= directory.VirtualAddress && rva - directory.VirtualAddress < directory.Size))
+      return 0;
+    return rva;
+  }
+  return 0;
+}
 inline std::uintptr_t remote_export(HANDLE process, DWORD pid, FARPROC function) {
   HMODULE owner{};
   if (!function || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -569,13 +617,12 @@ inline LaunchResult load_bridge(DWORD pid,
   // 32 bits. Record it as a diagnostic, never use it as a module address or a
   // remote GetLastError value. Full module identity remains the authority.
   timing.phase(L"bridge_export", trace.export_ms);
-  HMODULE local = LoadLibraryExW(dll.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
-  if (!local)
-    return {false, GetLastError(), ui_text(L"Cannot read the bridge's exported entry point.")};
-  const auto start = GetProcAddress(local, "TaxiCameraStart");
-  const auto offset = start ? reinterpret_cast<std::uintptr_t>(start) - reinterpret_cast<std::uintptr_t>(local) : UINTPTR_MAX;
-  FreeLibrary(local);
-  if (offset >= bridge.bytes || !amd64_image(process, bridge))
+  // The entry point of the image MSFS has loaded, from that image's own export
+  // table (loaded_export_rva), not from the DLL now on disk at the same path.
+  if (!amd64_image(process, bridge))
+    return {false, ERROR_INVALID_ADDRESS, ui_text(L"Invalid native bridge entry point.")};
+  const std::uintptr_t offset = loaded_export_rva(process, bridge, "TaxiCameraStart");
+  if (!offset || offset >= bridge.bytes)
     return {false, ERROR_INVALID_ADDRESS, ui_text(L"Invalid native bridge entry point.")};
   timing.phase(L"bridge_start_create", trace.start_create_ms);
   HANDLE thread = CreateRemoteThread(process, nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(bridge.base + offset), nullptr, 0,

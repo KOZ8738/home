@@ -36,6 +36,7 @@ import { dispatchAdmin } from './dispatch.js';
 import { calAdmin } from './cal.js';
 import { oooAdmin } from './ooo.js';
 import { tasksAdmin } from './tasks.js';
+import { photosAdmin } from './photos.js';
 import { taskMailReady } from './taskmail.js';
 import { kvJson, plainObj, queue } from './kvread.js';
 import { docEdit, docRead, hasLedger, DOCS, kvRetire } from './ledger.js';
@@ -267,9 +268,9 @@ function cleanSettings(b) {
    Home shows the parts of those pages, so it has none of its own), changing things by what it may change.
    The owners (ADMIN_OWNERS, see isOwner) are administrators whatever the roles record says: the way back in. */
 const ROLES = 'admin:v1:roles';
-export const ROLE_PAGES = ['fw', 'bc', 'gates', 'reports', 'navdata', 'pilots', 'cal', 'comms', 'docs', 'settings'];
-export const ROLE_ACTS = ['msg', 'gates', 'delay', 'cal', 'docs', 'docsdel', 'pilots', 'navdata', 'settings', 'tasks', 'live'];
-const ACT_NAME = { msg: 'send messages', gates: 'change gates', delay: 'give delay reasons', cal: 'edit the calendar', docs: 'upload or edit documents', docsdel: 'delete documents', pilots: 'sign pilots out', navdata: 'run Nav Data checks or uploads', settings: 'change automatic messages or the message templates', tasks: 'publish tasks', live: 'direct the live broadcast' };
+export const ROLE_PAGES = ['fw', 'bc', 'gates', 'reports', 'navdata', 'pilots', 'cal', 'photos', 'comms', 'docs', 'settings'];
+export const ROLE_ACTS = ['msg', 'gates', 'delay', 'cal', 'docs', 'docsdel', 'pilots', 'photos', 'navdata', 'settings', 'tasks', 'live'];
+const ACT_NAME = { msg: 'send messages', gates: 'change gates', delay: 'give delay reasons', cal: 'edit the calendar', docs: 'upload or edit documents', docsdel: 'delete documents', pilots: 'sign pilots out', photos: 'take photos down', navdata: 'run Nav Data checks or uploads', settings: 'change automatic messages or the message templates', tasks: 'publish tasks', live: 'direct the live broadcast' };
 /* the role there was before roles could be edited, kept until an administrator changes or deletes it */
 const DEFAULT_ROLES = { ops: { name: 'Operations', pages: ROLE_PAGES.filter((p) => p !== 'settings'), can: ['msg', 'gates', 'delay', 'cal'] } };
 let ROLES_MEM = { at: 0, v: null };
@@ -328,7 +329,7 @@ const roleName = (R, id) => id === 'admin' ? 'Administrator' : (own(R.roles, id)
    Broadcast's own desk (/admin/api/desk, its channel on /admin/api/cam) wants Broadcast itself.
    Publishing tasks is from Tasks, which every role sees. Administrators (and the owners) see every page, so may do
    everything. */
-export const ACT_PAGES = { live: ['bc', 'fw'], msg: ['comms', 'fw'], gates: ['gates', 'fw'], delay: ['fw', 'reports'], docs: ['docs'], docsdel: ['docs'], cal: ['cal'], navdata: ['navdata'], pilots: ['pilots'], settings: ['settings', 'comms'] };
+export const ACT_PAGES = { live: ['bc', 'fw'], msg: ['comms', 'fw'], gates: ['gates', 'fw'], delay: ['fw', 'reports'], docs: ['docs'], docsdel: ['docs'], cal: ['cal'], navdata: ['navdata'], pilots: ['pilots'], photos: ['photos'], settings: ['settings', 'comms'] };
 /* the page each half of "settings" is made from (above) */
 const SETTINGS_PAGE = { auto: 'settings', settings: 'comms' };
 const actOk = (a, pages) => !ACT_PAGES[a] || ACT_PAGES[a].some((p) => pages.includes(p));
@@ -367,7 +368,7 @@ export async function taskStaff(env) {
   for (const [e, p] of Object.entries(R.people)) if (p && (p.role === 'admin' || own(R.roles, p.role))) ppl[e] = p.role;
   return { ppl, names: { admin: 'Administrator', ...Object.fromEntries(Object.entries(R.roles).map(([id, r]) => [id, (r && r.name) || id])) } };
 }
-const PAGE_NAME = { fw: 'Flight Watch', bc: 'Broadcast', gates: 'Gates', reports: 'Reports', navdata: 'Nav Data', pilots: 'Pilots', cal: 'Calendar', comms: 'Messages', docs: 'Documents', settings: 'Automatic messages' };
+const PAGE_NAME = { fw: 'Flight Watch', bc: 'Broadcast', gates: 'Gates', reports: 'Reports', navdata: 'Nav Data', pilots: 'Pilots', cal: 'Calendar', photos: 'Photos', comms: 'Messages', docs: 'Documents', settings: 'Automatic messages' };
 /* who may read what: the pages it is shown on, any one of them (none listed: every role). The Messages composer
    (also opened from Flight Watch) needs the From names and templates; the pilot list picks recipients (Messages,
    Calendar) and shows who confirmed a document; a pilot's profile shows their flight and recent flights.
@@ -388,6 +389,7 @@ const READS = [
   [/^\/admin\/api\/checkins$/, ['pilots']],
   [/^\/admin\/api\/docs(\/|$)/, ['docs']],
   [/^\/admin\/api\/cal(\/|$)/, ['cal']],
+  [/^\/admin\/api\/photos$/, ['photos']],
   [/^\/admin\/api\/watch$/, ['fw']],
   [/^\/admin\/api\/navdata(\/|$)/, ['navdata']],
   [/^\/admin\/api\/desk(\/|$)/, ['bc']],
@@ -411,6 +413,7 @@ function roleNeeds(method, path) {
   if (/^\/admin\/api\/cal(\/|$)/.test(path)) return 'cal';
   if (/^\/admin\/api\/docs(\/|$)/.test(path)) return method === 'DELETE' ? 'docsdel' : 'docs';
   if (path === '/admin/api/pilots/signout') return 'pilots';
+  if (/^\/admin\/api\/photos(\/|$)/.test(path)) return 'photos';
   if (/^\/admin\/api\/navdata(\/|$)/.test(path)) return 'navdata';
   if (path === '/admin/api/aoctpl' || path === '/admin/api/dispatch') return 'auto';
   if (path === '/admin/api/settings') return 'settings';
@@ -672,6 +675,8 @@ export async function mailAdmin(req, url, env, opts) {
   if (path === '/admin/api/docs' || path.startsWith('/admin/api/docs/')) return docsAdmin(req, url, path, env, who, opts && opts.ctx);
   /* On-time tab: OOOI times and on-time performance (see ooo.js) */
   if (path === '/admin/api/ooo' || path.startsWith('/admin/api/ooo/')) return oooAdmin(req, url, path, env, who);
+  /* Photos: the pilots' shared album in the EFB; staff take a photo down (see photos.js) */
+  if (path === '/admin/api/photos' || path.startsWith('/admin/api/photos/')) return photosAdmin(req, url, path, env, who);
   /* Calendar tab: the company calendar, with the vAMSYS events (see cal.js) */
   if (path === '/admin/api/cal' || path.startsWith('/admin/api/cal/')) return calAdmin(req, url, path, env, who, opts && opts.events);
   /* Flight Watch on the Live tab: what operations should look at now (see watch.js) */

@@ -868,11 +868,31 @@ main#pilots.pf .pl-t th:nth-child(3),main#pilots.pf .pl-t td:nth-child(3),main#p
  #ibView,#cmItem,#cmCompose{scroll-margin-top:118px}
 }
 
+/* ---------- Photos (Dec 2026): the pilots' album in the EFB ---------- */
+main#photos{display:block;max-width:1180px}main#photos[hidden]{display:none!important}
+.pa-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px}
+.pa-seg{display:inline-flex;gap:0}.pa-seg button{border-radius:0;padding:7px 14px}.pa-seg button:first-child{border-radius:4px 0 0 4px}.pa-seg button:last-child{border-radius:0 4px 4px 0;margin-left:-1px}
+.pa-seg button[aria-pressed="true"]{background:var(--teal);border-color:var(--teal);color:#fff}
+.pa-bar input{max-width:220px;width:100%;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:4px;padding:8px 11px;text-transform:uppercase}
+.pa-bar input::placeholder{text-transform:none}.pa-bar .hint{margin:0}
+.pa-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}.pa-grid>.empty,.pa-grid>.msg{grid-column:1/-1}
+.pa-c{margin:0;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--soft);display:flex;flex-direction:column}
+.pa-img{display:block;aspect-ratio:16/10;background:#0B0F12;overflow:hidden}.pa-img img{width:100%;height:100%;object-fit:cover;display:block}
+.pa-x{display:grid;place-items:center;color:var(--label);font-size:13px;letter-spacing:.06em;text-transform:uppercase;background:repeating-linear-gradient(135deg,var(--soft) 0 10px,var(--bg) 10px 20px)}
+.pa-c figcaption{padding:10px 12px 12px;display:flex;flex-direction:column;gap:4px;font-size:14px;min-width:0}
+.pa-c figcaption b{font-weight:600}.pa-u{color:var(--label);font-size:12.5px;letter-spacing:.04em}
+.pa-c p{margin:0;overflow-wrap:anywhere}.pa-c small{color:var(--label);font-size:12.5px}.pa-c small.pa-g{color:var(--red)}
+.pa-dn{align-self:flex-start;margin-top:6px;padding:6px 12px}
+.pa-ask{display:flex;flex-direction:column;gap:8px;margin-top:6px}.pa-ask input{font:inherit;font-size:13.5px;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:4px;padding:7px 9px}
+.pa-ask div{display:flex;gap:8px;flex-wrap:wrap}.pa-ask button{padding:6px 12px}
+.pa-more{display:flex;justify-content:center;margin-top:16px}
+
 /* ---------- Roles (Nov 2026): what a role may not see or change is not offered (the server checks it as well) ---------- */
-html.no-p-fw .side a[data-tab="fw"],html.no-p-bc .side a[data-tab="bc"],html.no-p-gates .side a[data-tab="gates"],html.no-p-reports .side a[data-tab="reports"],html.no-p-navdata .side a[data-tab="navdata"],html.no-p-pilots .side a[data-tab="pilots"],html.no-p-cal .side a[data-tab="cal"],html.no-p-comms .side a[data-tab="comms"],html.no-p-docs .side a[data-tab="docs"],html.no-p-settings .side a[data-tab="auto"],html.no-a-roles .side a[data-tab="settings"],html.no-p-settings .au-lk{display:none!important}
+html.no-p-fw .side a[data-tab="fw"],html.no-p-bc .side a[data-tab="bc"],html.no-p-gates .side a[data-tab="gates"],html.no-p-reports .side a[data-tab="reports"],html.no-p-navdata .side a[data-tab="navdata"],html.no-p-pilots .side a[data-tab="pilots"],html.no-p-cal .side a[data-tab="cal"],html.no-p-photos .side a[data-tab="photos"],html.no-p-comms .side a[data-tab="comms"],html.no-p-docs .side a[data-tab="docs"],html.no-p-settings .side a[data-tab="auto"],html.no-a-roles .side a[data-tab="settings"],html.no-p-settings .au-lk{display:none!important}
 html.no-a-msg :is([data-cmnew],[data-edit],[data-del],[data-acdel],[data-ibdone],.ib-r,[data-fwaoc],.fo-c,[data-plmail]){display:none!important}
 html.no-a-gates :is(#stSave,[data-st],[data-strm],[data-stup],[data-sted],[data-staadd],[data-stchg],[data-stsend],[data-fog],.fo-ge,.gp-a,.gt-act){display:none!important}
 html.no-a-delay :is([data-otr],#foReason){pointer-events:none;opacity:.6}
+html.no-a-photos :is([data-padown],.pa-ask){display:none!important}
 html.no-a-cal :is([data-ca="new"],[data-ca="newday"],[data-ca="edit"],[data-ca="dup"],[data-ca="del"],[data-ca="save"],[data-ca="vsave"],[data-ca="addp"],[data-carm]){display:none!important}
 html.no-a-docs :is(main#docs>section:first-child,[data-dcedit],[data-dcrep]){display:none!important}
 html.no-a-docsdel [data-dcdel]{display:none!important}
@@ -1051,6 +1071,7 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
 <div class="sg" data-sg="crew">Crew</div>
 <a href="#pilots" data-tab="pilots"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17" cy="9" r="2.4"/><path d="M15.9 14.3c2.3.2 3.9 1.8 4.4 4.5"/></svg><span>Pilots</span></a>
 <a href="#cal" data-tab="cal"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg><span>Calendar</span></a>
+<a href="#photos" data-tab="photos"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.7"/><path d="M4 17.5l5-4.3 3.4 2.8 3-2.4 4.6 3.9"/></svg><span>Photos</span></a>
 <div class="sg" data-sg="comm">Communication</div>
 <a href="#comms" data-tab="comms"><svg viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3.8 7l8.2 6.2L20.2 7"/></svg><span>Messages</span><span class="lv-n" id="ibCount" hidden></span></a>
 <a href="#docs" data-tab="docs"><svg viewBox="0 0 24 24"><path d="M6.5 3.5H14l4.5 4.5v12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-15.5a1 1 0 0 1 1-1z"/><path d="M14 3.5V8h4.5M8.5 12.5h7M8.5 16h7"/></svg><span>Documents</span><span class="lv-n q" id="dcN" hidden></span></a>
@@ -1261,6 +1282,14 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
  <div id="plMsg"></div></section>
 <section class="pl-prof" id="plProf" hidden></section>
 </main>
+<main id="photos" hidden>
+<section><div class="pg-h"><h2>Photos</h2><details class="help"><summary aria-label="About photos">?</summary><div><p>Pictures pilots upload in the EFB’s Photos app. Every pilot signed in to the EFB sees a photo as soon as it is uploaded; there is no review first.</p><p><b>Take down</b> deletes a photo for good: it goes from every EFB at once. Its caption, who uploaded it and your reason stay here under Taken down. The pilot isn’t sent a message.</p><p>A pilot can upload 30 photos a day and keep 300; they can delete their own in the app.</p></div></details></div>
+ <div class="pa-bar"><div class="pa-seg" role="group" aria-label="Show"><button type="button" data-pa="album" aria-pressed="true">Album</button><button type="button" data-pa="gone" aria-pressed="false">Taken down</button></div><input type="search" id="paFind" placeholder="Pilot ID" autocomplete="off" aria-label="Photos by pilot ID"><span class="hint" id="paSum"></span></div>
+ <div id="paMsg"></div>
+ <div class="pa-grid" id="paList"><p class="empty">Loading…</p></div>
+ <div class="pa-more"><button type="button" id="paMore" hidden>Show more</button></div>
+</section>
+</main>
 <main id="live" hidden>
 <div class="lv-stage"><canvas id="lvGlobe" aria-label="Globe with Polaris flights"></canvas><div class="lv-src" id="lvSrc"></div><div class="lv-ctl"><button type="button" data-lv="in" aria-label="Zoom in">+</button><button type="button" data-lv="out" aria-label="Zoom out">−</button><button type="button" data-lv="all" aria-label="Whole globe" title="Whole globe"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg></button></div></div>
 <aside class="lv-side"><div class="fw" id="fwBox" hidden></div><div class="fw fw-cam" id="fwCam" hidden></div><div class="fw fw-camg" id="fwCamGround" hidden></div><div class="lv-sum" id="lvSum"></div><div class="lv-list" id="lvList"></div><div class="lv-det" id="lvDet" hidden><div id="lvDetMain"></div><div class="fo" id="lvOps"></div></div></aside>
@@ -1303,8 +1332,8 @@ const fmt=ms=>new Date(ms).toLocaleDateString("en-GB",{day:"numeric",month:"shor
 const kb=n=>n>1048576?(n/1048576).toFixed(1)+" MB":Math.max(1,Math.round(n/1024))+" KB";
 /* ---------- pages: the sidebar's sections, one at a time (Nov 2026). Old addresses (#mail, #live, #ot, #inbox,
    #stands, #aoc) open the page that has their part now. ---------- */
-const PG={home:"home",tasks:"tasks",fw:"live",bc:"bc",gates:"stands",auto:"auto",reports:"ot",navdata:"navdata",pilots:"pilots",cal:"cal",comms:"comms",docs:"docs",settings:"settings"};
-const PG_T={home:"Home",tasks:"Tasks",fw:"Flight Watch",bc:"Broadcast",gates:"Gates",auto:"Automatic messages",reports:"Reports",navdata:"Nav Data",pilots:"Pilots",cal:"Calendar",comms:"Messages",docs:"Documents",settings:"Settings"};
+const PG={home:"home",tasks:"tasks",fw:"live",bc:"bc",gates:"stands",auto:"auto",reports:"ot",navdata:"navdata",pilots:"pilots",cal:"cal",photos:"photos",comms:"comms",docs:"docs",settings:"settings"};
+const PG_T={home:"Home",tasks:"Tasks",fw:"Flight Watch",bc:"Broadcast",gates:"Gates",auto:"Automatic messages",reports:"Reports",navdata:"Nav Data",pilots:"Pilots",cal:"Calendar",photos:"Photos",comms:"Messages",docs:"Documents",settings:"Settings"};
 const PG_OLD={live:"fw",stands:"gates",ot:"reports",mail:"comms",inbox:"comms",aoc:"comms",templates:"comms",sent:"comms"};
 const PG_LOAD={},PG_TICK={};let pgNow="",pgTimer=0,pgAsk="";
 const pgOf=()=>{const h=location.hash.slice(1);return PG[h]?h:PG_OLD[h]||"home"};
@@ -1327,8 +1356,8 @@ function route(){pgFix();if(document.querySelector(".deny"))return;let p=pgOf();
    and is asked again (/admin/api/me) when the page comes back into view, so a role changed meanwhile shows. Data is
    asked for only from a page the role sees (the server checks the same: READS in mail.js). ---------- */
 let ROLE="admin",PERM=null,ME_AT=0,ROLES_ON=false;
-const RL_PAGES=[["fw","Flight Watch"],["bc","Broadcast"],["gates","Gates"],["settings","Automatic messages"],["reports","Reports"],["navdata","Nav Data"],["pilots","Pilots"],["cal","Calendar"],["comms","Messages"],["docs","Documents"]];
-const RL_ACTS=[["msg","Send messages","Notices, AOC messages and inbox replies, also from Flight Watch and Pilots","comms"],["gates","Change gates","The gate plan, and a flight’s gate (sends GATE CHANGE)","gates"],["delay","Delay reasons","On a flight in Flight Watch, and in Reports","reports"],["cal","Edit the calendar","Entries, and which vAMSYS events show","cal"],["docs","Upload and edit documents","New documents, their details, replacing a file","docs"],["docsdel","Delete documents","","docs"],["pilots","Sign pilots out","Ends a pilot’s EFB sign-ins on every device","pilots"],["navdata","Nav Data checks and uploads","Checking sources, uploading AIP Japan and China charts","navdata"],["live","Direct the live broadcast","Scenes, overlays and the auto director on Broadcast; starting and ending the stream","bc"],["settings","Change automatic messages","On or off, timing and wording; the From names and AOC templates in Messages","settings"],["tasks","Publish tasks","Make tasks for any department, change and delete them, and see what every department is doing",""]];
+const RL_PAGES=[["fw","Flight Watch"],["bc","Broadcast"],["gates","Gates"],["settings","Automatic messages"],["reports","Reports"],["navdata","Nav Data"],["pilots","Pilots"],["cal","Calendar"],["photos","Photos"],["comms","Messages"],["docs","Documents"]];
+const RL_ACTS=[["msg","Send messages","Notices, AOC messages and inbox replies, also from Flight Watch and Pilots","comms"],["gates","Change gates","The gate plan, and a flight’s gate (sends GATE CHANGE)","gates"],["delay","Delay reasons","On a flight in Flight Watch, and in Reports","reports"],["cal","Edit the calendar","Entries, and which vAMSYS events show","cal"],["docs","Upload and edit documents","New documents, their details, replacing a file","docs"],["docsdel","Delete documents","","docs"],["pilots","Sign pilots out","Ends a pilot’s EFB sign-ins on every device","pilots"],["photos","Take photos down","Deletes a pilot’s photo from the EFB’s Photos","photos"],["navdata","Nav Data checks and uploads","Checking sources, uploading AIP Japan and China charts","navdata"],["live","Direct the live broadcast","Scenes, overlays and the auto director on Broadcast; starting and ending the stream","bc"],["settings","Change automatic messages","On or off, timing and wording; the From names and AOC templates in Messages","settings"],["tasks","Publish tasks","Make tasks for any department, change and delete them, and see what every department is doing",""]];
 /* Automatic messages is the role page "settings" (its name before Nov 2026); Settings itself (People, Roles) is for administrators */
 const pgHas=p=>!PERM||(p==="settings"?PERM.can.has("roles"):PERM.pages.has(p==="auto"?"settings":p));
 function permSet(j){ROLE=j.role||"admin";ROLES_ON=!!j.roles;const R=document.documentElement;
@@ -1532,6 +1561,42 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-ib],
   const m=IB.vTh===th&&$("#ibMsg");if(m)m.innerHTML=er?'<div class="msg err">'+esc(er.message)+'</div>':'<div class="msg ok">Sent to '+esc(pilot)+'.</div>'}});
 if(!document.querySelector(".deny")){if(!["comms","home"].includes(pgOf()))ibLoad();setInterval(()=>{if(!document.hidden)ibLoad()},60000)}
 PG_LOAD.pilots=()=>plLoad();
+/* ---------- Photos (Dec 2026): the pilots' album in the EFB (photos.js), newest first; staff take a photo down (it is
+   deleted from R2; a note of it stays under Taken down). seq: only the latest answer is shown ---------- */
+const PA={list:null,next:null,total:0,err:"",show:"album",u:"",seq:0,busy:false,ask:"",t:0};
+const paWhen=t=>{const d=new Date(t).toISOString();return d.slice(0,10)+" "+d.slice(11,16)+"Z"};
+const paSize=n=>n>=1048576?(n/1048576).toFixed(1)+" MB":Math.max(1,Math.round(n/1024))+" KB";
+async function paLoad(more){if(!pgHas("photos"))return;const n=++PA.seq;PA.busy=true;if(!more){PA.err="";PA.list=null;PA.next=null;PA.ask="";$("#paMsg").innerHTML=""}paUi();
+ const q=new URLSearchParams();if(PA.show==="gone")q.set("gone","1");if(PA.u)q.set("u",PA.u);if(more&&PA.next)q.set("before",PA.next);
+ try{const j=await api("/admin/api/photos?"+q.toString());if(n!==PA.seq)return;PA.list=more?(PA.list||[]).concat(j.photos||[]):(j.photos||[]);PA.next=j.next||null;PA.total=+j.total||0}
+ catch(e){if(n!==PA.seq)return;if(more)$("#paMsg").innerHTML='<div class="msg err">'+esc(e.message)+'</div>';else PA.err=e.message}
+ PA.busy=false;paUi()}
+function paCard(p){const gone=PA.show==="gone",ask=PA.ask===p.id,id=esc(p.id);
+ const pic=gone?'<div class="pa-img pa-x"><span>Taken down</span></div>':'<a class="pa-img" href="'+esc(p.fu)+'" target="_blank" rel="noopener noreferrer" title="Open full size"><img src="'+esc(p.tu)+'" alt="'+esc(p.cap||("Photo by "+p.u))+'" loading="lazy" width="'+(+p.tw||0)+'" height="'+(+p.th||0)+'"></a>';
+ const act=gone?'<small class="pa-g">Taken down '+esc(paWhen(p.gone))+' by '+esc(p.gby||"staff")+(p.gwhy?": "+esc(p.gwhy):"")+'</small>'
+  :ask?'<div class="pa-ask"><input type="text" maxlength="200" placeholder="Why (kept here for staff)" data-pawhy="'+id+'" aria-label="Why it is taken down"><div><button type="button" class="warn" data-pago="'+id+'">Take down for good</button><button type="button" data-pano>Cancel</button></div></div>'
+  :'<button type="button" class="warn pa-dn" data-padown="'+id+'">Take down</button>';
+ return '<figure class="pa-c" data-paid="'+id+'">'+pic+'<figcaption><span><b>'+esc(p.n||p.u)+'</b> <span class="pa-u">'+esc(p.u)+'</span></span>'+(p.cap?'<p>'+esc(p.cap)+'</p>':"")+
+  '<small>'+esc(paWhen(p.t))+(gone?"":" · "+(+p.w)+" × "+(+p.h)+" · "+paSize(+p.bytes||0))+'</small>'+act+'</figcaption></figure>'}
+function paUi(){const L=PA.list,el=$("#paList"),m=$("#paMore");if(!el)return;
+ document.querySelectorAll("[data-pa]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.pa===PA.show)));
+ $("#paSum").textContent=PA.err||!L?"":PA.total?PA.total+(PA.show==="gone"?" taken down":" photo"+(PA.total===1?"":"s"))+(PA.u?" by "+PA.u:""):"";
+ m.hidden=!(L&&PA.next&&!PA.err);m.disabled=PA.busy;m.textContent=PA.busy?"Loading…":"Show more";
+ if(PA.err){el.innerHTML='<div class="msg err">'+esc(PA.err)+'</div>';return}
+ if(!L){el.innerHTML='<p class="empty">Loading…</p>';return}
+ el.innerHTML=L.length?L.map(paCard).join(""):'<p class="empty">'+(PA.show==="gone"?"Nothing has been taken down"+(PA.u?" from "+esc(PA.u):"")+".":PA.u?"No photos by "+esc(PA.u)+".":"No photos yet. Pilots upload them in the EFB’s Photos app.")+'</p>'}
+document.addEventListener("click",async e=>{const b=e.target.closest("[data-pa],[data-padown],[data-pago],[data-pano],#paMore");if(!b)return;
+ if(b.id==="paMore"){if(!PA.busy)paLoad(true);return}
+ if(b.dataset.pa){if(PA.show!==b.dataset.pa){PA.show=b.dataset.pa;paLoad()}return}
+ if(b.dataset.padown){PA.ask=b.dataset.padown;paUi();const i=document.querySelector('[data-pawhy="'+CSS.escape(PA.ask)+'"]');if(i)i.focus();return}
+ if(b.dataset.pano!=null){PA.ask="";paUi();return}
+ if(b.dataset.pago){const id=b.dataset.pago,w=document.querySelector('[data-pawhy="'+CSS.escape(id)+'"]'),why=w?w.value.trim():"";
+  b.disabled=true;try{await api("/admin/api/photos/down",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,why})});
+   PA.ask="";PA.list=(PA.list||[]).filter(p=>p.id!==id);PA.total=Math.max(0,PA.total-1);paUi();$("#paMsg").innerHTML='<div class="msg ok">Taken down: the photo is gone from every EFB.</div>'}
+  catch(er){b.disabled=false;$("#paMsg").innerHTML='<div class="msg err">'+esc(er.message)+'</div>'}}});
+document.addEventListener("keydown",e=>{const t=e.target;if(e.key!=="Enter"||!t||!t.matches||!t.matches("[data-pawhy]"))return;e.preventDefault();const g=document.querySelector('[data-pago="'+CSS.escape(t.dataset.pawhy)+'"]');if(g&&!g.disabled)g.click()});
+$("#paFind").addEventListener("input",()=>{clearTimeout(PA.t);PA.t=setTimeout(()=>{const v=$("#paFind").value.trim().replace(/[^A-Za-z0-9_-]/g,"");if(v===PA.u)return;PA.u=v;paLoad()},350)});
+PG_LOAD.photos=()=>paLoad();
 /* ---------- Documents tab: manuals and SOPs for the EFB's Documents ---------- */
 const DC={list:null,err:"",edit:null,file:null,cover:"",pages:0,busy:false,piece:8388608,fileMax:104857600};
 let dcLibP=null;

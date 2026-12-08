@@ -57,6 +57,8 @@
  *   GET/POST /api/efb/chartnotes?k=     -> the signed-in pilot's pen marks on a chart (ICAO|chart name|page)
  *   GET/POST /api/efb/mapnotes          -> the signed-in pilot's own drawing on the Map (lines, pins, words)
  *   POST/GET/DELETE /api/efb/share      -> Share my flight: the pilot's public link (see share.js); GET /s/<t> the page
+ *   GET/POST /api/efb/photos, POST /api/efb/photos/del -> Photos: the pilots' shared album of simulator pictures, for
+ *       signed-in pilots; GET /api/efb/photos/i/<id>/<f|t> a picture by signed link; /admin/api/photos(/down) (see photos.js)
  *   GET /api/site/live, /api/site/events -> the Polaris website's Network and Events pages, any origin (see site.js)
  *   GET /privacy                        -> the EFB privacy policy (shown on the Login with vAMSYS consent screen)
  *   /auth/start, /auth/callback, /auth/me, /auth/logout -> pilot sign-in with vAMSYS (see auth.js)
@@ -93,6 +95,8 @@ export { LiveDesk } from './desk.js';
 import { deskPublic } from './desk.js';
 export { CamRelay } from './cam.js';
 export { OpsLedger } from './ledger.js';
+export { PhotoAlbum } from './photos.js';
+import { photosPublic, photoImage, PHOTO_ROUTE } from './photos.js';
 import { hasLedger, ledger } from './ledger.js';
 import { camPublic } from './cam.js';
 import { pfdRoute } from './pfd.js';
@@ -1942,6 +1946,15 @@ export default {
     if (/^\/api\/efb\/wx\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
       const me = await sessionOf(req, env);
       return wxPrefsPublic(req, env, h, me);
+    }
+    /* Photos: the pilots' shared album of simulator pictures (see photos.js). The list, uploads and deleting one's own
+       for signed-in pilots; the pictures by signed link, without the sign-in header (an <img>) */
+    if (PHOTO_ROUTE.test(new URL(req.url).pathname)) {
+      const u = new URL(req.url);
+      try {
+        if (u.pathname.startsWith('/api/efb/photos/i/')) return await photoImage(req, u, env, h);
+        return await photosPublic(req, u, env, h, await sessionOf(req, env));
+      } catch (e) { console.warn('[photos]', e && e.message); return json({ error: e && e.unavailable ? 'Please try again in a moment' : 'Photos are not available right now' }, e && e.unavailable ? 503 : 500, h); }
     }
     /* each pilot's kneeboard pages (see kb.js); only the pilot can read them */
     if (/^\/api\/efb\/kb\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {

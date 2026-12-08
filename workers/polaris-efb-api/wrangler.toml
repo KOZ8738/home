@@ -17,7 +17,10 @@ workers_dev = false
 binding = "STORE"
 id = "f07c7d20558c4ecf84df98ddb5ea235a"
 
-# AIP Japan charts uploaded on /admin › Nav Data (src/jpcharts.js); private, read only through the Worker
+# AIP Japan charts uploaded on /admin › Nav Data (src/jpcharts.js); private, read only through the Worker.
+# Also the pilots' photos (EFB › Photos, Dec 2026, src/photos.js), under photos/ (the charts are under jp/, cn/, ea/),
+# so nothing has to be set up for them. A lifecycle rule on this bucket that deletes old objects must leave photos/ out.
+# (To give the photos a bucket of their own later: create it, bind it here as PHOTO_BUCKET and move photos/ into it.)
 [[r2_buckets]]
 binding = "CHARTS"
 bucket_name = "polaris-efb-charts"
@@ -69,6 +72,12 @@ class_name = "CamRelay"
 [[durable_objects.bindings]]
 name = "LEDGER"
 class_name = "OpsLedger"
+
+# PHOTOS the pilots' shared photo album (EFB › Photos, Dec 2026): one object, "album", with the index of the photos;
+#        the pictures are in R2 (CHARTS, under photos/). Nothing to set up: the deploy creates it (migration "photos-v1").
+[[durable_objects.bindings]]
+name = "PHOTOS"
+class_name = "PhotoAlbum"
 
 # EMAIL  the AIRAC reminder emails to the staff who may update Nav Data (src/airacmail.js), and the task emails to the
 #        staff a task concerns (src/taskmail.js), Cloudflare Email Service.
@@ -132,6 +141,10 @@ new_sqlite_classes = ["CamRelay"]
 [[migrations]]
 tag = "ledger-v1"
 new_sqlite_classes = ["OpsLedger"]
+
+[[migrations]]
+tag = "photos-v1"
+new_sqlite_classes = ["PhotoAlbum"]
 
 # Workers Logs: every request's and cron run's console output and errors, searchable in the dashboard
 # (Workers & Pages > polaris-efb-api > Observability). On Workers Paid: 20 million log lines a month, kept 7 days.

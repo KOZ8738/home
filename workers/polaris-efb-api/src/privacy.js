@@ -26,11 +26,11 @@ table{width:100%;border-collapse:collapse;font-size:14.5px;margin:10px 0}th,td{t
 <div class="head">
  <div class="eyebrow">Legal</div>
  <h1>Polaris EFB Privacy Policy</h1>
- <p class="date">Effective 15 November 2026</p>
+ <p class="date">Effective 8 December 2026</p>
  <p class="lede">The Polaris EFB is the electronic flight bag for pilots of Polaris Airways, a virtual airline for flight simulation. Pilots sign in with their vAMSYS account. This page explains what the EFB receives when you sign in, what it keeps, and what you can do about it.</p>
 </div>
 <nav class="toc" aria-label="On this page"><b>On this page</b>
- <a href="#signin">Signing in with vAMSYS</a><a href="#keep">What we keep</a><a href="#use">How we use it</a><a href="#mail">Polaris Mail</a><a href="#push">Push notifications</a><a href="#checkin">Check-in and flown tracks</a><a href="#device">Stored on your device</a><a href="#live">Live flight data</a><a href="#third">Third-party services</a><a href="#retention">How long we keep it</a><a href="#choices">Your choices</a><a href="#changes">Changes</a><a href="#contact">Contact</a>
+ <a href="#signin">Signing in with vAMSYS</a><a href="#keep">What we keep</a><a href="#use">How we use it</a><a href="#mail">Polaris Mail</a><a href="#push">Push notifications</a><a href="#checkin">Check-in and flown tracks</a><a href="#photos">Photos</a><a href="#device">Stored on your device</a><a href="#live">Live flight data</a><a href="#third">Third-party services</a><a href="#retention">How long we keep it</a><a href="#choices">Your choices</a><a href="#changes">Changes</a><a href="#contact">Contact</a>
 </nav>
 <article>
 <section id="signin"><h2>Signing in with vAMSYS</h2>
@@ -94,6 +94,11 @@ table{width:100%;border-collapse:collapse;font-size:14.5px;margin:10px 0}th,td{t
  <p>Lines, pins and words you draw on the EFB's Map are kept on the EFB server under your Pilot ID, so they appear on your other devices. Only you can read them; they are never shared with other pilots, and they are deleted a year after you last change them, or when you clear them.</p></section>
 <section id="share"><h2>Sharing your flight</h2>
  <p>If you turn on Share my flight, the EFB server makes a link that anyone who has it can open without signing in. It shows your callsign, your departure and destination airports, your planned route, your aircraft's position, altitude, speed and heading, and the track flown since you started sharing. While sharing is on, a point of your track is kept every 30 seconds. Everything is deleted when you stop sharing or the link runs out (your flight time plus 3 hours, 24 hours at most).</p></section>
+<section id="photos"><h2>Photos</h2>
+ <p>Pictures you upload in the EFB's Photos app are kept on the EFB server (Cloudflare R2) with your Pilot ID, your name as vAMSYS gives it, the caption you write and the time you uploaded them. Every Polaris pilot signed in to the EFB can see them, with your name and Pilot ID, as soon as they are uploaded.</p>
+ <p>Before sending a picture, the EFB draws a new copy of it on your device (at most 3840 pixels on its long side, and a small one for the album), so nothing else in the original file is sent: not where or when it was taken, nor the camera or device. The server also removes any such details if they are there.</p>
+ <p>You can delete your own photos in the app at any time; they are deleted from the server at once. Polaris staff can take a photo down, which deletes it; they keep a note of the caption, who uploaded it and why it was taken down. Otherwise your photos are kept until you delete them; ask Polaris staff to delete them all when you leave.</p>
+</section>
 <section id="device"><h2>Stored on your device</h2>
  <p>The EFB keeps the following in your browser's storage. It stays on your device unless the EFB needs to send part of it to the EFB server to work (for example your sign-in).</p>
  <div class="wrap-t"><table><thead><tr><th>Item</th><th>Why</th><th>Kept until</th></tr></thead><tbody>

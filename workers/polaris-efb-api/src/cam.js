@@ -72,7 +72,23 @@
    catches up, that camera pauses for that page (one fresh picture every 3 s, to see if it has caught up) until it acks.
    H.264: once 45 frames are out unacked, it is sent no more frames that depend on the ones it missed: nothing until a
    key frame, and while it is still behind only one key frame every 3 s; when its acks bring it under 15, Polaris Cam is
-   asked for a key frame, and the next one starts it again. A page never gets a broken GOP. */
+   asked for a key frame, and the next one starts it again. A page never gets a broken GOP.
+   Cabin Window Seats (cabin.js, Dec 2026): the public's own role, 'guest', beside the staff's 'dir' and 'view'. A
+   viewer of the live broadcast who took a window seat watches ONE camera (the left or the right window's, as the
+   director set them) on the channel Broadcast shows (its own, or the streaming pilot's: Option A). cabin.js checks the
+   boarding pass and only then passes the socket on here (an internal path no public or admin route reaches):
+     GET  https://cam/guest?cam=0..3&pid=<pass id>&seat=23A   (WebSocket) the guest
+     POST https://cam/kick-guests { ids?: [pid], keep?: [pid], code?: 4004|4012|4002 }   closes the guests of those
+          passes (or every guest but those kept, or every guest): a seat left or taken away, the cabin reset or closed
+          (4004), the window cameras changed (4012) or Broadcast's source moved to another channel (4002: both
+          connect again at once, to their new camera or channel). -> { ok, closed }
+   A guest: is sent only its own camera's pictures (the same flow control as a staff page), and of what Polaris Cam
+   says only { t:'hello', role:'guest', cam, live, codec, w, h } and { t:'cam', live, codec, w, h } (never the link,
+   who else watches, Polaris Cam's version or the other cameras); may send only "ping", { t:'ack', cam, seq } and
+   { t:'key', cam } of its own camera (a key frame at most once every 2 s a guest, and the relay's own once a second
+   a camera); counts as watching (Polaris Cam sends while only guests watch). At most GUEST_MAX guests a channel: the
+   next is closed 4029 (CABIN_FULL); staff pages are never counted against it. The same pass again (a reload) takes
+   over from its old socket (4000). Kept with its socket: { g: 1, cam, pid, seat, at }. */
 import { navWsTicketUser } from './auth.js';
 
 const CAMS = 4, HDR = 16, MIN_LEN = HDR + 2, MIN_H264 = HDR + 5, MAX_LEN = 1048576, PROBE_MS = 3000, RING = 96;
@@ -81,6 +97,9 @@ export const CAM_GONE = 'This Polaris Cam link is no longer in use';
 export const CAM_TICKET = 'Polaris Cam ticket expired or invalid';
 export const CAM_UNPAIRED = 'Polaris Navdata on this PC was unpaired or signed out';
 const ONLINE_MAX = 200;
+/* the public's window seats (cabin.js): guests a channel, a key frame asked for by one guest at most this often */
+export const GUEST_MAX = 50, CABIN_FULL = 'Cabin is full', GUEST_GONE = 'This window seat is no longer yours', GUEST_MOVED = 'The window cameras changed', GUEST_SWITCHED = 'Channel switched';
+const GUEST_KEY_MS = 2000, pidOk = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(v);
 /* what one Polaris Cam may cost (see above): hellos a second apart, presence 10 s apart, each camera's pictures
    [a second, at once] by codec (1 JPEG, 2 H.264), drops logged a minute apart, tickets refused 2 minutes after /revoke-pub */
 const HELLO_MS = 1000, PRES_MS = 10_000, RATE = { 1: [10, 20], 2: [45, 60] }, DROP_LOG_MS = 60_000, UNPAIRED_MS = 120_000, TICKET_MS = 60_000;
@@ -258,6 +277,7 @@ export class CamRelay {
     this.pres = { at: 0, key: '', timer: 0, empty: false }; /* the last presence told the 'cam' object: when, what, one waiting, whether it was a PC just connected (nothing said yet) */
     this.bucket = this.buckets();            /* each camera's pictures: { tok, at, codec, skip (to the next H.264 key frame) } */
     this.drops = { n: 0, logged: 0, at: 0 }; /* pictures dropped over the rate, since Polaris Cam connected */
+    this.gi = new Map();                     /* each guest socket: { cam, pid, keyAt } (from its attachment, read once) */
     /* the keep-alive, answered without waking the relay */
     try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')); } catch (e) { /* not on this runtime */ }
   }
@@ -271,7 +291,24 @@ export class CamRelay {
   }
   socks(tag, except) { return this.ctx.getWebSockets(tag).filter((w) => w !== except && w.readyState !== 2 && w.readyState !== 3); }
   viewers(except) { return [...this.socks('dir', except), ...this.socks('view', except)].filter((w) => !this.expired(w)); }
-  watchers(except) { return this.viewers(except).length; }
+  /* the staff pages and the public's window seats (guests): Polaris Cam sends while anyone watches */
+  watchers(except) { return this.viewers(except).length + this.guests(except).length; }
+  /* the public's window seats (cabin.js): never among viewers(), so nothing said to the staff reaches them */
+  guests(except) { return this.socks('guest', except); }
+  guestInfo(w) {
+    let g = this.gi.get(w);
+    if (!g) { const a = this.att(w) || {}, c = Number(a.cam); g = { cam: Number.isInteger(c) && c >= 0 && c < CAMS ? c : -1, pid: pidOk(a.pid) ? a.pid : '', keyAt: 0 }; this.gi.set(w, g); }
+    return g;
+  }
+  /* what a guest is told of Polaris Cam: its own camera only, whether it is live (on, and among the cameras Polaris Cam
+     said it has, when it said), its codec and size */
+  guestPub(cam) {
+    const P = this.pubOut(), k = P.on ? P.cams.find((c) => c.i === cam) : null;
+    return { live: !!P.on && (k ? k.on !== false : !P.cams.length), codec: k ? k.codec : P.on ? P.mode : '', w: (k && k.w) || 0, h: (k && k.h) || 0 };
+  }
+  tellGuests(except) { for (const w of this.guests(except)) { const g = this.guestInfo(w); this.send(w, { t: 'cam', ...this.guestPub(g.cam) }); } }
+  /* a guest gone or closed here: what was kept for it, and Polaris Cam and the staff told how many watch */
+  dropGuest(w) { this.flow.delete(w); this.gi.delete(w); }
   send(w, m) { if (!w) return false; try { w.send(typeof m === 'string' || m instanceof ArrayBuffer ? m : JSON.stringify(m)); return true; } catch (e) { return false; } }
   to(list, m) { const s = typeof m === 'string' ? m : JSON.stringify(m); for (const w of list) this.send(w, s); }
   pubSock(except) { return this.socks('pub', except)[0] || null; }
@@ -480,6 +517,7 @@ export class CamRelay {
     const pilot = this.pilotOf(ws);
     try { ws.serializeAttachment({ at: this.pub.at, pub: this.pub, pilot, auth: a.auth === 'ticket' ? 'ticket' : 'token', kid: kidOk(a.kid) }); } catch (e) { /* kept in memory only */ }
     this.to(this.viewers(), { t: 'pub', pub: this.pubOut(), watchers: this.watchers() });
+    this.tellGuests();
     if (pilot) this.presence(true, ws);
   }
   /* on a pilot's channel: was this ticket made before /revoke-pub (within UNPAIRED_MS)? 4004 (CAM_UNPAIRED) for a
@@ -500,6 +538,7 @@ export class CamRelay {
     if (!this.pub && !this.last.some(Boolean) && !this.gop.some(Boolean) && this.offAt) return;
     this.pub = null; this.offAt = Date.now(); this.clearPictures();
     this.to(this.viewers(), { t: 'pub', pub: this.pubOut(ws), watchers: this.watchers() });
+    this.tellGuests();
     this.presence(false, ws);
   }
   /* on 'cam': /revoke to these pilots' channels, REV_BATCH at a time. A channel counts as told only when it answers
@@ -672,6 +711,22 @@ export class CamRelay {
       }
       return json({ ok: true, closed: n, ...(later ? { later } : {}) });
     }
+    /* the public's window seats (cabin.js): the guests of those passes (ids), or every guest but those kept (keep), or
+       every guest, closed. Staff pages are never touched */
+    if (p === '/kick-guests' && req.method === 'POST') {
+      const b = await req.json().catch(() => null);
+      const ids = b && Array.isArray(b.ids) ? new Set(b.ids.map(String)) : null, keep = b && Array.isArray(b.keep) ? new Set(b.keep.map(String)) : null;
+      const code = b && (b.code === 4012 || b.code === 4002) ? b.code : 4004, why = code === 4012 ? GUEST_MOVED : code === 4002 ? GUEST_SWITCHED : GUEST_GONE;
+      let n = 0;
+      for (const w of this.guests()) {
+        const pid = this.guestInfo(w).pid;
+        if (ids ? !ids.has(pid) : keep ? keep.has(pid) : false) continue;
+        try { w.close(code, why); } catch (e) { /* gone */ }
+        this.dropGuest(w); n++;
+      }
+      if (n) this.tellAll();
+      return json({ ok: true, closed: n });
+    }
     if (!upgrade(req)) return json({ error: 'Not found' }, 404);
     const [client, server] = Object.values(new WebSocketPair());
     const ok = () => new Response(null, { status: 101, webSocket: client });
@@ -688,7 +743,7 @@ export class CamRelay {
       const at = Date.now(); this.pub = { v: '', mode: 'jpeg', cams: [], at }; this.clearPictures();
       try { server.serializeAttachment({ at, pub: this.pub, pilot, auth: byTicket ? 'ticket' : 'token', kid }); } catch (e) { /* kept in memory only */ }
       if (pilot) this.send(server, { t: 'id', pilot });
-      this.tellAll();
+      this.tellAll(); this.tellGuests();
       if (pilot) this.presence(true, server, false, true);   /* just connected: its first hello may follow at once */
       return ok();
     }
@@ -713,6 +768,26 @@ export class CamRelay {
       if (this.pilot) this.presence(!!this.pubSock(), null, true);
       return ok();
     }
+    /* a window seat's viewer (cabin.js checked the boarding pass): one camera, read only */
+    if (p === '/guest') {
+      const cam = Number(url.searchParams.get('cam')), pid = url.searchParams.get('pid') || '', seat = line(url.searchParams.get('seat'), 4);
+      if (!Number.isInteger(cam) || cam < 0 || cam >= CAMS || !pidOk(pid)) { server.accept(); server.close(4004, GUEST_GONE); return ok(); }
+      /* the same pass again (the page reloaded, or a second tab): the new socket takes over */
+      for (const w of this.guests()) if (this.guestInfo(w).pid === pid) { try { w.close(4000, 'Opened again elsewhere'); } catch (e) { /* gone */ } this.dropGuest(w); }
+      if (this.guests().length >= GUEST_MAX) { server.accept(); server.close(4029, CABIN_FULL); return ok(); }
+      this.ctx.acceptWebSocket(server, ['guest']);
+      try { server.serializeAttachment({ g: 1, cam, pid, seat, at: Date.now() }); } catch (e) { /* kept in memory only */ }
+      this.gi.set(server, { cam, pid, keyAt: 0 });
+      this.send(server, { t: 'hello', role: 'guest', cam, ...this.guestPub(cam) });
+      /* what there is of its camera, as for a staff page opened midway */
+      const now = Date.now(), L = this.last[cam], g = this.gop[cam];
+      if (L) this.offer(server, { buf: L.buf, cam, codec: 1, key: true, seq: L.seq }, now);
+      else if (g && !g.cut && g.frames.length) this.replay(server, g);
+      else if (this.camH264(cam)) this.requestKey(cam, now);
+      this.send(this.pubSock(), { t: 'watch', n: this.watchers() });
+      this.to(this.viewers(), { t: 'pub', pub: this.pubOut(), watchers: this.watchers() });
+      return ok();
+    }
     server.accept(); server.close(4004, 'Not found'); return ok();
   }
   async webSocketMessage(ws, msg) {
@@ -726,12 +801,21 @@ export class CamRelay {
       if (!this.admit(fr, now)) return;               /* over the rate: dropped without a word */
       this.keep(fr, now);
       for (const w of this.viewers()) this.offer(w, fr, now);
+      /* a window seat gets its own camera's pictures only */
+      for (const w of this.guests()) if (this.guestInfo(w).cam === fr.cam) this.offer(w, fr, now);
       return;
     }
     if (msg === 'ping') { this.send(ws, 'pong'); return; }   /* where the automatic answer is not there */
-    if (msg.length > 65536) return;
+    if (msg.length > (role === 'guest' ? 200 : 65536)) return;
     let j; try { j = JSON.parse(msg); } catch (e) { return; }
     if (!j || typeof j !== 'object') return;
+    /* a window seat: its own camera's acks and key frames, nothing else */
+    if (role === 'guest') {
+      const g = this.guestInfo(ws); if (g.cam < 0 || Number(j.cam) !== g.cam) return;
+      if (j.t === 'ack') this.ack(ws, j);
+      else if (j.t === 'key') { const now = Date.now(); if (now - g.keyAt >= GUEST_KEY_MS) { g.keyAt = now; this.requestKey(g.cam, now); } }
+      return;
+    }
     await this.conf();
     if (role === 'pub') {
       if (j.t === 'hello') this.hello(ws, j);
@@ -749,5 +833,6 @@ export class CamRelay {
     this.flow.delete(ws);
     if (role === 'pub') { this.forget(ws); this.dropPub(ws); }
     else if (role === 'dir' || role === 'view') this.tellAll(ws);
+    else if (role === 'guest') { this.dropGuest(ws); this.tellAll(ws); }
   }
 }

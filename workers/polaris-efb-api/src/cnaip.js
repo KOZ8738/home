@@ -194,21 +194,24 @@ async function cnAdminRun(req, path, env, by) {
 }
 /* an IFR cell (sz degrees) that touches the region's box */
 const touches = (rg, la, lo, sz) => { const b = AIP_REG[rg].box; return !(la + sz <= b[0] || la >= b[2] || lo + sz <= b[1] || lo >= b[3]); };
+const SETTLE_MS = 120_000;
+const settled = (act, now = Date.now()) => !act || !act.at || now - act.at >= SETTLE_MS;
 /* one 8-degree cell of an uploaded AIRAC, parsed: from the isolate's MEMO, from a read this request already has on its
    way (run: a Map per request; a promise is never shared between requests), or read from KV. null: the index names
    it but KV does not have it (yet); not kept. A failed read throws StoreError (503) and is not kept either. */
 async function parentCell(env, rg, act, pk, run) {
-  const k = rg + ':' + verOf(act) + ':' + pk, hit = memoGet(k);
+  const k = rg + ':' + verOf(act) + ':' + pk, stable = settled(act), hit = stable ? memoGet(k) : null;
   if (hit) return hit;
   if (run && run.has(k)) return run.get(k);
   const p = (async () => {
-    /* a cell that cannot be read is an error (503, not kept by the EFB), never an empty cell it would keep */
-    const d = await kvJson(env.STORE, AIP_REG[rg].p + 'c:' + act.cycle + ':' + pk, { shape: 'object', msg: down(rg), get: { cacheTtl: 3600 } });
+    /* no KV cacheTtl: the 7-day edge cache and MEMO serve warm reads, so a re-upload of the same AIRAC never reads
+       an hour-old KV copy and pins it into the edge cache under the new version key */
+    const d = await kvJson(env.STORE, AIP_REG[rg].p + 'c:' + act.cycle + ':' + pk, { shape: 'object', msg: down(rg) });
     if (!d) return null;
     const arr = (x) => Object.freeze(Array.isArray(x) ? x : []);
     /* frozen: what is shared between requests is never changed by one of them (a 4-degree quarter is a new list) */
     const v = Object.freeze({ routes: arr(d.routes), fixes: arr(d.fixes), navs: arr(d.navs) });
-    memoSet(k, v); return v;
+    if (stable) memoSet(k, v); return v;
   })();
   if (run) { run.set(k, p); p.catch(() => {}); }
   return p;
@@ -264,11 +267,12 @@ const CELLS_MAX = 16;
    by the EFB either. c = { la, lo, inside: the regions it touches }; vers[rg] = { act, v } */
 async function ifrCellBody(env, kind, lv, c, vers, run, ctx) {
   const sz = lv === 'H' ? 8 : 4, key = EDGE + 'aip-ifr/v' + AIPV + '/' + kind + '/' + Object.keys(AIP_REG).map((rg) => (c.inside.includes(rg) ? vers[rg].v : '-')).join('/') + '/' + lv + '/' + c.la + ',' + c.lo;
-  if (c.inside.length) { const hit = await edgeGet(key); if (hit != null) return { body: hit, keep: true }; }
+  const stable = c.inside.every((rg) => settled(vers[rg].act));
+  if (stable && c.inside.length) { const hit = await edgeGet(key); if (hit != null) return { body: hit, keep: true }; }
   const out = { lv, cell: [c.la, c.lo], routes: [], fixes: [], navs: [], cn: c.inside.length ? 'none' : 'outside', cycle: null, cycles: {} };
   /* China and Japan read at once; put together in the regions' order, as before */
   const rs = await Promise.all(c.inside.map((rg) => regionCell(env, rg, c.la, c.lo, sz, vers[rg].act, run)));
-  let keep = true;
+  let keep = stable;
   rs.forEach((r, i) => {
     if (r.miss) keep = false;
     if (r.cn !== 'ok') return;
@@ -349,16 +353,16 @@ async function cnPublicRun(req, url, env, h, me, ctx) {
   const idx = await cnIndex(env, false, rg), act = cnActive(idx);
   if (pm[2] === 'asp') {
     if (!act) return jsonRes({ cycle: null, fc: { type: 'FeatureCollection', features: [] } }, 200, { ...h, ...priv });
-    const ver = verOf(act), etag = '"aip-v' + AIPV + '-asp-' + rg + ver + '"';
-    const hd = { ...h, 'Cache-Control': 'private, max-age=' + Math.max(0, Math.floor(Math.min(CLIENT_TTL, untilNext(idx, Date.now())))), Vary: vary, ETag: etag };
-    if (etagIn(req).includes(etag)) return new Response(null, { status: 304, headers: hd });
+    const ver = verOf(act), stable = settled(act), etag = '"aip-v' + AIPV + '-asp-' + rg + ver + '"';
+    const hd = { ...h, 'Cache-Control': stable ? 'private, max-age=' + Math.max(0, Math.floor(Math.min(CLIENT_TTL, untilNext(idx, Date.now())))) : 'no-store', Vary: vary, ...(stable ? { ETag: etag } : {}) };
+    if (stable && etagIn(req).includes(etag)) return new Response(null, { status: 304, headers: hd });
     const key = EDGE + 'aip-asp/v' + AIPV + '/' + rg + '/' + ver;
-    let body = await edgeGet(key);
+    let body = stable ? await edgeGet(key) : null;
     if (body == null) {
-      let raw; try { raw = await env.STORE.get(R.p + 'asp:' + act.cycle, { cacheTtl: 3600 }); } catch (e) { throw new StoreError(503, down(rg)); }
+      let raw; try { raw = await env.STORE.get(R.p + 'asp:' + act.cycle); } catch (e) { throw new StoreError(503, down(rg)); }
       body = '{"cycle":' + JSON.stringify(act.cycle) + ',"eff":' + JSON.stringify(act.eff) + ',"fc":' + (raw || '{"type":"FeatureCollection","features":[]}') + '}';
-      /* kept only when KV had it: the index can name an upload KV does not have here yet (then kept nowhere) */
-      if (raw) await edgePut(key, body, ctx); else { hd['Cache-Control'] = 'no-store'; delete hd.ETag; }
+      /* kept only when KV had it and the upload has settled across KV PoPs */
+      if (raw && stable) await edgePut(key, body, ctx); else { hd['Cache-Control'] = 'no-store'; delete hd.ETag; }
     }
     return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', ...hd } });
   }

@@ -395,5 +395,35 @@ await test('wiring: the session is read before cnPublic, which is given ctx; /ap
   assert.doesNotMatch(src, /case '\/api\/efb\/fir': return json\(/);
 });
 
+await test('re-uploaded active AIRAC: does not poison edge/MEMO during KV settle window (120 s), caches once settled', async () => {
+  const { kv, env } = world({ at: NOW - 10_000 });
+  const r1 = await get(env, '/api/efb/aip/ifr?lv=H&cell=32,112');
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers.get('Cache-Control'), 'no-store');
+  assert.equal(r1.headers.get('ETag'), null);
+  assert.equal(EDGE.n.put, 0, 'fresh upload cell not pinned in edge yet');
+  const a1 = await get(env, '/api/efb/cn/asp');
+  assert.equal(a1.status, 200);
+  assert.equal(a1.headers.get('Cache-Control'), 'no-store');
+  assert.equal(a1.headers.get('ETag'), null);
+  assert.equal(EDGE.n.put, 0, 'fresh upload airspace not pinned in edge yet');
+  /* KV gets during settle window must not stay cached in MEMO either */
+  const before = kv.cellGets();
+  await get(env, '/api/efb/aip/ifr?lv=H&cell=32,112');
+  assert.equal(kv.cellGets(), before + 1, 'not kept in MEMO while settling');
+  /* once 120 s have passed, normal edge + client caching resumes */
+  NOW += 130_000;
+  const r2 = await get(env, '/api/efb/aip/ifr?lv=H&cell=32,112');
+  assert.equal(r2.status, 200);
+  assert.equal(r2.headers.get('Cache-Control'), 'private, max-age=86400');
+  assert.ok(r2.headers.get('ETag'));
+  assert.equal(EDGE.n.put, 1);
+  const a2 = await get(env, '/api/efb/cn/asp');
+  assert.equal(a2.status, 200);
+  assert.equal(a2.headers.get('Cache-Control'), 'private, max-age=86400');
+  assert.ok(a2.headers.get('ETag'));
+  assert.equal(EDGE.n.put, 2);
+});
+
 console.warn = realWarn;
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

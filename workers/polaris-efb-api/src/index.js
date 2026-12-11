@@ -386,6 +386,36 @@ async function firRoute(env, ctx, v2, v3) {
   }));
 }
 
+/* GET /api/efb/fir (Dec 2026): the FIRs as the very text sent, made once and kept at the edge for 6 hours (the colo's
+   isolates share it) and in the isolate, with an ETag that is a hash of that text: the EFB may keep it for a day and
+   then gets a 304 while it has not changed. An answer made while openAIP failed (v=2, v=3: VATSpy outlines only) is
+   kept neither at the edge nor by the EFB for long, so the official FIRs come back as soon as openAIP does. */
+const FIR_EDGE = 6 * 3600, firMem = {}; // v -> { at, body, etag, ok }
+async function firAnswer(req, env, ctx, h, vq) {
+  const v = vq === '3' ? 'v3' : vq === '2' ? 'v2' : 'v1', now = Date.now();
+  let m = firMem[v];
+  if (!m || now - m.at > FIR_EDGE * 1000) {
+    const c = typeof caches !== 'undefined' && caches && caches.default, ck = new Request('https://cache.polaris.internal/fir/' + v);
+    const hit = c ? await c.match(ck).catch(() => null) : null, he = hit && hit.headers.get('X-Fir-Etag');
+    if (hit && he) m = { at: +hit.headers.get('X-Fir-At') || now, body: await hit.text(), etag: he, ok: true };
+    else {
+      const val = await firRoute(env, ctx, v === 'v2', v === 'v3'), body = JSON.stringify(val);
+      const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
+      const etag = '"fir-' + v + '-' + [...new Uint8Array(d)].slice(0, 10).map((b) => b.toString(16).padStart(2, '0')).join('') + '"';
+      const ok = v === 'v1' || !!(val && val.stat && !val.stat.err && val.stat.oaip > 50);
+      m = { at: ok ? now : now - (FIR_EDGE - 600) * 1000, body, etag, ok };
+      if (c && ok) {
+        const p = c.put(ck, new Response(body, { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=' + FIR_EDGE, 'X-Fir-Etag': etag, 'X-Fir-At': String(now) } })).catch(() => {});
+        if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p;
+      }
+    }
+    firMem[v] = m;
+  }
+  const hd = { ...h, 'Cache-Control': 'public, max-age=' + (m.ok ? 86400 : 600), ETag: m.etag };
+  if (etagIn(req).includes(m.etag)) return new Response(null, { status: 304, headers: hd });
+  return new Response(m.body, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', ...hd } });
+}
+
 /* RainViewer frame list (past radar). The EFB loads the tiles itself. */
 async function radarRoute() {
   return cached('radar', 120_000, async () => {
@@ -1856,7 +1886,7 @@ export default {
       return pmPublic(req, new URL(req.url), env, h, me, { live: pawLive, fresh: () => sessionOf(req, env, true) });
     }
     /* official AIP data (China, Japan): airways, airspace and airports for signed-in pilots (see cnaip.js) */
-    if (/^\/api\/efb\/(cn\/(ifr|asp|apt)|jp\/asp|aip\/ifr)\/?$/.test(new URL(req.url).pathname)) return await cnPublic(req, new URL(req.url), env, h, await sessionOf(req, env));
+    if (/^\/api\/efb\/(cn\/(ifr|asp|apt)|jp\/asp|aip\/ifr)\/?$/.test(new URL(req.url).pathname)) { const me = await sessionOf(req, env); return await cnPublic(req, new URL(req.url), env, h, me, ctx); }
     /* Messages: what reaches the flight deck on Hoppie's ACARS, read only (see aoc.js) */
     if (/^\/api\/efb\/hoppie\/?$/.test(new URL(req.url).pathname)) return await hoppiePeek(req, env, h, await sessionOf(req, env));
     /* the apps each pilot installed from the EFB's App Store (see kb.js) */
@@ -2076,7 +2106,7 @@ export default {
         case '/api/efb/tz': return await tzRoute(url, ctx, h);
         case '/api/efb/atis': return await atisRoute(url.searchParams.get('icao'), ctx, h);
         case '/api/efb/pireps': return await pirepCellRoute(url.searchParams.get('cell'), ctx, h);
-        case '/api/efb/fir': return json(await firRoute(env, ctx, url.searchParams.get('v') === '2', url.searchParams.get('v') === '3'), 200, h);
+        case '/api/efb/fir': return await firAnswer(req, env, ctx, h, url.searchParams.get('v'));
         case '/api/efb/radar': return json(await radarRoute(), 200, h);
         case '/api/efb/vatsim': return await vatsimRoute(req, url, ctx, h);
         case '/api/efb/vatsim-atc': return await atcRoute(req, env, ctx, h);

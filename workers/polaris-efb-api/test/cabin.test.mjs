@@ -36,7 +36,7 @@ globalThis.Response = class extends RealResponse {
 let NOW = Date.now();
 const realNow = Date.now; Date.now = () => NOW;
 
-const { CamRelay, GUEST_MAX, CABIN_FULL, GUEST_GONE, GUEST_MOVED } = await import('../src/cam.js');
+const { CamRelay, GUEST_MAX, CABIN_FULL, GUEST_GONE, GUEST_MOVED, GUEST_SWITCHED } = await import('../src/cam.js');
 /* the relay's own limits (hellos a second apart, presence, pictures a second) are cam.test.mjs's to test: off here */
 {
   const P = CamRelay.prototype, real = { hello: P.hello, presence: P.presence };
@@ -46,7 +46,7 @@ const { CamRelay, GUEST_MAX, CABIN_FULL, GUEST_GONE, GUEST_MOVED } = await impor
   P.later = () => ({ done: true }); P.cancel = () => {};
 }
 const CB = await import('../src/cabin.js');
-const { Cabin, cabinPublic, cabinAdmin, CABIN_HTML, CABIN_ROUTE, CABIN_PASS, CABIN_GONE, MAX_SEATS, IDLE_MS, IP_SEATS, PASS_S,
+const { Cabin, cabinPublic, cabinAdmin, CABIN_HTML, CABIN_ROUTE, CABIN_PASS, CABIN_GONE, CABIN_BUSY, CABIN_SWITCHED, MAX_SEATS, IDLE_MS, IP_SEATS, PASS_S,
   seatsOf, seatInfo, seatView, zoneOf, nameIn, cfgIn, chanOf, newCode, codeOk, qrMatrix, qrSvg } = CB;
 const { LiveDesk, deskPublic } = await import('../src/desk.js');
 const { mailAdmin } = await import('../src/mail.js');
@@ -266,7 +266,7 @@ await test('a wrong code: the page is a 404 page of its own, state, claim, leave
 
 await test('the director sets it up: flight, route, aircraft, layout, window cameras, seats open; wrong ones are 400 and change nothing', async () => {
   const W = mkWorld(), a = await open(W, { layout: 'wb', cams: { L: 0, R: 1 }, maxSeats: 12 });
-  assert.deepEqual({ ...a.cfg, code: 'x', at: 0 }, { on: true, code: 'x', flight: 'PAW123', from: 'RCTP', to: 'RJAA', ac: 'A321', layout: 'wb', cams: { L: 0, R: 1 }, maxSeats: 12, spotlight: '', by: 'dir@p.test', at: 0 });
+  assert.deepEqual({ ...a.cfg, code: 'x', at: 0 }, { on: true, code: 'x', flight: 'PAW123', from: 'RCTP', to: 'RJAA', ac: 'A321', layout: 'wb', cams: { L: 0, R: 1 }, maxSeats: 12, spotlight: '', spotlightName: '', by: 'dir@p.test', at: 0 });
   assert.equal(a.cfg.at, NOW);
   for (const [body, re] of [[{ from: 'XX' }, /airport/], [{ to: 'TOOLONG' }, /airport/], [{ cams: { L: 7 } }, /Cam 1 to Cam 4/], [{ cams: { R: -1 } }, /Cam 1 to Cam 4/], [{ cams: { L: 'x' } }, /Cam 1 to Cam 4/], [{ maxSeats: 0 }, /1 to 50/], [{ maxSeats: 'many' }, /1 to 50/]]) {
     const r = await director(W, { op: 'cfg', ...body }); assert.equal(r.status, 400, JSON.stringify(body)); assert.match(r.j.error, re);
@@ -457,8 +457,9 @@ await test('spotlight: the director puts a seat on the overlay (WINDOW VIEW · S
   assert.deepEqual((await stateOf(W, viewer())).j.spotlight, { seat: '23A', name: 'Mango' });
   /* a new overlay (OBS restarted) shows it at once */
   const ov2 = await overlay(W); assert.equal(ov2.texts()[0].spot.seat, '23A');
-  /* renamed: the overlay too */
-  ov.clear(); await claim(W, v, '23A', 'Kiwi'); assert.equal(lastOf(ov, 'spot').spot.name, 'Kiwi');
+  /* renamed: off the overlay (the director chose the old nickname); on again with the new one */
+  ov.clear(); await claim(W, v, '23A', 'Kiwi'); assert.deepEqual(lastOf(ov, 'spot'), { t: 'spot', spot: null });
+  await director(W, { op: 'spotlight', seat: '23A' }); assert.equal(lastOf(ov, 'spot').spot.name, 'Kiwi');
   /* moved away: off the overlay */
   ov.clear(); await claim(W, v, '2F'); assert.deepEqual(lastOf(ov, 'spot'), { t: 'spot', spot: null }); assert.equal(W.deskCtx.store.get('spot'), null);
   await director(W, { op: 'spotlight', seat: '2F' }); ov.clear(); await leaveSeat(W, v); assert.equal(lastOf(ov, 'spot').spot, null);
@@ -555,6 +556,271 @@ await test('requests are limited a network (state: 120 at once, then 5 a second)
   const r = await call(W, v, 'state'); assert.equal(r.status, 429); assert.equal(r.headers.get('Retry-After'), '10');
   assert.equal((await call(W, o, 'state')).status, 200);
   NOW += 1000; assert.equal((await call(W, v, 'state')).status, 200);
+});
+
+/* ---- 7b. the review's fixes: the spotlight's nickname, a pilot's channel while the desk is off, the windows following
+   Broadcast's source (4002), the page itself, rate limits (4028), seats kept across the object leaving memory ---- */
+
+/* the window page itself, run as a phone runs it: its script in a context of its own, the DOM stood in for (what it
+   reads and writes, by selector), fetch and WebSocket to this world (the page's socket is the relay's guest, or the
+   refusal), its timers on the test's clock (P.run(ms)), and WebCodecs stood in for when asked */
+const PAGE_JS = [...CABIN_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
+const ownerOf = (W, srv) => { for (const [ch, o] of W.relays) if (o.ctx.getWebSockets().includes(srv)) return { ch, relay: o.relay }; return null; };
+async function page(W, v, { webcodecs = false } = {}) {
+  const P = { sockets: [], drawn: 0, decoders: [], errors: [], reloads: 0, timers: [], tid: 0, pending: new Set() };
+  const els = new Map(), HIDDEN = new Set(['#drawer', '#live', '#closed', '#board', '#seated']), on = {};
+  const el = (sel) => {
+    let e = els.get(sel); if (e) return e;
+    const attrs = {}, cls = new Set();
+    e = { sel, textContent: '', innerHTML: '', hidden: HIDDEN.has(sel), value: '', disabled: false, className: '', width: 0, height: 0,
+      style: { setProperty() {} }, setAttribute: (k, x) => { attrs[k] = String(x); }, getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c) }, addEventListener() {}, setPointerCapture() {},
+      getBoundingClientRect: () => ({ width: 300, height: 420, top: 0, left: 0 }), getContext: () => ({ drawImage: () => { P.drawn++; } }) };
+    els.set(sel, e); return e;
+  };
+  const track = (p) => { P.pending.add(p); p.then(() => P.pending.delete(p), () => P.pending.delete(p)); return p; };
+  const later = (fn, ms, every) => { const t = { id: ++P.tid, at: NOW + Math.max(0, +ms || 0), fn, every }; P.timers.push(t); return t.id; };
+  const clear = (id) => { P.timers = P.timers.filter((t) => t.id !== id); };
+  const store = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, x) => { m.set(k, String(x)); }, removeItem: (k) => { m.delete(k); } }; };
+  const fetch = (path, o = {}) => track((async () => {
+    const h = { 'CF-Connecting-IP': v.ip, ...(o.headers || {}) }; if (v.cid) h.Cookie = 'pcab=' + v.cid;
+    if (o.method === 'POST') Object.assign(h, { Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' });
+    const req = new Request(ORIGIN + path, { method: o.method || 'GET', headers: h, body: o.body });
+    const r = await cabinPublic(req, new URL(req.url), W.env);
+    const ck = /pcab=([A-Za-z0-9_-]+)/.exec(r.headers.get('Set-Cookie') || ''); if (ck) v.cid = ck[1];
+    return r;
+  })());
+  class WebSocket {
+    constructor(url) {
+      this.readyState = 0; this.url = url; this.closeCode = 0; this.chan = ''; P.sockets.push(this);
+      const u = new URL(url), req = new Request(ORIGIN + u.pathname + u.search, { headers: { Upgrade: 'websocket', Origin: ORIGIN, 'CF-Connecting-IP': v.ip } });
+      assert.equal(u.protocol, 'wss:');
+      track(cabinPublic(req, new URL(req.url), W.env).then(async (r) => {
+        const srv = r.webSocket.peer; this.srv = srv;
+        if (srv.closed) return this.fire(srv.closed.code);
+        const o = ownerOf(W, srv); this.chan = o ? o.ch : '';
+        if (this.readyState === 3) { srv.readyState = 3; if (o) await o.relay.webSocketClose(srv, 1000); return; }
+        this.readyState = 1;
+        const deliver = (d) => { if (this.readyState === 1 && this.onmessage) try { this.onmessage({ data: d }); } catch (e) { P.errors.push(e); } };
+        const queued = srv.sent.slice();
+        srv.send = (d) => { MockWS.prototype.send.call(srv, d); deliver(d); };
+        srv.close = (code, reason) => { MockWS.prototype.close.call(srv, code, reason); this.fire(code); };
+        for (const d of queued) deliver(d);
+      }));
+    }
+    fire(code) { if (this.readyState === 3) return; this.readyState = 3; this.closeCode = code; if (this.onclose) try { this.onclose({ code }); } catch (e) { P.errors.push(e); } }
+    send(m) { if (this.readyState !== 1) throw new Error('not open'); const o = ownerOf(W, this.srv); if (o) track(o.relay.webSocketMessage(this.srv, m)); }
+    close() {
+      if (this.readyState === 3) return; this.readyState = 3; this.closeCode = 1000;
+      const s = this.srv; if (s && s.readyState === 1) { const o = ownerOf(W, s); s.readyState = 3; if (o) track(o.relay.webSocketClose(s, 1000)); }
+    }
+  }
+  const sb = { document: { hidden: false, querySelector: el, addEventListener: (t, f) => { on[t] = f; } },
+    location: { pathname: '/live/cabin/' + W.code, protocol: 'https:', host: 'efb-api.example', reload: () => { P.reloads++; } },
+    sessionStorage: store(), localStorage: store(), fetch, WebSocket, Date, ArrayBuffer, Uint8Array, DataView, Blob, console,
+    setTimeout: (f, ms) => later(f, ms, 0), setInterval: (f, ms) => later(f, ms, ms), clearTimeout: clear, clearInterval: clear,
+    requestAnimationFrame: (f) => later(f, 16, 0), performance: { now: () => NOW }, devicePixelRatio: 1,
+    createImageBitmap: async () => ({ width: 960, height: 540, close() {} }) };
+  if (webcodecs) {
+    sb.VideoDecoder = class { constructor(o) { this.o = o; this.state = 'unconfigured'; this.decodeQueueSize = 0; this.chunks = []; P.decoders.push(this); } configure(c) { this.codec = c.codec; this.state = 'configured'; } decode(ch) { if (this.state !== 'configured') throw new Error('closed'); this.chunks.push(ch); } close() { this.state = 'closed'; } };
+    sb.EncodedVideoChunk = class { constructor(o) { Object.assign(this, o); } };
+  }
+  sb.window = sb;
+  vm.createContext(sb); new vm.Script(PAGE_JS, { filename: 'cabin-page.js' }).runInContext(sb);
+  const settle = async () => {
+    for (let k = 0; k < 500; k++) {
+      if (P.pending.size) { await Promise.allSettled([...P.pending]); continue; }
+      await new Promise((r) => setImmediate(r)); if (P.pending.size) continue;
+      await new Promise((r) => setImmediate(r)); if (!P.pending.size) return;
+    }
+  };
+  /* the page's clock on by ms: each timer due runs in turn, and what it set off settles before the next */
+  P.run = async (ms = 0) => {
+    const end = NOW + ms;
+    for (;;) {
+      await settle();
+      const t = P.timers.filter((x) => x.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0]; if (!t) break;
+      NOW = Math.max(NOW, t.at); if (t.every) t.at += t.every; else P.timers.splice(P.timers.indexOf(t), 1);
+      try { t.fn(); } catch (e) { P.errors.push(e); }
+    }
+    NOW = Math.max(NOW, end); await settle();
+  };
+  const button = (id, seat, inMap) => ({ id, disabled: false, getAttribute: (k) => (k === 'data-seat' ? seat || null : null), closest: (s) => (s === '#map' && inMap ? {} : null) });
+  P.click = (id) => on.click({ target: { closest: (s) => (s === 'button' ? button(id) : null) } });
+  P.seat = (seat) => on.click({ target: { closest: (s) => (s === 'button' ? button('', seat, true) : null) } });
+  P.el = el; P.ws = () => P.sockets.at(-1);
+  return P;
+}
+function h264({ cam = 2, seq, key = false }) {
+  const pl = key ? Uint8Array.of(0, 0, 0, 1, 0x67, 0x64, 0x00, 0x1f, 0xac, 0, 0, 0, 1, 0x68, 0xee, 0x3c, 0, 0, 0, 1, 0x65, 0x88, 0x84) : Uint8Array.of(0, 0, 0, 1, 0x41, 0x9a, 0x01, 0x02);
+  const b = new Uint8Array(16 + pl.length), d = new DataView(b.buffer);
+  b[0] = 0x50; b[1] = 1; b[2] = cam; b[3] = 2; b[4] = key ? 1 : 0; d.setUint16(6, 1280, true); d.setUint16(8, 720, true); d.setUint16(10, 33, true); d.setUint32(12, seq, true);
+  b.set(pl, 16); return b.buffer;
+}
+
+await test('spotlight: the overlay shows the nickname the director chose; the viewer renaming themselves takes the seat off it (no new words on air)', async () => {
+  const W = mkWorld(); await open(W); const v = viewer(), ov = await overlay(W);
+  await claim(W, v, '23A', 'Mango');
+  const a = (await director(W, { op: 'spotlight', seat: '23A' })).j; assert.deepEqual([a.cfg.spotlight, a.cfg.spotlightName], ['23A', 'Mango']);
+  assert.equal(lastOf(ov, 'spot').spot.name, 'Mango');
+  /* the same nickname again, or none: nothing changes */
+  ov.clear(); await claim(W, v, '23A', 'Mango'); await claim(W, v, '23A', ''); assert.equal(lastOf(ov, 'spot'), undefined);
+  assert.deepEqual((await stateOf(W, viewer())).j.spotlight, { seat: '23A', name: 'Mango' });
+  /* renamed: off the overlay at once (the seat keeps its new nickname, which never reaches OBS) */
+  const r = await claim(W, v, '23A', 'Buy my stuff'); assert.equal(r.status, 200); assert.equal(r.j.mine.name, 'Buy my stuff'); assert.equal(r.j.spotlight, null);
+  assert.deepEqual(lastOf(ov, 'spot'), { t: 'spot', spot: null }); assert.equal(W.deskCtx.store.get('spot'), null);
+  assert.equal(JSON.stringify(ov.texts()).includes('Buy my stuff'), false);
+  const d = (await director(W)).j; assert.deepEqual([d.cfg.spotlight, d.cfg.spotlightName, d.seats[0].name], ['', '', 'Buy my stuff']);
+  /* the director may put it back, with the nickname they now see */
+  await director(W, { op: 'spotlight', seat: '23A' }); assert.equal(lastOf(ov, 'spot').spot.name, 'Buy my stuff');
+  /* whatever the seat's nickname becomes, the overlay and the page show the one chosen (kept across memory) */
+  W.cabin.seats['23A'].name = 'Sneaky'; await W.cabin.pushSpot();
+  assert.equal(lastOf(ov, 'spot').spot.name, 'Buy my stuff'); assert.equal((await stateOf(W, viewer())).j.spotlight.name, 'Buy my stuff');
+  W.hibernate(); assert.equal((await director(W)).j.cfg.spotlightName, 'Buy my stuff');
+  /* a new overlay (OBS restarted) gets the chosen one too */
+  assert.equal((await overlay(W)).texts()[0].spot.name, 'Buy my stuff');
+});
+
+await test('desk off: a pilot\'s channel is never opened to the public (the desk keeps its last pilot); on, the windows move there (4002); off again, they leave it', async () => {
+  const W = mkWorld({ desk: { on: false, pilot: 'PAW0006' } }); await open(W); const v = viewer();
+  const pp = await pubOn(W, 'pilot:PAW0006', { mode: 'jpeg', cams: [{ i: 2, w: 960, h: 540 }] });   /* streaming to Flight Watch only */
+  await claim(W, v, '23A');
+  const w = await windowOf(W, v);
+  assert.equal(w.closed, null); assert.ok(W.relay('cam').guests().includes(w)); assert.equal(W.relay('pilot:PAW0006').guests().length, 0);
+  assert.equal(lastOf(pp, 'watch').n, 0, 'the pilot\'s PC is not made to send for the public');
+  assert.deepEqual((await director(W)).j.chans, ['cam']);
+  for (let k = 0; k < 3; k++) { NOW += 6000; await stateOf(W, v); await W.cabin.alarm(); assert.ok((await windowOf(W, v)).closed === null); }
+  assert.equal(W.relay('pilot:PAW0006').guests().length, 0); assert.deepEqual((await director(W)).j.chans, ['cam']);
+  assert.deepEqual(await (await W.desk.fetch(new Request('https://desk/cabin'))).json().then((j) => [j.on, j.pilot]), [false, 'PAW0006']);
+  /* the desk on: the windows move to the pilot's channel */
+  const w1 = W.relay('cam').guests()[0];
+  W.desk.cfg.on = true; NOW += 6000; const s1 = (await stateOf(W, v)).j;
+  assert.deepEqual(w1.closed, { code: 4002, reason: GUEST_SWITCHED });
+  const w2 = await windowOf(W, v); assert.ok(W.relay('pilot:PAW0006').guests().includes(w2)); assert.equal(lastOf(pp, 'watch').n, 1);
+  /* the desk off again (its pilot kept): the windows leave the pilot's channel, which no longer counts them */
+  W.desk.cfg.on = false; NOW += 6000; const s2 = (await stateOf(W, v)).j;
+  assert.deepEqual(w2.closed, { code: 4002, reason: GUEST_SWITCHED }); assert.equal(lastOf(pp, 'watch').n, 0);
+  assert.equal(s2.src, s1.src + 1);
+  const w3 = await windowOf(W, v); assert.ok(W.relay('cam').guests().includes(w3)); assert.equal(W.relay('pilot:PAW0006').guests().length, 0);
+  assert.equal(CABIN_SWITCHED, GUEST_SWITCHED);
+});
+
+await test('the windows follow Broadcast\'s source: its own PC on ("cam"), off (the pilot\'s), another streaming pilot; the old channel\'s windows closed 4002, also by the alarm', async () => {
+  const W = mkWorld({ desk: { on: true, pilot: 'PAW0006' } }); await open(W); const a = viewer(), b = viewer();
+  await claim(W, a, '3A'); await claim(W, b, '4F');
+  const wa = await windowOf(W, a), wb = await windowOf(W, b);
+  assert.equal(W.relay('pilot:PAW0006').guests().length, 2);
+  const g0 = (await stateOf(W, a)).j.src;
+  /* Broadcast's own Polaris Cam on: the next window to open moves everyone (its gate asks at once) */
+  const master = await pubOn(W, 'cam', { mode: 'jpeg', cams: [] });
+  const wa2 = await windowOf(W, a);
+  assert.ok(W.relay('cam').guests().includes(wa2)); assert.deepEqual(wb.closed, { code: 4002, reason: GUEST_SWITCHED }); assert.equal(wa.closed.code, 4002);
+  assert.equal(W.relay('pilot:PAW0006').guests().length, 0); assert.equal((await stateOf(W, b)).j.src, g0 + 1);
+  /* off again: back to the pilot's, found by the alarm with nobody asking */
+  master.readyState = 3; await W.relay('cam').webSocketClose(master, 1000);
+  await W.cabin.alarm(); assert.equal(wa2.closed.code, 4002);
+  const wa3 = await windowOf(W, a); assert.ok(W.relay('pilot:PAW0006').guests().includes(wa3));
+  /* another streaming pilot: PAW0006's windows close, the next opens on PAW0007's */
+  W.desk.cfg.pilot = 'PAW0007'; NOW += 6000; await stateOf(W, b);
+  assert.equal(W.relay('pilot:PAW0006').guests().length, 0);
+  const wb3 = await windowOf(W, b); assert.ok(W.relay('pilot:PAW0007').guests().includes(wb3));
+  /* a window that opened on an old channel as the source moved: the alarm closes it (4002), not the current one's */
+  const stray = await guest(W, 2, passBody(a.pass).p, 'pilot:PAW0006');
+  await W.cabin.alarm(); assert.deepEqual(stray.closed, { code: 4002, reason: GUEST_SWITCHED }); assert.equal(wb3.closed, null);
+  /* kept across memory; a reset still reaches every channel used */
+  W.hibernate(); const s = (await stateOf(W, b)).j; assert.equal(s.src, g0 + 3);
+  assert.deepEqual((await director(W)).j.chans.sort(), ['cam', 'pilot:PAW0006', 'pilot:PAW0007']);
+  await director(W, { op: 'reset' }); assert.equal(wb3.closed.code, 4004);
+});
+
+await test('the page itself: seated, its window plays the pilot\'s camera; Broadcast\'s own PC on: closed 4002, the page connects to "cam" on its own; a close lost on the way: the state\'s src moves it', async () => {
+  const W = mkWorld({ desk: { on: true, pilot: 'PAW0006' } }); await open(W);
+  const pp = await pubOn(W, 'pilot:PAW0006', { mode: 'jpeg', cams: [{ i: 2, w: 960, h: 540 }] });
+  const v = viewer(), P = await page(W, v);
+  await P.run(0); assert.equal(P.el('#board').hidden, false); assert.equal(P.el('#seated').hidden, true);
+  P.el('#nick').value = 'Mango'; P.seat('23A'); P.click('claim'); await P.run(0);
+  assert.equal(P.el('#seated').hidden, false); assert.match(P.el('#msg').textContent, /Welcome aboard, seat 23A/);
+  const s1 = P.ws(); assert.equal(s1.readyState, 1); assert.equal(s1.chan, 'pilot:PAW0006'); assert.equal(P.sockets.length, 1);
+  await W.relay('pilot:PAW0006').webSocketMessage(pp, frame({ cam: 2, seq: 1 })); await P.run(50);
+  assert.ok(P.drawn >= 1, 'the picture is painted'); assert.equal(P.el('#live').hidden, false);
+  /* Broadcast's own PC on: within a poll the page is on "cam", by itself */
+  const master = await pubOn(W, 'cam', { mode: 'jpeg', cams: [{ i: 2, w: 1280, h: 720 }] });
+  await P.run(5000); assert.equal(s1.closeCode, 4002);
+  await P.run(400); const s2 = P.ws();   /* at once (300 ms), not after the usual backoff */ assert.notEqual(s2, s1); assert.equal(s2.readyState, 1); assert.equal(s2.chan, 'cam');
+  assert.equal(W.relay('pilot:PAW0006').guests().length, 0); assert.equal(W.relay('cam').guests().length, 1); assert.equal(lastOf(pp, 'watch').n, 0);
+  const d0 = P.drawn; await W.relay('cam').webSocketMessage(master, frame({ cam: 2, seq: 7 })); await P.run(50); assert.ok(P.drawn > d0);
+  /* the close lost on the way (the kick never arrives): the state's src moves the page all the same */
+  const kick = W.cabin.kick; W.cabin.kick = async () => 0;
+  master.readyState = 3; await W.relay('cam').webSocketClose(master, 1000);
+  await P.run(11_000); W.cabin.kick = kick;   /* within two polls (the source is asked at most every 5 s) */
+  const s3 = P.ws(); assert.notEqual(s3, s2); assert.equal(s2.readyState, 3); assert.equal(s3.chan, 'pilot:PAW0006'); assert.equal(s3.readyState, 1);
+  assert.equal(W.relay('cam').guests().length, 0, 'the page closed its old socket itself');
+  assert.equal(P.sockets.filter((s) => s.readyState === 1).length, 1, 'one window, one socket');
+  /* steady: no more sockets while nothing moves */
+  const n = P.sockets.length; await P.run(20_000); assert.equal(P.sockets.length, n);
+  assert.deepEqual(P.errors, []); assert.equal(P.reloads, 0);
+});
+
+await test('the page itself: its camera off for 30 s, the window asks again where to look; a 4028 (too many requests) waits 10 s', async () => {
+  const W = mkWorld(); await open(W); const v = viewer(), P = await page(W, v);
+  await P.run(0); P.click('rand'); await P.run(0);
+  const s1 = P.ws(); assert.equal(s1.readyState, 1); assert.equal(s1.chan, 'cam');
+  await P.run(25_000); assert.equal(P.ws(), s1, 'not yet');
+  await P.run(6000); const s2 = P.ws(); assert.notEqual(s2, s1); assert.equal(s1.readyState, 3); assert.equal(s2.readyState, 1);
+  assert.match(P.el('#ph').textContent, /not on yet/);
+  /* a refusal for too many requests: the page waits, then connects */
+  const take = W.cabin.take; W.cabin.take = (kind, iph, now) => (kind === 'gate' ? false : take.call(W.cabin, kind, iph, now));
+  s2.srv.close(4012, GUEST_MOVED); await P.run(400);
+  const s3 = P.ws(); assert.equal(s3.closeCode, 4028); W.cabin.take = take;
+  await P.run(9000); assert.equal(P.ws(), s3); await P.run(1500);
+  assert.equal(P.ws().readyState, 1); assert.deepEqual(P.errors, []);
+});
+
+await test('the page itself: its H.264 decoder is let go when the camera goes off; reset (and a key frame asked for) only past 90 frames queued', async () => {
+  const W = mkWorld(); await open(W);
+  const pub = await pubOn(W, 'cam', { mode: 'h264', cams: [{ i: 2, w: 1280, h: 720, codec: 'h264' }] });
+  const v = viewer(), P = await page(W, v, { webcodecs: true }), R = W.relay('cam'); let seq = 0;
+  await P.run(0); P.seat('23A'); P.click('claim'); await P.run(0); assert.equal(P.ws().readyState, 1);
+  await R.webSocketMessage(pub, h264({ seq: ++seq, key: true })); await P.run(0);
+  const d = P.decoders[0]; assert.equal(d.state, 'configured'); assert.equal(d.codec, 'avc1.64001f'); assert.equal(d.chunks.length, 1);
+  d.decodeQueueSize = 90; await R.webSocketMessage(pub, h264({ seq: ++seq })); await P.run(0);
+  assert.equal(d.chunks.length, 2); assert.equal(d.state, 'configured', '90 queued is not behind');
+  await P.run(2500); pub.clear();
+  d.decodeQueueSize = 91; await R.webSocketMessage(pub, h264({ seq: ++seq })); await P.run(0);
+  assert.equal(d.state, 'closed'); assert.deepEqual(pubKeys(pub), [2], 'a key frame asked for');
+  await R.webSocketMessage(pub, h264({ seq: ++seq, key: true })); await P.run(0);
+  const d2 = P.decoders.at(-1); assert.notEqual(d2, d); assert.equal(d2.state, 'configured');
+  /* Polaris Cam gone: the decoder is let go at once */
+  pub.readyState = 3; await R.webSocketClose(pub, 1000); await P.run(0);
+  assert.equal(d2.state, 'closed'); assert.deepEqual(P.errors, []);
+});
+
+await test('the window asked for too often by one network: closed 4028 "Too many requests", never 4029 "Cabin is full"', async () => {
+  const W = mkWorld(); await open(W); const v = viewer(); await claim(W, v, '1A');
+  const refused = []; for (let k = 0; k < 32; k++) { const r = await windowRaw(W, v), c = r.webSocket.peer.closed; if (c && c.code !== 4000) refused.push(c); }
+  assert.deepEqual(refused, [{ code: 4028, reason: CABIN_BUSY }, { code: 4028, reason: CABIN_BUSY }]);
+  NOW += 1000; assert.equal((await windowRaw(W, v)).webSocket.peer.closed, null);
+  /* the isolate's own limit: the same code */
+  const o = viewer(); let last = null; for (let k = 0; k < 260; k++) last = (await windowRaw(W, o, 'bp.x.y')).webSocket.peer.closed;
+  assert.deepEqual(last, { code: 4028, reason: CABIN_BUSY });
+});
+
+await test('a seat whose page keeps asking outlives the object leaving memory between alarms (its seen kept at least every 30 s)', async () => {
+  const W = mkWorld(); await open(W); const v = viewer(), o = viewer(); await claim(W, v, '9A');
+  for (let k = 0; k < 4; k++) { NOW += 2 * 60_000; await stateOf(W, v); }   /* 8 minutes, the page asking every 2 */
+  W.hibernate(); NOW += 4 * 60_000;                                          /* 12 since the claim, 4 since it last asked */
+  assert.deepEqual(Object.keys((await stateOf(W, o)).j.seats), ['9A']); assert.equal((await stateOf(W, v)).j.mine.seat, '9A');
+  /* asks within 30 s of a write are not each written */
+  const puts = [], put = W.cabinCtx.storage.put; W.cabinCtx.storage.put = async (k, x) => { puts.push(k); return put(k, x); };
+  for (let k = 0; k < 7; k++) { NOW += 5000; await stateOf(W, v); }   /* 35 s: one write, at 30 */
+  W.cabinCtx.storage.put = put; assert.equal(puts.filter((k) => k === 'st').length, 1);
+});
+
+await test('the window page on small phones: a widebody\'s wings narrower below 400px, the seats smaller below 350px, nothing wider than the screen', () => {
+  assert.match(CABIN_HTML, /@media\(max-width:400px\)\{\.wb \.wing\{width:26px\}\.wb \.wing\.l\{left:-27px\}\.wb \.wing\.r\{right:-27px\}\}/);
+  assert.match(CABIN_HTML, /@media\(max-width:350px\)\{\.row\{gap:2px\}/);
+  assert.match(CABIN_HTML, /main\{[^}]*overflow-x:clip\}/);
+  /* (measured in a browser at 360 and 320 px, both layouts: the page's scrollWidth is the screen's, the wings inside it) */
 });
 
 /* ---- 8. the relay's guest: one camera, nothing else ---- */

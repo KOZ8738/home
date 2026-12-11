@@ -78,9 +78,10 @@
    director set them) on the channel Broadcast shows (its own, or the streaming pilot's: Option A). cabin.js checks the
    boarding pass and only then passes the socket on here (an internal path no public or admin route reaches):
      GET  https://cam/guest?cam=0..3&pid=<pass id>&seat=23A   (WebSocket) the guest
-     POST https://cam/kick-guests { ids?: [pid], keep?: [pid], code?: 4004|4012 }   closes the guests of those passes
-          (or every guest but those kept, or every guest): a seat left or taken away, the cabin reset or closed
-          (4004), or the window cameras changed (4012: it connects again at once). -> { ok, closed }
+     POST https://cam/kick-guests { ids?: [pid], keep?: [pid], code?: 4004|4012|4002 }   closes the guests of those
+          passes (or every guest but those kept, or every guest): a seat left or taken away, the cabin reset or closed
+          (4004), the window cameras changed (4012) or Broadcast's source moved to another channel (4002: both
+          connect again at once, to their new camera or channel). -> { ok, closed }
    A guest: is sent only its own camera's pictures (the same flow control as a staff page), and of what Polaris Cam
    says only { t:'hello', role:'guest', cam, live, codec, w, h } and { t:'cam', live, codec, w, h } (never the link,
    who else watches, Polaris Cam's version or the other cameras); may send only "ping", { t:'ack', cam, seq } and
@@ -97,7 +98,7 @@ export const CAM_TICKET = 'Polaris Cam ticket expired or invalid';
 export const CAM_UNPAIRED = 'Polaris Navdata on this PC was unpaired or signed out';
 const ONLINE_MAX = 200;
 /* the public's window seats (cabin.js): guests a channel, a key frame asked for by one guest at most this often */
-export const GUEST_MAX = 50, CABIN_FULL = 'Cabin is full', GUEST_GONE = 'This window seat is no longer yours', GUEST_MOVED = 'The window cameras changed';
+export const GUEST_MAX = 50, CABIN_FULL = 'Cabin is full', GUEST_GONE = 'This window seat is no longer yours', GUEST_MOVED = 'The window cameras changed', GUEST_SWITCHED = 'Channel switched';
 const GUEST_KEY_MS = 2000, pidOk = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(v);
 /* what one Polaris Cam may cost (see above): hellos a second apart, presence 10 s apart, each camera's pictures
    [a second, at once] by codec (1 JPEG, 2 H.264), drops logged a minute apart, tickets refused 2 minutes after /revoke-pub */
@@ -715,7 +716,7 @@ export class CamRelay {
     if (p === '/kick-guests' && req.method === 'POST') {
       const b = await req.json().catch(() => null);
       const ids = b && Array.isArray(b.ids) ? new Set(b.ids.map(String)) : null, keep = b && Array.isArray(b.keep) ? new Set(b.keep.map(String)) : null;
-      const code = b && b.code === 4012 ? 4012 : 4004, why = code === 4012 ? GUEST_MOVED : GUEST_GONE;
+      const code = b && (b.code === 4012 || b.code === 4002) ? b.code : 4004, why = code === 4012 ? GUEST_MOVED : code === 4002 ? GUEST_SWITCHED : GUEST_GONE;
       let n = 0;
       for (const w of this.guests()) {
         const pid = this.guestInfo(w).pid;

@@ -6,7 +6,10 @@
    sits where, and can put one seat on the overlay in OBS ("WINDOW VIEW · SEAT 23A · <nickname>").
    One Durable Object ('cabin', this class) keeps the cabin; the pictures come from Polaris Cam's relay (cam.js), on the
    channel Broadcast shows (its own 'cam' when a PC is on it with Broadcast's link, else the streaming pilot's
-   'pilot:<ID>': Option A), to a read-only 'guest' socket that gets one camera.
+   'pilot:<ID>' while the desk is on: Option A), to a read-only 'guest' socket that gets one camera. A pilot's channel
+   is never opened to the public while the desk is off (the desk keeps its last pilot), and the windows follow the
+   source as it moves (Broadcast's own PC on or off, another streaming pilot, the desk off): those on the old channel
+   are closed (4002) and connect again to the new one.
      GET  /live/cabin/<code>              the boarding pass and window page (mobile first; no sign-in: the code)
      GET  /live/cabin/<code>/state        -> { on, flight, from, to, ac, layout, rows, letters, win, seats: { "23A":
                                              { name, at } }, count, maxSeats, spotlight: { seat, name } | null, active
@@ -35,20 +38,25 @@
    seat is still its own: a reset, the cabin turned off or a new link (a new session) ends every pass at once, and
    their windows are closed (4004).
    The window's socket is closed: 4001 for a pass that is not one or has run out (the page asks for a fresh one), 4004
-   when the seat is no longer theirs or the cabin closed, 4012 when the director changed the window cameras (it
-   connects again at once), 4029 when the channel has its 50 guests (CABIN_FULL, cam.js).
+   when the seat is no longer theirs or the cabin closed, 4012 when the director changed the window cameras and 4002
+   when Broadcast's source moved to another channel (both connect again at once), 4028 when its network asked too
+   often (it tries again a little later), 4029 when the channel has its 50 guests (CABIN_FULL, cam.js).
+   The spotlight (the overlay in OBS) shows the nickname the director saw when they chose the seat: the seat's
+   viewer renaming themselves, moving or leaving takes it off the overlay.
    Each network's requests are limited here (this one object sees them all) and, more loosely, in each isolate.
    Kept in storage: key (the pass key, made once), st { cfg { on, code, sess, flight, from, to, ac, layout, cams,
-   maxSeats, spot, by, at }, seats { "23A": { name, id (cookie or network), iph (the network, hashed with the key:
-   never the address itself), pid, at, seen } }, chans { 'cam' | 'pilot:<ID>': when last used } }. Every minute while
-   the cabin is on (the alarm), seats not seen for 10 minutes are freed and every window socket whose seat is gone is
-   closed on the channels used. */
+   maxSeats, spot, spotName, by, at }, seats { "23A": { name, id (cookie or network), iph (the network, hashed with
+   the key: never the address itself), pid, at, seen (kept at least every 30 s while the page asks) } }, chans { 'cam'
+   | 'pilot:<ID>': when last used }, src { chan (the channel the windows watch now), gen (one more each move: the page
+   reconnects when it changes) } }. Every minute while the cabin is on (the alarm), seats not seen for 10 minutes are
+   freed, the source is checked, every window socket whose seat is gone is closed, and any still on a channel the
+   source left (4002). */
 import { ADMIN_HTML } from './admin.js';
-import { normPilot, GUEST_MAX } from './cam.js';
+import { normPilot, GUEST_MAX, GUEST_SWITCHED } from './cam.js';
 
 export const ROWS = 30, MAX_SEATS = Math.min(50, GUEST_MAX), IDLE_MS = 10 * 60_000, PASS_S = 30 * 60, IP_SEATS = 4, NAME_MAX = 12;
-const SWEEP_MS = 60_000, DESK_MS = 5_000, FL_OLD = 60_000, CHAN_MS = 86400_000;
-export const CABIN_PASS = 'Boarding pass expired or invalid', CABIN_GONE = 'This window seat is no longer yours';
+const SWEEP_MS = 60_000, DESK_MS = 5_000, SRC_MS = 5_000, SAVE_MS = 30_000, FL_OLD = 60_000, CHAN_MS = 86400_000, OLD_CHAN_MS = 3600_000;
+export const CABIN_PASS = 'Boarding pass expired or invalid', CABIN_GONE = 'This window seat is no longer yours', CABIN_BUSY = 'Too many requests', CABIN_SWITCHED = GUEST_SWITCHED;
 /* the layouts: each row's seats, and its window seats on the left and the right */
 export const LAYOUTS = { nb: { name: 'Narrowbody', letters: 'ABCDEF', L: 'A', R: 'F' }, wb: { name: 'Widebody', letters: 'ABCDEFGHJK', L: 'A', R: 'K' } };
 export const ZONES = { fwd: 'Forward cabin', wing: 'Over the wing', aft: 'Aft cabin' };
@@ -106,11 +114,12 @@ const icao = (v) => { const s = String(v == null ? '' : v).trim().toUpperCase();
 export function cfgIn(c) {
   c = c && typeof c === 'object' ? c : {};
   const cams = c.cams && typeof c.cams === 'object' ? c.cams : {}, mx = Math.round(Number(c.maxSeats));
+  const spot = typeof c.spot === 'string' && /^([1-9]|[12][0-9]|30)[A-K]$/.test(c.spot) ? c.spot : '';
   return { on: c.on === true, code: codeOk(c.code) ? c.code : '', sess: typeof c.sess === 'string' && /^[A-Za-z0-9_-]{6,24}$/.test(c.sess) ? c.sess : '',
     flight: String(c.flight == null ? '' : c.flight).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8), from: icao(c.from), to: icao(c.to),
     ac: String(c.ac == null ? '' : c.ac).toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8), layout: c.layout === 'wb' ? 'wb' : 'nb',
     cams: { L: camIn(cams.L, DEF_CAMS.L), R: camIn(cams.R, DEF_CAMS.R) }, maxSeats: Number.isFinite(mx) && mx >= 1 ? Math.min(MAX_SEATS, mx) : MAX_SEATS,
-    spot: typeof c.spot === 'string' && /^([1-9]|[12][0-9]|30)[A-K]$/.test(c.spot) ? c.spot : '', by: line(c.by, 120), at: +c.at || 0 };
+    spot, spotName: spot ? nameIn(c.spotName) : '', by: line(c.by, 120), at: +c.at || 0 };
 }
 function seatsIn(o, cfg) {
   const out = {};
@@ -120,7 +129,9 @@ function seatsIn(o, cfg) {
   }
   return out;
 }
-const chansIn = (o) => { const out = {}; if (o && typeof o === 'object') for (const [k, t] of Object.entries(o)) if ((k === 'cam' || /^pilot:[A-Z0-9]{2,16}$/.test(k)) && +t > 0) out[k] = +t; return out; };
+const chanOk = (k) => k === 'cam' || /^pilot:[A-Z0-9]{2,16}$/.test(k);
+const srcIn = (o) => ({ chan: o && chanOk(o.chan) ? o.chan : '', gen: o && Number.isInteger(o.gen) && o.gen >= 0 ? o.gen % 1e6 : 0 });
+const chansIn = (o) => { const out = {}; if (o && typeof o === 'object') for (const [k, t] of Object.entries(o)) if (chanOk(k) && +t > 0) out[k] = +t; return out; };
 /* where the window seats' pictures come from, as Broadcast shows them (Option A): Broadcast's own channel while a PC is
    on it (its link), else the streaming pilot's own; with neither, Broadcast's own (the windows wait for a PC) */
 export function chanOf(masterOn, pilot) { const p = normPilot(pilot); return masterOn || !p ? 'cam' : 'pilot:' + p; }
@@ -241,7 +252,7 @@ export async function cabinPublic(req, url, env) {
   const m = url.pathname.match(CABIN_ROUTE); if (!m) return notFound(url);
   const code = m[1], what = m[2] || 'page', ip = req.headers.get('CF-Connecting-IP') || 'unknown';
   if (!env.CABIN) return what === 'ws' ? refuse(4004, 'Not set up on the server') : json({ error: 'Cabin Window Seats are not set up on the server yet' }, 503);
-  if (!isoTake(ip)) return what === 'ws' ? new Response('Too many requests', { status: 429 }) : json({ error: 'Too many requests: try again in a moment' }, 429, { 'Retry-After': '10' });
+  if (!isoTake(ip)) return what === 'ws' && upgrade(req) ? refuse(4028, CABIN_BUSY) : json({ error: 'Too many requests: try again in a moment' }, 429, { 'Retry-After': '10' });
   const S = cabinStub(env), q = '?code=' + code, cid = cookieOf(req), H = { 'X-Cabin-IP': ip };
   if (what === 'page' || what === 'qr.svg') {
     if (req.method !== 'GET' && req.method !== 'HEAD') return json({ error: 'Method not allowed' }, 405);
@@ -262,7 +273,7 @@ export async function cabinPublic(req, url, env) {
     if (!env.CAM) return refuse(4004, 'Polaris Cam is not set up on the server');
     const r = await S.fetch('https://cabin/gate' + q, { method: 'POST', headers: H, body: JSON.stringify({ pass: (url.searchParams.get('pass') || '').slice(0, 600) }) });
     const j = await r.json().catch(() => null);
-    if (!j || !j.ok) return refuse(j && (j.close === 4001 || j.close === 4029) ? j.close : 4004, (j && j.error) || CABIN_GONE);
+    if (!j || !j.ok) return refuse(j && (j.close === 4001 || j.close === 4028) ? j.close : 4004, j && j.close === 4028 ? CABIN_BUSY : (j && j.error) || CABIN_GONE);
     const pilot = j.chan.startsWith('pilot:') ? j.chan.slice(6) : '';
     return relayStub(env, j.chan).fetch(new Request('https://cam/guest?cam=' + j.cam + '&pid=' + encodeURIComponent(j.pid) + '&seat=' + j.seat + (pilot ? '&pilot=' + pilot : ''), req));
   }
@@ -302,7 +313,10 @@ export class Cabin {
     this.ready = null; this.cfg = null; this.seats = null; this.chans = null; this.key = null;
     this.rl = new Map();                       /* each network's requests: kind:iph -> { t, at } */
     this.dk = { at: 0, v: null };              /* the desk's answer (whose cameras, the numbers), a few seconds old at most */
-    this.dirty = false; this.armAt = 0; this.spotDirty = false;
+    this.dirty = false; this.armAt = 0; this.spotDirty = false; this.savedAt = 0;
+    this.src = { chan: '', gen: 0 };           /* the channel the windows watch now (kept), and how often it moved */
+    this.sv = { at: 0, v: '' };                /* the source as last asked, a few seconds old at most */
+    this.fq = null;                            /* the source checks, one at a time */
   }
   load() { return this.ready || (this.ready = this.loadNow().catch((e) => { this.ready = null; throw e; })); }
   async loadNow() {
@@ -310,10 +324,15 @@ export class Cabin {
     let k = await S.get('key'); if (typeof k !== 'string' || k.length < 40) { k = b64u(rand(32)); await S.put('key', k); }
     const cfg = cfgIn(st.cfg), fresh = !cfg.code; if (fresh) cfg.code = newCode();
     this.key = await crypto.subtle.importKey('raw', unb64u(k), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
-    this.cfg = cfg; this.seats = seatsIn(st.seats, cfg); this.chans = chansIn(st.chans);
+    this.cfg = cfg; this.seats = seatsIn(st.seats, cfg); this.chans = chansIn(st.chans); this.src = srcIn(st.src);
     if (fresh) await this.save();
   }
-  async save() { this.dirty = false; await this.ctx.storage.put('st', { cfg: this.cfg, seats: this.seats, chans: this.chans }); }
+  async save() { this.dirty = false; this.savedAt = Date.now(); await this.ctx.storage.put('st', { cfg: this.cfg, seats: this.seats, chans: this.chans, src: this.src }); }
+  /* a seat seen now: kept at least every SAVE_MS, so the object leaving memory between alarms cannot free a seat whose
+     page is still asking */
+  async touch(seat, now) { this.seats[seat].seen = now; this.dirty = true; if (now - this.savedAt >= SAVE_MS) await this.save(); }
+  /* the spotlight off (the overlay is told at the end of the request) */
+  unspot() { if (this.cfg.spot) { this.cfg.spot = ''; this.cfg.spotName = ''; this.spotDirty = true; } }
   take(kind, iph, now) {
     const [n, every] = LIMITS[kind], k = kind + ':' + iph;
     let b = this.rl.get(k); if (!b) { if (this.rl.size > 20000) this.rl.clear(); b = { t: n, at: now }; this.rl.set(k, b); }
@@ -337,25 +356,27 @@ export class Cabin {
   /* seats not seen for IDLE_MS: freed (the spotlight with them). -> the pass ids freed */
   sweep(now) {
     const gone = [];
-    for (const [k, s] of Object.entries(this.seats)) if (now - (+s.seen || 0) > IDLE_MS) { gone.push(s.pid); delete this.seats[k]; if (this.cfg.spot === k) { this.cfg.spot = ''; this.spotDirty = true; } }
+    for (const [k, s] of Object.entries(this.seats)) if (now - (+s.seen || 0) > IDLE_MS) { gone.push(s.pid); delete this.seats[k]; if (this.cfg.spot === k) this.unspot(); }
     return gone;
   }
   /* the seats freed: kept, their windows closed, the overlay told when its seat went */
   async freed(pids) { await this.save(); if (pids.length) await this.kick({ ids: pids }); if (this.spotDirty) await this.pushSpot(); }
-  /* close window sockets on every channel the cabin used ({ ids } | { keep } | {} for all, code 4004 or 4012) */
-  async kick(body) {
-    const C = this.env.CAM; if (!C || typeof C.idFromName !== 'function') return 0;
+  /* close window sockets on the channels given, by default every channel the cabin used ({ ids } | { keep } | {} for
+     all; code 4004, 4012 or 4002) */
+  async kick(body, list = Object.keys(this.chans)) {
+    const C = this.env.CAM; if (!C || typeof C.idFromName !== 'function' || !list.length) return 0;
     let n = 0;
-    const r = await Promise.allSettled(Object.keys(this.chans).map((ch) => relayStub(this.env, ch).fetch('https://cam/kick-guests' + (ch.startsWith('pilot:') ? '?pilot=' + ch.slice(6) : ''), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((x) => x.json())));
+    const r = await Promise.allSettled(list.map((ch) => relayStub(this.env, ch).fetch('https://cam/kick-guests' + (ch.startsWith('pilot:') ? '?pilot=' + ch.slice(6) : ''), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((x) => x.json())));
     for (const x of r) if (x.status === 'fulfilled' && x.value) n += +x.value.closed || 0;
     return n;
   }
-  /* the overlay in OBS (desk.js): the seat in the spotlight, or none */
+  /* the overlay in OBS (desk.js): the seat in the spotlight, with the nickname the director saw when they chose it (a
+     viewer cannot put new words on the broadcast), or none */
   async pushSpot() {
     this.spotDirty = false;
     const D = this.env.DESK; if (!D || typeof D.idFromName !== 'function') return;
     const k = this.cfg.spot, s = k && this.seats[k], i = s && seatInfo(k, this.cfg);
-    try { await D.get(D.idFromName('desk')).fetch('https://desk/spot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ spot: s ? { seat: k, name: s.name, side: i.side } : null }) }); } catch (e) { /* the overlay keeps what it had */ }
+    try { await D.get(D.idFromName('desk')).fetch('https://desk/spot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ spot: s ? { seat: k, name: this.cfg.spotName, side: i.side } : null }) }); } catch (e) { /* the overlay keeps what it had */ }
   }
   /* the desk: the streaming pilot and their numbers, asked at most every DESK_MS */
   async deskInfo(now) {
@@ -365,22 +386,42 @@ export class Cabin {
     try { const r = await D.get(D.idFromName('desk')).fetch('https://desk/cabin'); if (r.ok) this.dk.v = await r.json(); } catch (e) { /* the last answer stays */ }
     return this.dk.v;
   }
-  /* the channel the windows watch now (chanOf) */
-  async source(now) {
+  /* the channel the windows should watch now (chanOf): Broadcast's own while its Polaris Cam is on, else the streaming
+     pilot's, but only while the desk is on (it keeps its last pilot when it is off, and a pilot's channel is never
+     opened to the public then: the windows wait on Broadcast's own). A few seconds old at most, or asked now (fresh) */
+  async source(now, fresh) {
+    if (!fresh && this.sv.v && now - this.sv.at < SRC_MS) return this.sv.v;
     let master = false;
     try { const r = await relayStub(this.env, 'cam').fetch('https://cam/state?role=view'); const j = await r.json(); master = !!(j && j.pub && j.pub.on); } catch (e) { master = false; }
-    if (master) return 'cam';
-    const d = await this.deskInfo(now);
-    return chanOf(false, d && d.pilot);
+    let v = 'cam';
+    if (!master) { const d = await this.deskInfo(now); v = chanOf(false, d && d.on === true ? d.pilot : ''); }
+    this.sv = { at: now, v };
+    return v;
+  }
+  /* the windows follow the source: when it moved to another channel, those still on the old ones are closed (4002)
+     and connect again (to the new one), and the page sees src.gen change. One check at a time, so two requests never
+     undo each other. -> the channel now */
+  follow(now, fresh) { const p = (this.fq || Promise.resolve()).then(() => this.followNow(now, fresh)); this.fq = p.catch(() => {}); return p; }
+  async followNow(now, fresh) {
+    const next = await this.source(now, fresh);
+    if (next === this.src.chan) return next;
+    const was = this.src.chan; this.src = { chan: next, gen: was ? (this.src.gen + 1) % 1e6 : this.src.gen }; await this.save();
+    if (was) await this.kick({ code: 4002 }, Object.keys(this.chans).filter((ch) => ch !== next));
+    return next;
   }
   async arm(now = Date.now()) { if (this.armAt > now) return; this.armAt = now + SWEEP_MS; try { await this.ctx.storage.setAlarm(this.armAt); } catch (e) { this.armAt = 0; } }
   async alarm() {
     await this.load(); const now = Date.now(); this.armAt = 0;
     const gone = this.sweep(now);
-    for (const [ch, t] of Object.entries(this.chans)) if (now - t > CHAN_MS && !this.cfg.on) delete this.chans[ch];
+    if (this.cfg.on && Object.keys(this.seats).length) await this.follow(now, true);
+    const cur = this.cfg.on ? this.src.chan : '';
+    for (const [ch, t] of Object.entries(this.chans)) if ((now - t > CHAN_MS && !this.cfg.on) || (cur && ch !== cur && now - t > OLD_CHAN_MS)) { delete this.chans[ch]; this.dirty = true; }
     if (gone.length || this.dirty || this.spotDirty) await this.save();
-    /* every window whose seat is gone (freed, taken away, or one that slipped in as its seat went) */
-    if (Object.keys(this.chans).length) await this.kick({ keep: Object.values(this.seats).map((s) => s.pid) });
+    /* every window whose seat is gone (freed, taken away, or one that slipped in as its seat went), and every window
+       still on a channel the source left (one that opened as it moved) */
+    const chans = Object.keys(this.chans), old = chans.filter((ch) => cur && ch !== cur);
+    if (chans.length) await this.kick({ keep: Object.values(this.seats).map((s) => s.pid) }, chans.filter((ch) => !old.includes(ch)));
+    if (old.length) await this.kick({ code: 4002 }, old);
     if (this.spotDirty) await this.pushSpot();
     if (this.cfg.on || Object.keys(this.seats).length) await this.arm(now);
   }
@@ -389,7 +430,7 @@ export class Cabin {
     for (const k of seatsOf(c.layout)) { const s = this.seats[k]; if (s) seats[k] = { name: s.name, at: s.at }; }
     const n = Object.keys(seats).length, d = this.dk.v, f = c.on && d && d.fl && now - (+d.flAt || 0) < FL_OLD ? d.fl : null;
     return { on: c.on, flight: c.flight, from: c.from, to: c.to, ac: c.ac, layout: c.layout, rows: ROWS, letters: L.letters, win: { L: L.L, R: L.R }, seats, count: n, maxSeats: c.maxSeats,
-      spotlight: c.spot && this.seats[c.spot] ? { seat: c.spot, name: this.seats[c.spot].name } : null, active: c.on && n < c.maxSeats,
+      spotlight: c.spot && this.seats[c.spot] ? { seat: c.spot, name: c.spotName } : null, active: c.on && n < c.maxSeats, src: this.src.gen,
       fl: f ? { alt: Number.isFinite(+f.alt) ? Math.round(+f.alt) : null, gs: Number.isFinite(+f.gs) ? Math.round(+f.gs) : null, ph: line(f.ph, 12) } : null };
   }
   async stateOut(mine, now) {
@@ -401,7 +442,7 @@ export class Cabin {
   }
   adminOut() {
     const c = this.cfg, list = seatsOf(c.layout).filter((k) => this.seats[k]).map((k) => { const s = this.seats[k], i = seatInfo(k, c); return { seat: k, name: s.name, at: s.at, seen: s.seen, side: i.side, row: i.row, zone: i.zone }; });
-    return { ok: true, cfg: { on: c.on, code: c.code, flight: c.flight, from: c.from, to: c.to, ac: c.ac, layout: c.layout, cams: { ...c.cams }, maxSeats: c.maxSeats, spotlight: c.spot, by: c.by, at: c.at },
+    return { ok: true, cfg: { on: c.on, code: c.code, flight: c.flight, from: c.from, to: c.to, ac: c.ac, layout: c.layout, cams: { ...c.cams }, maxSeats: c.maxSeats, spotlight: c.spot, spotlightName: c.spot ? c.spotName : '', by: c.by, at: c.at },
       seats: list, count: list.length, maxSeats: c.maxSeats, limit: MAX_SEATS, path: '/live/cabin/' + c.code, chans: Object.keys(this.chans) };
   }
   async fetch(req) {
@@ -412,7 +453,7 @@ export class Cabin {
     const kind = { '/page': 'page', '/state': 'state', '/claim': 'claim', '/leave': 'claim', '/gate': 'gate' }[p];
     if (!kind) return json({ error: 'Not found' }, 404);
     const iph = await this.ipHash(req.headers.get('X-Cabin-IP') || 'unknown');
-    if (!this.take(kind, iph, now)) return json({ error: 'Too many requests: try again in a moment', close: 4029 }, 429, { 'Retry-After': '10' });
+    if (!this.take(kind, iph, now)) return json({ error: 'Too many requests: try again in a moment', close: 4028 }, 429, { 'Retry-After': '10' });
     if (url.searchParams.get('code') !== this.cfg.code) return json({ error: 'This boarding link is not valid' }, 404);
     const gone = this.sweep(now); if (gone.length || this.spotDirty) await this.freed(gone);
     if (p === '/page') return json({ ok: true, on: this.cfg.on });
@@ -420,7 +461,7 @@ export class Cabin {
     if (p === '/state') {
       const v = await this.verify(req.headers.get('X-Cabin-Pass')), id = cidOk(req.headers.get('X-Cabin-Cid')) || 'ip:' + iph;
       const mine = this.cfg.on ? (v && this.passLive(v, now) ? v.st : this.seatOfId(id)) : '';
-      if (mine) { this.seats[mine].seen = now; this.dirty = true; await this.arm(now); }
+      if (mine) { await this.touch(mine, now); await this.arm(now); await this.follow(now); }
       return json(await this.stateOut(mine, now));
     }
     if (p === '/gate') return this.gate(b, now);
@@ -432,11 +473,11 @@ export class Cabin {
     const v = await this.verify(b.pass);
     if (!v) return json({ ok: false, close: 4001, error: CABIN_PASS });
     if (!this.passLive(v, now)) return json({ ok: false, close: +v.e * 1000 > now || !this.cfg.on ? 4004 : 4001, error: this.cfg.on ? CABIN_GONE : 'The cabin is closed' });
-    const chan = await this.source(now);
+    const chan = await this.follow(now, true);
     /* the seat may have gone while the channel was asked for */
     if (!this.passLive(v, now)) return json({ ok: false, close: 4004, error: CABIN_GONE });
-    const s = this.seats[v.st], i = seatInfo(v.st, this.cfg); s.seen = now; this.dirty = true;
-    if (!this.chans[chan] || now - this.chans[chan] > 600_000) { this.chans[chan] = now; await this.save(); }
+    const s = this.seats[v.st], i = seatInfo(v.st, this.cfg);
+    if (!this.chans[chan] || now - this.chans[chan] > 600_000) { this.chans[chan] = now; s.seen = now; await this.save(); } else await this.touch(v.st, now);
     await this.arm(now);
     return json({ ok: true, chan, cam: i.cam, pid: s.pid, seat: v.st });
   }
@@ -454,13 +495,14 @@ export class Cabin {
     const i = seatInfo(want, c); if (!i) return json({ error: 'Pick a window seat, like 23A or 23' + LAYOUTS[c.layout].R }, 400);
     want = i.seat;
     let moved = '', old = null;
-    if (mine === want) { const s = this.seats[want]; s.seen = now; if (name) s.name = name; if (c.spot === want && name) this.spotDirty = true; }
+    /* the same seat: seen, and renamed (which takes it off the overlay: the director approved the old nickname) */
+    if (mine === want) { const s = this.seats[want]; s.seen = now; if (name && name !== s.name) { s.name = name; if (c.spot === want) this.unspot(); } }
     else {
       if (this.seats[want]) return json({ error: 'Seat ' + want + ' was just taken. Pick another window.', taken: true, ...this.stateBase(now) }, 409);
       const n = Object.keys(this.seats).length - (mine ? 1 : 0);
       if (n >= c.maxSeats) return json({ error: 'The cabin is full (' + c.maxSeats + ' / ' + c.maxSeats + ' seated). A seat frees up when someone leaves.', full: true, ...this.stateBase(now) }, 409);
       if (!mine && Object.values(this.seats).filter((s) => s.iph === iph).length >= IP_SEATS) return json({ error: 'Your network already has ' + IP_SEATS + ' window seats. Leave one to take another.' }, 429);
-      if (mine) { old = this.seats[mine]; moved = mine; delete this.seats[mine]; if (c.spot === mine) { c.spot = ''; this.spotDirty = true; } }
+      if (mine) { old = this.seats[mine]; moved = mine; delete this.seats[mine]; if (c.spot === mine) this.unspot(); }
       this.seats[want] = { name: name || (old && old.name) || '', id, iph, pid: newId(12), at: now, seen: now };
     }
     await this.save();
@@ -474,7 +516,7 @@ export class Cabin {
     const seat = v && this.passLive(v, now) ? v.st : this.seatOfId(id);
     if (!seat || !this.seats[seat]) return json({ ok: true, seat: null });
     const s = this.seats[seat]; delete this.seats[seat];
-    if (this.cfg.spot === seat) { this.cfg.spot = ''; this.spotDirty = true; }
+    if (this.cfg.spot === seat) this.unspot();
     await this.save(); await this.kick({ ids: [s.pid] });
     if (this.spotDirty) await this.pushSpot();
     return json({ ok: true, seat });
@@ -483,7 +525,7 @@ export class Cabin {
   async admin(b, now) {
     const c = this.cfg, who = line(b && b.who, 120), op = b && b.op;
     const kicks = []; let spot = false;
-    const clear = () => { this.seats = {}; if (c.spot) { c.spot = ''; spot = true; } };
+    const clear = () => { this.seats = {}; if (c.spot) { c.spot = ''; c.spotName = ''; spot = true; } };
     if (op === 'cfg') {
       const x = { ...c, cams: { ...c.cams } };
       for (const k of ['flight', 'from', 'to', 'ac', 'layout', 'maxSeats']) if (b[k] !== undefined) x[k] = b[k];
@@ -492,12 +534,12 @@ export class Cabin {
       for (const k of ['from', 'to']) if (b[k] != null && String(b[k]).trim() !== '' && !icao(b[k])) return json({ error: 'An airport is 3 or 4 letters, like RCTP' }, 400);
       if (b.maxSeats != null && !(Number(b.maxSeats) >= 1)) return json({ error: 'Seats open is 1 to ' + MAX_SEATS }, 400);
       for (const s of ['L', 'R']) if (b.cams && b.cams[s] !== undefined && camIn(b.cams[s], -1) < 0) return json({ error: 'A window camera is Cam 1 to Cam 4' }, 400);
-      const n = cfgIn({ ...x, code: c.code, sess: c.sess, spot: c.spot });
-      if (n.on && !c.on) { n.sess = newId(9); this.seats = {}; n.spot = ''; spot = !!c.spot; kicks.push({ code: 4004 }); }
-      else if (!n.on && c.on) { this.seats = {}; n.spot = ''; spot = !!c.spot; kicks.push({ code: 4004 }); }
+      const n = cfgIn({ ...x, code: c.code, sess: c.sess, spot: c.spot, spotName: c.spotName });
+      if (n.on && !c.on) { n.sess = newId(9); this.seats = {}; n.spot = ''; n.spotName = ''; spot = !!c.spot; kicks.push({ code: 4004 }); }
+      else if (!n.on && c.on) { this.seats = {}; n.spot = ''; n.spotName = ''; spot = !!c.spot; kicks.push({ code: 4004 }); }
       else if (n.on) {
         /* seats of the old layout go; the windows connect again to their new cameras */
-        if (n.layout !== c.layout) { const gone = []; for (const [k, s] of Object.entries(this.seats)) if (!seatInfo(k, n) || seatInfo(k, n).seat !== k) { gone.push(s.pid); delete this.seats[k]; if (n.spot === k) { n.spot = ''; spot = true; } } if (gone.length) kicks.push({ ids: gone, code: 4004 }); }
+        if (n.layout !== c.layout) { const gone = []; for (const [k, s] of Object.entries(this.seats)) if (!seatInfo(k, n) || seatInfo(k, n).seat !== k) { gone.push(s.pid); delete this.seats[k]; if (n.spot === k) { n.spot = ''; n.spotName = ''; spot = true; } } if (gone.length) kicks.push({ ids: gone, code: 4004 }); }
         if (n.cams.L !== c.cams.L || n.cams.R !== c.cams.R) kicks.push({ code: 4012 });
       }
       n.by = who; n.at = now; this.cfg = n;
@@ -509,11 +551,12 @@ export class Cabin {
       const k = b.seat == null || b.seat === '' ? '' : String(b.seat).trim().toUpperCase();
       if (k && !this.seats[k]) return json({ error: 'Nobody is in seat ' + line(k, 4) + ' now' }, 404);
       if (k && !c.on) return json({ error: 'The cabin is closed' }, 409);
-      spot = c.spot !== k || !!k; c.spot = k;
+      /* the nickname as the director sees it now is the one the overlay shows */
+      spot = c.spot !== k || !!k; c.spot = k; c.spotName = k ? this.seats[k].name : '';
     } else if (op === 'kick') {
       const k = String(b.seat || '').trim().toUpperCase(), s = this.seats[k];
       if (!s) return json({ error: 'Nobody is in seat ' + line(k, 4) + ' now' }, 404);
-      delete this.seats[k]; if (c.spot === k) { c.spot = ''; spot = true; } kicks.push({ ids: [s.pid], code: 4004 });
+      delete this.seats[k]; if (c.spot === k) { c.spot = ''; c.spotName = ''; spot = true; } kicks.push({ ids: [s.pid], code: 4004 });
     } else return json({ error: 'Not something the cabin can do' }, 400);
     await this.save();
     for (const k of kicks) await this.kick(k);
@@ -544,7 +587,7 @@ button.pri{background:linear-gradient(#25A9B6,#1A6772);border-color:transparent;
 .top .tag{font:400 15px Georgia,serif;color:var(--gold);border-left:1px solid var(--line);padding-left:12px;white-space:nowrap}
 .live{margin-left:auto;display:inline-flex;align-items:center;gap:6px;background:var(--red);border-radius:6px;padding:3px 9px;font-weight:700;font-size:12px;letter-spacing:.14em}
 .live i{width:7px;height:7px;border-radius:50%;background:#fff;animation:pl 1.6s ease-in-out infinite}@keyframes pl{50%{opacity:.25}}
-main{max-width:980px;margin:0 auto;padding:0 16px calc(28px + env(safe-area-inset-bottom))}
+main{max-width:980px;margin:0 auto;padding:0 16px calc(28px + env(safe-area-inset-bottom));overflow-x:clip}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px 18px;margin:0 0 14px}
 .fl{display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:end}
 .fl .no{font:600 13px/1.2 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em;color:var(--teal2)}
@@ -571,6 +614,9 @@ h2{font:400 21px/1.2 Georgia,serif;margin:2px 0 4px}h2 small{display:block;font-
 .st.sel{background:var(--teal);box-shadow:0 0 0 3px rgba(127,214,222,.35)}.st.me{background:var(--gold);border-color:var(--gold)}
 .st.sp{box-shadow:0 0 0 3px rgba(226,184,106,.5),0 0 14px rgba(226,184,106,.6)}
 .zl{height:22px;line-height:22px;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--mut);text-align:center;margin:0;white-space:nowrap}
+/* small phones: a widebody's wings narrower, and below 350px the seats a little smaller, so the cabin fits the screen */
+@media(max-width:400px){.wb .wing{width:26px}.wb .wing.l{left:-27px}.wb .wing.r{right:-27px}}
+@media(max-width:350px){.row{gap:2px}.row .rn{width:16px}.st{width:26px;height:26px}.row .mid,.wb .row .mid{width:11px}.fus{padding-left:6px;padding-right:6px}.wing,.wb .wing{width:22px}.wing.l,.wb .wing.l{left:-23px}.wing.r,.wb .wing.r{right:-23px}}
 .pick{display:grid;gap:10px;margin-top:14px}
 .pick label{font-size:12.5px;color:var(--mut);letter-spacing:.06em}
 .pick input{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:rgba(0,0,0,.25);min-height:44px}
@@ -649,7 +695,10 @@ function post(path,b){return call(path,{method:"POST",headers:{"Content-Type":"a
 /* the state: every 5 s while seated (it keeps the seat), every 10 s while choosing; not while the page is hidden */
 function poll(){clearTimeout(pollT);pollT=0;if(document.hidden)return Promise.resolve();
  return call("/state",{headers:PASS?{"X-Cabin-Pass":PASS}:{}}).then(apply,function(e){if(e.status===404){location.reload();return}if(e.status!==429)say(e.message)}).then(function(){if(!document.hidden){clearTimeout(pollT);pollT=setTimeout(poll,ME?5000:10000)}})}
-function apply(j){if(!j)return;S=j;var m=j.mine;
+function apply(j){if(!j)return;
+ /* Broadcast's source moved to another channel (src): the window connects again at once, to the new one */
+ if(S&&j.src!==S.src&&V.ws){var w=V.ws;V.ws=null;try{w.close()}catch(e){}vReset()}
+ S=j;var m=j.mine;
  if(m){ME=m;keep(m.pass);lost=false}else{if(ME&&!lost){lost=true;say("Your seat was released (10 minutes away, or the cabin was reset). Pick a window again. 你的座位已釋出，請重新選位。")}ME=null;keep("");vClose()}
  render()}
 function flTxt(f){if(!f)return [];var o=[];if(f.alt!=null)o.push(["Altitude 高度",f.alt>=18000?"FL"+String(Math.round(f.alt/100)).padStart(3,"0"):Math.round(f.alt).toLocaleString("en-US")+" ft"]);if(f.gs!=null)o.push(["Speed 地速",Math.round(f.gs)+" kt"]);if(f.ph)o.push(["Now 階段",PN[f.ph]||f.ph]);return o}
@@ -658,7 +707,7 @@ function render(){if(!S)return;
  $("#cnt").textContent=S.on?S.count+" / "+S.maxSeats+" seated":"";$("#fmt").textContent=S.on?(S.active?"Boarding now · 登機中":"Cabin full · 客滿"):"Polaris live broadcast";
  $("#closed").hidden=!!S.on;$("#board").hidden=!S.on||!!ME;$("#seated").hidden=!S.on||!ME;
  if(!S.on){vClose();$("#live").hidden=true;return}
- if(ME){seated();vOpen()}else{if(SEL&&S.seats[SEL])SEL="";$("#map").innerHTML=mapHtml(SEL,"");selUi()}
+ if(ME){seated();if(!V.retry)vOpen()}else{if(SEL&&S.seats[SEL])SEL="";$("#map").innerHTML=mapHtml(SEL,"");selUi()}
  if(!$("#drawer").hidden)dwUi()}
 /* the seat map: the windows are buttons, the seats between only drawn */
 function mapHtml(sel,mine){var L=S.letters.split(""),W=S.win,ai=S.layout==="wb"?[3,7]:[3],h='<div class="fus '+S.layout+'"><div class="wing l"></div><div class="wing r"></div>';
@@ -697,10 +746,10 @@ function dwClose(){$("#drawer").hidden=true;MV=""}
 function dwUi(){if(!S)return;$("#dwN").textContent=S.count+" / "+S.maxSeats+" aboard · 已登機";if(MV&&S.seats[MV])MV="";$("#map2").innerHTML=mapHtml(MV,ME?ME.seat:"");
  $("#dwMsg").innerHTML=MV?'<div class="acts" style="grid-template-columns:1fr;margin:0 0 12px"><button type="button" class="pri" id="mvGo">Move to seat '+esc(MV)+" · 換到 "+esc(MV)+"</button></div>":'<p style="color:var(--mut);font-size:13px;margin:0 0 10px">Tap a free window to move there. 點空位即可換座。</p>'}
 /* ---- the window: one camera, live (cam.js 'guest': a 16-byte header, then a JPEG or H.264 Annex-B) ---- */
-var V={ws:null,want:false,retry:0,fails:0,live:false,cam:-1,w:0,h:0,dur:33,seq:0,acked:0,un:0,codec:0,dec:null,cfg:"",cw:0,ch:0,needKey:true,tsUs:0,keyAt:0,errN:0,retryAt:0,busy:false,next:null,frame:null,raf:0,shown:false,lastAt:0,nowc:false};
+var V={ws:null,want:false,retry:0,fails:0,live:false,cam:-1,w:0,h:0,dur:33,seq:0,acked:0,un:0,codec:0,dec:null,cfg:"",cw:0,ch:0,needKey:true,tsUs:0,keyAt:0,errN:0,retryAt:0,busy:false,next:null,frame:null,raf:0,shown:false,lastAt:0,nowc:false,offAt:0};
 var cv=$("#cv"),g2=cv.getContext("2d");
 function ph(t){var p=$("#ph");p.textContent=t||"";p.hidden=!t}
-function vOpen(){if(V.ws||!ME||!PASS||document.hidden||!S||!S.on)return;V.want=true;clearTimeout(V.retry);var w;
+function vOpen(){if(V.ws||!ME||!PASS||document.hidden||!S||!S.on)return;V.want=true;clearTimeout(V.retry);V.retry=0;var w;
  try{w=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/live/cabin/"+CODE+"/ws?pass="+encodeURIComponent(PASS))}catch(e){vLater();return}
  w.binaryType="arraybuffer";V.ws=w;if(!V.shown)ph("Connecting to the window camera… 連線中");
  w.onmessage=function(e){if(V.ws!==w)return;if(typeof e.data==="string"){var j;try{j=JSON.parse(e.data)}catch(x){return}vMsg(j)}else if(e.data instanceof ArrayBuffer)vFrame(e.data)};
@@ -708,15 +757,22 @@ function vOpen(){if(V.ws||!ME||!PASS||document.hidden||!S||!S.on)return;V.want=t
   if(e.code===4004){ph("This window seat is no longer yours. 座位已釋出");poll();return}
   if(e.code===4001){poll().then(function(){vLater(400)});return}
   if(e.code===4029){ph("The window cameras are full right now: trying again shortly. 目前滿座，稍後重試");vLater(30000);return}
-  if(e.code===4012){vLater(300);return}
+  if(e.code===4028){ph("Busy right now: trying again shortly. 連線太頻繁，稍後重試");vLater(10000);return}
+  if(e.code===4012||e.code===4002){vLater(300);return}
   ph("Reconnecting… 重新連線中");vLater()};
  w.onerror=function(){}}
-function vLater(ms){clearTimeout(V.retry);if(!V.want||!ME)return;var n=V.fails=V.fails+1;V.retry=setTimeout(vOpen,ms!=null?ms:Math.min(30000,2000*Math.pow(2,Math.min(4,n-1))))}
-function vClose(){V.want=false;clearTimeout(V.retry);var w=V.ws;V.ws=null;if(w)try{w.close()}catch(e){}vReset();shade(1);V.shown=false;cv.className="";$("#live").hidden=true}
+/* the window again in ms (or after a growing wait); the state's polls do not open it sooner (a 4028 or 4029 waits) */
+function vLater(ms){clearTimeout(V.retry);V.retry=0;if(!V.want||!ME)return;var n=V.fails=V.fails+1;V.retry=setTimeout(function(){V.retry=0;vOpen()},ms!=null?ms:Math.min(30000,2000*Math.pow(2,Math.min(4,n-1))))}
+function vClose(){V.want=false;clearTimeout(V.retry);V.retry=0;var w=V.ws;V.ws=null;if(w)try{w.close()}catch(e){}vReset();shade(1);V.shown=false;cv.className="";$("#live").hidden=true}
 function vDecStop(){var d=V.dec;V.dec=null;V.cfg="";V.cw=0;V.ch=0;if(d)try{if(d.state!=="closed")d.close()}catch(e){}if(V.frame){try{V.frame.close()}catch(e){}V.frame=null}}
-function vReset(){vDecStop();V.seq=0;V.acked=0;V.un=0;V.codec=0;V.needKey=true;V.tsUs=0;V.next=null;V.busy=false;V.live=false}
+function vReset(){vDecStop();V.seq=0;V.acked=0;V.un=0;V.codec=0;V.needKey=true;V.tsUs=0;V.next=null;V.busy=false;V.live=false;V.offAt=0}
+/* the window's own socket closed here and opened again (ms later): the picture stays until the new one comes */
+function vRe(ms){var w=V.ws;V.ws=null;if(w)try{w.close()}catch(e){}vReset();vLater(ms)}
+/* its camera off: the decoder let go (a key frame starts a new one); off for 30 s, the window asks again where to look */
 function vMsg(j){if(j.t==="hello"){V.fails=0;V.cam=j.cam;V.live=!!j.live}else if(j.t==="cam"){V.live=!!j.live}else return;
- if(!V.live){ph(V.shown?"":"The window camera is not on yet. It shows here as soon as it is. 窗外鏡頭尚未開啟");if(!V.shown)shade(1)}}
+ if(V.live){V.offAt=0;return}
+ if(!V.offAt)V.offAt=Date.now();vDecStop();V.needKey=true;
+ ph(V.shown?"":"The window camera is not on yet. It shows here as soon as it is. 窗外鏡頭尚未開啟");if(!V.shown)shade(1)}
 function vAck(){var w=V.ws;if(!V.seq||V.seq===V.acked||!w||w.readyState!==1)return;try{w.send(JSON.stringify({t:"ack",cam:V.cam,seq:V.seq}));V.acked=V.seq;V.un=0}catch(e){}}
 function vKey(){var w=V.ws,now=Date.now();if(now-V.keyAt<1000||!w||w.readyState!==1)return;try{w.send(JSON.stringify({t:"key",cam:V.cam}));V.keyAt=now}catch(e){}}
 setInterval(vAck,400);setInterval(function(){if(V.ws&&V.ws.readyState===1)try{V.ws.send("ping")}catch(e){}},30000);
@@ -742,7 +798,7 @@ function vH264(buf,key){if(typeof VideoDecoder!=="function"||typeof EncodedVideo
    V.dec=dec;V.cfg=codec;V.cw=V.w;V.ch=V.h}
   V.needKey=false}
  V.tsUs+=V.dur*1000;
- try{if(!key&&V.dec.decodeQueueSize>60)throw new Error("behind");V.dec.decode(new EncodedVideoChunk({type:key?"key":"delta",timestamp:V.tsUs,data:data}))}catch(e){vErr()}}
+ try{if(!key&&V.dec.decodeQueueSize>90)throw new Error("behind");V.dec.decode(new EncodedVideoChunk({type:key?"key":"delta",timestamp:V.tsUs,data:data}))}catch(e){vErr()}}
 function vErr(){vDecStop();V.needKey=true;V.keyAt=0;V.errN++;if(V.errN>1)V.retryAt=Date.now()+Math.min(30000,1000*Math.pow(2,V.errN-1));vKey()}
 /* only the newest decoded picture is drawn, at the next screen refresh */
 function vOut(dec,f){if(V.dec!==dec){f.close();return}V.errN=0;V.retryAt=0;if(V.frame)try{V.frame.close()}catch(e){}V.frame=f;if(!V.raf)V.raf=requestAnimationFrame(function(){V.raf=0;var x=V.frame;V.frame=null;if(!x)return;try{paint(x,x.displayWidth||V.w,x.displayHeight||V.h)}catch(e){}x.close()})}
@@ -753,7 +809,8 @@ function paint(src,w,h){if(!ME||!w||!h)return;var r=cv.getBoundingClientRect(),d
  g2.drawImage(src,(w-vw)/2*(1+px),(h-vh)/2*(1+py),vw,vh,0,0,W,H);
  if(!V.shown){V.shown=true;cv.className="on";$("#win").classList.add("vid");ph("");setTimeout(function(){if(V.shown&&SH.v>0.9)shade(0.12)},250)}
  $("#live").hidden=false}
-setInterval(function(){if(V.shown&&Date.now()-V.lastAt>6000){ph("The picture paused… 畫面暫停");$("#live").hidden=true}else if(V.shown&&$("#ph").textContent&&Date.now()-V.lastAt<2000){ph("");$("#live").hidden=false}},1000);
+setInterval(function(){if(V.ws&&V.ws.readyState===1&&!V.live&&V.offAt&&Date.now()-V.offAt>30000){vRe(0);return}
+ if(V.shown&&Date.now()-V.lastAt>6000){ph("The picture paused… 畫面暫停");$("#live").hidden=true}else if(V.shown&&$("#ph").textContent&&Date.now()-V.lastAt<2000){ph("");$("#live").hidden=false}},1000);
 /* the shade: dragged up or down, or tapped to open or close */
 var SH={v:1,y0:0,v0:1,moved:false,down:false};
 function shade(v){SH.v=Math.max(0,Math.min(1,v));var s=$("#shade");s.style.height=(SH.v*100)+"%";s.setAttribute("aria-valuenow",String(Math.round(SH.v*100)))}

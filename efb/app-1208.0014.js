@@ -985,9 +985,19 @@ function vecLib(){if(VEC.lib)return VEC.lib;VEC.lib=new Promise((res,rej)=>{if(w
   sc.onload=()=>window.maplibregl?res(window.maplibregl):rej(new Error("no maplibre"));sc.onerror=()=>rej(new Error("Map library couldn’t load"));document.head.appendChild(sc)}).catch(e=>{VEC.lib=null;VEC.err="The detail map couldn’t load; showing the simple map and trying again soon.";VEC.fails=(VEC.fails||0)+1;VEC.retryAt=Date.now()+Math.min(300000,30000*Math.pow(2,VEC.fails-1));throw e});return VEC.lib}
 /* While a finger (or a glide) moves the map, the layers drawn by MapLibre do not reload their data: handing a data set to
    MapLibre makes it cut every tile again and swap them in, which costs frames in the middle of a pan or pinch. The map
-   counts as moving from a gesture frame until the full redraw that follows it once the map settles (or 0.6 s). */
+   counts as moving from a gesture frame until the full redraw that follows it once the map settles (or 0.6 s).
+   Only a frame where the view really moves counts (a finger, the wheel, a zoom or fling glide, a flight to a place,
+   following the aircraft): data that comes in also asks for a frame (mapSched), and stamping those had the layers
+   wait 0.6 s past the last of a run of arrivals before they took any of it. */
 function mapBusy(){return !!MAP.gestAt&&performance.now()-MAP.gestAt<600}
-{const _f=mapFast;mapFast=function(){MAP.gestAt=performance.now();MAP.inFast=true;try{return _f.apply(this,arguments)}finally{MAP.inFast=false}}}
+function mapGest(){MAP.gestAt=performance.now()}
+/* when a changed data set (airways, navaids) is due to go to MapLibre: not during a gesture, at most every 300 ms, and
+   while more cells are still on their way, once they have settled (100 ms with none new; 700 ms at most since the
+   first change waiting), so a run of cells is cut into tiles once, not once per cell. 0: now; else ms to wait */
+const DATA_GAP=300,DATA_SETTLE=100,DATA_MAXWAIT=700;
+function dataWait(setAt,chgAt,dirtyAt,pending){const now=Date.now();if(mapBusy())return 150;let w=DATA_GAP-(now-setAt);
+  if(pending&&now-dirtyAt<DATA_MAXWAIT)w=Math.max(w,Math.min(DATA_SETTLE-(now-chgAt),DATA_MAXWAIT-(now-dirtyAt)));return w>0?Math.ceil(w):0}
+{const _f=mapFast;mapFast=function(){const d=mapDrawn,c=MAP.c;if(d&&c&&(d.z!==MAP.z||d.lat!==c.lat||d.lon!==c.lon))mapGest();MAP.inFast=true;try{return _f.apply(this,arguments)}finally{MAP.inFast=false}}}
 {const _d=drawMap0;drawMap0=function(){if(!MAP.inFast)MAP.gestAt=0;return _d.apply(this,arguments)}}
 const vecOn=()=>ML.vec&&!VEC.err;
 const vecReady=()=>vecOn()&&VEC.ready;
@@ -1137,14 +1147,87 @@ function wmmDecl(lat,lon,hKm,yr){const N=12,d2r=Math.PI/180,t=(yr||2025+(Date.no
 /* ---------- Vector IFR enroute charts (US) ----------
    Airways, fixes and NAVAIDs from FAA AIS open data, drawn by MapLibre so they stay sharp at any zoom.
    IFR Low: Victor and T routes, low-chart fixes. IFR High: Jet and Q routes, high-chart fixes. */
-const IFR={cells:{},loading:{},q:0,ver:0,setVer:-1,setAt:0,tickAt:0,err:null};
+const IFR={cells:{},loading:{},q:0,ver:0,setVer:-1,setAt:0,tickAt:0,err:null,wait:[],hyd:[],dbSeen:{},noBatch:0,pumpT:0,verAt:0,dirtyAt:0,tm:0,failT:0};
 const ifrLv=()=>{const b=BASES[baseKey()];return b&&b.ifr||null};
 const IFR_SZ={L:4,H:8},IFR_MINZ={L:6,H:4.3};
-function ifrLoad(lv,key){if(!vam.url||IFR.loading[lv+key]||IFR.q>=2)return;const c=IFR.cells[lv+key];if(c&&(!c.fail||Date.now()-c.at<12000)&&!(c.exp&&Date.now()>c.exp))return;
-  IFR.loading[lv+key]=true;IFR.q++;
-  vamGet(cnCellIn(lv,key)&&cnAuthed()?`/api/efb/aip/ifr?lv=${lv}&cell=${key}`:`/api/efb/ifr?lv=${lv}&cell=${key}&v=2`,40000).then(j=>{if(!j||!j.routes)throw new Error((j&&j.error)||"No data");IFR.cells[lv+key]={at:Date.now(),d:j,exp:cnExp(lv,key,j)};IFR.err=null})
-    .catch(e=>{IFR.cells[lv+key]={at:Date.now(),fail:true};IFR.err=e.message||"Couldn’t load";setTimeout(()=>{IFR.tickAt=0;try{if(cur==="map")ifrTick()}catch(er){}},13000)})
-    .finally(()=>{IFR.loading[lv+key]=false;IFR.q--;IFR.ver++;if(cur==="map"){mapSched();setTimeout(()=>{try{ifrTick()}catch(e){}},420)}})}
+/* ---------- This device's copy of the aeronautical data (IndexedDB "efb-aero-v1") ----------
+   AIP cells ("ifr:<lv>:<la,lo>": { cycle, cycles, cy, data, at }) and OurAirports' navaids ("nav": { data, v, at }), so
+   a map opened again shows them at once instead of after the network. The navaids are asked for again after a day; an
+   AIP cell after a day, or once its AIRAC is no longer the one in force (ifrStale). Cells of an AIRAC no longer in force
+   are let go, and the oldest past 200. Where IndexedDB can't be used (private browsing, storage refused, an old WebView)
+   every call quietly does nothing, and the data comes from the network as before. */
+const ADB={p:null,q:[],putT:0,purgeT:0,trimT:0},ADB_MAX=200,AERO_DB_TTL=86400000;
+function aeroDb(){if(ADB.p)return ADB.p;ADB.p=new Promise(res=>{let done=false;const fin=db=>{if(done){if(db)try{db.close()}catch(e){}return}done=true;res(db)};
+    try{const idb=typeof indexedDB!=="undefined"?indexedDB:null;if(!idb)return fin(null);const rq=idb.open("efb-aero-v1",1);
+      rq.onupgradeneeded=()=>{try{const db=rq.result;if(!db.objectStoreNames.contains("kv")){const s=db.createObjectStore("kv");s.createIndex("at","at");s.createIndex("cy","cy")}}catch(e){}};
+      rq.onsuccess=()=>{const db=rq.result;try{db.onversionchange=()=>{try{db.close()}catch(e){}ADB.p=null}}catch(e){}fin(db)};
+      rq.onerror=e=>{try{e.preventDefault()}catch(x){}fin(null)};setTimeout(()=>fin(null),2000)}catch(e){fin(null)}});
+  return ADB.p}
+/* one transaction; resolves with what f left in o.v once it is committed, null if anything failed */
+function aeroDbTx(mode,f){return aeroDb().then(db=>db?new Promise(res=>{const o={v:null};try{const tx=db.transaction("kv",mode);tx.oncomplete=()=>res(o.v);
+    tx.onerror=tx.onabort=e=>{try{e&&e.preventDefault&&e.preventDefault()}catch(x){}res(null)};f(tx.objectStore("kv"),o)}catch(e){res(null)}}):null).catch(()=>null)}
+function aeroDbGet(keys){return aeroDbTx("readonly",(s,o)=>{o.v=keys.map(()=>null);keys.forEach((k,i)=>{const r=s.get(k);r.onsuccess=()=>{o.v[i]=r.result||null}})}).then(v=>v||keys.map(()=>null))}
+function aeroDbPut(list){return aeroDbTx("readwrite",(s,o)=>{list.forEach(([k,v])=>s.put(v,k));o.v=true}).then(v=>!!v)}
+const aeroDbSoon=(k,f,ms)=>{clearTimeout(ADB[k]);ADB[k]=setTimeout(()=>{ADB[k]=0;f()},ms)};
+const ifrCyKey=cy=>Object.keys(cy||{}).sort().map(k=>k+":"+cy[k]).join(",");
+/* the AIRAC in force in a region, as the server's last answers said it (null until one has come in) */
+const ifrCyNow=rg=>{try{return(CNA.ifrCy&&CNA.ifrCy[rg])||(CNA.r[rg]&&CNA.r[rg].cycle)||null}catch(e){return null}};
+const ifrCyOld=cy=>String(cy||"").split(",").some(p=>{const i=p.indexOf(":");if(i<0)return false;const k=ifrCyNow(p.slice(0,i));return !!k&&k!==p.slice(i+1)});
+/* AIP cells are written together, a little after they come in */
+function aeroDbPutIfr(lv,key,j){ADB.q.push(["ifr:"+lv+":"+key,{cycle:j.cycle||null,cycles:j.cycles||{},cy:ifrCyKey(j.cycles),data:j,at:Date.now()}]);if(!ADB.putT)ADB.putT=setTimeout(aeroDbFlush,300)}
+function aeroDbFlush(){clearTimeout(ADB.putT);ADB.putT=0;const L=ADB.q.splice(0);if(!L.length)return Promise.resolve(false);return aeroDbPut(L).then(ok=>{if(ok)aeroDbSoon("trimT",aeroDbTrim,3000);return ok})}
+/* (key cursors over the indexes: the cells themselves are never read for this) */
+function aeroDbPurge(){return aeroDbTx("readwrite",(s,o)=>{o.v=0;const rq=s.index("cy").openKeyCursor();rq.onsuccess=()=>{const c=rq.result;if(!c)return;if(String(c.primaryKey).startsWith("ifr:")&&ifrCyOld(c.key)){s.delete(c.primaryKey);o.v++}c.continue()}})}
+function aeroDbTrim(){return aeroDbTx("readwrite",(s,o)=>{o.v=0;const n=s.index("cy").count();n.onsuccess=()=>{let over=n.result-ADB_MAX;if(over<=0)return;
+    const rq=s.index("at").openKeyCursor();rq.onsuccess=()=>{const c=rq.result;if(!c||over<=0)return;if(String(c.primaryKey).startsWith("ifr:")){s.delete(c.primaryKey);over--;o.v++}c.continue()}}})}
+/* Cells are asked for six at a time and the rest wait their turn in order: none is dropped (at two, as before, the
+   view's cells came in waves, each a round trip behind the last), and the next goes out as soon as one comes back.
+   AIP cells (China, Japan; signed in) of one level go together, up to 16 in one request
+   (/api/efb/aip/ifr?lv=&cells=la,lo;la,lo -> { lv, cycle, cycles, cells: { "la,lo": the answer for that one cell } });
+   a server that doesn't know cells= (or an answer without them) has each cell asked for on its own, and for half an
+   hour after that one cell at a time. */
+const IFR_CONC=6,IFR_BATCH=16,IFR_NOBATCH=1800000;
+const ifrAip=(lv,key)=>{try{return cnCellIn(lv,key)&&cnAuthed()}catch(e){return false}};
+const ifrPending=()=>IFR.q>0||IFR.wait.length>0||IFR.hyd.length>0;
+/* a copy from this device is asked for again after a day, or once its AIRAC is no longer the one in force (until an
+   answer has said which that is, a copy under a day old is used as it is); what came from the network never is */
+function ifrStale(c){if(!c||!c.db||!c.d)return false;if(Date.now()-c.db>AERO_DB_TTL)return true;const cy=c.d.cycles||{};return Object.keys(cy).some(rg=>{const k=ifrCyNow(rg);return !!k&&k!==cy[rg]})}
+function ifrLoad(lv,key){if(!vam.url)return;const id=lv+key;if(IFR.loading[id])return;const c=IFR.cells[id];
+  if(c&&(!c.fail||Date.now()-c.at<12000)&&!(c.exp&&Date.now()>c.exp)&&!ifrStale(c))return;
+  IFR.loading[id]=true;
+  /* an AIP cell not seen yet: this device's copy is looked at first, a tick's cells in one read */
+  if(!c&&!IFR.dbSeen[id]&&ifrAip(lv,key)){IFR.dbSeen[id]=1;IFR.hyd.push({lv,key});if(IFR.hyd.length===1)Promise.resolve().then(ifrHyd);return}
+  IFR.wait.push({lv,key});ifrPumpSoon()}
+/* (after the tick that asked: its cells are all in the queue by then, and go together) */
+function ifrPumpSoon(){if(IFR.pumpT)return;IFR.pumpT=1;Promise.resolve().then(()=>{IFR.pumpT=0;ifrPump()})}
+function ifrHyd(){const L=IFR.hyd.splice(0);if(!L.length)return Promise.resolve(0);
+  return aeroDbGet(L.map(x=>"ifr:"+x.lv+":"+x.key)).then(V=>{let n=0;
+    L.forEach((x,i)=>{const id=x.lv+x.key,v=V[i];if(v&&v.data&&Array.isArray(v.data.routes)&&!IFR.cells[id]){IFR.cells[id]={at:Date.now(),d:v.data,exp:0,db:v.at||1};n++}
+      const c=IFR.cells[id];if(c&&c.d&&!c.fail&&!ifrStale(c))IFR.loading[id]=false;else IFR.wait.push(x)});
+    if(n){ifrBump();if(cur==="map")mapSched()}
+    ifrPump();return n})}
+function ifrBump(){IFR.ver++;IFR.verAt=Date.now();if(!IFR.dirtyAt)IFR.dirtyAt=IFR.verAt}
+function ifrPump(){while(IFR.q<IFR_CONC&&IFR.wait.length){const x=IFR.wait.shift();if(!vam.url){IFR.loading[x.lv+x.key]=false;continue}const B=[x.key];
+    if(!x.one&&ifrAip(x.lv,x.key)&&Date.now()-IFR.noBatch>IFR_NOBATCH)for(let i=0;i<IFR.wait.length&&B.length<IFR_BATCH;){const y=IFR.wait[i];if(y.lv===x.lv&&!y.one&&ifrAip(y.lv,y.key)){B.push(y.key);IFR.wait.splice(i,1)}else i++}
+    ifrGet(x.lv,B)}}
+/* one cell's answer inside a batch: what the batch says once for all (AIRAC, sign-in state) where the cell's doesn't */
+const ifrCellJ=(p,j)=>{const d=Object.assign({},p);if(d.cycles==null&&j.cycles)d.cycles=j.cycles;if(d.cycle==null&&j.cycle!=null)d.cycle=j.cycle;if(d.cn==null&&j.cn!=null)d.cn=j.cn;return d};
+function ifrPut(lv,key,j){if(!j||!j.routes)throw new Error((j&&j.error)||"No data");let cy0="";try{cy0=ifrCyKey(CNA.ifrCy)}catch(e){}
+  IFR.cells[lv+key]={at:Date.now(),d:j,exp:cnExp(lv,key,j)};IFR.err=null;
+  if(j.cn==="ok"&&ifrAip(lv,key)){aeroDbPutIfr(lv,key,j);let cy1="";try{cy1=ifrCyKey(CNA.ifrCy)}catch(e){}if(cy1!==cy0)aeroDbSoon("purgeT",aeroDbPurge,2000)}}
+/* a cell that couldn't load keeps what it showed (this device's copy), and is asked for again in 12 s at the soonest */
+function ifrFail(lv,key,e){const id=lv+key,o=IFR.cells[id];IFR.cells[id]=Object.assign({at:Date.now(),fail:true},o&&o.d?{d:o.d,db:o.db}:{});IFR.err=(e&&e.message)||"Couldn’t load";
+  if(!IFR.failT)IFR.failT=setTimeout(()=>{IFR.failT=0;IFR.tickAt=0;try{if(cur==="map")ifrTick()}catch(er){}},13000)}
+function ifrGet(lv,keys){IFR.q++;const many=keys.length>1,again=[];
+  const path=many?`/api/efb/aip/ifr?lv=${lv}&cells=${keys.join(";")}`:ifrAip(lv,keys[0])?`/api/efb/aip/ifr?lv=${lv}&cell=${keys[0]}`:`/api/efb/ifr?lv=${lv}&cell=${keys[0]}&v=2`;
+  return vamGet(path,40000).then(j=>{if(!many){ifrPut(lv,keys[0],j);return}
+      if(!j||!j.cells||typeof j.cells!=="object"){IFR.noBatch=Date.now();again.push(...keys);return}
+      keys.forEach(k=>{const p=j.cells[k];if(!p||!Array.isArray(p.routes)){again.push(k);return}try{ifrPut(lv,k,ifrCellJ(p,j))}catch(e){ifrFail(lv,k,e)}})})
+    .catch(e=>{const st=e&&e.status;if(many&&st>=400&&st<500&&st!==401&&st!==403&&st!==429){IFR.noBatch=Date.now();again.push(...keys)}else keys.forEach(k=>ifrFail(lv,k,e))})
+    .finally(()=>{IFR.q--;
+      /* cells still to ask for go first, one at a time, in their order */
+      if(again.length)IFR.wait.unshift(...again.map(k=>({lv,key:k,one:1})));
+      keys.forEach(k=>{if(!again.includes(k))IFR.loading[lv+k]=false});ifrBump();ifrPump();if(cur==="map")mapSched()})}
 const ifrMea=r=>{const e=r[3],w=r[4];if(e==null&&w==null)return"";if(e!=null&&w!=null&&e!==w)return e+"/"+w;return String(e!=null?e:w)};
 function ifrFC(lv){const F=[],seenR={},seenF={},seenN={};if(!lv)return{type:"FeatureCollection",features:F};
   Object.keys(IFR.cells).forEach(k=>{if(k[0]!==lv)return;const c=IFR.cells[k];if(!c||!c.d)return;const d=c.d;
@@ -1173,20 +1256,23 @@ function ifrLayers(lv,dark){const C=dark?{conv:"#C9D3DC",rnav:"#8DBAFF",txt:"#E8
    {id:"ifr-nav",type:"symbol",source:"ifr",minzoom:z0,filter:["==",["get","t"],"nav"],layout:{"icon-image":["case",["==",["get","k"],"ndb"],"ifr-ndb"+t,"ifr-vor"+t],"icon-size":["interpolate",["linear"],["zoom"],z0,.75,z0+5,1.05],"icon-allow-overlap":true,"text-field":["step",["zoom"],["get","i"],z0+2,["get","lbl"]],"text-font":FB,"text-size":["interpolate",["linear"],["zoom"],z0,9.5,z0+4,11],"text-offset":[0,1.15],"text-anchor":"top","text-optional":true,"text-line-height":1.15},paint:{"text-color":C.nav,"text-halo-color":C.halo,"text-halo-width":1.8}}]}
 /* style hook: vector IFR presets get the overlay; the openAIP navaid / reporting point layers step aside */
 {const _vp=vecPreset;vecPreset=function(st,dark){st=_vp(st,dark);const lv=ifrLv();if(!lv)return st;
-  st.sources.ifr={type:"geojson",data:ifrFC(lv),buffer:64,tolerance:.4};IFR.setVer=IFR.ver;
+  st.sources.ifr={type:"geojson",data:ifrFC(lv),buffer:64,tolerance:.4};IFR.setVer=IFR.ver;IFR.dirtyAt=0;
   st.layers=st.layers.filter(l=>!/^oaip-(nav|rp)/.test(l.id));
   const L=ifrLayers(lv,dark),i=st.layers.findIndex(l=>/^(water-name|apt-name|place-)/.test(l.id));if(i<0)st.layers=st.layers.concat(L);else st.layers.splice(i,0,...L);return st}}
 /* keep the data in step with the view */
 function ifrTick(){const lv=ifrLv(),m=VEC.map;if(!lv||!m||!VEC.ready)return;
   if(!m._ifrImg){m._ifrImg=true;m.on("styleimagemissing",e=>{if(/^ifr-/.test(e.id)&&!m.hasImage(e.id))try{m.addImage(e.id,ifrIcon(e.id),{pixelRatio:2})}catch(er){}})}
   const now=Date.now();
-  if(IFR.ver!==IFR.setVer&&now-IFR.setAt>350&&!mapBusy()){const s=m.getSource("ifr");if(s){IFR.setVer=IFR.ver;IFR.setAt=now;try{s.setData(ifrFC(lv))}catch(e){}}}
+  if(IFR.ver!==IFR.setVer){const w=dataWait(IFR.setAt,IFR.verAt,IFR.dirtyAt||now,ifrPending());
+    if(w)ifrLater(w);else{const s=m.getSource("ifr");if(s){IFR.setVer=IFR.ver;IFR.setAt=now;IFR.dirtyAt=0;try{s.setData(ifrFC(lv))}catch(e){}}}}
   if(now-IFR.tickAt<250)return;IFR.tickAt=now;
   const z=m.getZoom();if(z<IFR_MINZ[lv])return;let b;try{b=m.getBounds()}catch(e){return}
   const sz=IFR_SZ[lv],la1=Math.max(-88,Math.floor(b.getSouth()/sz)*sz),la2=Math.min(88-sz,Math.floor(b.getNorth()/sz)*sz);const keys=[];
   for(let la=la1;la<=la2;la+=sz)for(let lo=Math.floor(b.getWest()/sz)*sz;lo<=b.getEast()&&keys.length<36;lo+=sz){const n=((lo+180)%360+360)%360-180;const k=la+","+n;if(!keys.includes(k))keys.push(k)}
   /* nearest to the centre first */
   const c=m.getCenter();keys.sort((a,b2)=>{const d=k=>{const p=k.split(",").map(Number);return Math.hypot(p[0]+sz/2-c.lat,p[1]+sz/2-c.lng)};return d(a)-d(b2)}).forEach(k=>ifrLoad(lv,k))}
+/* a data set put off (gesture, the 300 ms, cells still settling) is handed over by one call a little later */
+function ifrLater(ms){if(cur!=="map")return;const at=Date.now()+ms;if(IFR.tm&&IFR.tmAt<=at)return;clearTimeout(IFR.tm);IFR.tmAt=at;IFR.tm=setTimeout(()=>{IFR.tm=0;if(cur==="map")try{ifrTick()}catch(e){}},ms)}
 {const _vs=vecSync;vecSync=function(){_vs.apply(this,arguments);try{ifrTick()}catch(e){}}}
 function ifrStat(){const lv=ifrLv();if(!lv){const b=BASES[baseKey()];if(b&&b.us&&b.ras&&VEC.map){const mx=Math.max(...b.ras.map(r=>r.max)),z=VEC.map.getZoom();if(z>mx-.7)return b.name+": the FAA chart stops at this zoom, zoom out to see it"}return null}const z=VEC.map?VEC.map.getZoom():MAP.z-1;if(!vam.url)return"Set the EFB server in Settings";
   if(z<IFR_MINZ[lv])return"Zoom in to see the airways";
@@ -1255,7 +1341,7 @@ function aptsTick(){const m=VEC.map;if(!m||!VEC.ready||!aptsOn())return;aptsLoad
 const AERO={nav:null,navV:"",navBusy:false,navFails:0,navNext:0,rw:{},rwBusy:{},rwQ:0,fx:{},fxBusy:{},ver:0,setKey:"",setAt:0,tickAt:0,err:null,rteKey:"",ix:null,ixK:""};
 /* where the FAA's airways are (the 50 states, Puerto Rico, Guam): cells outside are not asked for */
 const AERO_US=[[24,-126,50,-66],[51,-180,72,-129],[18,-161,23,-154],[17,-68,19,-64],[13,144,16,146]];
-const AERO_RW=8,AERO_MINZ={H:4.3,L:6.3};
+const AERO_RW=8,AERO_MINZ={H:4.3,L:6.3},AERO_PRE={H:3.8,L:5.8};
 function aeroOn(){if(!vam.url||!vecOn())return false;if(ML.aero===true)return true;if(ML.aero===false)return false;return typeof rmOn==="function"&&rmOn()}
 const aeroFull=()=>{const k=baseKey();return k==="map"||k==="sat"};
 const aeroRm=()=>typeof rmOn==="function"&&rmOn();
@@ -1275,10 +1361,17 @@ function aeroIfrIn(lv,key){const p=String(key).split(",").map(Number),sz=IFR_SZ[
 /* (180 is not on the 8-degree grid: west of -176 is the cell at 176, which runs on across the date line) */
 const aeroRwKey=(la,lo)=>Math.max(-88,Math.min(88-AERO_RW,Math.floor(la/AERO_RW)*AERO_RW))+","+aeroWrap(Math.floor(aeroWrap(lo)/AERO_RW)*AERO_RW);
 /* ---- loading ---- */
+/* this device's copy first (shown at once); the network when there is none, or (in the background) once it is a day old */
 function aeroNavLoad(){if(!vam.url||AERO.nav||AERO.navBusy||Date.now()<AERO.navNext)return;AERO.navBusy=true;
-  vamGet("/api/efb/aero?set=nav",45000).then(j=>{if(!j||!Array.isArray(j.nav))throw new Error((j&&j.error)||"No data");AERO.nav=j.nav;AERO.navV=j.v||"";AERO.navFails=0;AERO.err=null;AERO.ver++})
+  const db=AERO.navDb?Promise.resolve(null):(AERO.navDb=1,aeroDbGet(["nav"]).then(v=>v[0]));
+  return db.then(v=>{if(v&&Array.isArray(v.data)&&v.data.length&&!AERO.nav){AERO.nav=v.data;AERO.navV=v.v||"";AERO.err=null;AERO.ver++;if(cur==="map"){mapSched();updMapNote()}
+        if(Date.now()-(v.at||0)<AERO_DB_TTL)return;return aeroNavGet().catch(()=>{})}
+      return aeroNavGet()})
     .catch(e=>{AERO.err=e.message||"Couldn’t load";AERO.navFails++;AERO.navNext=Date.now()+Math.min(300000,30000*Math.pow(2,AERO.navFails-1))})
     .finally(()=>{AERO.navBusy=false;if(cur==="map"){mapSched();updMapNote()}})}
+/* (the same version again leaves the navaids as they are: MapLibre is not handed 11 000 of them for nothing) */
+function aeroNavGet(){return vamGet("/api/efb/aero?set=nav",45000).then(j=>{if(!j||!Array.isArray(j.nav))throw new Error((j&&j.error)||"No data");
+  if(!(AERO.nav&&j.v&&j.v===AERO.navV)){AERO.nav=j.nav;AERO.navV=j.v||"";AERO.ver++}AERO.navFails=0;AERO.err=null;aeroDbPut([["nav",{data:j.nav,v:j.v||"",at:Date.now()}]])})}
 function aeroRwLoad(key){if(!vam.url||AERO.rwBusy[key]||AERO.rwQ>=2)return;const c=AERO.rw[key];if(c&&(!c.fail||Date.now()-c.at<60000))return;
   AERO.rwBusy[key]=true;AERO.rwQ++;
   vamGet("/api/efb/aero?cell="+key,30000).then(j=>{if(!j||!Array.isArray(j.rwy))throw new Error((j&&j.error)||"No data");AERO.rw[key]={at:Date.now(),rows:j.rwy};AERO.ver++})
@@ -1327,7 +1420,23 @@ function aeroDataKey(){let np="";try{if(typeof NP!=="undefined")aeroPlan().forEa
 function aeroNpProc(d){const out=[];if(!d)return out;const legs=L=>(L||[]).forEach(g=>{if(g&&g.f&&g.la!=null&&g.lo!=null)out.push([S(g.f).toUpperCase(),+g.la,+g.lo])});
   (d.dep||[]).concat(d.arr||[]).forEach(p=>{legs(p.c);Object.values(p.rt||{}).forEach(legs);Object.values(p.et||{}).forEach(legs)});
   (d.apr||[]).forEach(p=>{legs(p.f);Object.values(p.tr||{}).forEach(legs)});return out}
-function aeroFC(){const F=[],full=aeroFull()&&!ifrLv(),ix=aeroRteIdx(),navIx=new Map(),fixIx=new Map();
+/* The world's navaids (OurAirports, some 11 000) have a source of their own (aero-nav): their features are made once per
+   data set and route, and handed to MapLibre only then. As one data set with the airways' cells, all of them were sent
+   to MapLibre again (copied to its worker and cut into tiles for the whole world) each time a single cell came in.
+   ix: ident -> [[lat, lon, u]] (u: the feature's index, its property u, for the filter that hides one; AERO.dup) */
+function aeroNavF(){const ix=aeroRteIdx();if(AERO.navF&&(AERO.navF.nav!==AERO.nav||AERO.navF.k!==ix.k))AERO.navF=null;
+  /* a VOR and the DME beside it under one ident are one navaid: the VOR is kept */
+  if(!AERO.navF&&AERO.nav){const M=new Map(),rk={V:0,T:0,N:1,D:2},f=[];
+    const near=(id,la,lo)=>{const L=M.get(id);return !!L&&L.some(p=>Math.abs(p[0]-la)<.05&&Math.abs(aeroWrap(p[1]-lo))<.05/Math.max(.2,Math.cos(la*Math.PI/180)))};
+    AERO.nav.slice().sort((a,b)=>(rk[a[2]]||0)-(rk[b[2]]||0)).forEach(n=>{const id=n[0],la=n[4],lo=n[5],fq=S(n[3]),k=n[2]==="T"?"V":n[2];if(near(id,la,lo))return;
+      let L=M.get(id);if(!L)M.set(id,L=[]);L.push([la,lo,f.length]);
+      f.push({type:"Feature",geometry:{type:"Point",coordinates:[lo,la]},properties:{t:"nav",k,hi:n[6]?1:0,i:id,lbl:(n[1]?String(n[1]).toUpperCase()+"\n":"")+(fq?fq+" ":"")+id,rt:aeroNearRte(ix,la,lo,id)?1:0,u:f.length}})});
+    AERO.navF={nav:AERO.nav,k:ix.k,f,ix:M}}
+  return AERO.navF||null}
+function aeroNavFC(){const nf=aeroFull()&&!ifrLv()?aeroNavF():null;return{type:"FeatureCollection",features:nf?nf.f:[]}}
+/* the filter of a world-navaid layer: its own, less the navaids an FAA or AIP one stands in for */
+const aeroDupF=(f,dup)=>dup&&dup.length?["all",f,["!",["in",["get","u"],["literal",dup]]]]:f;
+function aeroFC(){const F=[],full=aeroFull()&&!ifrLv(),ix=aeroRteIdx(),navIx=new Map(),fixIx=new Map();AERO.dupNext=[];
   const put=(M,id,la,lo)=>{let L=M.get(id);if(!L)M.set(id,L=[]);L.push([la,lo])};
   const near=(M,id,la,lo,d)=>{const L=M.get(id);return !!L&&L.some(p=>Math.abs(p[0]-la)<d&&Math.abs(aeroWrap(p[1]-lo))<d/Math.max(.2,Math.cos(la*Math.PI/180)))};
   if(full){const seenR=new Set(),seenF=new Set(),seenN=new Set();
@@ -1341,16 +1450,12 @@ function aeroFC(){const F=[],full=aeroFull()&&!ifrLv(),ix=aeroRteIdx(),navIx=new
         F.push({type:"Feature",geometry:{type:"Point",coordinates:[n[4],n[5]]},properties:{t:"nav",k:ndb?"N":"V",hi:lv==="H"?1:0,i:id,lbl:(S(n[2])?S(n[2])+"\n":"")+(fq?fq+" ":"")+id,rt:aeroNearRte(ix,n[5],n[4],id)?1:0}})});
       (d.fixes||[]).forEach(f=>{const id=S(f[1]).toUpperCase(),fk=id+"|"+(+f[2]).toFixed(3)+","+(+f[3]).toFixed(3);if(seenF.has(fk))return;seenF.add(fk);put(fixIx,id,f[3],f[2]);
         F.push({type:"Feature",geometry:{type:"Point",coordinates:[f[2],f[3]]},properties:{t:"fix",lv,i:id,c:f[4]?1:0,rt:aeroNearRte(ix,f[3],f[2],id)?1:0}})})});
-    /* the world's navaids where the FAA or an AIP hasn't drawn the same one */
-    /* (their features are made once per data set and route: some 11 000 of them) */
-    if(AERO.navF&&(AERO.navF.nav!==AERO.nav||AERO.navF.k!==ix.k))AERO.navF=null;
-    /* a VOR and the DME beside it under one ident are one navaid: the VOR is kept */
-    if(!AERO.navF&&AERO.nav){const M=new Map(),rk={V:0,T:0,N:1,D:2},f=[];
-      AERO.nav.slice().sort((a,b)=>(rk[a[2]]||0)-(rk[b[2]]||0)).forEach(n=>{const id=n[0],la=n[4],lo=n[5],fq=S(n[3]),k=n[2]==="T"?"V":n[2];if(near(M,id,la,lo,.05))return;put(M,id,la,lo);
-        f.push({type:"Feature",geometry:{type:"Point",coordinates:[lo,la]},properties:{t:"nav",k,hi:n[6]?1:0,i:id,lbl:(n[1]?String(n[1]).toUpperCase()+"\n":"")+(fq?fq+" ":"")+id,rt:aeroNearRte(ix,la,lo,id)?1:0}})});
-      AERO.navF={nav:AERO.nav,k:ix.k,f,ix:M}}
-    if(AERO.navF){AERO.navF.f.forEach(f=>{const id=f.properties.i,c=f.geometry.coordinates;if(navIx.size&&near(navIx,id,c[1],c[0],.05))return;F.push(f)})}
-    const oaNav=AERO.navF&&AERO.navF.ix;
+    /* the world's navaids where the FAA or an AIP hasn't drawn the same one: they are not in this data set (aeroNavFC,
+       source aero-nav); the ones such a navaid stands in for are listed here (their u), and step aside by a filter */
+    const nf=aeroNavF(),dup=[];
+    if(nf&&navIx.size)navIx.forEach((L,id)=>{const O=nf.ix.get(id);if(O)O.forEach(p=>{if(near(navIx,id,p[0],p[1],.05))dup.push(p[2])})});
+    AERO.dupNext=dup.sort((a,b)=>a-b);
+    const oaNav=nf&&nf.ix;
     /* terminal fixes around the plan's airports */
     const tf=[];aeroPlan().forEach(p=>{const x=AERO.fx[p.n];if(x&&x.pts)x.pts.forEach(q=>tf.push([S(q[0]).toUpperCase(),+q[1],+q[2]]));
       try{if(typeof NP!=="undefined"){const d=NP.data[p.n]||(typeof npLocal==="function"?npLocal(p.n):null);aeroNpProc(d).forEach(q=>tf.push(q))}}catch(e){}});
@@ -1406,10 +1511,18 @@ function aeroLayers(dark,sat,rm,full){const D=dark||sat,t=D?"-d":"-l",F=["Noto S
    sym({id:"aero-nav-hi",minzoom:AERO_MINZ.H,filter:["all",T("t","nav"),T("hi",1),["!=",["get","k"],"D"]],layout:{"symbol-sort-key":["case",isRt,0,1],"icon-image":navIcon,"icon-size":["interpolate",["linear"],["zoom"],4.3,.62,9,1],"icon-padding":2,"text-field":navTxt(8),"text-font":FB,"text-size":["interpolate",["linear"],["zoom"],4.3,9.5,9,11],"text-offset":[0,1.15],"text-anchor":"top","text-optional":true,"text-line-height":1.15},paint:{"text-color":navCol,"text-halo-color":C.halo,"text-halo-width":1.8,"icon-opacity":op(1),"text-opacity":op(1)}}));
   /* the route's airways, labelled in the route colour on every base map; placed first, so they win a collision */
   syms.push({id:"aero-rte-id",type:"symbol",source:"aerorte",minzoom:3.6,layout:{"symbol-placement":"line-center","text-field":["get","i"],"text-font":FB,"text-size":11.5,"text-offset":[0,-.9],"text-keep-upright":true,"text-max-angle":45,"text-padding":3},paint:{"text-color":RL,"text-halo-color":C.halo,"text-halo-width":2.4}});
+  /* the world's navaids (source aero-nav) drawn as the FAA's and AIPs' are, by a twin of each navaid layer ("-w") just
+     under it: MapLibre places the upper layer's symbols first, so where two collide the FAA or AIP one wins, as it did
+     when both were in one data set */
+  if(full){AERO.wF={};const tw=(arr,id)=>{const i=arr.findIndex(l=>l.id===id);if(i<0)return;const L=JSON.parse(JSON.stringify(arr[i]));AERO.wF[id+"-w"]=L.filter;
+      arr.splice(i,0,Object.assign(L,{id:id+"-w",source:"aero-nav",filter:aeroDupF(L.filter,AERO.dup)}))};
+    tw(lines,"aero-nav-rt");["aero-dme","aero-nav","aero-nav-hi"].forEach(id=>tw(syms,id))}
   return{lines,syms}}
 /* style hook: the overlay's sources and layers; openAIP's navaids step aside for the overlay's own */
 {const _vp=vecPreset;vecPreset=function(st,dark){st=_vp(st,dark);if(!aeroOn())return st;const full=aeroFull()&&!ifrLv();
-  st.sources.aero={type:"geojson",data:aeroFC(),buffer:64,tolerance:.4};st.sources.aerorte={type:"geojson",data:aeroRteFC(),buffer:64,tolerance:.4};AERO.setKey=aeroDataKey();AERO.rteKey=aeroRteKey();
+  st.sources.aero={type:"geojson",data:aeroFC(),buffer:64,tolerance:.4};st.sources.aerorte={type:"geojson",data:aeroRteFC(),buffer:64,tolerance:.4};AERO.setKey=aeroDataKey();AERO.seenKey=AERO.setKey;AERO.dirtyAt=0;AERO.rteKey=aeroRteKey();AERO.dup=AERO.dupNext||[];
+  /* the world's navaids: a source of their own, handed over again only when they (or the route) change (aeroTick) */
+  if(full){st.sources["aero-nav"]={type:"geojson",data:aeroNavFC(),buffer:64,tolerance:.4};AERO.navSet=aeroNavF()}else AERO.navSet=null;
   if(full)st.layers=st.layers.filter(l=>!/^oaip-nav/.test(l.id));
   const L=aeroLayers(dark,baseKey()==="sat",aeroRm(),full);
   /* an FAA chart base map (opaque raster over the vector map's names) has the lines over it, under the symbols */
@@ -1418,23 +1531,35 @@ function aeroLayers(dark,sat,rm,full){const D=dark||sat,t=D?"-d":"-l",F=["Noto S
   {const i=st.layers.findIndex(l=>l.id==="apt-pt");if(i<0)st.layers=st.layers.concat(L.syms);else st.layers.splice(i,0,...L.syms)}
   return st}}
 function aeroRteKey(){return aeroRteIdx().k+"|"+(typeof reGet==="function"&&reGet()?1:0)}
+/* the world navaids an FAA or AIP one stands in for step aside: a new filter on their layers (MapLibre cuts their tiles
+   again from what it has; none of the 11 000 is sent to it again) */
+function aeroDupSync(m){const d=AERO.dupNext||[],o=AERO.dup||[];if(d.length===o.length&&d.every((v,i)=>v===o[i]))return;
+  for(const id in AERO.wF||{})try{if(m.getLayer(id))m.setFilter(id,aeroDupF(AERO.wF[id],d))}catch(e){}AERO.dup=d}
 /* keep the data in step with the view (asked from vecSync, every frame: cheap until something is due) */
 function aeroTick(){const m=VEC.map;if(!m||!VEC.ready||!aeroOn())return;
   if(!m._aeroImg){m._aeroImg=true;m.on("styleimagemissing",e=>{const id=e.id;try{if(m.hasImage(id))return;if(/^ifr-/.test(id))m.addImage(id,ifrIcon(id),{pixelRatio:2});else if(/^aero-/.test(id))m.addImage(id,aeroIcon(id),{pixelRatio:2})}catch(er){}})}
-  const now=Date.now();
-  /* a new data set is cut into tiles again by MapLibre: never in the middle of a pan or pinch, at most about 3 times a second */
-  /* whatever is put off here (a data set during a gesture or inside the 350 ms, cells inside the 300 ms) is done by one
-     coalesced call a little later: data that comes in meanwhile asks only through mapSched, which can land in that window */
-  const later=()=>{if(!AERO.tm&&cur==="map")AERO.tm=setTimeout(()=>{AERO.tm=0;if(cur==="map")try{aeroTick()}catch(e){}},400)};
-  if(mapBusy()||now-AERO.setAt<=350)later();
-  else{const k=aeroDataKey();if(k!==AERO.setKey){const s=m.getSource("aero");if(s){AERO.setAt=now;try{s.setData(aeroFC());AERO.setKey=k}catch(e){later()}}}
+  const now=Date.now(),full=aeroFull()&&!ifrLv();
+  /* a new data set is cut into tiles again by MapLibre: never in the middle of a pan or pinch, at most about 3 times a
+     second, and a run of cells coming in once they have settled (dataWait). Whatever is put off here (and cells inside
+     the 300 ms) is done by one coalesced call a little later: data that comes in meanwhile asks only through mapSched,
+     which can land in that window */
+  const later=ms=>{if(cur!=="map")return;ms=ms||400;const at=now+ms;if(AERO.tm&&AERO.tmAt<=at)return;clearTimeout(AERO.tm);AERO.tmAt=at;AERO.tm=setTimeout(()=>{AERO.tm=0;if(cur==="map")try{aeroTick()}catch(e){}},ms)};
+  const k=aeroDataKey();if(k!==AERO.seenKey){AERO.seenKey=k;AERO.chgAt=now;if(!AERO.dirtyAt)AERO.dirtyAt=now}if(k===AERO.setKey)AERO.dirtyAt=0;
+  if(k!==AERO.setKey){const w=dataWait(AERO.setAt,AERO.chgAt||0,AERO.dirtyAt||now,ifrPending());
+    if(w)later(w);else{const s=m.getSource("aero");if(s){AERO.setAt=now;try{s.setData(aeroFC());AERO.setKey=k;AERO.dirtyAt=0;aeroDupSync(m)}catch(e){later()}}}}
+  if(mapBusy())later(150);
+  else{/* the world's navaids: only when their data set or the route changes */
+    const nf=full?aeroNavF():null;if(nf!==AERO.navSet){const s=m.getSource("aero-nav");if(s){try{s.setData(aeroNavFC());AERO.navSet=nf}catch(e){later()}}}
     const rk=aeroRteKey();if(rk!==AERO.rteKey){const s=m.getSource("aerorte");if(s){try{s.setData(aeroRteFC());AERO.rteKey=rk}catch(e){later()}}}}
   if(now-AERO.tickAt<300){later();return}AERO.tickAt=now;
   const z=m.getZoom();let bb,c;try{bb=m.getBounds();c=m.getCenter()}catch(e){return}const b={s:bb.getSouth(),w:bb.getWest(),n:bb.getNorth(),e:bb.getEast()};
-  const full=aeroFull()&&!ifrLv(),plan=aeroPlan();
-  if(full&&z>=4){aeroNavLoad();
-    if(z>=AERO_MINZ.H)aeroCells(IFR_SZ.H,b,c,12).filter(k=>aeroIfrIn("H",k)).forEach(k=>ifrLoad("H",k));
-    if(z>=AERO_MINZ.L)aeroCells(IFR_SZ.L,b,c,16).filter(k=>aeroIfrIn("L",k)).forEach(k=>ifrLoad("L",k));
+  const plan=aeroPlan();
+  if(full&&z>=AERO_PRE.H){aeroNavLoad();
+    /* the cells round the view as well (one more all round), from half a zoom level before the airways show: a pan or
+       a zoom in finds them there already. Nearest the middle first, so the view's own go out first */
+    const ring=sz=>({s:b.s-sz,n:b.n+sz,w:b.w-sz,e:b.e+sz});
+    if(z>=AERO_PRE.H)aeroCells(IFR_SZ.H,ring(IFR_SZ.H),c,20).filter(k=>aeroIfrIn("H",k)).forEach(k=>ifrLoad("H",k));
+    if(z>=AERO_PRE.L)aeroCells(IFR_SZ.L,ring(IFR_SZ.L),c,28).filter(k=>aeroIfrIn("L",k)).forEach(k=>ifrLoad("L",k));
     if(z>=5)plan.forEach(aeroFixLoad)}
   plan.forEach(p=>aeroRwLoad(aeroRwKey(p.lat,p.lon)));
   if(z>=9)aeroCells(AERO_RW,b,c,4).forEach(aeroRwLoad)}
@@ -5910,7 +6035,7 @@ document.addEventListener("click",e=>{if(!e.target.closest('[data-ml="vatsim"]')
    hidden or in Airplane Mode. The areas are painted on #atcCv, under the SIGMETs and the aircraft; their labels and the
    airports' marks on #atcTop, over the aircraft, and a tap on them comes before one on a VATSIM aircraft (a busy
    airport's traffic would hide them otherwise). Both at each full redraw. */
-const ATC={d:null,h:"",at:0,err:null,loading:false,next:0,fails:0,byK:new Map(),polys:[],marks:[],chips:[]};
+const ATC={d:null,h:"",etag:"",at:0,err:null,loading:false,next:0,fails:0,byK:new Map(),polys:[],marks:[],chips:[]};
 const ATC_K=[-360,0,360];
 const atcOn=()=>vsOn();
 const atcSrv=()=>String(vam.url||"https://efb-api.koz8738.com").replace(/\/+$/,"");
@@ -5921,9 +6046,15 @@ function atcPut(j){(j.areas||[]).forEach(a=>{let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;(
   const old=ATC.byK;ATC.d=j;ATC.h=j.h||"";ATC.byK=new Map((j.areas||[]).map(a=>[a.k,a]));
   /* a pick is kept while its controllers are online, and let go once they have logged off */
   const s=MAP.sel;if(s&&s.t==="atc"&&!atcHas(s.id)){const o=old.get(s.id);MAP.sel=null;toast((o?atcLbl(o):s.id.slice(2))+" is no longer online")}}
-function atcLoad(){if(ATC.loading)return;ATC.loading=true;const ctrl=new AbortController(),tm=setTimeout(()=>ctrl.abort(),25000);let changed=false;
-  fetch(atcSrv()+"/api/efb/vatsim-atc",{cache:"no-cache",signal:ctrl.signal}).then(r=>{if(!r.ok){const e=new Error("HTTP "+r.status);e.status=r.status;throw e}return r.json()})
-    .then(j=>{if(!j||!Array.isArray(j.areas)||!Array.isArray(j.ctl)||!Array.isArray(j.atis)||!j.apts)throw new Error("not an ATC list");changed=!!ATC.err;ATC.err=null;ATC.fails=0;
+/* The list once had, its ETag goes with the next request (If-None-Match): while nobody logs on or off the server answers
+   304 with no body, and the 2-3 MB list is neither downloaded nor read again. The first request of a visit may be
+   answered from the browser's own cache (no-cache: it asks the server first); after that the browser's cache is left
+   out (no-store), so the 304 comes through to here. */
+function atcLoad(){if(ATC.loading)return;ATC.loading=true;const ctrl=new AbortController(),tm=setTimeout(()=>ctrl.abort(),25000);let changed=false,tag="";
+  const inm=ATC.d&&ATC.etag?ATC.etag:"";
+  fetch(atcSrv()+"/api/efb/vatsim-atc",inm?{cache:"no-store",headers:{"If-None-Match":inm},signal:ctrl.signal}:{cache:"no-cache",signal:ctrl.signal}).then(r=>{if(r.status===304&&inm)return null;if(!r.ok){const e=new Error("HTTP "+r.status);e.status=r.status;throw e}try{tag=r.headers.get("ETag")||""}catch(e){}return r.json()})
+    .then(j=>{if(j===null){changed=!!ATC.err;ATC.err=null;ATC.fails=0;return}
+      if(!j||!Array.isArray(j.areas)||!Array.isArray(j.ctl)||!Array.isArray(j.atis)||!j.apts)throw new Error("not an ATC list");changed=!!ATC.err;ATC.err=null;ATC.fails=0;ATC.etag=tag;
       if(ATC.d&&j.h&&j.h===ATC.h){ATC.d.upd=j.upd;return}atcPut(j);changed=true})
     .catch(e=>{ATC.fails++;const was=ATC.err;ATC.err=e&&e.name==="AbortError"?"ATC: no answer in time":e&&(e.status===404||e.status===503)?"ATC: not ready on the EFB server yet":e&&e.status?"ATC: HTTP "+e.status:/fetch|network|load/i.test((e&&e.message)||"")?"ATC: can’t reach the EFB server":"ATC: "+((e&&e.message)||"couldn’t load");changed=was!==ATC.err})
     .finally(()=>{clearTimeout(tm);ATC.loading=false;ATC.at=Date.now();ATC.next=ATC.at+(ATC.err?Math.min(120000,30000*Math.pow(2,Math.max(0,ATC.fails-1))):60000);
@@ -5941,24 +6072,28 @@ function atcCols(){const dk=isDark(),key=(dk?"d":"l")+(document.documentElement.
     ink:g("--ink",dk?"#E6EEF0":"#0F2A2E"),halo:g("--map-bg",dk?"#071114":"#CFE6EE"),mono:g("--f-mono","monospace")}}
 function atcRR(g,x,y,w,h,r){g.beginPath();if(g.roundRect)g.roundRect(x,y,w,h,r);else g.rect(x,y,w,h)}
 function atcDraw(P,w,h,z){const cv=$("#atcCv"),ct=$("#atcTop");ATC.polys=[];ATC.marks=[];ATC.chips=[];if(!cv)return;cv.style.transform="";if(ct)ct.style.transform="";
+  /* with the detail map up, it draws the areas (atcVecSync) and #atcCv holds nothing, so they are never drawn twice;
+     the areas are still worked out here on screen, for a tap (atcPick), and the labels and marks stay on #atcTop */
+  const vec=!!ct&&atcVecSync();
   /* nothing to draw: the canvas lets go of its pixels (a full-size canvas at pixel ratio 2 is about 20 MB on an iPad) */
   if(!atcOn()||!ATC.d||!MAP.c){[cv,ct].forEach(c=>{if(c&&(c.width||c.height)){c.width=0;c.height=0}});return}
   const dpr=Math.min(2,window.devicePixelRatio||1),W=Math.round(w*dpr),H=Math.round(h*dpr);
-  [cv,ct].forEach(c=>{if(c&&(c.width!==W||c.height!==H)){c.width=W;c.height=H}});const g=cv.getContext("2d"),gt=ct?ct.getContext("2d"):g;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);
+  if(vec&&(cv.width||cv.height)){cv.width=0;cv.height=0}
+  [vec?null:cv,ct].forEach(c=>{if(c&&(c.width!==W||c.height!==H)){c.width=W;c.height=H}});const g=vec?null:cv.getContext("2d"),gt=ct?ct.getContext("2d"):g;if(g){g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H)}
   if(ct){gt.setTransform(1,0,0,1,0,0);gt.clearRect(0,0,W,H);gt.setTransform(dpr,0,0,dpr,0,0)}
-  g.setTransform(dpr,0,0,dpr,0,0);const C=atcCols(),sel=MAP.sel&&MAP.sel.t==="atc"?MAP.sel.id:null,chips=[],occ=[];
+  if(g)g.setTransform(dpr,0,0,dpr,0,0);const C=atcCols(),sel=MAP.sel&&MAP.sel.t==="atc"?MAP.sel.id:null,chips=[],occ=[];
   const hit=r=>occ.some(o=>r[0]<o[2]&&r[2]>o[0]&&r[1]<o[3]&&r[3]>o[1]);
   /* the areas, centres first and the biggest first (the server's order), so the smaller ones lie on top. Each polygon
      is filled on its own, even-odd within it, so its holes stay holes and polygons that overlap don't cut each other out */
   for(const a of ATC.d.areas){const app=a.t==="app",on=a.k===sel,bb=a.bb;if(!bb)continue;
     for(const k of ATC_K){const p0=P(bb[3],bb[0]+k),p1=P(bb[1],bb[2]+k);if(p1[0]<-10||p0[0]>w+10||p1[1]<-10||p0[1]>h+10)continue;if(p1[0]-p0[0]<3&&p1[1]-p0[1]<3)continue;
       const R=a.r.map(pl=>pl.map(r=>r.map(q=>P(q[1],q[0]+k))));
-      g.globalAlpha=on?(app?.42:.32):app?C.appA:C.ctrA;g.fillStyle=C.fill;
+      if(g){g.globalAlpha=on?(app?.42:.32):app?C.appA:C.ctrA;g.fillStyle=C.fill;
       R.forEach(pl=>{g.beginPath();pl.forEach(r=>{r.forEach((q,i)=>i?g.lineTo(q[0],q[1]):g.moveTo(q[0],q[1]));g.closePath()});g.fill("evenodd")});
       /* the outline, less the stretches on the date line (where VATSpy cuts an area in two) */
       g.globalAlpha=1;g.strokeStyle=C.line;g.lineWidth=on?2.6:z<3?1.1:1.7;g.lineJoin="round";g.beginPath();
       a.r.forEach((pl,pi)=>pl.forEach((r,ri)=>{const s=R[pi][ri];for(let i=0;i<s.length;i++){const o=r[i],pv=i?r[i-1]:null;if(pv&&!(Math.abs(o[0])===180&&o[0]===pv[0]))g.lineTo(s[i][0],s[i][1]);else g.moveTo(s[i][0],s[i][1])}}));
-      g.stroke();
+      g.stroke()}
       ATC.polys.push({k:a.k,R,b:[p0[0],p0[1],p1[0],p1[1]],ar:Math.max(1,(p1[0]-p0[0])*(p1[1]-p0[1]))});
       /* labels: a centre's at its label point, an approach's under its bottom edge */
       if(z>=(app?4.5:2.6)){const q=app&&a.bl?P(a.bl[1],a.bl[0]+k):P(a.ly,a.lx+k);chips.push({t:atcLbl(a),x:q[0],y:app?q[1]+11:q[1],on,k:a.k,wk:k/* LBL: the world copy */})}}}
@@ -5994,6 +6129,35 @@ function atcDraw(P,w,h,z){const cv=$("#atcCv"),ct=$("#atcTop");ATC.polys=[];ATC.
 /* the airports the Airports layer (detail map) is showing now, by ICAO code */
 function atcAptShown(){const s=new Set();try{const m=VEC.map;if(vecReady()&&aptsOn()&&m&&m.getLayer("apt-pt"))/* LBL: asked once per full draw */lblAptF().forEach(f=>{const c=f.properties&&f.properties.c;if(c)s.add(String(c).toUpperCase())})}catch(e){}return s}
 {const _sd=sigDraw;sigDraw=function(P,w,h,z){try{atcDraw(P,w,h,z)}catch(e){ATC.polys=[];ATC.marks=[];ATC.chips=[];MAP._drawErr="atc: "+mapErrText(e)}return _sd.apply(this,arguments)}}
+/* The areas on the detail map (MapLibre): a GeoJSON source "atc" in the style from the start (empty until the list
+   comes), an area's fill and its outline (atc-fill, atc-line) under the map's labels. Drawn by the GPU at every frame
+   of a pan or pinch: #atcCv, painted only at full redraws and moved and scaled in between, showed its straight edges
+   wherever the map moved past them. The data goes to MapLibre only when the list changes (once a minute at most, not
+   during a gesture); the picked area is a feature state (no new data). Route mode fades them as #atcCv was (rmVec). */
+const atcVec=()=>{try{return vecReady()&&!!VEC.map&&!!VEC.map.getSource("atc")}catch(e){return false}};
+/* a ring the way MapLibre reads them: an outer ring one way round, its holes the other */
+function atcWind(r,outer){let s=0;for(let i=0,j=r.length-1;i<r.length;j=i++)s+=(r[i][0]-r[j][0])*(r[i][1]+r[j][1]);const cw=s>0;return (outer?!cw:cw)?r:r.slice().reverse()}
+function atcFC(){const F=[];if(!atcOn()||!ATC.d||!Array.isArray(ATC.d.areas))return{type:"FeatureCollection",features:F};
+  for(const a of ATC.d.areas){if(!a||!Array.isArray(a.r)||!a.r.length)continue;const app=a.t==="app"?1:0,L=[];
+    F.push({type:"Feature",geometry:{type:"MultiPolygon",coordinates:a.r.map(pl=>pl.map((r,i)=>atcWind(r,!i)))},properties:{k:a.k,app,g:"f"}});
+    /* the outline, less the stretches on the date line (where VATSpy cuts an area in two), as on the canvas */
+    a.r.forEach(pl=>pl.forEach(r=>{let cur=null;for(let i=1;i<r.length;i++){const o=r[i],pv=r[i-1];if(Math.abs(o[0])===180&&o[0]===pv[0]){cur=null;continue}if(!cur){cur=[pv];L.push(cur)}cur.push(o)}}));
+    if(L.length)F.push({type:"Feature",geometry:{type:"MultiLineString",coordinates:L},properties:{k:a.k,app,g:"l"}})}
+  return{type:"FeatureCollection",features:F}}
+/* the canvas's look: the EFB green, centres lighter and approaches stronger, the picked one stronger still and outlined wider */
+function atcLayers(){const C=atcCols(),on=["boolean",["feature-state","on"],false],app=["==",["get","app"],1];
+  return[{id:"atc-fill",type:"fill",source:"atc",filter:["==",["get","g"],"f"],paint:{"fill-color":C.fill,"fill-opacity":["case",on,["case",app,.42,.32],["case",app,C.appA,C.ctrA]]}},
+    {id:"atc-line",type:"line",source:"atc",filter:["==",["get","g"],"l"],layout:{"line-join":"round"},paint:{"line-color":C.line,"line-width":["step",["zoom"],["case",on,2.6,1.1],2,["case",on,2.6,1.7]]}}]}
+{const _vp=vecPreset;vecPreset=function(st,dark){st=_vp(st,dark);try{st.sources.atc={type:"geojson",data:atcFC(),promoteId:"k",buffer:16,tolerance:.4};
+    VEC.atcSet=atcOn()?ATC.d:null;VEC.atcSel=null;
+    const L=atcLayers(),i=st.layers.findIndex(l=>l.type==="symbol");VEC.atcCk=atcPalKey;if(i<0)st.layers=st.layers.concat(L);else st.layers.splice(i,0,...L)}catch(e){}return st}}
+/* the source in step with the list (and the pick, and the theme's green); true while the detail map draws the areas */
+function atcVecSync(){if(!atcVec())return false;const m=VEC.map,want=atcOn()?ATC.d:null;
+  if(VEC.atcSet!==want&&!mapBusy())try{m.getSource("atc").setData(atcFC());VEC.atcSet=want}catch(e){}
+  const S2=MAP.sel,sel=want&&S2&&S2.t==="atc"&&S2.id&&!String(S2.id).startsWith("A:")?S2.id:null;
+  if(VEC.atcSel!==sel)try{if(VEC.atcSel)m.setFeatureState({source:"atc",id:VEC.atcSel},{on:false});if(sel)m.setFeatureState({source:"atc",id:sel},{on:true});VEC.atcSel=sel}catch(e){}
+  try{const C=atcCols();if(VEC.atcCk!==atcPalKey){m.setPaintProperty("atc-fill","fill-color",C.fill);m.setPaintProperty("atc-line","line-color",C.line);VEC.atcCk=atcPalKey}}catch(e){}
+  return true}
 /* a tap. explicit: an airport's marks or an area's label (not within 8 px of an airport's own dot, which opens the
    airport); otherwise the smallest area under the finger, a SIGMET area smaller than it winning (sigI: its index) */
 function atcPick(cx,cy,sigI,explicit){if(!atcOn()||!ATC.d)return null;const cv=$("#atcCv");if(!cv)return null;const r=cv.getBoundingClientRect(),tf=getComputedStyle(cv).transform,m=new DOMMatrix(tf==="none"?undefined:tf),k=m.a||1,x=(cx-r.left)/k,y=(cy-r.top)/k;
@@ -8301,11 +8465,13 @@ function mapBind(){const el=$("#mapSvg"),wrap=el&&el.parentNode;if(!el||wrap._bo
       const z=Math.max(mapMinZ(),Math.min(ZMAX,st.z+Math.log2(Math.max(d1,1)/d0))),r=wrap.getBoundingClientRect(),{w,h}=mapSize(),k=Math.pow(2,z-st.z),c0=mpx(st.c.lat,st.c.lon,st.z);
       const m0x=(a.x+b.x)/2-r.left,m0y=(a.y+b.y)/2-r.top,m1x=(p.x+q.x)/2-r.left,m1y=(p.y+q.y)/2-r.top;
       if(MAP.follow){MAP.z=z}else{const n=munpx((c0[0]-w/2+m0x)*k-m1x+w/2,(c0[1]-h/2+m0y)*k-m1y+h/2,z);MAP.z=z;MAP.c={lat:Math.max(-85,Math.min(85,n[0])),lon:n[1]}}}
+    /* a finger moving the map: the layers keep their data until it settles (mapBusy) */
+    if(st.moved&&typeof mapGest==="function")mapGest();
     mapSched()});
   const end=e=>{if(!pts.has(e.pointerId))return;const was=st;pts.delete(e.pointerId);if(OV.edit&&OV.img)ovSave();if(!pts.size){if(was&&!was.moved&&typeof AN!=="undefined"&&AN.on){anTap(e.clientX,e.clientY)}else if(was&&!was.moved&&MS.on){msTap(e.clientX,e.clientY)}else if(was&&!was.moved&&RE.on){reTapEmpty(e.clientX,e.clientY)}else if(was&&!was.moved&&!(OV.edit&&OV.img)){const hit=document.elementFromPoint(e.clientX,e.clientY);const ap=hit&&hit.closest&&hit.closest("[data-apt]");if(ap){asOpen(ap.dataset.apt,ap.dataset.aptab||"info")}else{let g=hit&&hit.closest&&hit.closest("[data-ac],[data-sig],[data-pr]");if(!g&&ML.sig){const si=sigPick(e.clientX,e.clientY);if(si>=0)g={dataset:{sig:String(si)}}}const atm=(!g||g.dataset.sig!=null)&&typeof atcPick==="function"?atcPick(e.clientX,e.clientY,-1,1):null;const vsk=!atm&&(!g||g.dataset.sig!=null)&&typeof vsPick==="function"&&vsPick(e.clientX,e.clientY);if(vsk)g=null;const apk=!atm&&!vsk&&(!g||g.dataset.sig!=null)&&typeof aptPick==="function"&&aptPick(e.clientX,e.clientY);if(apk){g=null;asOpen(apk,"info")}const atk=atm||(!vsk&&!apk&&!MAP.sel&&(!g||g.dataset.sig!=null)&&typeof atcPick==="function"?atcPick(e.clientX,e.clientY,g&&g.dataset.sig!=null?+g.dataset.sig:-1,0):null);if(atk)g=null;MAP.sel=vsk?{t:"vs",id:vsk}:atk?{t:"atc",id:atk}:g?(g.dataset.ac!=null?{t:"ac",i:+g.dataset.ac,id:acId((MAP.live||[])[+g.dataset.ac])}:g.dataset.pr!=null?{t:"pr",i:+g.dataset.pr,id:PR.list[+g.dataset.pr]?prId(PR.list[+g.dataset.pr]):null}:{t:"sig",i:+g.dataset.sig,id:sigId((SIG.list||[])[+g.dataset.sig])}):null;mapInfo();drawMap()}}st=null}else{const af=!!(was&&(was.after||was.p.size>=2));st=snap();st.moved=true;if(af)st.after=1}};
   wrap.addEventListener("pointerup",end);wrap.addEventListener("pointercancel",end);
   ["gesturestart","gesturechange"].forEach(t=>wrap.addEventListener(t,e=>e.preventDefault()));
-  wrap.addEventListener("wheel",e=>{if(!onMap(e))return;e.preventDefault();if(OV.edit&&OV.geo){OV.geo={...OV.geo,h:Math.max(200,OV.geo.h*Math.pow(2,Math.max(-.25,Math.min(.25,-e.deltaY/400))))};ovSave();ovSched();return}const r=wrap.getBoundingClientRect(),dz=-e.deltaY/(e.deltaMode===1?4:e.deltaMode===2?1:160);mapZoomSmooth(Math.max(-1.5,Math.min(1.5,dz)),e.clientX-r.left,e.clientY-r.top)},{passive:false});
+  wrap.addEventListener("wheel",e=>{if(!onMap(e))return;e.preventDefault();if(OV.edit&&OV.geo){OV.geo={...OV.geo,h:Math.max(200,OV.geo.h*Math.pow(2,Math.max(-.25,Math.min(.25,-e.deltaY/400))))};ovSave();ovSched();return}const r=wrap.getBoundingClientRect(),dz=-e.deltaY/(e.deltaMode===1?4:e.deltaMode===2?1:160);if(typeof mapGest==="function")mapGest();mapZoomSmooth(Math.max(-1.5,Math.min(1.5,dz)),e.clientX-r.left,e.clientY-r.top)},{passive:false});
   mapRoOff(false);if(window.ResizeObserver)try{MAP.ro=new ResizeObserver(()=>{if(cur==="map")mapSched()});MAP.ro.observe(el)}catch(e){MAP.ro=null}}
 /* the Map's size watchers: render() builds a new map view each time, so the watcher of the last view is let go before
    the new one starts, and all of them when the Map is left (a watcher keeps what it watches, and the old view, alive) */
@@ -8396,7 +8562,7 @@ function rmAltsExtra(pts,altn){const have=new Set(pts.filter(q=>q.apt).map(q=>q.
   return rmAlts().filter(a=>!have.has(a.n)).map(a=>{let lo=a.lon;while(lo-ref>180)lo-=360;while(lo-ref<-180)lo+=360;return{n:a.n,lat:a.lat,lon:lo,alt:1}})}
 function rmPlanIcaos(){const x=O(),s=new Set([S(x.o.icao_code),S(x.d.icao_code)].map(v=>v.toUpperCase()).filter(Boolean));rmAlts().forEach(a=>s.add(a.n));return[...s]}
 /* MapLibre layers faded in route mode (their own opacity, times RM.fade; airports of the plan stay full) */
-const RM_VEC=/^(fir-|oaip-|cna-|apt-pt$|apt-name$|ifr-|vfr-(?!hill$|rw$))/;
+const RM_VEC=/^(fir-|oaip-|cna-|atc-|apt-pt$|apt-name$|ifr-|vfr-(?!hill$|rw$))/;
 const RM_PROPS={line:["line-opacity"],fill:["fill-opacity"],symbol:["text-opacity","icon-opacity"],circle:["circle-opacity","circle-stroke-opacity"],raster:["raster-opacity"]};
 /* an opacity times f: a zoom curve keeps its stops (MapLibre allows "zoom" only at the top of the expression) */
 function rmMul(e,f){if(e==null)return f;if(typeof e==="number")return typeof f==="number"?+(e*f).toFixed(3):["*",e,f];if(!Array.isArray(e))return null;
@@ -8532,8 +8698,9 @@ const vamOn=()=>!!(vam.url&&vam.user);
 const isoZ=v=>{const d=new Date(v);return isNaN(d)?String(v):pad(d.getUTCHours())+pad(d.getUTCMinutes())+"Z"};
 async function vamGet(path,ms){const ctrl=new AbortController();const t=setTimeout(()=>ctrl.abort(),ms||12000);
   try{const r=await fetch(vam.url.replace(/\/+$/,"")+path,{signal:ctrl.signal,headers:{Accept:"application/json"}});let j=null;try{j=await r.json()}catch(e){}
-    if(!r.ok)throw new Error((j&&j.error)||("Server answered HTTP "+r.status));return j}
-  catch(e){throw new Error(e.name==="AbortError"?"The server did not answer in time.":(/fetch|network|load/i.test(e.message)?"Can’t reach the EFB server. Check the connection, or the server address in Settings.":e.message))}
+    if(!r.ok){const x=new Error((j&&j.error)||("Server answered HTTP "+r.status));x.status=r.status;throw x}return j}
+  /* (the HTTP status stays on the error: the IFR loader tells a server without batches from one that is down) */
+  catch(e){const x=new Error(e.name==="AbortError"?"The server did not answer in time.":(/fetch|network|load/i.test(e.message)?"Can’t reach the EFB server. Check the connection, or the server address in Settings.":e.message));if(e.status)x.status=e.status;throw x}
   finally{clearTimeout(t)}}
 function vamLoad(kind,force){if(!vamOn())return;const k=kind+":"+vam.user,d=vamData[k];if(d&&!force&&(d.loading||Date.now()-d.at<60000))return;
   vamData[k]={loading:true,at:Date.now(),data:d&&d.data,err:null};
@@ -11487,7 +11654,11 @@ function cnCellIn(lv,key){const p=String(key).split(",").map(Number),sz=lv==="H"
 function cnAuthed(){try{return !!vam.url&&authOn()}catch(e){return false}}
 /* a cell asked before sign-in, or before any data was uploaded, is asked again after 5 minutes */
 function cnExp(lv,key,j){if(j&&j.cn==="ok")try{Object.assign(CNA.ifrCy,j.cycles||{})}catch(e){}return cnCellIn(lv,key)&&(!cnAuthed()||!j||j.cn!=="ok")?Date.now()+300000:0}
-function cnaKey(){try{return cnaOn()?"+cna"+CNA.ver:""}catch(e){return""}}
+/* The airspace source and its layers are in the style whenever the pilot can have them (signed in, the layer on), empty
+   until the data comes: China's or Japan's coming in is a setData and a new filter on openAIP's layers (cnaSync), where
+   it was a whole new style (every data set of the map handed to MapLibre again, the overlays' layers taken off and put
+   back) each time one of them came in */
+function cnaKey(){try{return ML.cna!==false&&cnAuthed()?"+cna":""}catch(e){return""}}
 const CNA={r:{cn:{fc:null,cycle:null,at:0,busy:false,fails:0},jp:{fc:null,cycle:null,at:0,busy:false,fails:0}},ver:0,ifrCy:{}};
 if(ML.cna===undefined)ML.cna=true;
 const cnaHas=rg=>{const x=CNA.r[rg];return !!(x&&x.fc&&x.fc.features&&x.fc.features.length)};
@@ -11500,7 +11671,11 @@ function cnaLoad(rg){const x=CNA.r[rg||"cn"];if(ML.cna===false||!cnAuthed()||!x|
 /* asked when the map shows the region */
 function cnaTick(){const m=VEC.map;if(!m||!VEC.ready||ML.cna===false||!cnAuthed())return;let b;try{b=m.getBounds()}catch(e){return}if(m.getZoom()<3)return;
   ["cn","jp"].forEach(rg=>{if(cnInR(rg,b.getSouth(),b.getWest(),b.getNorth(),b.getEast()))cnaLoad(rg)})}
-{const _vs=vecSync;vecSync=function(){_vs.apply(this,arguments);try{cnaTick()}catch(e){}}}
+{const _vs=vecSync;vecSync=function(){_vs.apply(this,arguments);try{cnaTick()}catch(e){}try{cnaSync()}catch(e){}}}
+/* new airspace data: into the source, and openAIP's airspace layers step aside where it has them (not during a gesture) */
+function cnaSync(){const m=VEC.map;if(!m||!VEC.ready||VEC.cnaSet===CNA.ver||mapBusy())return;let s=null;try{s=m.getSource("cna")}catch(e){}if(!s)return;
+  try{s.setData(cnaFC())}catch(e){return}VEC.cnaSet=CNA.ver;
+  for(const id in VEC.cnaF||{}){const r=VEC.cnaF[id],nf=cnaOaipF(r.o)||null;if(JSON.stringify(nf)===JSON.stringify(r.f||null))continue;try{if(m.getLayer(id)){m.setFilter(id,nf);r.f=nf}}catch(e){}}}
 /* labels: "ZG(R)206  1800m STD / GND", "GUANGZHOU APP  6000m STD / GND", "Chubu APP  12000ft / 2500ft" */
 function cnaFC(){const F=[];["cn","jp"].forEach(rg=>{if(!cnaHas(rg))return;CNA.r[rg].fc.features.forEach(f=>{const p=f.properties||{},t=p.t||"";
   const nm=/^(TMA|CTA|CTR)$/.test(t)?String(p.n||p.d||"").replace(/ APPROACH CONTROL AREA$/," APP").replace(/ TERMINAL CONTROL AREA$/," TMA").replace(/ LOWER CONTROL AREA$/," LTA").replace(/ CONTROL AREA$/," CTA"):String(p.n||p.d||"");
@@ -11526,11 +11701,13 @@ function cnaLayers(dark){const C=dark?{rdp:"#FF6B6B",tma:"#E482CF",ctr:"#6FA8FF"
 /* openAIP's own airspace for China and Japan steps aside where the AIP data has it (it keeps China's control zones,
    and Japan's control areas, which aren't in the data yet) */
 const CNA_OAIP={cn:["restricted","danger","prohibited","tma","cta","adiz"],jp:["restricted","danger","prohibited","tma","ctr","adiz"]};
-{const _vp=vecPreset;vecPreset=function(st,dark){st=_vp(st,dark);if(!cnaOn())return st;
-  st.sources.cna={type:"geojson",data:cnaFC(),tolerance:.3};
-  const X=["cn","jp"].filter(cnaHas).map(rg=>["all",["==",["get","country"],rg.toUpperCase()],["match",["get","type"],CNA_OAIP[rg],true,false]]);
-  const CN=X.length>1?["any",...X]:X[0];
-  st.layers.forEach(l=>{if(l.source==="oaip"&&l["source-layer"]==="airspaces")l.filter=l.filter?["all",["!",CN],l.filter]:["!",CN]});
+/* an openAIP airspace layer's filter (its own: o), less what the AIP data has for China and Japan */
+function cnaOaipF(o){const X=["cn","jp"].filter(cnaHas).map(rg=>["all",["==",["get","country"],rg.toUpperCase()],["match",["get","type"],CNA_OAIP[rg],true,false]]);
+  if(!X.length)return o||null;const CN=X.length>1?["any",...X]:X[0];return o?["all",["!",CN],o]:["!",CN]}
+{const _vp=vecPreset;vecPreset=function(st,dark){st=_vp(st,dark);VEC.cnaF={};if(!(ML.cna!==false&&cnAuthed()))return st;
+  st.sources.cna={type:"geojson",data:cnaFC(),tolerance:.3};VEC.cnaSet=CNA.ver;
+  /* (openAIP's own filters are kept, for cnaSync) */
+  st.layers.forEach(l=>{if(l.source==="oaip"&&l["source-layer"]==="airspaces"){const o=l.filter||null,nf=cnaOaipF(o);VEC.cnaF[l.id]={o,f:nf};if(nf)l.filter=nf;else delete l.filter}});
   const L=cnaLayers(dark),i=st.layers.findIndex(l=>/^(oaip-|ifr-|water-name|apt-name|place-)/.test(l.id));if(i<0)st.layers=st.layers.concat(L);else st.layers.splice(i,0,...L);return st}}
 const cnaCy=()=>{const o={};["cn","jp"].forEach(rg=>{const c=(cnaOn()&&CNA.r[rg].cycle)||(ifrLv()&&cnAuthed()&&CNA.ifrCy[rg]);if(c)o[rg]=c});return o};
 {const _va=vecAttr;vecAttr=function(){const a=_va.apply(this,arguments),cy=cnaCy(),L=[];

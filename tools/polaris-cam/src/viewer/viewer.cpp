@@ -40,6 +40,8 @@ using std::min;
 #include "../shared/broadcast_link.hpp"
 #include "../shared/version.hpp"
 #include "remote_stream.hpp"
+#include "replay_buffer.hpp"
+#include "replay_server.hpp"
 #include "waiting_status.hpp"
 
 namespace {
@@ -127,6 +129,16 @@ struct Settings {
   // The back office (remote_stream.hpp): sent there or not, and the link it gave.
   bool remote = false;
   std::wstring remote_url;
+  // The instant replay (replay_buffer.hpp, replay_server.hpp), in the ini's
+  // [replay] only: on, which cameras (bit 0 the first; only ticked ones, while
+  // the broadcast is on), how long and how much memory, the port Polaris
+  // Navdata asks on, and how many clips are kept.
+  bool replay = true;
+  std::uint32_t replay_mask = 1;
+  std::uint32_t replay_seconds = 60;
+  std::uint32_t replay_memory_mb = 128;
+  std::uint32_t replay_port = replay::DefaultPort;
+  std::uint32_t replay_keep = 20;
   std::uint32_t width() const noexcept { return height == 720 ? 1280u : 1920u; }
 };
 
@@ -211,8 +223,13 @@ struct App {
   std::uint64_t remote_dirty_ms = 0;  // the link typed in since then and not used yet; 0 none
   std::wstring remote_status;
 } app;
+// The last minute of each replay camera's H.264 (defined before remote_stream,
+// which keeps its pictures there, so it goes after it).
+replay::ReplayBuffer replay_buffer;
 // The cameras sent to the back office, off the window's thread.
 remote::RemoteStream remote_stream;
+// Polaris Navdata's door to the replay, on 127.0.0.1.
+replay::ReplayServer replay_server{replay_buffer};
 
 template <typename T>
 void drop(T*& object) noexcept {
@@ -472,6 +489,15 @@ void load_settings() {
     }
     SecureZeroMemory(url, sizeof(url));
   }
+  s.replay = GetPrivateProfileIntW(L"replay", L"enabled", 1, path.c_str()) != 0;
+  s.replay_mask = static_cast<std::uint32_t>(GetPrivateProfileIntW(L"replay", L"cameras", 1, path.c_str())) & ((1u << Feeds) - 1);
+  s.replay_seconds = std::clamp<std::uint32_t>(GetPrivateProfileIntW(L"replay", L"seconds", 60, path.c_str()), 10, 300);
+  s.replay_memory_mb = std::clamp<std::uint32_t>(GetPrivateProfileIntW(L"replay", L"memory_mb", 128, path.c_str()), 16, 1024);
+  {
+    const auto port = static_cast<std::uint32_t>(GetPrivateProfileIntW(L"replay", L"port", replay::DefaultPort, path.c_str()));
+    s.replay_port = port >= 1024 && port <= 65535 ? port : replay::DefaultPort;
+  }
+  s.replay_keep = std::clamp<std::uint32_t>(GetPrivateProfileIntW(L"replay", L"keep", 20, path.c_str()), 1, 200);
   s.memory_guard = GetPrivateProfileIntW(L"general", L"memory_guard", 1, path.c_str()) != 0;
   s.antialias = GetPrivateProfileIntW(L"general", L"antialias", 1, path.c_str()) != 0;
   const auto distance = static_cast<std::uint32_t>(GetPrivateProfileIntW(L"general", L"draw_distance", 0, path.c_str()));
@@ -501,6 +527,20 @@ void save_settings() {
   put(L"antialias", s.antialias ? 1 : 0);
   WritePrivateProfileStringW(L"remote", L"enabled", s.remote ? L"1" : L"0", path.c_str());
   save_remote_link(s.remote_url);  // not in the ini (load_remote_link)
+  {
+    // Written as they are, so they can be found and changed in the ini.
+    const auto replay_put = [&](const wchar_t* name, unsigned value) {
+      wchar_t text[16];
+      std::swprintf(text, 16, L"%u", value);
+      WritePrivateProfileStringW(L"replay", name, text, path.c_str());
+    };
+    replay_put(L"enabled", s.replay ? 1 : 0);
+    replay_put(L"cameras", s.replay_mask);
+    replay_put(L"seconds", s.replay_seconds);
+    replay_put(L"memory_mb", s.replay_memory_mb);
+    replay_put(L"port", s.replay_port);
+    replay_put(L"keep", s.replay_keep);
+  }
   save_mounts();
 }
 
@@ -1614,6 +1654,35 @@ void remote_cams() {
     cams[index].height = height;
   }
   remote_stream.set_cams(cams);
+  // The replay's cameras: ticked ones, while the broadcast is on (no pictures
+  // come otherwise, and no encoder is held open for nothing).
+  const auto& s = app.settings;
+  const unsigned replay_cams = s.replay && s.enabled && replay_server.running() ? s.replay_mask & s.mask : 0;
+  if (replay_cams != remote_stream.replay_mask())
+    note(L"replay: cameras 0x%x", replay_cams);
+  remote_stream.set_replay(replay_cams ? &replay_buffer : nullptr, replay_cams);
+}
+// The instant replay's buffer and its door for Polaris Navdata (replay_server.hpp).
+void start_replay() {
+  const auto& s = app.settings;
+  if (!s.replay) {
+    note(L"replay: off (polaris-cam.ini [replay] enabled=0)");
+    return;
+  }
+  replay::BufferOptions buffer;
+  buffer.window_ms = s.replay_seconds * 1000;
+  buffer.max_bytes = std::size_t{s.replay_memory_mb} << 20;
+  replay_buffer.set_options(buffer);
+  replay::ServerOptions options;
+  options.port = static_cast<unsigned short>(s.replay_port);
+  options.keep_clips = s.replay_keep;
+  options.cams = [] { return remote_stream.replay_mask(); };
+  std::wstring why;
+  if (replay_server.start(options, &why))
+    note(L"replay: 127.0.0.1:%u, cameras 0x%x, %u s, %u MB, clips in %ls", replay_server.port(), s.replay_mask, s.replay_seconds,
+         s.replay_memory_mb, replay_server.clip_dir().c_str());
+  else
+    note(L"replay: not started (%ls)", why.c_str());
 }
 // The tick box and the link as they are now: connects again only when either changed.
 void apply_remote() {
@@ -2514,6 +2583,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   layout();
   write_link();
   update_status(GetTickCount64());
+  start_replay();
   remote_cams();
   remote_stream.configure(app.settings.remote, app.settings.remote_url);
   update_remote(GetTickCount64());
@@ -2548,6 +2618,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   app.settings.enabled = false;
   write_link();
   save_mounts();
+  // The replay's door first (a clip being made reads the buffer), then its
+  // encoders, then the back office's.
+  replay_server.stop();
+  remote_stream.set_replay(nullptr, 0);
   remote_stream.stop();
   for (auto& feed : app.feeds)
     close_output(feed);

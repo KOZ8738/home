@@ -24,10 +24,14 @@
      POST /api/nav/gsx     { v, ac, fid, oo, land }        Ground's values (as the EFB's /api/efb/gsx), the times it
                                             stamped (only empty ones are filled) and the last touchdown
      POST /api/nav/navproc { data }      an airport's procedures read from the simulator
-                           { icao, error }  or why they could not be (the airport is not in its data) */
+                           { icao, error }  or why they could not be (the airport is not in its data)
+     POST /api/nav/reel/telemetry        a flight's 5 Hz recording (Black Box Theater, phase 2): looked over with the
+                                         FOQA rules and kept; POST /api/nav/reel/clip?id=&ev=&cam= Polaris Cam's video
+                                         of a moment it found (see reel.js) */
 import { sessionOf, navPair, navList, navUnpair, navUser, navWsTicket } from './auth.js';
 import { crew } from './crew.js';
 import { deskOn, deskNav } from './desk.js';
+import { reelNav } from './reel.js';
 
 /* The pilot's record could not be read just now (auth.js, RecUnavailable): 503, so Navdata keeps its key and asks
    again, instead of taking a 401 for a key removed on the EFB. A 401 to Navdata carries unpaired: true only when its
@@ -68,6 +72,8 @@ async function navRoute1(req, url, env, h) {
   if (!nav) return res({ error: 'Not paired (pair Polaris Navdata again on the EFB, Ground > Simulator PC)', unpaired: true }, 401);
   const u = nav.u;
   if (path === '/api/nav/ticket' && req.method === 'POST') return res({ ticket: await navWsTicket(env, u, nav.kid) });
+  /* Black Box Theater: the flight's recording and its clips (reel.js reads the body itself: up to 4 MB, 25 MB) */
+  if (path === '/api/nav/reel/telemetry' || path === '/api/nav/reel/clip') return reelNav(req, url, path, env, nav, h);
   if (path === '/api/nav/flight' && req.method === 'GET') {
     const [s, g, w, desk] = await Promise.all([crew(env, { op: 'syncGet', u }), crew(env, { op: 'gsxGet', u }), crew(env, { op: 'navWant', u, get: true }), url.searchParams.get('desk') === '1' ? deskOn(env, u) : false]);
     const o = s && s.sync && s.sync.ofp, fl = o && !o.cleared && o.id ? { fid: String(o.id), flight: o.flight || '', from: o.from || '', to: o.to || '', at: o.at || 0 } : null;

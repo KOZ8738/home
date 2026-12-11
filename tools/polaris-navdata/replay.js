@@ -187,4 +187,5 @@ class Replay {
   }
 }
 
-module.exports = { Replay, settings, nowUs, defaultInfo, DEFAULTS, SETTINGS_FILE };
+/* (camRequest: also the black box's, blackbox.js) */
+module.exports = { Replay, settings, nowUs, defaultInfo, camRequest, DEFAULTS, SETTINGS_FILE };

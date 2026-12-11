@@ -62,6 +62,8 @@
  *   GET /api/site/live, /api/site/events -> the Polaris website's Network and Events pages, any origin (see site.js)
  *   GET /live/cabin/<code>[/state|/claim|/leave|/ws|/qr.svg] -> Cabin Window Seats 全民靠窗座: the viewers of a live
  *       broadcast take a window seat and watch a Polaris Cam camera through it; /admin/api/cabin on Broadcast (see cabin.js)
+ *   POST /api/nav/reel/telemetry, /api/nav/reel/clip -> Black Box Theater: Polaris Navdata's 5 Hz flight recording, looked
+ *       over with the FOQA rules (foqa.js), and Polaris Cam's clips of what it found; /admin/api/reels on Replays (see reel.js)
  *   GET /privacy                        -> the EFB privacy policy (shown on the Login with vAMSYS consent screen)
  *   /auth/start, /auth/callback, /auth/me, /auth/logout -> pilot sign-in with vAMSYS (see auth.js)
  *
@@ -99,6 +101,7 @@ export { CamRelay } from './cam.js';
 export { OpsLedger } from './ledger.js';
 export { PhotoAlbum } from './photos.js';
 export { Cabin } from './cabin.js';
+export { FlightReel } from './reel.js';
 import { cabinPublic, CABIN_ROUTE } from './cabin.js';
 import { photosPublic, photoImage, PHOTO_ROUTE } from './photos.js';
 import { hasLedger, ledger } from './ledger.js';
@@ -1996,7 +1999,7 @@ export default {
       return kbPublic(req, new URL(req.url), env, h, me);
     }
     /* Polaris Navdata on the pilot's simulator PC, sending without an EFB open there (see nav.js) */
-    if (/^\/api\/(efb\/nav\/(pair|pairs|unpair|want)|nav\/(ticket|flight|gsx|navproc|desk\/ws))\/?$/.test(new URL(req.url).pathname)) { try { return await navRoute(req, new URL(req.url), env, h); } catch (e) { return json({ error: e.message || 'Error' }, e.status || 500, h); } }
+    if (/^\/api\/(efb\/nav\/(pair|pairs|unpair|want)|nav\/(ticket|flight|gsx|navproc|desk\/ws|reel\/(telemetry|clip)))\/?$/.test(new URL(req.url).pathname)) { try { return await navRoute(req, new URL(req.url), env, h); } catch (e) { return json({ error: e.message || 'Error' }, e.status || 500, h); } }
     /* the broadcast desk's overlay page, for OBS on the streaming pilot's PC (see desk.js) */
     if (/^\/live\/o\/[A-Za-z0-9_-]{24,40}(\/ws)?\/?$/.test(new URL(req.url).pathname)) { try { const r = await deskPublic(req, new URL(req.url), env); if (r) return r; } catch (e) { return json({ error: e.message || 'Error' }, 500, h); } }
     /* Polaris Cam on a pilot's simulator PC, sending its cockpit cameras to Flight Watch and Broadcast (see cam.js):

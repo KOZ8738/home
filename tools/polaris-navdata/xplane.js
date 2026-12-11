@@ -57,6 +57,10 @@ const DR = [
   ['wd', 'sim/cockpit2/gauges/indicators/wind_heading_deg_mag'], ['gf', 'sim/flightmodel/forces/g_nrml'],
   ['pbrk', 'sim/cockpit2/controls/parking_brake_ratio'], ['fob', 'sim/flightmodel/weight/m_fuel_total'],
   ['eng', 'sim/flightmodel/engine/ENGN_running'], ['icao', 'sim/aircraft/view/acf_ICAO'],
+  /* for the black box (blackbox.js): the gear lever, the flap and speedbrake levers (0-1; the speedbrake -0.5 armed),
+     the autopilot flying */
+  ['gear', 'sim/cockpit2/controls/gear_handle_down'], ['flaps', 'sim/cockpit2/controls/flap_ratio'],
+  ['sbrk', 'sim/cockpit2/controls/speedbrake_ratio'], ['ap', 'sim/cockpit2/autopilot/servos_on'],
 ];
 /* without these there is no PFD: keep waiting (X-Plane lists its datarefs once a flight is loaded) */
 const NEED = ['theta', 'phi', 'mpsi', 'gs', 'la', 'lo'];
@@ -66,7 +70,7 @@ const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const fx = (v, d) => (v == null ? null : +v.toFixed(d));
 
 /* one frame for the EFB, from the last values: the fields and units of the EFB's bpDecode, plus what Ground needs (ac,
-   pbrk, eng, fob). td: the vertical speed at the last touchdown ({ v, at }), given as tdv for 5 s after it */
+   pbrk, eng, fob) and the black box (gear, flaps, sp, ap: null when X-Plane does not give them). td: the vertical speed at the last touchdown ({ v, at }), given as tdv for 5 s after it */
 function frameOf(v, now, td) {
   const th = n(v.psi), mh = n(v.mpsi), mv = th != null && mh != null ? wrap180(th - mh) : 0, gsms = n(v.gs) || 0;
   const ias = n(v.ias) != null ? v.ias : n(v.ias2);
@@ -85,6 +89,7 @@ function frameOf(v, now, td) {
     wsp: Math.round(n(v.wsp) || 0), wd: Math.round(wrap((n(v.wd) || 0) + mv)), gf: fx(n(v.gf) != null ? v.gf : 1, 2),
     tdv: td && now - td.at < 5000 ? td.v : 0,
     ac, pbrk: (n(v.pbrk) || 0) > 0.5 ? 1 : 0, eng, fob: Math.round(n(v.fob) || 0),
+    gear: n(v.gear) == null ? null : v.gear ? 1 : 0, flaps: fx(n(v.flaps), 2), sp: fx(n(v.sbrk), 2), ap: n(v.ap) == null ? null : v.ap ? 1 : 0,
   };
 }
 

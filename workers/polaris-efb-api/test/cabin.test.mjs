@@ -1010,7 +1010,8 @@ await test('wiring: index.js exports Cabin and routes /live/cabin/; wrangler.tom
   const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(toml, /name = "CABIN"\nclass_name = "Cabin"/); assert.match(toml, /\[\[migrations\]\]\ntag = "cabin-v1"\nnew_sqlite_classes = \["Cabin"\]/);
   const tags = [...toml.matchAll(/^tag = "([^"]+)"/gm)].map((m) => m[1]);
-  assert.equal(new Set(tags).size, tags.length); assert.equal(tags.at(-1), 'cabin-v1'); assert.ok(tags.indexOf('photos-v1') === tags.length - 2);
+  /* cabin-v1 right after photos-v1, the ones after it newer (Black Box Theater's reel-v1, Dec 2026) */
+  assert.equal(new Set(tags).size, tags.length); assert.ok(tags.includes('cabin-v1')); assert.equal(tags.indexOf('cabin-v1'), tags.indexOf('photos-v1') + 1);
   assert.equal(toml.match(/class_name = "Cabin"/g).length, 1);
   const mail = readFileSync(new URL('../src/mail.js', import.meta.url), 'utf8');
   assert.match(mail, /\[\/\^\\\/admin\\\/api\\\/cabin\$\/, \['bc'\]\]/); assert.match(mail, /if \(path === '\/admin\/api\/cabin'\) return 'live';/);

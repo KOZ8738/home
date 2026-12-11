@@ -37,6 +37,8 @@
    desk, even with no EFB here.
    With Polaris Cam on this PC too, and a scene called REPLAY in OBS, the landing is played again on air in OBS 12 s
    after the touchdown, from the last minute Polaris Cam keeps (replay.js).
+   Paired with the EFB server, it records each flight (5 times a second) for the Operations admin's Black Box Theater:
+   sent when the landing is over, with the moments the server's FOQA flags cut from Polaris Cam's video (blackbox.js).
    (--replay-info F: Polaris Cam's replay.json, for the tests; %LOCALAPPDATA%\\Polaris Cam\\replay.json otherwise) */
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
@@ -47,6 +49,7 @@ const { Cloud, dpapi } = require('./cloud');
 const { ObsLink } = require('./obs');
 const { Desk } = require('./desk');
 const { Replay } = require('./replay');
+const { BlackBox } = require('./blackbox');
 /* SimConnect is for MSFS on Windows; without it (another system, or a build without it) only X-Plane is read */
 let SC = null, ProcReader = null;
 try { SC = require('node-simconnect'); ({ ProcReader } = require('./navdata')); } catch (e) { SC = null; }
@@ -113,13 +116,13 @@ function tell(msg) { const s = JSON.stringify(msg); for (const c of S.clients) t
 /* the live values, to the pages that asked for them (MSFS's while it runs, X-Plane's otherwise) */
 function live(f, from) {
   if (from !== 'msfs' && S.handle) return;
-  CLOUD.onFrame(f, from === 'msfs' ? 'msfs' : 'xp'); DESK.onFrame(f); REPLAY.onFrame(f);
+  CLOUD.onFrame(f, from === 'msfs' ? 'msfs' : 'xp'); DESK.onFrame(f); REPLAY.onFrame(f); BLACKBOX.onFrame(f, from === 'msfs' ? 'msfs' : 'xp');
   const s = JSON.stringify({ cmd: 'live', f }); for (const c of S.clients) if (c.live) try { c.send(s); } catch (e) { /* gone */ }
 }
 function gsxOut(m) { CLOUD.onGsx(m); const s = JSON.stringify({ cmd: 'gsx', v: m.v, g: m.g }); for (const c of S.clients) if (c.gsx) try { c.send(s); } catch (e) { /* gone */ } }
 /* what the pages want, from the simulators */
 function applyWant() {
-  const L = [...S.clients].some((c) => c.live) || CLOUD.wantLive || DESK.wantLive || REPLAY.wantLive, G = [...S.clients].some((c) => c.gsx) || CLOUD.wantGsx;
+  const L = [...S.clients].some((c) => c.live) || CLOUD.wantLive || DESK.wantLive || REPLAY.wantLive || BLACKBOX.wantLive, G = [...S.clients].some((c) => c.gsx) || CLOUD.wantGsx;
   XP.want(L && !S.handle);
   if (S.live) try { S.live.want(L, G); } catch (e) { log('MSFS:', e.message); }
 }
@@ -135,6 +138,8 @@ const OBS = new ObsLink({ log, changed: () => { tell(hello()); DESK.obsChanged()
 const DESK = new Desk({ log, version: VERSION, server: () => CLOUD.server, api: (m, p, b) => CLOUD.api(m, p, b), obs: OBS, remote: () => OBSCFG.remote, changed: () => { applyWant(); tell(hello()); }, take: (name) => REPLAY.take(name) });
 /* the landing again, on air in OBS (replay.js) */
 const REPLAY = new Replay({ log, obs: OBS, desk: DESK, info: opt('--replay-info'), dir: LOG_DIR, changed: () => applyWant() });
+/* the flight recorded for the Black Box Theater, with Polaris Cam's clips of what the server flags (blackbox.js) */
+const BLACKBOX = new BlackBox({ log, dir: LOG_DIR, info: opt('--replay-info'), cloud: CLOUD, procs: (ic) => procs(ic), changed: () => applyWant() });
 async function obsLoad() {
   try {
     const j = JSON.parse(fs.readFileSync(OBS_FILE, 'utf8'));
@@ -298,7 +303,7 @@ function shutdown(why) {
   if (S.closing) return; S.closing = true; log(why);
   try { XP.stop(); } catch (e) { /* stopped */ }
   try { CLOUD.stop(); } catch (e) { /* stopped */ }
-  try { REPLAY.stop(); DESK.stop(); OBS.stop(); } catch (e) { /* stopped */ }
+  try { BLACKBOX.stop(); REPLAY.stop(); DESK.stop(); OBS.stop(); } catch (e) { /* stopped */ }
   try { if (S.live) S.live.stop(); if (S.handle) S.handle.close(); } catch (e) { /* closed */ }
   for (const c of S.clients) try { c.close(1001, 'closing'); } catch (e) { /* gone */ }
   try { if (wss) wss.close(); } catch (e) { /* closed */ }

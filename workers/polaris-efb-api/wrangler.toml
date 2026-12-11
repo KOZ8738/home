@@ -20,6 +20,8 @@ id = "f07c7d20558c4ecf84df98ddb5ea235a"
 # AIP Japan charts uploaded on /admin › Nav Data (src/jpcharts.js); private, read only through the Worker.
 # Also the pilots' photos (EFB › Photos, Dec 2026, src/photos.js), under photos/ (the charts are under jp/, cn/, ea/),
 # so nothing has to be set up for them. A lifecycle rule on this bucket that deletes old objects must leave photos/ out.
+# Black Box Theater's recordings and clips (Operations › Replays, src/reel.js) are here too, under reels/ (the latest 100
+# flights; older ones are deleted by the Worker): a lifecycle rule must leave reels/ out as well.
 # (To give the photos a bucket of their own later: create it, bind it here as PHOTO_BUCKET and move photos/ into it.)
 [[r2_buckets]]
 binding = "CHARTS"
@@ -85,6 +87,13 @@ class_name = "PhotoAlbum"
 [[durable_objects.bindings]]
 name = "CABIN"
 class_name = "Cabin"
+
+# REEL   Black Box Theater (Operations › Replays, Dec 2026): one object, "reels", with the index of the flights Polaris
+#        Navdata recorded (the latest 100) and what the FOQA rules found in them; the recordings and Polaris Cam's clips
+#        are in R2 (CHARTS, under reels/). Nothing to set up: the deploy creates it (migration "reel-v1" below). See src/reel.js.
+[[durable_objects.bindings]]
+name = "REEL"
+class_name = "FlightReel"
 
 # EMAIL  the AIRAC reminder emails to the staff who may update Nav Data (src/airacmail.js), and the task emails to the
 #        staff a task concerns (src/taskmail.js), Cloudflare Email Service.
@@ -156,6 +165,10 @@ new_sqlite_classes = ["PhotoAlbum"]
 [[migrations]]
 tag = "cabin-v1"
 new_sqlite_classes = ["Cabin"]
+
+[[migrations]]
+tag = "reel-v1"
+new_sqlite_classes = ["FlightReel"]
 
 # Workers Logs: every request's and cron run's console output and errors, searchable in the dashboard
 # (Workers & Pages > polaris-efb-api > Observability). On Workers Paid: 20 million log lines a month, kept 7 days.

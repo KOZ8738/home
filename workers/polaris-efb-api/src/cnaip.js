@@ -18,8 +18,21 @@
    The pilots' side is for signed-in pilots only, because the data comes from AIPs that need an account:
      GET /api/efb/aip/ifr?lv=H|L&cell=lat,lon  airways, fixes and navaids of every region in one IFR cell
                                                 (/api/efb/cn/ifr is the same, for EFBs from before Japan)
+     GET /api/efb/aip/ifr?lv=H|L&cells=lat,lon;lat,lon;...  up to 16 cells in one request (one CORS preflight):
+                                                { lv, cycle, cycles, cells: { "lat,lon": what cell= answers, ... } }
      GET /api/efb/cn/asp, /api/efb/jp/asp      the airspace
-     GET /api/efb/cn/apt?icao=ZGSZ             runways with declared distances, ILS and approach frequencies */
+     GET /api/efb/cn/apt?icao=ZGSZ             runways with declared distances, ILS and approach frequencies
+
+   Kept so the map does not wait (Dec 2026), always after the sign-in is checked (index.js reads the session before
+   calling cnPublic; a signed-out request is answered before anything is read or kept):
+     - an isolate keeps up to 32 parsed 8-degree cells for 10 minutes (MEMO), so the four 4-degree quarters and the
+       8-degree cell of one place read and parse its KV key once; reads of one request share one read on its way;
+     - the edge (caches.default) keeps each cell's answer and each region's airspace for 7 days, under a key naming
+       the AIRAC in force and when it was uploaded (cycle.at): a new AIRAC coming into force, or an AIRAC uploaded
+       again, is a new key, so nothing stale is served and nothing is purged;
+     - the EFB may keep an answer for a day (private, never past the next AIRAC's effective time) and asks again with
+       its ETag (304). A failed read (503) is never kept anywhere, and neither is a cell the index names that KV
+       does not have yet (KV can be a minute behind an upload). */
 import { kvJson, StoreError } from './kvread.js';
 import { docEdit, docView, hasLedger, kvRetire } from './ledger.js';
 
@@ -52,6 +65,37 @@ export function cnActive(idx, now) {
 const cellOk = (k) => /^-?\d{1,2},-?\d{1,3}$/.test(k) && +k.split(',')[0] % 8 === 0 && +k.split(',')[1] % 8 === 0;
 const lineS = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
 const setIdx = (rg, v) => { IDX[rg] = { v, t: Date.now() }; delete APT[rg]; };
+
+/* ---- what is kept for the pilots' side (see the top) ---- */
+const AIPV = 1;                                        /* the answers' format: changed, nothing kept from before is used */
+const EDGE = 'https://cache.polaris.internal/', EDGE_TTL = 7 * 86400, CLIENT_TTL = 86400;
+const MEMO = new Map(), MEMO_MAX = 32, MEMO_TTL = 600_000;   /* '<rg>:<ver>:<lat>,<lon>' -> { t, v } (finished reads only) */
+function memoGet(k) {
+  const e = MEMO.get(k); if (!e) return null;
+  MEMO.delete(k); if (Date.now() - e.t > MEMO_TTL) return null;
+  MEMO.set(k, e); return e.v;                          /* used last: kept longest */
+}
+function memoSet(k, v) { MEMO.delete(k); MEMO.set(k, { t: Date.now(), v }); while (MEMO.size > MEMO_MAX) MEMO.delete(MEMO.keys().next().value); }
+/* which upload of which AIRAC: the cycle and when it was uploaded, so the same AIRAC uploaded again is new too */
+const verOf = (act) => (act ? act.cycle + '.' + Math.max(0, Math.floor(+act.at || 0)).toString(36) : '-');
+/* seconds until the next uploaded AIRAC comes into force (Infinity when none is waiting) */
+function untilNext(idx, now) {
+  let t = Infinity; for (const c of (idx && idx.cycles) || []) { const e = Date.parse(c.eff); if (e > now && e - now < t) t = e - now; }
+  return t / 1000;
+}
+const edge = () => (typeof caches !== 'undefined' && caches && caches.default) || null;
+async function edgeGet(key) {
+  const c = edge(); if (!c) return null;
+  try { const r = await c.match(new Request(key)); return r ? await r.text() : null; } catch (e) { return null; }
+}
+async function edgePut(key, body, ctx) {
+  const c = edge(); if (!c) return;
+  const p = c.put(new Request(key), new Response(body, { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=' + EDGE_TTL } })).catch(() => {});
+  if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p;
+}
+const etagIn = (req) => String(req.headers.get('If-None-Match') || '').split(',').map((s) => s.trim().replace(/^W\//, ''));
+const varyOf = (h) => ((h && h.Vary) ? h.Vary + ', Authorization' : 'Authorization');
+async function hashHex(t) { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(d)].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join(''); }
 
 /* KV keys the index no longer names: deleted now once KV's copy of the index has the change (r.kvSynced, ledger.js
    docEdit); while it has not, pilots reading that copy may still be sent to them, so KV lets them go by itself in an
@@ -148,24 +192,50 @@ async function cnAdminRun(req, path, env, by) {
   await Promise.all(gone.map((c) => dropCycle(env, rg, c, r).catch(() => {})));
   return jsonRes({ ok: true, cycle, eff, active: (cnActive(out, now) || {}).cycle || null, cycles: out.cycles });
 }
-/* one region's rows for one IFR cell: { cn: 'ok'|'none'|'outside', cycle, routes, fixes, navs } */
-async function regionCell(env, rg, la, lo, sz) {
-  const R = AIP_REG[rg], b = R.box, none = (why, cy) => ({ cn: why, cycle: cy || null, routes: [], fixes: [], navs: [] });
-  if (la + sz <= b[0] || la >= b[2] || lo + sz <= b[1] || lo >= b[3]) return none('outside');
-  const act = cnActive(await cnIndex(env, false, rg));
+/* an IFR cell (sz degrees) that touches the region's box */
+const touches = (rg, la, lo, sz) => { const b = AIP_REG[rg].box; return !(la + sz <= b[0] || la >= b[2] || lo + sz <= b[1] || lo >= b[3]); };
+const SETTLE_MS = 120_000;
+const settled = (act, now = Date.now()) => !act || !act.at || now - act.at >= SETTLE_MS;
+/* one 8-degree cell of an uploaded AIRAC, parsed: from the isolate's MEMO, from a read this request already has on its
+   way (run: a Map per request; a promise is never shared between requests), or read from KV. null: the index names
+   it but KV does not have it (yet); not kept. A failed read throws StoreError (503) and is not kept either. */
+async function parentCell(env, rg, act, pk, run) {
+  const k = rg + ':' + verOf(act) + ':' + pk, stable = settled(act), hit = stable ? memoGet(k) : null;
+  if (hit) return hit;
+  if (run && run.has(k)) return run.get(k);
+  const p = (async () => {
+    /* no KV cacheTtl: the 7-day edge cache and MEMO serve warm reads, so a re-upload of the same AIRAC never reads
+       an hour-old KV copy and pins it into the edge cache under the new version key */
+    const d = await kvJson(env.STORE, AIP_REG[rg].p + 'c:' + act.cycle + ':' + pk, { shape: 'object', msg: down(rg) });
+    if (!d) return null;
+    const arr = (x) => Object.freeze(Array.isArray(x) ? x : []);
+    /* frozen: what is shared between requests is never changed by one of them (a 4-degree quarter is a new list) */
+    const v = Object.freeze({ routes: arr(d.routes), fixes: arr(d.fixes), navs: arr(d.navs) });
+    if (stable) memoSet(k, v); return v;
+  })();
+  if (run) { run.set(k, p); p.catch(() => {}); }
+  return p;
+}
+/* one region's rows for one IFR cell: { cn: 'ok'|'none'|'outside', cycle, routes, fixes, navs, miss? } (miss: the
+   index names the 8-degree cell but KV did not have it; the answer is not kept). act: the region's AIRAC in force,
+   when the caller has read it already (undefined: read here) */
+async function regionCell(env, rg, la, lo, sz, act, run) {
+  const none = (why, cy) => ({ cn: why, cycle: cy || null, routes: [], fixes: [], navs: [] });
+  if (!touches(rg, la, lo, sz)) return none('outside');
+  if (act === undefined) act = cnActive(await cnIndex(env, false, rg));
   if (!act) return none('none');
   const pk = (Math.floor(la / 8) * 8) + ',' + (Math.floor(lo / 8) * 8);
+  /* the index says which 8-degree cells the AIRAC has: one it does not have is not read */
   if (!(act.cells || []).includes(pk)) return none('ok', act.cycle);
-  /* a cell that cannot be read is an error (503, not kept by the EFB), never an empty cell it would keep for half an hour */
-  const d = await kvJson(env.STORE, R.p + 'c:' + act.cycle + ':' + pk, { shape: 'object', msg: down(rg), get: { cacheTtl: 3600 } }) || { routes: [], fixes: [], navs: [] };
-  let routes = d.routes || [], fixes = d.fixes || [], navs = d.navs || [];
+  const d = await parentCell(env, rg, act, pk, run);
+  let routes = d ? d.routes : [], fixes = d ? d.fixes : [], navs = d ? d.navs : [];
   if (sz === 4) { /* a 4-degree cell is a quarter of an 8-degree one */
     const inC = (x, y) => y >= la && y < la + 4 && x >= lo && x < lo + 4;
     routes = routes.filter((r) => { let x0 = 999, x1 = -999, y0 = 999, y1 = -999; (r[9] || []).forEach((g) => g.forEach((p) => { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }));
       return x1 >= lo && x0 < lo + 4 && y1 >= la && y0 < la + 4; });
     fixes = fixes.filter((f) => inC(f[2], f[3])); navs = navs.filter((n) => inC(n[4], n[5]));
   }
-  return { cn: 'ok', cycle: act.cycle, routes, fixes, navs };
+  return { cn: 'ok', cycle: act.cycle, routes, fixes, navs, ...(d ? {} : { miss: true }) };
 }
 
 /* named points (fixes and navaids) within km of a place, from the AIP data of China and Japan, for lining charts up
@@ -185,40 +255,116 @@ export async function aipPoints(env, lat, lon, km = 300) {
 }
 
 /* pilots: GET /api/efb/aip/ifr, /api/efb/cn/*, /api/efb/jp/asp (signed in). index.js calls this outside its own catch,
-   so a storage error is answered here: JSON 503 with the CORS headers, never an exception or an empty answer */
-export async function cnPublic(req, url, env, h, me) {
-  try { return await cnPublicRun(req, url, env, h, me); }
+   so a storage error is answered here: JSON 503 with the CORS headers, never an exception or an empty answer (and
+   never kept: jsonRes says no-store, and nothing that failed is put in the edge cache or the MEMO) */
+export async function cnPublic(req, url, env, h, me, ctx) {
+  try { return await cnPublicRun(req, url, env, h, me, ctx); }
   catch (e) { if (!(e instanceof StoreError)) console.warn('[aip]', e && e.message); return jsonRes({ error: e instanceof StoreError ? e.message : 'AIP data is not available right now' }, e instanceof StoreError ? e.status : 500, h); }
 }
-async function cnPublicRun(req, url, env, h, me) {
+const CELLS_MAX = 16;
+/* one IFR cell's answer as cell= gives it: { body (JSON text), keep }, from the edge, or made (the regions at once) and
+   kept there. keep false: the index names an 8-degree cell KV did not have (yet), and the answer is kept nowhere, not
+   by the EFB either. c = { la, lo, inside: the regions it touches }; vers[rg] = { act, v } */
+async function ifrCellBody(env, kind, lv, c, vers, run, ctx) {
+  const sz = lv === 'H' ? 8 : 4, key = EDGE + 'aip-ifr/v' + AIPV + '/' + kind + '/' + Object.keys(AIP_REG).map((rg) => (c.inside.includes(rg) ? vers[rg].v : '-')).join('/') + '/' + lv + '/' + c.la + ',' + c.lo;
+  const stable = c.inside.every((rg) => settled(vers[rg].act));
+  if (stable && c.inside.length) { const hit = await edgeGet(key); if (hit != null) return { body: hit, keep: true }; }
+  const out = { lv, cell: [c.la, c.lo], routes: [], fixes: [], navs: [], cn: c.inside.length ? 'none' : 'outside', cycle: null, cycles: {} };
+  /* China and Japan read at once; put together in the regions' order, as before */
+  const rs = await Promise.all(c.inside.map((rg) => regionCell(env, rg, c.la, c.lo, sz, vers[rg].act, run)));
+  let keep = stable;
+  rs.forEach((r, i) => {
+    if (r.miss) keep = false;
+    if (r.cn !== 'ok') return;
+    out.cn = 'ok'; out.cycles[c.inside[i]] = r.cycle; if (!out.cycle) out.cycle = r.cycle;
+    out.routes.push(...r.routes); out.fixes.push(...r.fixes); out.navs.push(...r.navs);
+  });
+  const body = JSON.stringify(out);
+  if (keep && c.inside.length) await edgePut(key, body, ctx);
+  return { body, keep };
+}
+/* the AIRAC in force in each of these regions (their indexes at once): { rg: { act, v } }, and how long the EFB may
+   keep what it is given: a day at most, never past the time the next uploaded AIRAC comes into force */
+async function regionVers(env, rgs) {
+  const now = Date.now(), vers = {}; let left = CLIENT_TTL;
+  await Promise.all(rgs.map(async (rg) => {
+    const idx = await cnIndex(env, false, rg), act = cnActive(idx, now);
+    vers[rg] = { act, v: verOf(act) }; left = Math.min(left, untilNext(idx, now));
+  }));
+  return { vers, age: Math.max(0, Math.floor(left)) };
+}
+/* "lat,lon;lat,lon": every cell on the grid and on the earth, each once, at most CELLS_MAX; null when not */
+function cellList(s, sz) {
+  if (!s || s.length > 400) return null;
+  const out = [], seen = new Set();
+  for (const part of s.split(';')) {
+    const m = part.match(/^(-?\d{1,2}),(-?\d{1,3})$/); if (!m) return null;
+    const la = +m[1] + 0, lo = +m[2] + 0;              /* + 0: "-0" is 0 */
+    if (la % sz || lo % sz || la < -90 || la + sz > 90 || lo < -180 || lo + sz > 180) return null;
+    const k = la + ',' + lo; if (seen.has(k)) continue;
+    seen.add(k); out.push({ la, lo, k });
+  }
+  return out.length && out.length <= CELLS_MAX ? out : null;
+}
+async function cnPublicRun(req, url, env, h, me, ctx) {
   if (req.method !== 'GET') return jsonRes({ error: 'Method not allowed' }, 405, h);
-  const path = url.pathname.replace(/\/+$/, ''), priv = { 'Cache-Control': 'private, max-age=1800', Vary: 'Authorization' };
+  const path = url.pathname.replace(/\/+$/, ''), vary = varyOf(h), priv = { 'Cache-Control': 'private, max-age=1800', Vary: vary };
   if (path === '/api/efb/aip/ifr' || path === '/api/efb/cn/ifr') {
     const lv = url.searchParams.get('lv') === 'H' ? 'H' : 'L', sz = lv === 'H' ? 8 : 4;
-    const m = String(url.searchParams.get('cell') || '').match(/^(-?\d{1,2}),(-?\d{1,3})$/); if (!m) return jsonRes({ error: 'cell=lat,lon' }, 400, h);
-    const la = +m[1], lo = +m[2]; if (la % sz || lo % sz) return jsonRes({ error: 'cell must be on the ' + sz + ' degree grid' }, 400, h);
-    const regs = path === '/api/efb/cn/ifr' ? ['cn'] : Object.keys(AIP_REG);
-    const inside = regs.filter((rg) => { const b = AIP_REG[rg].box; return !(la + sz <= b[0] || la >= b[2] || lo + sz <= b[1] || lo >= b[3]); });
-    const out = { lv, cell: [la, lo], routes: [], fixes: [], navs: [], cn: inside.length ? (me ? 'none' : 'signin') : 'outside', cycle: null, cycles: {} };
-    if (inside.length && me) {
-      for (const rg of inside) {
-        const r = await regionCell(env, rg, la, lo, sz);
-        if (r.cn !== 'ok') continue;
-        out.cn = 'ok'; out.cycles[rg] = r.cycle; if (!out.cycle) out.cycle = r.cycle;
-        out.routes.push(...r.routes); out.fixes.push(...r.fixes); out.navs.push(...r.navs);
-      }
+    const kind = path === '/api/efb/cn/ifr' ? 'cn' : 'aip', regs = kind === 'cn' ? ['cn'] : Object.keys(AIP_REG);
+    const many = url.searchParams.has('cells');
+    let list;
+    if (many) {
+      list = cellList(String(url.searchParams.get('cells') || ''), sz);
+      if (!list) return jsonRes({ error: 'cells=lat,lon;lat,lon;... (up to ' + CELLS_MAX + ' cells on the ' + sz + ' degree grid)' }, 400, h);
+    } else {
+      const m = String(url.searchParams.get('cell') || '').match(/^(-?\d{1,2}),(-?\d{1,3})$/); if (!m) return jsonRes({ error: 'cell=lat,lon' }, 400, h);
+      const la = +m[1], lo = +m[2]; if (la % sz || lo % sz) return jsonRes({ error: 'cell must be on the ' + sz + ' degree grid' }, 400, h);
+      list = [{ la, lo }];
     }
-    return jsonRes(out, 200, { ...h, ...priv });
+    list.forEach((c) => { c.inside = regs.filter((rg) => touches(rg, c.la, c.lo, sz)); });
+    /* signed out: no data, nothing read and nothing kept (a cell outside every region says so, as before) */
+    if (!me) {
+      const blank = (c) => ({ lv, cell: [c.la, c.lo], routes: [], fixes: [], navs: [], cn: c.inside.length ? 'signin' : 'outside', cycle: null, cycles: {} });
+      return jsonRes(many ? { lv, cycle: null, cycles: {}, cells: Object.fromEntries(list.map((c) => [c.k, blank(c)])) } : blank(list[0]), 200, { ...h, Vary: vary });
+    }
+    /* signed in: which AIRACs (a region that cannot be read: 503, before anything is answered or kept) */
+    const rgs = regs.filter((rg) => list.some((c) => c.inside.includes(rg)));
+    const { vers, age } = await regionVers(env, rgs);
+    const vtag = rgs.map((rg) => rg + vers[rg].v).join('-') || 'x';
+    const etag = '"aip-v' + AIPV + '-' + kind + '-' + vtag + '-' + lv + '-' + (many ? 'n' + list.length + '-' + await hashHex(list.map((c) => c.k).join(';')) : list[0].la + '_' + list[0].lo) + '"';
+    const hd = { ...h, 'Cache-Control': 'private, max-age=' + age, Vary: vary, ETag: etag };
+    if (etagIn(req).includes(etag)) return new Response(null, { status: 304, headers: hd });
+    const run = new Map(), got = await Promise.all(list.map((c) => ifrCellBody(env, kind, lv, c, vers, run, ctx))), bodies = got.map((x) => x.body);
+    /* a cell KV did not have yet: asked again next time, not kept for a day nor answered 304 under this ETag */
+    if (got.some((x) => !x.keep)) { hd['Cache-Control'] = 'no-store'; delete hd.ETag; }
+    let body = bodies[0];
+    if (many) {
+      /* the AIRACs of the regions any of the cells is in (a cell in a region with an AIRAC in force says "ok" with it) */
+      const cycles = {}; rgs.forEach((rg) => { if (vers[rg].act) cycles[rg] = vers[rg].act.cycle; });
+      const cy = Object.values(cycles)[0] || null;
+      body = '{"lv":' + JSON.stringify(lv) + ',"cycle":' + JSON.stringify(cy) + ',"cycles":' + JSON.stringify(cycles) + ',"cells":{' + list.map((c, i) => JSON.stringify(c.k) + ':' + bodies[i]).join(',') + '}}';
+    }
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', ...hd } });
   }
   const pm = path.match(/^\/api\/efb\/(cn|jp)\/(asp|apt)$/); if (!pm) return jsonRes({ error: 'Not found' }, 404, h);
   const rg = pm[1], R = AIP_REG[rg];
   if (!me) return jsonRes({ error: 'Sign in to see ' + R.name + ' AIP data', signin: true }, 401, h);
-  const act = cnActive(await cnIndex(env, false, rg));
+  const idx = await cnIndex(env, false, rg), act = cnActive(idx);
   if (pm[2] === 'asp') {
     if (!act) return jsonRes({ cycle: null, fc: { type: 'FeatureCollection', features: [] } }, 200, { ...h, ...priv });
-    let raw; try { raw = await env.STORE.get(R.p + 'asp:' + act.cycle, { cacheTtl: 3600 }); } catch (e) { throw new StoreError(503, down(rg)); }
-    const body = '{"cycle":' + JSON.stringify(act.cycle) + ',"eff":' + JSON.stringify(act.eff) + ',"fc":' + (raw || '{"type":"FeatureCollection","features":[]}') + '}';
-    return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', ...h, ...priv } });
+    const ver = verOf(act), stable = settled(act), etag = '"aip-v' + AIPV + '-asp-' + rg + ver + '"';
+    const hd = { ...h, 'Cache-Control': stable ? 'private, max-age=' + Math.max(0, Math.floor(Math.min(CLIENT_TTL, untilNext(idx, Date.now())))) : 'no-store', Vary: vary, ...(stable ? { ETag: etag } : {}) };
+    if (stable && etagIn(req).includes(etag)) return new Response(null, { status: 304, headers: hd });
+    const key = EDGE + 'aip-asp/v' + AIPV + '/' + rg + '/' + ver;
+    let body = stable ? await edgeGet(key) : null;
+    if (body == null) {
+      let raw; try { raw = await env.STORE.get(R.p + 'asp:' + act.cycle); } catch (e) { throw new StoreError(503, down(rg)); }
+      body = '{"cycle":' + JSON.stringify(act.cycle) + ',"eff":' + JSON.stringify(act.eff) + ',"fc":' + (raw || '{"type":"FeatureCollection","features":[]}') + '}';
+      /* kept only when KV had it and the upload has settled across KV PoPs */
+      if (raw && stable) await edgePut(key, body, ctx); else { hd['Cache-Control'] = 'no-store'; delete hd.ETag; }
+    }
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', ...hd } });
   }
   if (!R.apt) return jsonRes({ error: 'Not found' }, 404, h);
   const icao = String(url.searchParams.get('icao') || '').trim().toUpperCase();

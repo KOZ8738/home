@@ -25,6 +25,7 @@
 import { ADMIN_HTML } from './admin.js';
 import { deskAdmin, deskRevoke } from './desk.js';
 import { camAdmin, camRevoke } from './cam.js';
+import { cabinAdmin } from './cabin.js';
 import { LIVE_JS } from './live-bundle.js';
 import { pmAdmin } from './pm.js';
 import { crew, mailTo, mailPayload, crewTo, toMatch } from './crew.js';
@@ -326,7 +327,8 @@ const roleName = (R, id) => id === 'admin' ? 'Administrator' : (own(R.roles, id)
    the From names and AOC templates (/admin/api/settings, edited in Messages) want Messages (roleNeeds: 'auto' and
    'settings'). So "settings" with Messages alone changes the From names and templates only, and with Gates alone
    nothing (it once let a role that sees only Gates or Messages reword the automatic messages and switch them).
-   Broadcast's own desk (/admin/api/desk, its channel on /admin/api/cam) wants Broadcast itself.
+   Broadcast's own desk (/admin/api/desk, its channel on /admin/api/cam, and its window seats on /admin/api/cabin)
+   wants Broadcast itself.
    Publishing tasks is from Tasks, which every role sees. Administrators (and the owners) see every page, so may do
    everything. */
 export const ACT_PAGES = { live: ['bc', 'fw'], msg: ['comms', 'fw'], gates: ['gates', 'fw'], delay: ['fw', 'reports'], docs: ['docs'], docsdel: ['docs'], cal: ['cal'], navdata: ['navdata'], pilots: ['pilots'], photos: ['photos'], settings: ['settings', 'comms'] };
@@ -395,6 +397,8 @@ const READS = [
   [/^\/admin\/api\/desk(\/|$)/, ['bc']],
   /* Polaris Cam: Broadcast's own channel is for Broadcast (checked again in cam.js), the pilots' for Flight Watch too */
   [/^\/admin\/api\/cam(\/|$)/, ['bc', 'fw']],
+  /* Cabin Window Seats (cabin.js): Broadcast's own */
+  [/^\/admin\/api\/cabin$/, ['bc']],
 ];
 const readPages = (path) => { for (const [re, p] of READS) if (re.test(path)) return p; return null; };
 /* the classes the admin page hides what a role does not see or may not change by (Settings › Roles) */
@@ -406,6 +410,7 @@ function roleNeeds(method, path) {
   if (method === 'GET' || method === 'HEAD' || path === '/admin/api/aoctpl/preview' || path === '/admin/api/aoctpl/convert' || path === '/admin/api/stands/try') return 'read';
   if (path === '/admin/api/desk') return 'live';
   if (path === '/admin/api/cam') return 'live';
+  if (path === '/admin/api/cabin') return 'live';
   if (/^\/admin\/api\/(mail|aoc|inbox)(\/|$)/.test(path)) return 'msg';
   if (path === '/admin/api/stands') return 'stands';
   if (/^\/admin\/api\/stands\//.test(path)) return 'gates';
@@ -642,6 +647,9 @@ export async function mailAdmin(req, url, env, opts) {
   /* directing the desk is Broadcast's: "direct the live broadcast" and Broadcast itself (ACT_PAGES lets "live" in with
      Flight Watch too, for the pilots' camera links) */
   if (path === '/admin/api/desk' || path === '/admin/api/desk/ws') return deskAdmin(req, url, env, who, perm.can.includes('live') && (role === 'admin' || perm.pages.includes('bc')), exp);
+  /* Cabin Window Seats (cabin.js): seen by whoever sees Broadcast (READS), changed as the desk is: "direct the live
+     broadcast" and Broadcast itself; JSON only (and mail.js turns cross-site requests away, above) */
+  if (path === '/admin/api/cabin') return cabinAdmin(req, url, env, who, perm.can.includes('live') && (role === 'admin' || perm.pages.includes('bc')));
   /* Polaris Cam's cockpit cameras (cam.js): Broadcast's own channel for whoever sees Broadcast, each pilot's for whoever
      sees Flight Watch or Broadcast (READS), and who is online for both; the links for those who may direct */
   if (path === '/admin/api/cam' || path === '/admin/api/cam/ws' || path === '/admin/api/cam/online') return camAdmin(req, url, env, who, perm.can.includes('live'), role === 'admin' || perm.pages.includes('bc'), exp);

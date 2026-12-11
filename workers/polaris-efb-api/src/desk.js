@@ -16,7 +16,13 @@
    allowed on the EFB on that PC), and the auto director's rules (Navdata switches by the flight's phase itself).
    Kept in the Durable Object's storage: cfg { on, pilot, title, sub, ov:{lt,data,map,live}, auto:{on,every,rules},
    slate, token, by, at, ver } and the track flown for the overlay's map (a point every 20 s, for the plan loaded).
-   Not kept: OBS's pictures (the last of each scene, in memory only), its numbers, the last 100 events (in memory). */
+   Not kept: OBS's pictures (the last of each scene, in memory only), its numbers, the last 100 events (in memory).
+   Cabin Window Seats (cabin.js, Dec 2026) asks the desk two things, from inside the Worker only:
+     GET  https://desk/cabin               -> { on, pilot, fl: { alt, gs, ph } | null, flAt }   whose cameras the window
+                                              seats show (the streaming pilot, Option A) and the strip under the window
+     POST https://desk/spot { spot: { seat, name, side } | null }   the seat the director put on the overlay ("WINDOW
+                                              VIEW · SEAT 23A · <nickname>"), or none; kept in storage (spot) so the
+                                              overlay still shows it after the desk was away from memory */
 import { navWsTicketUser } from './auth.js';
 import { crew } from './crew.js';
 import { ADMIN_HTML } from './admin.js';
@@ -69,6 +75,12 @@ const statsIn = (s) => {
 const json = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const upgrade = (req) => (req.headers.get('Upgrade') || '').toLowerCase() === 'websocket';
 const stub = (env) => env.DESK.get(env.DESK.idFromName('desk'));
+/* the window seat on the overlay (cabin.js), as kept: a seat like 23A, a nickname of 12 characters at most, a side */
+export function spotIn(s) {
+  if (!s || typeof s !== 'object') return null;
+  const seat = String(s.seat || '').toUpperCase(); if (!/^([1-9]|[12][0-9]|30)[A-K]$/.test(seat)) return null;
+  return { seat, name: [...line(s.name, 40)].slice(0, 12).join(''), side: s.side === 'R' ? 'R' : 'L', at: +s.at || Date.now() };
+}
 /* an admin's WebSocket whose Cloudflare Access sign-in has run out (exp, in seconds, kept with the socket) is closed
    (P2, Nov 2026): the page signs in again, and comes back as its role is then */
 export const WS_EXPIRED = 'Session expired', WS_REVOKED = 'Your access changed';
@@ -132,12 +144,14 @@ export class LiveDesk {
     this.ctx = ctx; this.env = env; this.cfg = null; this.pc = null; this.pvw = ''; this.imgs = {}; this.logs = []; this.pend = new Map();
     this.expect = null; this.acted = {}; this.plan = undefined; this.planAt = 0; this.planBusy = false; this.oo = null; this.land = null; this.ooAt = 0; this.ooBusy = false;
     this.trk = null; this.trkKey = ''; this.trkAt = 0;
+    this.spot = undefined;       /* the window seat on the overlay (cabin.js), once read from storage */
     this.exps = new WeakMap();   /* each staff page's sign-in expiry (from its socket's attachment), read once */
     /* the pages' keep-alive, answered without waking the desk */
     try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')); } catch (e) { /* not on this runtime */ }
   }
   async conf() {
     if (!this.cfg) { this.cfg = norm(await this.ctx.storage.get('cfg')); if (!this.cfg.token) { this.cfg.token = newTok(); await this.ctx.storage.put('cfg', this.cfg); } }
+    if (this.spot === undefined) { let s = null; try { s = await this.ctx.storage.get('spot'); } catch (e) { s = null; } if (this.spot === undefined) this.spot = spotIn(s); }
     return this.cfg;
   }
   socks(tag, except) { return this.ctx.getWebSockets(tag).filter((w) => w !== except && w.readyState !== 2 && w.readyState !== 3); }
@@ -259,6 +273,14 @@ export class LiveDesk {
   async fetch(req) {
     const url = new URL(req.url), p = url.pathname, cfg = await this.conf();
     if (p === '/on') return json({ on: cfg.on && !!cfg.pilot && cfg.pilot === String(url.searchParams.get('u') || '').toUpperCase() });
+    /* Cabin Window Seats (cabin.js): whose cameras, and the strip under the window */
+    if (p === '/cabin') { const f = this.pc && this.pc.fl; return json({ on: cfg.on, pilot: cfg.pilot, fl: f ? { alt: f.alt, gs: f.gs, ph: this.pc.ph || '' } : null, flAt: (this.pc && this.pc.flAt) || 0 }); }
+    if (p === '/spot' && req.method === 'POST') {
+      const b = await req.json().catch(() => null), s = spotIn(b && b.spot);
+      this.spot = s; await this.ctx.storage.put('spot', s);
+      this.to(['ov'], { t: 'spot', spot: s });
+      return json({ ok: true, spot: s });
+    }
     if (p === '/state') { this.refreshFlight(); return json(this.snapshot(url.searchParams.get('role'))); }
     if (p === '/cfg' && req.method === 'POST') return this.setCfg(await req.json().catch(() => ({})));
     if (p === '/revoke' && req.method === 'POST') {
@@ -307,7 +329,7 @@ export class LiveDesk {
       if (url.searchParams.get('t') !== cfg.token) { server.accept(); server.close(4004, 'This overlay link is no longer in use'); return ok(); }
       this.ctx.acceptWebSocket(server, ['ov']);
       if (this.plan !== undefined) await this.loadTrk();
-      this.send(server, { t: 'ov', cfg: this.ovOut(), plan: this.plan || null, trk: this.trk || [], fl: this.pc ? this.pc.fl : null, ph: this.pc ? this.pc.ph : '' });
+      this.send(server, { t: 'ov', cfg: this.ovOut(), plan: this.plan || null, trk: this.trk || [], fl: this.pc ? this.pc.fl : null, ph: this.pc ? this.pc.ph : '', spot: this.spot || null });
       this.refreshFlight();
       return ok();
     }
@@ -456,8 +478,15 @@ html,body{margin:0;width:100vw;height:100vh;overflow:hidden;background:transpare
 #map .maplibregl-ctrl-attrib{font-size:.55rem;background:rgba(8,14,28,.55);color:#9FB4D0}#map .maplibregl-ctrl-attrib a{color:#9FB4D0}
 #map .maplibregl-ctrl-attrib-button{display:none}
 #map.off{visibility:hidden}
+#spot{position:absolute;left:3rem;top:6.4rem;display:flex;align-items:center;gap:.9rem;padding:.6rem 1.3rem .6rem .7rem;border-radius:999px;animation:spin .5s ease-out both}
+#spot .win{flex:none;width:2.1rem;height:2.7rem;border-radius:46%/38%;background:radial-gradient(ellipse at 50% 40%,#9ED8E0 0,#3C8C99 55%,#123A44 100%);box-shadow:0 0 0 .22rem #D9DEE3,0 0 0 .32rem rgba(0,0,0,.35);position:relative;overflow:hidden}
+#spot .win::after{content:"";position:absolute;left:0;right:0;top:0;height:28%;background:linear-gradient(#EEF1F3,#C9D0D6)}
+#spot small{display:block;font:600 .8rem/1.2 Jost,system-ui,sans-serif;letter-spacing:.22em;text-transform:uppercase;color:#7FD6DE}
+#spot b{display:block;font:500 1.5rem/1.25 Jost,system-ui,sans-serif;white-space:nowrap;max-width:36rem;overflow:hidden;text-overflow:ellipsis}#spot b span{color:#E2B86A}#spot b em{font-style:normal;color:#B9CBE3}
+@keyframes spin{from{opacity:0;transform:translateX(-1.5rem)}to{opacity:1;transform:none}}
 </style></head><body>
 <div id="live" hidden><div class="pill"><i></i>LIVE</div>${LOGO}</div>
+<div id="spot" class="glass" hidden><div class="win"></div><div><small>Window view · 全民靠窗座</small><b>Seat <span id="spotS"></span><em id="spotN"></em></b></div></div>
 <div id="map" class="off"></div>
 <div id="lt" hidden><div class="bar"></div><div class="in glass"><small>Polaris Airways</small><b id="ltT"></b><span id="ltS"></span></div></div>
 <div id="data" class="glass" hidden></div>
@@ -468,13 +497,15 @@ const T=location.pathname.split("/")[3]||"",DEMO=/[?&]demo=1(&|$)/.test(location
 const dbg=t=>{if(!DBG)return;let e=$("#dbg");if(!e){e=document.createElement("pre");e.id="dbg";e.style.cssText="position:absolute;left:3rem;top:6rem;max-width:60rem;white-space:pre-wrap;font:12px monospace;background:rgba(0,0,0,.7);color:#7FD6DE;padding:8px 10px;border-radius:6px;margin:0";document.body.appendChild(e)}e.textContent+=new Date().toISOString().slice(11,19)+" "+t+"\\n"};
 const esc=v=>String(v==null?"":v).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
 const PN={parked:"At the gate",taxi:"Taxiing",takeoff:"Takeoff",climb:"Climbing",cruise:"Cruising",descent:"Descending",approach:"On approach",landing:"Landing"};
-let C=null,P=null,F=null,PH="",TRK=[],map=null,laid=false,fitAt=0,ws=null,dead=false,plain=false,cv=null;
+let C=null,P=null,F=null,PH="",TRK=[],SPOT=null,map=null,laid=false,fitAt=0,ws=null,dead=false,plain=false,cv=null;
 const nm=(a,b,c,d)=>{const R=Math.PI/180,x=Math.sin((c-a)*R/2)**2+Math.cos(a*R)*Math.cos(c*R)*Math.sin((d-b)*R/2)**2;return 2*3440.065*Math.asin(Math.min(1,Math.sqrt(x)))};
 const k=v=>Math.round(v).toLocaleString("en-US"),hm=t=>new Date(t).toISOString().slice(11,16)+"Z";
 function eta(){const a=P&&P.arr;if(F&&!F.g&&F.gs>60&&a&&a.la!=null&&F.la!=null)return hm(Date.now()+nm(F.la,F.lo,a.la,a.lo)/F.gs*3600e3);return P&&P.inn?hm(P.inn):"—"}
 function paint(){
  const o=(C&&C.ov)||{},on=!!(C&&C.on);
  $("#live").hidden=!(on&&o.live);$("#lt").hidden=!(on&&o.lt);$("#data").hidden=!(on&&o.data);
+ /* the window seat the director put on air (Cabin Window Seats, cabin.js) */
+ $("#spot").hidden=!(on&&SPOT&&SPOT.seat);if(SPOT&&SPOT.seat){$("#spotS").textContent=SPOT.seat;$("#spotN").textContent=SPOT.name?" · "+SPOT.name:""}
  const hasMap=!!(P&&P.route&&P.route.length>1)||TRK.length>1||!!(F&&F.la!=null);$("#map").classList.toggle("off",!(on&&o.map&&hasMap&&laid));
  $("#ltT").textContent=(C&&C.title)||"First flight";
  const auto=P?[P.ac,[P.dep&&(P.dep.name||P.dep.icao),P.arr&&(P.arr.name||P.arr.icao)].filter(Boolean).join(" → ")].filter(Boolean).join(" · "):"";
@@ -529,13 +560,14 @@ function mapOn(){if(map||cv)return;if(typeof maplibregl==="undefined"){cvOn("not
  setTimeout(()=>{if(!laid&&map){plain=true;try{map.setStyle({version:8,sources:{},layers:[{id:"bg",type:"background",paint:{"background-color":"#0D1B2E"}}]})}catch(e){}}},12000)}catch(e){map=null;cvOn(e.message)}}
 function open(){if(dead)return;try{ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/live/o/"+T+"/ws")}catch(e){setTimeout(open,5000);return}
  ws.onmessage=e=>{let j;try{j=JSON.parse(e.data)}catch(x){return}
-  if(j.t==="ov"){if(j.cfg)C=j.cfg;if("plan"in j)P=j.plan;if(j.trk)TRK=j.trk;if("fl"in j)F=j.fl;if(j.ph!=null)PH=j.ph;fitAt=0}
+  if(j.t==="ov"){if(j.cfg)C=j.cfg;if("plan"in j)P=j.plan;if(j.trk)TRK=j.trk;if("fl"in j)F=j.fl;if(j.ph!=null)PH=j.ph;if("spot"in j)SPOT=j.spot;fitAt=0}
+  else if(j.t==="spot")SPOT=j.spot||null;
   else if(j.t==="fl"){F=j.f;PH=j.ph||PH}else if(j.t==="ph")PH=j.ph;else if(j.t==="plan"){P=j.plan;TRK=j.trk||[];fitAt=0}else if(j.t==="trk"&&j.p)TRK.push(j.p);else return;
   paint()};
  ws.onclose=e=>{ws=null;if(e.code===4004){dead=true;C=null;paint();return}setTimeout(open,3000)}}
 setInterval(()=>{if(ws&&ws.readyState===1)try{ws.send("ping")}catch(e){}},30000);
 if(DEMO){C={on:true,ov:{lt:true,data:true,map:true,live:true},title:"First flight",sub:""};P={ac:"A321",dep:{icao:"EDHI",name:"Hamburg Finkenwerder",la:53.535,lo:9.835},arr:{icao:"KJFK",name:"John F Kennedy Intl",la:40.64,lo:-73.78},route:[[53.535,9.835],[55.6,-2],[57,-15],[56.5,-30],[53,-45],[48,-56],[44.5,-63],[40.64,-73.78]],inn:Date.now()+4*3600e3};
- TRK=[[53.535,9.835],[54.6,4],[55.6,-2],[56.6,-10],[57,-15]];F={alt:37000,gs:452,h:268,k:266,mv:0,la:57,lo:-17,g:0,vs:0};PH="cruise"}
+ TRK=[[53.535,9.835],[54.6,4],[55.6,-2],[56.6,-10],[57,-15]];F={alt:37000,gs:452,h:268,k:266,mv:0,la:57,lo:-17,g:0,vs:0};PH="cruise";SPOT={seat:"23A",name:"Mango"}}
 else open();
 mapOn();paint()})();
 </script></body></html>`;

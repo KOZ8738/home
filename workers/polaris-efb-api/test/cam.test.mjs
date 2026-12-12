@@ -372,7 +372,7 @@ await test('H.264: Annex-B frames (00 00 00 01 or 00 00 01) pass, anything else 
   assert.deepEqual(helloIn({ cams: [{ i: 3, codec: 'h264' }, { i: 0 }] }).cams.map((c) => c.codec), ['jpeg', 'h264']);
 });
 
-await test('H.264 GOP: a page opened midway gets the GOP from the latest key frame at once; a new key frame replaces it; past 75 frames or 768 KB it is not kept and a key frame is asked for', async () => {
+await test('H.264 GOP: a page opened midway gets the GOP from the latest key frame at once; a new key frame replaces it; past 75 frames or 3 MiB it is not kept and a key frame is asked for', async () => {
   const R = mkRelay(), t = (await state(R, 'dir')).token, p = await pubJoin(R, t);
   await send(R, p, h264({ key: true, seq: 1 })); for (let s = 2; s <= 10; s++) await send(R, p, h264({ seq: s }));
   /* JPEG of another camera, kept as before */
@@ -399,17 +399,24 @@ await test('H.264 GOP: a page opened midway gets the GOP from the latest key fra
   assert.equal(late3.bins().filter((b) => camOf(b) === 0).length, 0);         /* no broken GOP */
   assert.deepEqual(keysTo(p), [{ t: 'key', cam: 0 }]);                        /* instead: a key frame, asked of Polaris Cam */
   await viewer(R, 'view'); assert.equal(keysTo(p).length, 1);                 /* a second page within the second: not again */
-  /* 768 KB: a 500 KB key frame and a 300 KB P frame are not kept together */
-  await send(R, p, h264({ key: true, seq: 200, size: 500 * 1024 })); assert.equal(R.relay.gop[0].frames.length, 1);
-  await send(R, p, h264({ seq: 201, size: 300 * 1024 }));
+  /* a GOP of Polaris Cam's 1080p (6.1 Mbit/s: a 300 KB key frame and 59 frames of 25 KB, about 1.8 MB) is kept whole,
+     and a page opening then gets all of it, with nothing asked */
+  await send(R, p, h264({ key: true, seq: 200, size: 300 * 1024, w: 1920, h: 1080 }));
+  for (let s = 201; s <= 259; s++) await send(R, p, h264({ seq: s, size: 25 * 1024, w: 1920, h: 1080 }));
+  assert.equal(R.relay.gop[0].frames.length, 60); assert.equal(R.relay.gop[0].cut, false);
+  const keysBefore = keysTo(p).length; NOW += 1001; const hd = await viewer(R, 'view');
+  assert.equal(hd.bins().filter((b) => camOf(b) === 0).length, 60); assert.equal(keysTo(p).length, keysBefore);
+  /* 3 MiB: a 1000 KB key frame and three 680 KB frames are kept (under 3 MiB with their headers), one more 100 KB is not */
+  await send(R, p, h264({ key: true, seq: 300, size: 1000 * 1024 }));
+  for (let s = 301; s <= 303; s++) await send(R, p, h264({ seq: s, size: 680 * 1024 }));
+  assert.equal(R.relay.gop[0].frames.length, 4); assert.equal(R.relay.gop[0].cut, false);
+  await send(R, p, h264({ seq: 304, size: 100 * 1024 }));
   assert.equal(R.relay.gop[0].cut, true); assert.equal(R.relay.gop[0].bytes, 0);
-  /* a key frame over 768 KB on its own is not kept at all */
-  await send(R, p, h264({ key: true, seq: 300, size: 800 * 1024 })); assert.equal(R.relay.gop[0].cut, true); assert.equal(R.relay.gop[0].frames.length, 0);
   NOW += 1001; const late4 = await viewer(R, 'view');
   assert.equal(late4.bins().filter((b) => camOf(b) === 0).length, 0); assert.equal(keysTo(p).length, 2);
-  /* never more than 768 KB a camera, whatever comes */
+  /* never more than 3 MiB a camera, whatever comes */
   await send(R, p, h264({ key: true, seq: 400, size: 100 * 1024 }));
-  for (let s = 401; s < 500; s++) { await send(R, p, h264({ seq: s, size: 20 * 1024 })); assert.ok(R.relay.gop[0].bytes <= 768 * 1024 && R.relay.gop[0].frames.length <= 75); }
+  for (let s = 401; s < 500; s++) { await send(R, p, h264({ seq: s, size: 20 * 1024 })); assert.ok(R.relay.gop[0].bytes <= 3 * 1024 * 1024 && R.relay.gop[0].frames.length <= 75); }
   /* Polaris Cam leaves: dropped */
   await leave(R, p); assert.deepEqual(R.relay.gop, [null, null, null, null]);
 });

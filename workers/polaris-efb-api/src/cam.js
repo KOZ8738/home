@@ -65,7 +65,7 @@
    Navdata pairing whose ticket signed it in, '' when the ticket said none or it came with a link); on a pilot's
    channel also unpaired { '*' | kid: at } (/revoke-pub, 2 minutes). Not kept: the pictures. In memory only, so a
    page opened midway shows something at once: a JPEG camera's latest picture; an H.264 camera's frames since its latest
-   key frame (the GOP: at most 75 frames and 768 KB a camera; past that it stops keeping them until the next key frame,
+   key frame (the GOP: at most 75 frames and 3 MiB a camera; past that it stops keeping them until the next key frame,
    and a page opening then asks Polaris Cam for one). Dropped when Polaris Cam leaves or comes back, and a camera's when
    its codec changes.
    A slow page is not sent more than it can take. JPEG: once 8 pictures of a camera have gone to it without an ack that
@@ -92,7 +92,9 @@
 import { navWsTicketUser } from './auth.js';
 
 const CAMS = 4, HDR = 16, MIN_LEN = HDR + 2, MIN_H264 = HDR + 5, MAX_LEN = 1048576, PROBE_MS = 3000, RING = 96;
-const LAG_JPEG = 8, LAG_H264 = 45, RESUME_H264 = 15, GOP_FRAMES = 75, GOP_BYTES = 768 * 1024, KEY_MS = 1000;
+/* GOP_BYTES: a whole GOP of Polaris Cam's 1080p (6.1 Mbit/s, a key frame every 60: about 1.6 MB, its bursts allowed
+   for; 768 KB held 540p's only, so a page opening on a 720p or 1080p camera waited for a key frame asked for) */
+const LAG_JPEG = 8, LAG_H264 = 45, RESUME_H264 = 15, GOP_FRAMES = 75, GOP_BYTES = 3 * 1024 * 1024, KEY_MS = 1000;
 export const CAM_GONE = 'This Polaris Cam link is no longer in use';
 export const CAM_TICKET = 'Polaris Cam ticket expired or invalid';
 export const CAM_UNPAIRED = 'Polaris Navdata on this PC was unpaired or signed out';
@@ -434,7 +436,7 @@ export class CamRelay {
     f.ring.push(fr.seq); if (f.ring.length > RING) f.ring.shift(); f.sent++;
     return true;
   }
-  /* a page opened midway: the camera's GOP so far, at once and in order. It is at most 75 frames and 768 KB, and is
+  /* a page opened midway: the camera's GOP so far, at once and in order. It is at most 75 frames and 3 MiB, and is
      counted as one picture out (by its last seq), so the page's first ack lets the live frames after it through */
   replay(ws, g) {
     const f = this.fl(ws)[g.frames[0].cam];

@@ -5447,33 +5447,33 @@ function wiPrefill(){const x=O(),W=wxFor(x),dep=W.find(a=>a[1]==="DEP"),dst=W.fi
 function wiColdCalc(){const el=N(WI.elev),t=N(WI.tad);const ok=el!=null&&t!=null;let isa="Enter the aerodrome elevation and temperature.";if(ok){const dev=t-(15-1.98*el/1000);isa=`ISA ${dev>=0?"+":"−"}${Math.abs(dev).toFixed(0)} °C`+(t>0?" · no correction above 0 °C":"")}
   const rows={};WI_ROWS.forEach(([k])=>{const a=N((WI.alt||{})[k]);let out="—",add="";if(ok&&a!=null&&a>el){const cr=Math.ceil(wiCorr(a,el,t)/10)*10;out=fmt(a+cr);add=cr?`+${fmt(cr)}`:"0"}else if(ok&&a!=null)out="below AD";rows[k]=[add,out]});return{isa,rows}}
 function wiColdOut(){const c=wiColdCalc();
-  const rows=WI_ROWS.map(([k,l])=>{const a=N((WI.alt||{})[k]);return `<tr><td>${l}</td><td><input class="wi-in" type="number" inputmode="numeric" data-wi="alt.${k}" value="${a??""}" placeholder="ft" aria-label="${l} published altitude"></td><td class="num" id="wiA_${k}">${c.rows[k][0]}</td><td class="num"><b id="wiF_${k}">${c.rows[k][1]}</b></td></tr>`}).join("");
-  return `<div class="wi-isa" id="wiIsa">${c.isa}</div>
-   <table class="tbl wi-tbl"><thead><tr><th>Fix</th><th>Published</th><th class="num">Corr.</th><th class="num">Fly</th></tr></thead><tbody>${rows}</tbody></table>`}
-function wiHotOut(){const r=hotLook(),t=HOT[WI.fl||"t1a"];if(r.msg)return `<div class="wi-res"><span>${r.msg}</span></div>`;
+  const rows=WI_ROWS.map(([k,l])=>{const a=N((WI.alt||{})[k]);return `<tr><td>${l}</td><td><input class="wo-in" type="number" inputmode="numeric" data-wi="alt.${k}" value="${a??""}" placeholder="ft" aria-label="${l} published altitude"></td><td class="num" id="wiA_${k}">${c.rows[k][0]}</td><td class="num"><b id="wiF_${k}">${c.rows[k][1]}</b></td></tr>`}).join("");
+  return `<div class="wo-isa" id="wiIsa">${c.isa}</div>
+   <table class="tbl wo-tbl"><thead><tr><th>Fix</th><th>Published</th><th class="num">Corr.</th><th class="num">Fly</th></tr></thead><tbody>${rows}</tbody></table>`}
+function wiHotOut(){const r=hotLook(),t=HOT[WI.fl||"t1a"];if(r.msg)return `<div class="wo-res"><span>${r.msg}</span></div>`;
   const st=WI.hotStart?new Date(WI.hotStart):null,now=Date.now();
   let timer="";if(st&&r.v){const el=Math.floor((now-WI.hotStart)/60000),lo=new Date(WI.hotStart+r.v[0]*60000),hi=new Date(WI.hotStart+r.v[1]*60000);
-    timer=`<div class="wi-timer${el>=r.v[1]?" over":el>=r.v[0]?" warn":""}"><span>Started ${pad(st.getUTCHours())}${pad(st.getUTCMinutes())}Z · ${el} min ago</span><b>Window ${pad(lo.getUTCHours())}${pad(lo.getUTCMinutes())}–${pad(hi.getUTCHours())}${pad(hi.getUTCMinutes())}Z</b></div>`}
-  return `<div class="wi-res${r.none?" none":""}"><small>${esc(t.name)}${r.conc?" · "+r.conc:""} · ${esc(r.band[1])}</small>
+    timer=`<div class="wo-timer${el>=r.v[1]?" over":el>=r.v[0]?" warn":""}"><span>Started ${pad(st.getUTCHours())}${pad(st.getUTCMinutes())}Z · ${el} min ago</span><b>Window ${pad(lo.getUTCHours())}${pad(lo.getUTCMinutes())}–${pad(hi.getUTCHours())}${pad(hi.getUTCMinutes())}Z</b></div>`}
+  return `<div class="wo-res${r.none?" none":""}"><small>${esc(t.name)}${r.conc?" · "+r.conc:""} · ${esc(r.band[1])}</small>
     ${r.none?`<b>No holdover time</b><span>${esc(r.why)}</span>`:`<b class="mono">${wiHM(r.v[0])} – ${wiHM(r.v[1])}</b><span>Holdover time, from the start of the final (anti-icing) fluid application.</span>`}</div>
-   ${r.v?`<div class="ms-btns wi-tb"><button type="button" data-wi-act="start">${st?"Restart":"Start"} timer</button>${st?`<button type="button" data-wi-act="stop">Clear</button>`:""}</div>${timer}`:""}
-   ${(r.notes||[]).map(n=>`<p class="wi-note">${esc(n)}</p>`).join("")}`}
+   ${r.v?`<div class="ms-btns wo-tb"><button type="button" data-wi-act="start">${st?"Restart":"Start"} timer</button>${st?`<button type="button" data-wi-act="stop">Clear</button>`:""}</div>${timer}`:""}
+   ${(r.notes||[]).map(n=>`<p class="wo-note">${esc(n)}</p>`).join("")}`}
 V.winter=()=>{wiPrefill();const tabs=`<div class="chips" role="group" aria-label="Winter Ops">${[["cold","Cold temperature"],["hot","Holdover time"]].map(t=>`<button data-wi-tab="${t[0]}" aria-pressed="${wiTab===t[0]}">${t[1]}</button>`).join("")}</div>`;
-  if(wiTab==="cold")return `<section class="card">${cardH("Winter Ops","Cold temperature correction")}<div class="card-b wi">${tabs}
-    <div class="wi-row"><label class="f">Aerodrome<input type="text" data-wi="ad" value="${esc(WI.ad||"")}" maxlength="4" placeholder="ICAO" autocapitalize="characters"></label>
+  if(wiTab==="cold")return `<section class="card">${cardH("Winter Ops","Cold temperature correction")}<div class="card-b wo">${tabs}
+    <div class="wo-row"><label class="f">Aerodrome<input type="text" data-wi="ad" value="${esc(WI.ad||"")}" maxlength="4" placeholder="ICAO" autocapitalize="characters"></label>
      <label class="f">Elev ft<input type="number" inputmode="numeric" data-wi="elev" value="${WI.elev??""}"></label>
      <label class="f">Temp °C<input type="number" inputmode="numeric" data-wi="tad" value="${WI.tad??""}"></label>
      <button class="btn" type="button" data-wi-act="fetch">Use METAR</button></div>
     <div id="wiOut">${wiColdOut()}</div>
-    <p class="wi-note">ICAO Doc 8168 formula (matches the published cold temperature table), rounded up to the next 10 ft. Correct all published altitudes and heights on the approach (DA/MDA included) when the aerodrome temperature is below ISA and at or below 0 °C, or as your procedure requires. Tell ATC before flying corrected altitudes; don’t correct altitudes ATC assigns while vectoring without their agreement.</p></div></section>`;
+    <p class="wo-note">ICAO Doc 8168 formula (matches the published cold temperature table), rounded up to the next 10 ft. Correct all published altitudes and heights on the approach (DA/MDA included) when the aerodrome temperature is below ISA and at or below 0 °C, or as your procedure requires. Tell ATC before flying corrected altitudes; don’t correct altitudes ATC assigns while vectoring without their agreement.</p></div></section>`;
   const t=HOT[WI.fl||"t1a"];
-  return `<section class="card">${cardH("Winter Ops","Holdover time")}<div class="card-b wi">${tabs}
-   <div class="wi-sub">Fluid</div><div class="chips" role="group">${Object.keys(HOT).map(k=>`<button data-wi-set="fl:${k}" aria-pressed="${(WI.fl||"t1a")===k}">${esc(HOT[k].name)}</button>`).join("")}</div>
-   ${t.conc?`<div class="wi-sub">Concentration (fluid/water)</div><div class="chips" role="group">${t.conc.map(c=>`<button data-wi-set="conc:${c}" aria-pressed="${(WI.conc||"100/0")===c}">${c}</button>`).join("")}</div>`:""}
-   <div class="wi-row one"><label class="f">Outside air temp °C<input type="number" inputmode="numeric" data-wi="oat" value="${WI.oat??""}"></label></div>
-   <div class="wi-sub">Weather</div><div class="chips wi-cond" role="group">${HOT_COND.map(c=>`<button data-wi-set="cond:${c[0]}" aria-pressed="${(WI.cond||"sl")===c[0]}">${esc(c[1])}</button>`).join("")}</div>
+  return `<section class="card">${cardH("Winter Ops","Holdover time")}<div class="card-b wo">${tabs}
+   <div class="wo-sub">Fluid</div><div class="chips" role="group">${Object.keys(HOT).map(k=>`<button data-wi-set="fl:${k}" aria-pressed="${(WI.fl||"t1a")===k}">${esc(HOT[k].name)}</button>`).join("")}</div>
+   ${t.conc?`<div class="wo-sub">Concentration (fluid/water)</div><div class="chips" role="group">${t.conc.map(c=>`<button data-wi-set="conc:${c}" aria-pressed="${(WI.conc||"100/0")===c}">${c}</button>`).join("")}</div>`:""}
+   <div class="wo-row one"><label class="f">Outside air temp °C<input type="number" inputmode="numeric" data-wi="oat" value="${WI.oat??""}"></label></div>
+   <div class="wo-sub">Weather</div><div class="chips wo-cond" role="group">${HOT_COND.map(c=>`<button data-wi-set="cond:${c[0]}" aria-pressed="${(WI.cond||"sl")===c[0]}">${esc(c[1])}</button>`).join("")}</div>
    <div id="wiOut">${wiHotOut()}</div>
-   <p class="wi-note">FAA Holdover Time Guidelines, Winter 2026–2027 (${t.tbl}, generic values). For simulation only. Times shrink in heavy precipitation, high wind or jet blast, and when the wing is colder than the air; a pre-takeoff check is still needed.</p></div></section>`};
+   <p class="wo-note">FAA Holdover Time Guidelines, Winter 2026–2027 (${t.tbl}, generic values). For simulation only. Times shrink in heavy precipitation, high wind or jet blast, and when the wing is colder than the air; a pre-takeoff check is still needed.</p></div></section>`};
 function wiRefresh(){if(wiTab==="cold"){const c=wiColdCalc(),i=$("#wiIsa");if(i)i.textContent=c.isa;Object.keys(c.rows).forEach(k=>{const a=$("#wiA_"+k),f=$("#wiF_"+k);if(a)a.textContent=c.rows[k][0];if(f)f.textContent=c.rows[k][1]});return}const o=$("#wiOut");if(o)o.innerHTML=wiHotOut()}
 document.addEventListener("input",e=>{const k=e.target.dataset&&e.target.dataset.wi;if(!k)return;const v=e.target.value;
   if(k.startsWith("alt.")){WI.alt=WI.alt||{};WI.alt[k.slice(4)]=v===""?null:+v}else if(k==="ad")WI.ad=v.toUpperCase();else WI[k]=v===""?null:+v;wiSave();wiRefresh()});
@@ -5515,7 +5515,7 @@ function ucTables(){const t=UCT[ucT]||UCT.alt;
   return `<section class="card uct">${cardH("Reference","Imperial · metric tables")}<div class="card-b" style="display:grid;gap:12px">
    <div class="chips" role="group" aria-label="Table">${Object.keys(UCT).map(k=>`<button data-uct="${k}" aria-pressed="${ucT===k}">${UCT[k].name}</button>`).join("")}</div>
    <div class="uct-w"><table class="uct-t"><thead><tr>${t.head.map(h=>`<th>${h}</th>`).join("")}</tr></thead><tbody>${t.rows().map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
-   <p class="wi-note">${t.note}</p></div></section>`}
+   <p class="wo-note">${t.note}</p></div></section>`}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-uct]");if(!b)return;ucT=b.dataset.uct;store.set("ucT",ucT);render()});
 
 /* ===== Music (Polaris Sound) =====
@@ -16279,6 +16279,8 @@ function cbHeroLive(){const x=O(),tz=cbDtz(),m=cbDv()?null:decodeMetar(S(x.w&&x.
   return A.join("")}
 function cbHeroPaint(){const mid=$("#cbMid");if(!mid)return;if(CB.intro){if(mid._h!==""){mid._h="";mid.innerHTML=""}return}const key=O().id+"|"+cbHeroKick()+"|"+CB_PRE.includes(CB.ph)+"|"+S(cbDst().icao_code);let pg=mid.querySelector(".cb-hero");
   if(!pg||mid._wid!==key){mid._h=null;mid._wid=key;mid.innerHTML=cbHeroPage();pg=mid.querySelector(".cb-hero");cbHeroFit(pg);if(CB.typedK!==key){CB.typedK=key;cbType(pg.querySelector(".cb-ht"))}}
+  /* the name settles once the airport list arrives (on a first open it can come after the page): the plan's airport name, then the city */
+  const t=pg.querySelector("h1"),cn=cbCity(cbDst());if(t&&t.dataset.t!==cn){t.dataset.t=cn;t.textContent=cn;cbHeroFit(pg)}
   const g=pg.querySelector(".cb-hlive"),h=cbHeroLive();if(g&&g._h!==h){g._h=h;g.innerHTML=h}}
 /* the destination's name as large as fits: its longest word measured, the size brought down to the width */
 function cbHeroFit(pg){const h=pg&&pg.querySelector("h1"),mid=$("#cbMid");if(!h||!mid)return;

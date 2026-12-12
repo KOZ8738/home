@@ -11,25 +11,28 @@
    source as it moves (Broadcast's own PC on or off, another streaming pilot, the desk off): those on the old channel
    are closed (4002) and connect again to the new one.
      GET  /live/cabin/<code>              the boarding pass and window page (mobile first; no sign-in: the code)
-     GET  /live/cabin/<code>/state        -> { on, flight, from, to, ac, layout, rows, letters, win, seats: { "23A":
+     GET  /live/cabin/<code>/state        -> { on, flight, from, to, ac, layout, rows, letters, win, cabin, seats: { "23A":
                                              { name, at } }, count, maxSeats, spotlight: { seat, name } | null, active
                                              (boarding open: on, and a seat left), fl: { alt, gs, ph } | null, mine }
                                              mine: the viewer's own seat (by the boarding pass in X-Cabin-Pass, or the
-                                             cabin cookie) { seat, name, side, row, zone, panX, panY, zoom, vignette,
+                                             cabin cookie) { seat, name, side, row, zone, cls, panX, panY, zoom, vignette,
                                              pass (a fresh one) }, or null. Seen: keeps the seat
      POST /live/cabin/<code>/claim        { seat: '23A' | 'random' | 'L' | 'R', name, pass? } -> { ok, seat, moved, ...state }
                                              one seat a viewer: taking another moves them (their old window closes)
      POST /live/cabin/<code>/leave        { pass? } -> { ok, seat }
      GET  /live/cabin/<code>/ws?pass=     (WebSocket) the window: on to the relay's 'guest' role (cam.js), one camera
      GET  /live/cabin/<code>/qr.svg       the page's link as a QR code (for the admin, or an Image source in OBS)
-     GET  /admin/api/cabin                -> { cfg, seats: [{ seat, name, at, seen, side, row, zone }], count, ... }
+     GET  /admin/api/cabin                -> { cfg, seats: [{ seat, name, at, seen, side, row, zone, cls }], count,
+                                             cabin, cabins, ... }
                                              (staff who see Broadcast, via mail.js)
-     POST /admin/api/cabin                { op: 'cfg', on, flight, from, to, ac, layout: 'nb'|'wb', cams: { L, R },
+     POST /admin/api/cabin                { op: 'cfg', on, flight, from, to, ac, cams: { L, R },
                                              maxSeats } | { op: 'reset' } | { op: 'spotlight', seat } (seat '' for none)
                                              | { op: 'kick', seat } | { op: 'code' } (a new link: the old one stops)
                                              (staff who may direct the live broadcast and see Broadcast; JSON only)
-   Seats: rows 1-30, the windows only: A (left) and F (right) on a narrowbody, A and K on a widebody (the director's
-   choice). Rows 1-9 forward, 10-19 over the wing, 20-30 aft. At most maxSeats (1-50, 50 by default: the relay takes
+   Seats: the windows only, on the seat map of the aircraft the director names (CABINS: the A320, the A321neo or the
+   A350-900, as the EFB's loadsheet has them; Dec 2026, before that one 30-row map for every type): A (left) and F
+   (right) on the A320 and the A321neo, A and K on the A350, in Business and Economy alike; each row forward of the
+   wing, over it or aft. At most maxSeats (1-50, 50 by default: the relay takes
    50 guests a channel). A viewer is their cabin cookie (pcab), or without one their network; one network (IP) may
    hold IP_SEATS seats at most, so nobody can take the whole cabin. A seat nobody has looked at for 10 minutes (the
    page asks for the state every few seconds while it shows) is freed, and its window closed.
@@ -53,11 +56,36 @@
    source left (4002). */
 import { normPilot, GUEST_MAX, GUEST_SWITCHED } from './cam.js';
 
-export const ROWS = 30, MAX_SEATS = Math.min(50, GUEST_MAX), IDLE_MS = 10 * 60_000, PASS_S = 30 * 60, IP_SEATS = 4, NAME_MAX = 12;
+export const MAX_SEATS = Math.min(50, GUEST_MAX), IDLE_MS = 10 * 60_000, PASS_S = 30 * 60, IP_SEATS = 4, NAME_MAX = 12;
 const SWEEP_MS = 60_000, DESK_MS = 5_000, SRC_MS = 5_000, SAVE_MS = 30_000, FL_OLD = 60_000, CHAN_MS = 86400_000, OLD_CHAN_MS = 3600_000;
 export const CABIN_PASS = 'Boarding pass expired or invalid', CABIN_GONE = 'This window seat is no longer yours', CABIN_BUSY = 'Too many requests', CABIN_SWITCHED = GUEST_SWITCHED;
-/* the layouts: each row's seats, and its window seats on the left and the right */
-export const LAYOUTS = { nb: { name: 'Narrowbody', letters: 'ABCDEF', L: 'A', R: 'F' }, wb: { name: 'Widebody', letters: 'ABCDEFGHJK', L: 'A', R: 'K' } };
+/* the seat maps, one for each of Polaris's types (the layout, kept in the settings, is its key): the classes, rows and
+   seats abreast the EFB's loadsheet counts (efb/app-*.js, ACDB: the A320 all Economy, 180 seats; the A321neo 20 in
+   Business and 174 in Economy; the A350-900 32 and 261), its rows numbered from the front, one after another. A class:
+   its letter, its rows, and its seats between the aisles ('AC DF': A and C, the aisle, D and F); the window seats are
+   the first and the last letter, the same in both classes. wing: the first and the last row that look out over the
+   wing; exits: the rows with a door or an overwing exit just ahead of them (besides the door ahead of row 1 and the
+   one behind the last row). The wing and the doors are where the type's usual seat maps have them, near enough for a
+   picture of the cabin: no one airline's */
+export const CABINS = {
+  A320: { name: 'A320', wide: false, cls: [['Y', 30, 'ABC DEF']], wing: [9, 17], exits: [12, 13] },
+  A21N: { name: 'A321neo', wide: false, cls: [['J', 5, 'AC DF'], ['Y', 29, 'ABC DEF']], wing: [10, 22], exits: [8, 23] },
+  A359: { name: 'A350-900', wide: true, cls: [['J', 8, 'A DG K'], ['Y', 29, 'ABC DEG HJK']], wing: [11, 20], exits: [9, 21] },
+};
+export const CLASSES = { J: 'Business', Y: 'Economy' };
+export const DEF_CABIN = 'A21N';
+/* the seat map of an aircraft type as a plan or the director writes it (ICAO, or near it: A21N, A321, A20N, A359,
+   A350-900): the A350's for any widebody, the A320's for the A320, A319 and A318, the A321neo's for anything else;
+   '' for none. admin.js's cbCabOf is the same */
+export function cabinOf(ac) {
+  const t = String(ac == null ? '' : ac).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!t) return '';
+  if (/^A35/.test(t)) return 'A359';
+  if (/^(A21N|A321)/.test(t)) return 'A21N';
+  if (/^(A20N|A320|A319|A318|A19N|A18N)/.test(t)) return 'A320';
+  if (/^(A30|A310|A33|A34|A38|B74|B76|B77|B78|IL9|MD11|DC10|L101)/.test(t)) return 'A359';
+  return DEF_CABIN;
+}
 export const ZONES = { fwd: 'Forward cabin', wing: 'Over the wing', aft: 'Aft cabin' };
 /* the cameras the windows show by default: Cam 3 on the left, Cam 4 on the right (0-based slots 2 and 3) */
 export const DEF_CAMS = { L: 2, R: 3 };
@@ -83,24 +111,37 @@ const relayStub = (env, ch) => env.CAM.get(env.CAM.idFromName(ch));
 function refuse(code, why) { const [client, server] = Object.values(new WebSocketPair()); server.accept(); server.close(code, why); return new Response(null, { status: 101, webSocket: client }); }
 
 /* ---- the seats ---- */
-export const zoneOf = (row) => (row <= 9 ? 'fwd' : row <= 19 ? 'wing' : 'aft');
+const cabOf = (layout) => CABINS[layout] || CABINS[DEF_CABIN];
+/* a seat map's classes, with the rows each has: [{ c: 'J', name: 'Business', from: 1, to: 5, groups: ['AC', 'DF'] }, …] */
+export function classesOf(layout) { let r = 1; return cabOf(layout).cls.map(([c, n, s]) => { const o = { c, name: CLASSES[c], from: r, to: r + n - 1, groups: s.split(' ') }; r += n; return o; }); }
+export const rowCount = (layout) => cabOf(layout).cls.reduce((a, k) => a + k[1], 0);
+export const winOf = (layout) => { const s = cabOf(layout).cls[0][2]; return { L: s[0], R: s[s.length - 1] }; };
+/* the part of the cabin a row is in: forward of the wing, over it, aft */
+export const zoneOf = (row, layout) => { const w = cabOf(layout).wing; return row < w[0] ? 'fwd' : row <= w[1] ? 'wing' : 'aft'; };
+export const classOf = (row, layout) => { const k = classesOf(layout).find((x) => row >= x.from && row <= x.to); return k ? k.c : ''; };
+/* the seat map as the page draws it (the state's cabin) */
+export function cabinOut(layout) {
+  const C = cabOf(layout);
+  return { id: CABINS[layout] ? layout : DEF_CABIN, name: C.name, wide: C.wide, rows: rowCount(layout), win: winOf(layout), cls: classesOf(layout), wing: [...C.wing], exits: [...C.exits] };
+}
 /* how a row looks out of its window, the same every time: panX and panY (-1..1, where the window sits in the part of
    the picture that does not fit it), zoom, and how dark the window's edge is. Looking out on the left the nose is to
    the right of the picture (on the right, to the left): the forward rows see the wing further back, the aft rows ahead */
-export function seatView(row, side) {
-  const z = zoneOf(row), t = (row - 15.5) / 14.5, dir = side === 'R' ? -1 : 1, r2 = (v) => Math.round(v * 100) / 100;
+export function seatView(row, side, layout) {
+  const n = rowCount(layout), z = zoneOf(row, layout), t = n > 1 ? (row - (n + 1) / 2) / ((n - 1) / 2) : 0, dir = side === 'R' ? -1 : 1, r2 = (v) => Math.round(v * 100) / 100;
   const wob = ((row * 37) % 11) / 10 - 0.5;   /* a little of each row's own */
   return { zone: z, panX: r2(Math.max(-0.75, Math.min(0.75, -t * 0.6 * dir + wob * 0.12))), panY: r2(z === 'wing' ? 0.12 : z === 'aft' ? 0.05 : -0.04),
     zoom: r2({ fwd: 1.06, wing: 1.12, aft: 1.2 }[z] + (row % 3) * 0.02), vignette: r2({ fwd: 0.38, wing: 0.44, aft: 0.5 }[z] + (row % 2) * 0.04) };
 }
-/* every window seat of a layout, row by row: 1A, 1F, 2A, 2F … */
-export function seatsOf(layout) { const L = LAYOUTS[layout] || LAYOUTS.nb, out = []; for (let r = 1; r <= ROWS; r++) out.push(r + L.L, r + L.R); return out; }
-/* a window seat of this cabin: its row, side, the camera its window shows and how its window looks; null when it is not one */
+/* every window seat of a seat map, row by row: 1A, 1F, 2A, 2F … */
+export function seatsOf(layout) { const W = winOf(layout), n = rowCount(layout), out = []; for (let r = 1; r <= n; r++) out.push(r + W.L, r + W.R); return out; }
+/* a window seat of this cabin: its row, side, class, the camera its window shows and how its window looks; null when it
+   is not one */
 export function seatInfo(seat, cfg) {
-  const c = cfg || cfgIn({}), L = LAYOUTS[c.layout] || LAYOUTS.nb, m = /^([1-9]|[12][0-9]|30)([A-K])$/.exec(String(seat == null ? '' : seat).trim().toUpperCase());
-  if (!m || (m[2] !== L.L && m[2] !== L.R)) return null;
-  const row = +m[1], side = m[2] === L.L ? 'L' : 'R';
-  return { seat: row + m[2], row, letter: m[2], side, cam: c.cams[side], ...seatView(row, side) };
+  const c = cfg || cfgIn({}), W = winOf(c.layout), m = /^([1-9][0-9]?)([A-K])$/.exec(String(seat == null ? '' : seat).trim().toUpperCase());
+  if (!m || +m[1] > rowCount(c.layout) || (m[2] !== W.L && m[2] !== W.R)) return null;
+  const row = +m[1], side = m[2] === W.L ? 'L' : 'R';
+  return { seat: row + m[2], row, letter: m[2], side, cls: classOf(row, c.layout), cam: c.cams[side], ...seatView(row, side, c.layout) };
 }
 /* a nickname: 12 characters at most, no markup, control, invisible or direction-changing characters */
 export function nameIn(v) {
@@ -113,10 +154,13 @@ const icao = (v) => { const s = String(v == null ? '' : v).trim().toUpperCase();
 export function cfgIn(c) {
   c = c && typeof c === 'object' ? c : {};
   const cams = c.cams && typeof c.cams === 'object' ? c.cams : {}, mx = Math.round(Number(c.maxSeats));
-  const spot = typeof c.spot === 'string' && /^([1-9]|[12][0-9]|30)[A-K]$/.test(c.spot) ? c.spot : '';
+  const spot = typeof c.spot === 'string' && /^[1-9][0-9]?[A-K]$/.test(c.spot) ? c.spot : '';
+  /* the seat map: the aircraft's; with none named, the one kept (a 'wb' kept before Dec 2026: the A350's) */
+  const ac = String(c.ac == null ? '' : c.ac).toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8);
+  const layout = cabinOf(ac) || (CABINS[c.layout] ? c.layout : c.layout === 'wb' ? 'A359' : DEF_CABIN);
   return { on: c.on === true, code: codeOk(c.code) ? c.code : '', sess: typeof c.sess === 'string' && /^[A-Za-z0-9_-]{6,24}$/.test(c.sess) ? c.sess : '',
     flight: String(c.flight == null ? '' : c.flight).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8), from: icao(c.from), to: icao(c.to),
-    ac: String(c.ac == null ? '' : c.ac).toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8), layout: c.layout === 'wb' ? 'wb' : 'nb',
+    ac, layout,
     cams: { L: camIn(cams.L, DEF_CAMS.L), R: camIn(cams.R, DEF_CAMS.R) }, maxSeats: Number.isFinite(mx) && mx >= 1 ? Math.min(MAX_SEATS, mx) : MAX_SEATS,
     spot, spotName: spot ? nameIn(c.spotName) : '', by: line(c.by, 120), at: +c.at || 0 };
 }
@@ -425,24 +469,27 @@ export class Cabin {
     if (this.cfg.on || Object.keys(this.seats).length) await this.arm(now);
   }
   stateBase(now) {
-    const c = this.cfg, L = LAYOUTS[c.layout], seats = {};
+    const c = this.cfg, W = winOf(c.layout), seats = {};
     for (const k of seatsOf(c.layout)) { const s = this.seats[k]; if (s) seats[k] = { name: s.name, at: s.at }; }
     const n = Object.keys(seats).length, d = this.dk.v, f = c.on && d && d.fl && now - (+d.flAt || 0) < FL_OLD ? d.fl : null;
-    return { on: c.on, flight: c.flight, from: c.from, to: c.to, ac: c.ac, layout: c.layout, rows: ROWS, letters: L.letters, win: { L: L.L, R: L.R }, seats, count: n, maxSeats: c.maxSeats,
+    /* letters: the Economy seats', for a page loaded before the seat maps (Dec 2026) until it is loaded again */
+    return { on: c.on, flight: c.flight, from: c.from, to: c.to, ac: c.ac, layout: c.layout, rows: rowCount(c.layout), letters: classesOf(c.layout).at(-1).groups.join(''), win: W,
+      cabin: cabinOut(c.layout), seats, count: n, maxSeats: c.maxSeats,
       spotlight: c.spot && this.seats[c.spot] ? { seat: c.spot, name: c.spotName } : null, active: c.on && n < c.maxSeats, src: this.src.gen,
       fl: f ? { alt: Number.isFinite(+f.alt) ? Math.round(+f.alt) : null, gs: Number.isFinite(+f.gs) ? Math.round(+f.gs) : null, ph: line(f.ph, 12) } : null };
   }
   async stateOut(mine, now) {
     if (this.cfg.on) await this.deskInfo(now);
     const out = this.stateBase(now), s = mine && this.seats[mine];
-    if (s) { const i = seatInfo(mine, this.cfg); out.mine = { seat: mine, name: s.name, at: s.at, side: i.side, row: i.row, zone: i.zone, panX: i.panX, panY: i.panY, zoom: i.zoom, vignette: i.vignette, pass: await this.passFor(mine, now) }; }
+    if (s) { const i = seatInfo(mine, this.cfg); out.mine = { seat: mine, name: s.name, at: s.at, side: i.side, row: i.row, zone: i.zone, cls: i.cls, panX: i.panX, panY: i.panY, zoom: i.zoom, vignette: i.vignette, pass: await this.passFor(mine, now) }; }
     else out.mine = null;
     return out;
   }
   adminOut() {
-    const c = this.cfg, list = seatsOf(c.layout).filter((k) => this.seats[k]).map((k) => { const s = this.seats[k], i = seatInfo(k, c); return { seat: k, name: s.name, at: s.at, seen: s.seen, side: i.side, row: i.row, zone: i.zone }; });
+    const c = this.cfg, list = seatsOf(c.layout).filter((k) => this.seats[k]).map((k) => { const s = this.seats[k], i = seatInfo(k, c); return { seat: k, name: s.name, at: s.at, seen: s.seen, side: i.side, row: i.row, zone: i.zone, cls: i.cls }; });
     return { ok: true, cfg: { on: c.on, code: c.code, flight: c.flight, from: c.from, to: c.to, ac: c.ac, layout: c.layout, cams: { ...c.cams }, maxSeats: c.maxSeats, spotlight: c.spot, spotlightName: c.spot ? c.spotName : '', by: c.by, at: c.at },
-      seats: list, count: list.length, maxSeats: c.maxSeats, limit: MAX_SEATS, path: '/live/cabin/' + c.code, chans: Object.keys(this.chans) };
+      seats: list, count: list.length, maxSeats: c.maxSeats, limit: MAX_SEATS, path: '/live/cabin/' + c.code, chans: Object.keys(this.chans),
+      cabin: cabinOut(c.layout), cabins: Object.fromEntries(Object.keys(CABINS).map((k) => [k, cabinOut(k)])) };
   }
   async fetch(req) {
     const url = new URL(req.url), p = url.pathname;
@@ -491,7 +538,7 @@ export class Cabin {
       if (!free.length) return json({ error: side ? 'No window seat on that side is free. Try the other side.' : 'Every window seat is taken right now.', full: true, ...this.stateBase(now) }, 409);
       want = free[randInt(free.length)];
     }
-    const i = seatInfo(want, c); if (!i) return json({ error: 'Pick a window seat, like 23A or 23' + LAYOUTS[c.layout].R }, 400);
+    const i = seatInfo(want, c); if (!i) return json({ error: 'Pick a window seat, like 23A or 23' + winOf(c.layout).R }, 400);
     want = i.seat;
     let moved = '', old = null;
     /* the same seat: seen, and renamed (which takes it off the overlay: the director approved the old nickname) */
@@ -527,7 +574,8 @@ export class Cabin {
     const clear = () => { this.seats = {}; if (c.spot) { c.spot = ''; c.spotName = ''; spot = true; } };
     if (op === 'cfg') {
       const x = { ...c, cams: { ...c.cams } };
-      for (const k of ['flight', 'from', 'to', 'ac', 'layout', 'maxSeats']) if (b[k] !== undefined) x[k] = b[k];
+      /* the seat map is the aircraft's (cfgIn): a layout sent is not taken */
+      for (const k of ['flight', 'from', 'to', 'ac', 'maxSeats']) if (b[k] !== undefined) x[k] = b[k];
       if (b.cams && typeof b.cams === 'object') { if (b.cams.L !== undefined) x.cams.L = b.cams.L; if (b.cams.R !== undefined) x.cams.R = b.cams.R; }
       if (typeof b.on === 'boolean') x.on = b.on;
       for (const k of ['from', 'to']) if (b[k] != null && String(b[k]).trim() !== '' && !icao(b[k])) return json({ error: 'An airport is 3 or 4 letters, like RCTP' }, 400);
@@ -537,7 +585,7 @@ export class Cabin {
       if (n.on && !c.on) { n.sess = newId(9); this.seats = {}; n.spot = ''; n.spotName = ''; spot = !!c.spot; kicks.push({ code: 4004 }); }
       else if (!n.on && c.on) { this.seats = {}; n.spot = ''; n.spotName = ''; spot = !!c.spot; kicks.push({ code: 4004 }); }
       else if (n.on) {
-        /* seats of the old layout go; the windows connect again to their new cameras */
+        /* seats the new seat map does not have go; the windows connect again to their new cameras */
         if (n.layout !== c.layout) { const gone = []; for (const [k, s] of Object.entries(this.seats)) if (!seatInfo(k, n) || seatInfo(k, n).seat !== k) { gone.push(s.pid); delete this.seats[k]; if (n.spot === k) { n.spot = ''; n.spotName = ''; spot = true; } } if (gone.length) kicks.push({ ids: gone, code: 4004 }); }
         if (n.cams.L !== c.cams.L || n.cams.R !== c.cams.R) kicks.push({ code: 4012 });
       }
@@ -605,7 +653,7 @@ main{max-width:480px;margin:0 auto;padding:18vh 16px 40px;text-align:center}h1{m
 export const CABIN_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex">${META}
 <title>Window Seats · Polaris Airways</title>${FONTS}
 <style>${TOKENS}
-:root{--st:28px;--md:28px;--ai:26px;--g:4px;--rp:34px;--fp:12px;--nose:44px}
+:root{--st:28px;--md:28px;--ai:26px;--g:4px;--rp:34px;--fp:12px;--nose:44px;--jw:44px;--jh:34px;--rpj:44px}
 *{box-sizing:border-box}[hidden]{display:none!important}
 html{background:var(--bg)}
 body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:400 15px/1.5 var(--f);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
@@ -638,13 +686,17 @@ main{max-width:1120px;margin:0 auto;padding:0 16px calc(24px + env(safe-area-ins
 .sw{position:relative;display:inline-block;width:14px;height:14px;border-radius:3px;border:1px solid var(--label);background:var(--seat)}
 .sw.tk,.sw.sp{border-color:var(--tk);background:var(--tk)}.sw.sel{border-color:var(--teal);background:var(--teal)}
 .sw.sp::after{content:"";position:absolute;left:2px;right:2px;bottom:1px;height:2px;background:var(--bronze)}
-/* the cabin from above, nose up: its outline, the column letters, a hairline and a name for each part of the cabin
-   (an EXIT at each end where a door is), the row numbers in the aisle; the window seats are buttons, the others drawn */
+/* the cabin from above, nose up: its outline, each class's letters, a hairline and a name where a class or a part of
+   the cabin starts (an EXIT at each end where a door is), the row numbers in the aisles; the window seats are buttons,
+   the others drawn. The seats between two aisles are a group as wide as Economy's three: Business's fewer, bigger
+   seats (--jw, a taller row) sit in it at the window, or in the middle */
 .mapw{display:flex;justify-content:center}
 .fus{position:relative;width:max-content;max-width:100%;padding:var(--nose) var(--fp) 16px;border:1px solid var(--line);border-radius:50% 50% 14px 14px/var(--nose) var(--nose) 14px 14px;background:var(--panel)}
-.fus.wb{--md:16px;--ai:16px;--g:2px;--fp:8px}
+.fus.wb{--md:16px;--ai:16px;--g:2px;--fp:8px;--jw:34px}
 .row{position:relative;display:flex;align-items:center;justify-content:center;gap:var(--g);height:var(--rp)}.row.cols{height:22px}
 .c,.mid{flex:none;width:var(--md)}.c.cw{width:var(--st)}
+.gp{display:flex;align-items:center;gap:var(--g)}.gp.gw{width:calc(var(--st) + 2 * var(--md) + 2 * var(--g))}.gp.gm{width:calc(3 * var(--md) + 2 * var(--g));justify-content:center}.gp.gr{justify-content:flex-end}
+.row.j:not(.cols){height:var(--rpj)}.row.j .c,.row.j .mid,.row.j .st{flex:1 1 0;width:auto;max-width:var(--jw)}.row.j .mid,.row.j .st{height:var(--jh)}
 .c,.ai{font:500 11px/1 var(--f);color:var(--label);text-align:center;font-variant-numeric:tabular-nums}
 .ai{flex:none;width:var(--ai)}
 .mid{height:var(--st);border-radius:4px;background:var(--mid)}
@@ -748,8 +800,8 @@ main{max-width:1120px;margin:0 auto;padding:0 16px calc(24px + env(safe-area-ins
  .seat{font-size:52px}
  .ab-qr{flex-direction:column;gap:8px;text-align:center}.ab-qt b{font-size:11px;letter-spacing:.04em;color:#B7BEC2}.ab-qt span{margin-top:2px;font-size:10px}
  .acts{justify-content:flex-end;max-width:none}.acts .ol{flex:0 0 auto;min-width:132px;padding:0 16px}}
-/* a computer: bigger seats, the wings beside rows 10-19, the selection beside the cabin */
-@media(min-width:860px){:root{--st:34px;--md:34px;--ai:36px;--g:6px;--rp:40px;--fp:16px;--nose:56px}.fus.wb{--md:28px;--ai:30px;--g:4px;--fp:14px}
+/* a computer: bigger seats, the wings beside the rows over the wing, the selection beside the cabin */
+@media(min-width:860px){:root{--st:34px;--md:34px;--ai:36px;--g:6px;--rp:40px;--fp:16px;--nose:56px;--jw:54px;--jh:42px;--rpj:52px}.fus.wb{--md:28px;--ai:30px;--g:4px;--fp:14px;--jw:44px}
  main{padding-left:24px;padding-right:24px}.top .in{height:60px;padding:0 24px}.top .star{width:28px;height:28px}.fl{margin:20px 0}
  .row.wg::before,.row.wg::after{content:"";position:absolute;top:0;bottom:0;width:36px;background:var(--hair)}
  .row.wg::before{right:calc(100% + var(--fp) + 1px)}.row.wg::after{left:calc(100% + var(--fp) + 1px)}
@@ -807,8 +859,8 @@ try{$("#nick").value=localStorage.getItem("pcab:nick")||""}catch(e){}
 function keep(p){PASS=p||"";try{if(PASS)sessionStorage.setItem(KEY,PASS);else sessionStorage.removeItem(KEY)}catch(e){}}
 /* the line at the top: a problem stays, good news goes after a few seconds */
 function say(t,ok){var m=$("#msg");clearTimeout(msgT);msgT=0;m.textContent=t||"";m.className=ok?"ok":"";if(t&&ok)msgT=setTimeout(function(){msgT=0;m.textContent="";m.className=""},6000)}
-/* each part of the cabin (the map's names), and a window as words: its side and the part of the cabin */
-var ZN={fwd:"Forward",wing:"Over wing",aft:"Aft"},ZW={fwd:"forward",wing:"over wing",aft:"aft"},SD={L:"Left",R:"Right"};
+/* each part of the cabin, and a window as words: its side and the part of the cabin */
+var ZW={fwd:"forward",wing:"over wing",aft:"aft"},SD={L:"Left",R:"Right"};
 /* the server's refusals, said for a viewer */
 function why(e){var d=(e&&e.data)||{},s=e&&e.status,t=(e&&e.message)||"",n;
  if(d.taken)return "That seat was just taken. Pick another window.";
@@ -838,24 +890,39 @@ function render(){if(!S)return;var on=!!S.on;
  if(!on){vClose();dwClose();return}
  if(ME){seated();if(!V.retry)vOpen()}else{if(SEL&&S.seats[SEL])SEL="";$("#map").innerHTML=mapHtml(SEL,"");selUi()}
  if(!$("#drawer").hidden)dwUi()}
-/* the seat map: the cabin nose up, the window seats are buttons, the seats between only drawn, the row numbers in the aisle */
-function mapHtml(sel,mine){var L=S.letters.split(""),W=S.win,ai=S.layout==="wb"?[3,7]:[3],h='<div class="fus '+esc(S.layout)+'"><div class="row cols">',i,l,r;
- for(i=0;i<L.length;i++){if(ai.indexOf(i)>=0)h+='<span class="ai"></span>';h+='<span class="c'+(L[i]===W.L||L[i]===W.R?" cw":"")+'">'+esc(L[i])+"</span>"}
- h+="</div>";
- for(r=1;r<=S.rows;r++){if(r===1||r===10||r===20)h+=zone(r);
-  h+='<div class="row'+(r>=10&&r<=19?" wg"+(r===10?" w0":r===19?" w9":""):"")+'">';
-  for(i=0;i<L.length;i++){l=L[i];if(ai.indexOf(i)>=0)h+='<span class="ai">'+r+"</span>";if(l!==W.L&&l!==W.R){h+='<span class="mid"></span>';continue}
-   var id=r+l,o=S.seats[id],on=!!(S.spotlight&&S.spotlight.seat===id),c="st "+(l===W.L?"wl":"wr"),lab="";
-   if(o&&id!==mine)c+=" tk";if(id===mine){c+=" me";lab=id}if(id===sel){c+=" sel";lab=id}if(on)c+=" sp";
-   h+='<button type="button" class="'+c+'" data-seat="'+esc(id)+'" title="'+esc(id+" · "+(id===mine?"Your seat":o?(o.name||"Guest")+" is seated":"Available"))+'" aria-label="'+esc(id+(id===mine?", your seat":o?", taken by "+(o.name||"a guest"):", available")+(on?", on air":""))+'"'+(o&&id!==mine?' aria-disabled="true"':"")+">"+(lab?esc(lab):o?"<i></i>":"")+"</button>"}
-  h+="</div>"}
- return h+"</div>"}
-/* each part of the cabin: its name on a hairline, an EXIT at each end where a door is */
-function zone(r){var x=r===1?"":'<span class="ex">EXIT</span>';return '<div class="zl">'+x+"<i></i><b>"+ZN[r===1?"fwd":r===10?"wing":"aft"]+"</b><i></i>"+x+"</div>"}
-function sideOf(id){return id.slice(-1)===S.win.L?"L":"R"}
-function zoneOf(id){var r=parseInt(id,10);return r<=9?"fwd":r<=19?"wing":"aft"}
+/* the seat map, the aircraft's (the state's cabin): nose up, each class with its letters, the window seats are buttons,
+   the seats between only drawn, the row numbers in the aisles */
+function mapHtml(sel,mine){var C=S.cabin,W=C.win,h='<div class="fus'+(C.wide?" wb":"")+'">',k,cl,r,j,i,l,g,n,j1;
+ for(k=0;k<C.cls.length;k++){cl=C.cls[k];n=cl.groups.length;j1=cl.c==="J"?" j":"";
+  for(r=cl.from;r<=cl.to;r++){h+=zl(r,r===cl.from?cl.name:"");
+   if(r===cl.from){h+='<div class="row cols'+j1+'">';
+    for(j=0;j<n;j++){g=cl.groups[j];if(j)h+='<span class="ai"></span>';h+='<span class="gp '+gp(j,n)+'">';for(i=0;i<g.length;i++)h+='<span class="c'+(g[i]===W.L||g[i]===W.R?" cw":"")+'">'+esc(g[i])+"</span>";h+="</span>"}
+    h+="</div>"}
+   h+='<div class="row'+j1+(r>=C.wing[0]&&r<=C.wing[1]?" wg"+(r===C.wing[0]?" w0":"")+(r===C.wing[1]?" w9":""):"")+'">';
+   for(j=0;j<n;j++){g=cl.groups[j];if(j)h+='<span class="ai">'+r+"</span>";h+='<span class="gp '+gp(j,n)+'">';
+    for(i=0;i<g.length;i++){l=g[i];if(l!==W.L&&l!==W.R){h+='<span class="mid"></span>';continue}
+     var id=r+l,o=S.seats[id],on=!!(S.spotlight&&S.spotlight.seat===id),c="st "+(l===W.L?"wl":"wr"),lab="";
+     if(o&&id!==mine)c+=" tk";if(id===mine){c+=" me";lab=id}if(id===sel){c+=" sel";lab=id}if(on)c+=" sp";
+     h+='<button type="button" class="'+c+'" data-seat="'+esc(id)+'" title="'+esc(id+" · "+(id===mine?"Your seat":o?(o.name||"Guest")+" is seated":"Available"))+'" aria-label="'+esc(id+(id===mine?", your seat":o?", taken by "+(o.name||"a guest"):", available")+(on?", on air":""))+'"'+(o&&id!==mine?' aria-disabled="true"':"")+">"+(lab?esc(lab):o?"<i></i>":"")+"</button>"}
+    h+="</span>"}
+   h+="</div>"}}
+ return h+zl(0,"")+"</div>"}
+/* the seats between two aisles: by the left window, in the middle, by the right window */
+function gp(j,n){return j===0?"gw":j===n-1?"gw gr":"gm"}
+/* a hairline ahead of row r (0: behind the last row): the name of the class or the part of the cabin that starts there,
+   an EXIT at each end where a door is (ahead of row 1, behind the last, and the cabin's exits) */
+function zl(r,name){var C=S.cabin,ex=r<=1||C.exits.indexOf(r)>=0,t=[],x;
+ if(name)t.push(name);if(r===C.wing[0])t.push("Over wing");if(r>1&&r===C.wing[1]+1)t.push("Aft");
+ if(!ex&&!t.length)return "";x=ex?'<span class="ex">EXIT</span>':"";
+ return '<div class="zl">'+x+"<i></i>"+(t.length?"<b>"+esc(t.join(" · "))+"</b><i></i>":"")+x+"</div>"}
+function sideOf(id){return id.slice(-1)===S.cabin.win.L?"L":"R"}
+function zoneOf(id){var r=parseInt(id,10),w=S.cabin.wing;return r<w[0]?"fwd":r<=w[1]?"wing":"aft"}
+/* the class of a row, by its letter (J, Y), and its name */
+function clsOf(id){var r=parseInt(id,10),k,cl=S.cabin.cls;for(k=0;k<cl.length;k++)if(r>=cl[k].from&&r<=cl[k].to)return cl[k];return null}
+/* a window as words: its side, the part of the cabin, and the class where the cabin has two */
+function winOf(id){var k=clsOf(id);return SD[sideOf(id)]+" "+ZW[zoneOf(id)]+(k&&S.cabin.cls.length>1?" · "+k.name:"")}
 function selUi(){clearTimeout(pkT);pkT=0;var t=$("#selT"),c=$("#claim");
- t.innerHTML=SEL?"<b>"+esc(SEL)+"</b><span>"+esc(SD[sideOf(SEL)]+" "+ZW[zoneOf(SEL)])+"</span>":'<b class="no">—</b><span>No seat selected</span>';
+ t.innerHTML=SEL?"<b>"+esc(SEL)+"</b><span>"+esc(winOf(SEL))+"</span>":'<b class="no">—</b><span>No seat selected</span>';
  c.textContent=S&&S.on&&!S.active?"Cabin full":"Claim seat";c.disabled=busy||!S||!S.active||!SEL;$("#rand").disabled=busy||!S||!S.active}
 /* a taken seat tapped: who sits there, for a moment (the selection stays) */
 function peek(id,dw){var o=S&&S.seats[id];if(!o)return;var n=esc(o.name||"A guest");
@@ -870,7 +937,7 @@ function seqOf(m){var n=1,k=Object.keys(S.seats),i,o;for(i=0;i<k.length;i++){o=S
 function seated(){var m=ME,on=!!(S.spotlight&&S.spotlight.seat===m.seat),w=SD[m.side]+" "+ZW[m.zone],d=today(),dt=d.join(" "),fl=S.flight||"—",dep=S.from||"—",arr=S.to||"—",nm=m.name||"Guest",n=seqOf(m),cab=S.count+"/"+S.maxSeats;
  if(!QR){QR=true;$("#bpQr").innerHTML='<img src="/live/cabin/'+esc(encodeURIComponent(CODE))+'/qr.svg" alt="QR code to share this window seat" width="84" height="84">'}
  T("#bpDep",dep);T("#bpArr",arr);T("#bpFl",fl);T("#bpFlM",fl);T("#bpDt",dt);T("#bpDtM",dt);T("#bpNm",nm);T("#bpNmM",nm);T("#bpWin",w);T("#bpWinM",w);
- T("#bpCab",cab);T("#bpCabM",cab);T("#bpSt",on?"ON AIR":"SEATED");$("#bpSt").className=on?"fd on":"fd";T("#bpAc",(S.ac||"—")+" · "+(S.layout==="wb"?"WIDEBODY":"NARROWBODY"));
+ T("#bpCab",cab);T("#bpCabM",cab);T("#bpSt",on?"ON AIR":"SEATED");$("#bpSt").className=on?"fd on":"fd";T("#bpAc",(S.ac||"—")+" · "+((clsOf(m.seat)||{name:"Economy"}).name.toUpperCase()));
  T("#bpSeat",m.seat);T("#bpSeatM",m.seat);T("#bpSeq",n);T("#bpSeqF",n);T("#bpRt",dep+" → "+arr);T("#bpFl2",fl);T("#bpFt",fl+" · "+d[0]+d[1]+" · "+m.seat);
  $("#hudS").textContent=w.toUpperCase()+" · "+m.seat}
 /* the page's own link, for a friend */

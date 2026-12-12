@@ -47,7 +47,7 @@ const { CamRelay, GUEST_MAX, CABIN_FULL, GUEST_GONE, GUEST_MOVED, GUEST_SWITCHED
 }
 const CB = await import('../src/cabin.js');
 const { Cabin, cabinPublic, cabinAdmin, CABIN_HTML, CABIN_ROUTE, CABIN_PASS, CABIN_GONE, CABIN_BUSY, CABIN_SWITCHED, MAX_SEATS, IDLE_MS, IP_SEATS, PASS_S,
-  seatsOf, seatInfo, seatView, zoneOf, nameIn, cfgIn, chanOf, newCode, codeOk, qrMatrix, qrSvg } = CB;
+  seatsOf, seatInfo, seatView, zoneOf, nameIn, cfgIn, chanOf, newCode, codeOk, qrMatrix, qrSvg, CABINS, DEF_CABIN, cabinOf, cabinOut, classesOf, rowCount, winOf } = CB;
 const { LiveDesk, deskPublic } = await import('../src/desk.js');
 const { mailAdmin } = await import('../src/mail.js');
 const { ADMIN_HTML } = await import('../src/admin.js');
@@ -154,29 +154,71 @@ async function test(name, fn) {
 }
 
 /* ---- 1. the seats, the names, the settings ---- */
-await test('seats: a narrowbody\'s windows are A and F, a widebody\'s A and K, rows 1-30; zones fwd 1-9, wing 10-19, aft 20-30', () => {
-  const nb = seatsOf('nb'), wb = seatsOf('wb'), nbc = cfgIn({}), wbc = cfgIn({ layout: 'wb' });
+await test('seat maps: the aircraft\'s, with the seats the EFB\'s loadsheet counts (A320 180 in Economy; A321neo 20 in Business 2-2 and 174 in Economy; A350-900 32 in Business 1-2-1 and 261 in Economy 3-3-3); windows A and F, or A and K', () => {
+  const seats = (k) => classesOf(k).map((c) => (c.to - c.from + 1) * c.groups.join('').length);
+  assert.deepEqual(seats('A320'), [180]); assert.deepEqual(seats('A21N'), [20, 174]); assert.deepEqual(seats('A359'), [32, 261]);
+  assert.deepEqual(classesOf('A320').map((c) => [c.c, c.name, c.from, c.to, c.groups.join(' ')]), [['Y', 'Economy', 1, 30, 'ABC DEF']]);
+  assert.deepEqual(classesOf('A21N').map((c) => [c.c, c.name, c.from, c.to, c.groups.join(' ')]), [['J', 'Business', 1, 5, 'AC DF'], ['Y', 'Economy', 6, 34, 'ABC DEF']]);
+  assert.deepEqual(classesOf('A359').map((c) => [c.c, c.name, c.from, c.to, c.groups.join(' ')]), [['J', 'Business', 1, 8, 'A DG K'], ['Y', 'Economy', 9, 37, 'ABC DEG HJK']]);
+  assert.deepEqual(['A320', 'A21N', 'A359'].map(rowCount), [30, 34, 37]);
+  assert.deepEqual(['A320', 'A21N', 'A359'].map(winOf), [{ L: 'A', R: 'F' }, { L: 'A', R: 'F' }, { L: 'A', R: 'K' }]);
+  /* every class has the windows at its ends and no letter twice (no I or O); the wing and the exits are inside the cabin */
+  for (const k of Object.keys(CABINS)) {
+    const W = winOf(k), n = rowCount(k), C = CABINS[k];
+    for (const c of classesOf(k)) { const s = c.groups.join(''); assert.equal(s[0], W.L, k); assert.equal(s.at(-1), W.R, k); assert.equal(new Set(s).size, s.length, k); assert.equal(/[IO]/.test(s), false, k); }
+    assert.ok(C.wing[0] > 1 && C.wing[0] <= C.wing[1] && C.wing[1] < n, k); for (const e of C.exits) assert.ok(e > 1 && e <= n, k + ' exit ' + e);
+    assert.equal(C.wide, classesOf(k).at(-1).groups.length === 3, k);
+    const o = cabinOut(k); assert.deepEqual([o.id, o.name, o.wide, o.rows, o.win, o.cls, o.wing, o.exits], [k, C.name, C.wide, n, W, classesOf(k), C.wing, C.exits]);
+  }
+  assert.equal(cabinOut('nope').id, DEF_CABIN); assert.equal(DEF_CABIN, 'A21N');
+  const nb = seatsOf('A320'), a21 = seatsOf('A21N'), wb = seatsOf('A359');
   assert.equal(nb.length, 60); assert.deepEqual(nb.slice(0, 4), ['1A', '1F', '2A', '2F']); assert.equal(nb.at(-1), '30F');
-  assert.equal(wb.length, 60); assert.deepEqual(wb.slice(0, 2), ['1A', '1K']); assert.equal(wb.at(-1), '30K');
-  const i = seatInfo(' 23a ', nbc);
-  assert.deepEqual({ seat: i.seat, row: i.row, side: i.side, cam: i.cam, zone: i.zone }, { seat: '23A', row: 23, side: 'L', cam: 2, zone: 'aft' });
-  assert.deepEqual([seatInfo('23F', nbc).side, seatInfo('23F', nbc).cam], ['R', 3]);
-  for (const bad of ['23C', '23K', '0A', '31A', '023A', 'A23', '', null, undefined, '1AA', '23 A', '-1A', '2.5A']) assert.equal(seatInfo(bad, nbc), null, String(bad));
-  assert.equal(seatInfo('23K', wbc).side, 'R'); assert.equal(seatInfo('23F', wbc), null);
-  assert.equal(seatInfo('7F', cfgIn({ cams: { L: 0, R: 1 } })).cam, 1);
-  assert.deepEqual([1, 9, 10, 19, 20, 30].map(zoneOf), ['fwd', 'fwd', 'wing', 'wing', 'aft', 'aft']);
+  assert.equal(a21.length, 68); assert.equal(a21.at(-1), '34F');
+  assert.equal(wb.length, 74); assert.deepEqual(wb.slice(0, 2), ['1A', '1K']); assert.equal(wb.at(-1), '37K');
 });
 
-await test('seats: each row has its own window (pan, zoom, vignette), the same every time and within bounds', () => {
-  const looks = new Set();
-  for (let r = 1; r <= 30; r++) for (const s of ['L', 'R']) {
-    const v = seatView(r, s); assert.deepEqual(seatView(r, s), v); assert.equal(v.zone, zoneOf(r));
-    assert.ok(v.panX >= -0.75 && v.panX <= 0.75 && Math.abs(v.panY) <= 0.2 && v.zoom >= 1 && v.zoom < 1.4 && v.vignette > 0.3 && v.vignette < 0.6, JSON.stringify(v));
-    looks.add(JSON.stringify(v));
+await test('seat maps: the aircraft named picks one (the A350\'s for any widebody, the A320\'s for the A320 and A319, the A321neo\'s for anything else); none named, the one kept', () => {
+  const want = { A359: 'A359', A35K: 'A359', 'A350-900': 'A359', a21n: 'A21N', A321: 'A21N', A321NEO: 'A21N', ' a20n ': 'A320', A320: 'A320', A319: 'A320',
+    B77W: 'A359', A339: 'A359', B789: 'A359', A388: 'A359', B744: 'A359', B738: 'A21N', C172: 'A21N', '': '', '  ': '' };
+  for (const [ac, k] of Object.entries(want)) assert.equal(cabinOf(ac), k, ac);
+  assert.equal(cabinOf(null), ''); assert.equal(cabinOf(undefined), '');
+  assert.equal(cfgIn({ ac: 'A359' }).layout, 'A359'); assert.equal(cfgIn({ ac: 'A320', layout: 'A359' }).layout, 'A320');
+  assert.equal(cfgIn({ ac: '', layout: 'A320' }).layout, 'A320'); assert.equal(cfgIn({ layout: 'wb' }).layout, 'A359'); assert.equal(cfgIn({ layout: 'nb' }).layout, 'A21N');
+  assert.equal(cfgIn({}).layout, 'A21N'); assert.equal(cfgIn({ layout: 'B777' }).layout, 'A21N');
+  /* admin.js says the same in the Seat map field */
+  const src = readFileSync(new URL('../src/admin.js', import.meta.url), 'utf8'), fn = src.match(/function cbCabOf\(ac\)\{[\s\S]*?return"A21N"\}/);
+  assert.ok(fn, 'admin.js has cbCabOf'); const cbCabOf = vm.runInNewContext('(' + fn[0] + ')');
+  for (const ac of [...Object.keys(want), 'A310', 'A333', 'A346', 'B763', 'B772', 'B788', 'IL96', 'MD11', 'DC10', 'L101', 'A318', 'A19N', 'A18N', 'E190', 'AT76']) assert.equal(cbCabOf(ac), cabinOf(ac), ac);
+});
+
+await test('seats: a window seat of the aircraft\'s seat map, with its row, side, class, camera and part of the cabin', () => {
+  const a21 = cfgIn({ ac: 'A21N' }), nb = cfgIn({ ac: 'A320' }), wb = cfgIn({ ac: 'A359' });
+  const i = seatInfo(' 23a ', a21);
+  assert.deepEqual({ seat: i.seat, row: i.row, side: i.side, cls: i.cls, cam: i.cam, zone: i.zone }, { seat: '23A', row: 23, side: 'L', cls: 'Y', cam: 2, zone: 'aft' });
+  assert.deepEqual([seatInfo('23F', a21).side, seatInfo('23F', a21).cam], ['R', 3]);
+  assert.deepEqual(['1A', '5F', '6A', '34F'].map((s) => seatInfo(s, a21).cls), ['J', 'J', 'Y', 'Y']);
+  for (const bad of ['23C', '23K', '1C', '0A', '35A', '023A', 'A23', '', null, undefined, '1AA', '23 A', '-1A', '2.5A', '100A']) assert.equal(seatInfo(bad, a21), null, String(bad));
+  assert.equal(seatInfo('31A', nb), null); assert.equal(seatInfo('30F', nb).cls, 'Y');
+  assert.equal(seatInfo('37K', wb).side, 'R'); assert.equal(seatInfo('23F', wb), null); assert.equal(seatInfo('38A', wb), null); assert.equal(seatInfo('1D', wb), null);
+  assert.deepEqual(['1A', '8K', '9A', '37A'].map((s) => seatInfo(s, wb).cls), ['J', 'J', 'Y', 'Y']);
+  assert.equal(seatInfo('7F', cfgIn({ ac: 'A21N', cams: { L: 0, R: 1 } })).cam, 1);
+  assert.deepEqual([1, 9, 10, 22, 23, 34].map((r) => zoneOf(r, 'A21N')), ['fwd', 'fwd', 'wing', 'wing', 'aft', 'aft']);
+  assert.deepEqual([8, 9, 17, 18].map((r) => zoneOf(r, 'A320')), ['fwd', 'wing', 'wing', 'aft']);
+  assert.deepEqual([10, 11, 20, 21].map((r) => zoneOf(r, 'A359')), ['fwd', 'wing', 'wing', 'aft']);
+});
+
+await test('seats: each row has its own window (pan, zoom, vignette), the same every time and within bounds, on every seat map', () => {
+  for (const k of Object.keys(CABINS)) {
+    const looks = new Set(), n = rowCount(k);
+    for (let r = 1; r <= n; r++) for (const s of ['L', 'R']) {
+      const v = seatView(r, s, k); assert.deepEqual(seatView(r, s, k), v); assert.equal(v.zone, zoneOf(r, k));
+      assert.ok(v.panX >= -0.75 && v.panX <= 0.75 && Math.abs(v.panY) <= 0.2 && v.zoom >= 1 && v.zoom < 1.4 && v.vignette > 0.3 && v.vignette < 0.6, k + ' ' + JSON.stringify(v));
+      looks.add(JSON.stringify(v));
+    }
+    assert.ok(looks.size >= n * 2 - 5, k + ': rows look alike: ' + looks.size);
+    /* looking out of the left, the forward rows see further aft than the aft rows; on the right it is the other way */
+    assert.ok(seatView(2, 'L', k).panX > seatView(n - 2, 'L', k).panX, k); assert.ok(seatView(2, 'R', k).panX < seatView(n - 2, 'R', k).panX, k);
   }
-  assert.ok(looks.size >= 55, 'rows look alike: ' + looks.size);
-  /* looking out of the left, the forward rows see further aft than the aft rows; on the right it is the other way */
-  assert.ok(seatView(2, 'L').panX > seatView(28, 'L').panX); assert.ok(seatView(2, 'R').panX < seatView(28, 'R').panX);
 });
 
 await test('names: 12 characters at most, no markup, control, invisible or direction-changing characters', () => {
@@ -190,12 +232,13 @@ await test('names: 12 characters at most, no markup, control, invisible or direc
   assert.equal(nameIn('\u200B\u200B'), '');
 });
 
-await test('settings: anything missing or wrong takes its default (off, narrowbody, Cam 3 left and Cam 4 right, 50 seats)', () => {
+await test('settings: anything missing or wrong takes its default (off, the A321neo\'s seat map, Cam 3 left and Cam 4 right, 50 seats)', () => {
   const d = cfgIn(undefined);
-  assert.deepEqual({ on: d.on, layout: d.layout, cams: d.cams, maxSeats: d.maxSeats, code: d.code, spot: d.spot }, { on: false, layout: 'nb', cams: { L: 2, R: 3 }, maxSeats: 50, code: '', spot: '' });
+  assert.deepEqual({ on: d.on, layout: d.layout, cams: d.cams, maxSeats: d.maxSeats, code: d.code, spot: d.spot }, { on: false, layout: 'A21N', cams: { L: 2, R: 3 }, maxSeats: 50, code: '', spot: '' });
   const c = cfgIn({ on: 'yes', layout: 'wb', cams: { L: 9, R: '1' }, maxSeats: 999, flight: 'paw-123', from: 'rctp', to: 'XX', ac: 'a321neo<', spot: '99Z', code: 'bad code' });
   assert.deepEqual({ on: c.on, layout: c.layout, cams: c.cams, maxSeats: c.maxSeats, flight: c.flight, from: c.from, to: c.to, ac: c.ac, spot: c.spot, code: c.code },
-    { on: false, layout: 'wb', cams: { L: 2, R: 1 }, maxSeats: 50, flight: 'PAW123', from: 'RCTP', to: '', ac: 'A321NEO', spot: '', code: '' });
+    { on: false, layout: 'A21N', cams: { L: 2, R: 1 }, maxSeats: 50, flight: 'PAW123', from: 'RCTP', to: '', ac: 'A321NEO', spot: '', code: '' });
+  assert.equal(cfgIn({ spot: '37K' }).spot, '37K'); assert.equal(cfgIn({ spot: '100A' }).spot, '');
   assert.equal(cfgIn({ maxSeats: 12.4 }).maxSeats, 12);
   assert.ok(MAX_SEATS <= GUEST_MAX, 'the cabin never seats more than the relay lets watch');
   assert.equal(chanOf(true, 'PAW0006'), 'cam'); assert.equal(chanOf(false, 'paw0006'), 'pilot:PAW0006'); assert.equal(chanOf(false, ''), 'cam'); assert.equal(chanOf(false, 'bad id'), 'cam');
@@ -266,9 +309,10 @@ await test('a wrong code: the page is a 404 page of its own, state, claim, leave
   assert.equal(Object.keys((await director(W)).j.seats).length, 0);
 });
 
-await test('the director sets it up: flight, route, aircraft, layout, window cameras, seats open; wrong ones are 400 and change nothing', async () => {
-  const W = mkWorld(), a = await open(W, { layout: 'wb', cams: { L: 0, R: 1 }, maxSeats: 12 });
-  assert.deepEqual({ ...a.cfg, code: 'x', at: 0 }, { on: true, code: 'x', flight: 'PAW123', from: 'RCTP', to: 'RJAA', ac: 'A321', layout: 'wb', cams: { L: 0, R: 1 }, maxSeats: 12, spotlight: '', spotlightName: '', by: 'dir@p.test', at: 0 });
+await test('the director sets it up: flight, route, aircraft (and with it the seat map: a layout sent is not taken), window cameras, seats open; wrong ones are 400 and change nothing', async () => {
+  const W = mkWorld(), a = await open(W, { ac: 'A359', layout: 'A320', cams: { L: 0, R: 1 }, maxSeats: 12 });
+  assert.deepEqual({ ...a.cfg, code: 'x', at: 0 }, { on: true, code: 'x', flight: 'PAW123', from: 'RCTP', to: 'RJAA', ac: 'A359', layout: 'A359', cams: { L: 0, R: 1 }, maxSeats: 12, spotlight: '', spotlightName: '', by: 'dir@p.test', at: 0 });
+  assert.deepEqual(a.cabin, cabinOut('A359')); assert.deepEqual(Object.keys(a.cabins), ['A320', 'A21N', 'A359']); assert.deepEqual(a.cabins.A21N, cabinOut('A21N'));
   assert.equal(a.cfg.at, NOW);
   for (const [body, re] of [[{ from: 'XX' }, /airport/], [{ to: 'TOOLONG' }, /airport/], [{ cams: { L: 7 } }, /Cam 1 to Cam 4/], [{ cams: { R: -1 } }, /Cam 1 to Cam 4/], [{ cams: { L: 'x' } }, /Cam 1 to Cam 4/], [{ maxSeats: 0 }, /1 to 50/], [{ maxSeats: 'many' }, /1 to 50/]]) {
     const r = await director(W, { op: 'cfg', ...body }); assert.equal(r.status, 400, JSON.stringify(body)); assert.match(r.j.error, re);
@@ -278,10 +322,14 @@ await test('the director sets it up: flight, route, aircraft, layout, window cam
   assert.equal((await director(W, { op: 'nope' })).status, 400);
   /* kept: a new object over the same storage reads it back */
   W.hibernate(); const b = (await director(W)).j.cfg;
-  assert.deepEqual([b.on, b.layout, b.cams.L, b.maxSeats, b.code], [true, 'wb', 0, 50, a.cfg.code]);
+  assert.deepEqual([b.on, b.layout, b.cams.L, b.maxSeats, b.code], [true, 'A359', 0, 50, a.cfg.code]);
   const s = (await stateOf(W, viewer())).j;
   assert.deepEqual({ on: s.on, active: s.active, flight: s.flight, from: s.from, to: s.to, ac: s.ac, layout: s.layout, rows: s.rows, letters: s.letters, win: s.win, maxSeats: s.maxSeats },
-    { on: true, active: true, flight: 'PAW123', from: 'RCTP', to: 'RJAA', ac: 'A321', layout: 'wb', rows: 30, letters: 'ABCDEFGHJK', win: { L: 'A', R: 'K' }, maxSeats: 50 });
+    { on: true, active: true, flight: 'PAW123', from: 'RCTP', to: 'RJAA', ac: 'A359', layout: 'A359', rows: 37, letters: 'ABCDEGHJK', win: { L: 'A', R: 'K' }, maxSeats: 50 });
+  assert.deepEqual(s.cabin, cabinOut('A359'));
+  /* the aircraft left empty keeps the seat map; another type changes it */
+  assert.equal((await director(W, { op: 'cfg', ac: '' })).j.cfg.layout, 'A359');
+  assert.equal((await director(W, { op: 'cfg', ac: 'A20N' })).j.cfg.layout, 'A320');
 });
 
 /* ---- 4. taking a seat ---- */
@@ -290,8 +338,8 @@ await test('claim: a seat and a nickname; a boarding pass (bp.<payload>.<sig>) f
   const c = await claim(W, v, '23a', ' Mango<3 ');
   assert.equal(c.status, 200); assert.equal(c.j.ok, true); assert.equal(c.j.seat, '23A'); assert.equal(c.j.moved, null);
   const m = c.j.mine;
-  assert.deepEqual({ seat: m.seat, name: m.name, side: m.side, row: m.row, zone: m.zone }, { seat: '23A', name: 'Mango3', side: 'L', row: 23, zone: 'aft' });
-  assert.deepEqual([m.panX, m.panY, m.zoom, m.vignette], [seatView(23, 'L').panX, seatView(23, 'L').panY, seatView(23, 'L').zoom, seatView(23, 'L').vignette]);
+  assert.deepEqual({ seat: m.seat, name: m.name, side: m.side, row: m.row, zone: m.zone, cls: m.cls }, { seat: '23A', name: 'Mango3', side: 'L', row: 23, zone: 'aft', cls: 'Y' });
+  const sv = seatView(23, 'L', 'A21N'); assert.deepEqual([m.panX, m.panY, m.zoom, m.vignette], [sv.panX, sv.panY, sv.zoom, sv.vignette]);
   assert.match(m.pass, /^bp\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
   const pb = passBody(m.pass); assert.deepEqual(Object.keys(pb).sort(), ['c', 'e', 'p', 's', 'st']);
   assert.equal(pb.c, W.code); assert.equal(pb.st, '23A'); assert.equal(pb.e, Math.floor(NOW / 1000) + PASS_S);
@@ -301,7 +349,7 @@ await test('claim: a seat and a nickname; a boarding pass (bp.<payload>.<sig>) f
   assert.equal(st.includes('198.51.100.23'), false, 'the address itself is never kept'); assert.match(st, /"iph":"[A-Za-z0-9_-]{16}"/);
   /* the director sees who sits where */
   const a = (await director(W)).j; assert.equal(a.count, 1);
-  assert.deepEqual(a.seats[0], { seat: '23A', name: 'Mango3', at: NOW, seen: NOW, side: 'L', row: 23, zone: 'aft' });
+  assert.deepEqual(a.seats[0], { seat: '23A', name: 'Mango3', at: NOW, seen: NOW, side: 'L', row: 23, zone: 'aft', cls: 'Y' });
   /* the viewer's own phone: by its cookie, or by its pass */
   assert.equal((await stateOf(W, v, '')).j.mine.seat, '23A');
   assert.equal((await stateOf(W, { ...v, cid: '' }, m.pass)).j.mine.seat, '23A');
@@ -316,7 +364,7 @@ await test('two viewers, one seat: the second is 409 (also at the same instant);
   const many = Array.from({ length: 20 }, () => viewer()), rr = await Promise.all(many.map((v) => claim(W, v, 'random', 'R')));
   assert.ok(rr.every((q) => q.status === 200)); assert.equal(new Set(rr.map((q) => q.j.seat)).size, 20);
   const s = (await stateOf(W, viewer())).j; assert.equal(s.count, 22); assert.equal(Object.keys(s.seats).length, 22);
-  assert.equal((await claim(W, viewer(), '23C')).status, 400); assert.equal((await claim(W, viewer(), '31A')).status, 400);
+  assert.equal((await claim(W, viewer(), '23C')).status, 400); assert.equal((await claim(W, viewer(), '35A')).status, 400); assert.equal((await claim(W, viewer(), '1C')).status, 400);
 });
 
 await test('one seat a viewer: another moves them (the old seat frees, their old window closes 4004, the old pass stops); L, R and random', async () => {
@@ -422,7 +470,7 @@ await test('turned off: the seats go, the windows close (4004), claims are 403; 
   assert.equal((await windowRaw(W, v, old)).webSocket.peer.closed.code, 4004);
 });
 
-await test('the window cameras changed: every window closes 4012 (and connects again to its new camera); the layout changed: its seats go', async () => {
+await test('the window cameras changed: every window closes 4012 (and connects again to its new camera); the seat map changed: the seats it does not have go', async () => {
   const W = mkWorld(); await open(W); const a = viewer(), b = viewer();
   await claim(W, a, '10A'); await claim(W, b, '11F'); const wa = await windowOf(W, a), wb = await windowOf(W, b);
   await director(W, { op: 'cfg', cams: { L: 0 } });
@@ -431,10 +479,15 @@ await test('the window cameras changed: every window closes 4012 (and connects a
   /* the same cameras again: nothing closes */
   const wa2 = W.relay().guests().find((g) => g.att.pid === passBody(a.pass).p);
   await director(W, { op: 'cfg', cams: { L: 0, R: 3 }, flight: 'PAW124' }); assert.equal(wa2.closed, null);
-  /* to a widebody: the F seats are not windows any more */
-  const r = await director(W, { op: 'cfg', layout: 'wb' }); assert.deepEqual(r.j.seats.map((s) => s.seat), ['10A']);
+  /* a layout sent alone changes nothing */
+  assert.deepEqual((await director(W, { op: 'cfg', layout: 'wb' })).j.seats.map((s) => s.seat), ['10A', '11F']);
+  /* to the A350: the F seats are not windows any more */
+  const r = await director(W, { op: 'cfg', ac: 'A359' }); assert.deepEqual(r.j.seats.map((s) => s.seat), ['10A']);
   assert.equal(W.relay().guests().length, 1);
   assert.equal((await stateOf(W, b, '')).j.mine, null); assert.equal((await claim(W, b, '11K')).status, 200);
+  /* to the A320 (30 rows): row 34 is not there; 10A stays, now in Economy over the wing */
+  const c = viewer(); await claim(W, c, '34A'); assert.equal((await director(W, { op: 'cfg', ac: 'A320' })).j.seats.map((s) => s.seat).join(), '10A');
+  const m = (await stateOf(W, a, '')).j.mine; assert.deepEqual([m.seat, m.cls, m.zone], ['10A', 'Y', 'wing']);
 });
 
 await test('a new link (op "code"): the old code is 404, its passes end and its windows close; the new one works', async () => {
@@ -818,12 +871,36 @@ await test('a seat whose page keeps asking outlives the object leaving memory be
   W.cabinCtx.storage.put = put; assert.equal(puts.filter((k) => k === 'st').length, 1);
 });
 
-await test('the window page on small phones: a widebody\'s middle seats and aisles narrower, the wings only on a computer, nothing wider than the screen', () => {
-  assert.match(CABIN_HTML, /\.fus\.wb\{--md:16px;--ai:16px;--g:2px;--fp:8px\}/);
+await test('the window page on small phones: a widebody\'s middle seats and aisles narrower, Business\'s seats in Economy\'s groups, the wings only on a computer, nothing wider than the screen', () => {
+  assert.match(CABIN_HTML, /\.fus\.wb\{--md:16px;--ai:16px;--g:2px;--fp:8px;--jw:34px\}/);
+  assert.match(CABIN_HTML, /\.gp\.gw\{width:calc\(var\(--st\) \+ 2 \* var\(--md\) \+ 2 \* var\(--g\)\)\}\.gp\.gm\{width:calc\(3 \* var\(--md\) \+ 2 \* var\(--g\)\);/);
+  assert.match(CABIN_HTML, /\.row\.j \.c,\.row\.j \.mid,\.row\.j \.st\{flex:1 1 0;width:auto;max-width:var\(--jw\)\}/);
   const wide = CABIN_HTML.indexOf('@media(min-width:860px)'), wing = CABIN_HTML.indexOf('.row.wg::before,.row.wg::after{');
   assert.ok(wide > 0 && wing > wide, 'the wings are drawn only on a computer');
   assert.match(CABIN_HTML, /main\{[^}]*overflow-x:clip\}/);
-  /* (measured in a browser at 390, 360 and 320 px, both layouts: the page's scrollWidth is the screen's) */
+  /* (measured in a browser at 390, 360 and 320 px, every seat map: the page's scrollWidth is the screen's) */
+});
+
+await test('the window page draws the aircraft\'s seat map: each class with its letters, Business\'s rows taller, every window a button in row order, EXIT where the doors are, the wing\'s rows', async () => {
+  const want = {
+    A320: { lines: ['EXIT|Economy|EXIT|', 'Over wing|', 'EXIT|EXIT|', 'EXIT|EXIT|', 'Aft|', 'EXIT|EXIT|'], cols: ['ABC DEF'], wide: false },
+    A21N: { lines: ['EXIT|Business|EXIT|', 'Economy|', 'EXIT|EXIT|', 'Over wing|', 'EXIT|Aft|EXIT|', 'EXIT|EXIT|'], cols: ['AC DF', 'ABC DEF'], wide: false },
+    A359: { lines: ['EXIT|Business|EXIT|', 'EXIT|Economy|EXIT|', 'Over wing|', 'EXIT|Aft|EXIT|', 'EXIT|EXIT|'], cols: ['A DG K', 'ABC DEG HJK'], wide: true },
+  };
+  for (const [ac, w] of Object.entries(want)) {
+    const W = mkWorld(); await open(W, { ac }); const v = viewer(); await claim(W, viewer(), '2A', 'X'); const P = await page(W, v); await P.run(0);
+    const h = P.el('#map').innerHTML, C = cabinOut(ac), J = C.cls.find((c) => c.c === 'J');
+    assert.ok(h.startsWith(w.wide ? '<div class="fus wb">' : '<div class="fus">'), ac);
+    assert.deepEqual([...h.matchAll(/<div class="zl">(.*?)<\/div>/g)].map((m) => m[1].replace(/<i><\/i>/g, '').replace(/<span class="ex">EXIT<\/span>/g, 'EXIT|').replace(/<b>([^<]*)<\/b>/, '$1|')), w.lines, ac);
+    assert.deepEqual([...h.matchAll(/<div class="row cols[^"]*">(.*?)<\/div>/g)].map((m) => m[1].replace(/<span class="ai"><\/span>/g, ' ').replace(/<[^>]+>/g, '')), w.cols, ac);
+    assert.equal((h.match(/<div class="row[ "](?!cols)/g) || []).length, C.rows, ac + ' rows');
+    assert.equal((h.match(/<div class="row j[ "]/g) || []).length, J ? J.to - J.from + 1 : 0, ac + ' Business rows');
+    assert.equal((h.match(/<div class="row[^"]* wg[ "]/g) || []).length, C.wing[1] - C.wing[0] + 1, ac + ' wing rows');
+    assert.deepEqual([...h.matchAll(/data-seat="([^"]+)"/g)].map((m) => m[1]), seatsOf(ac), ac + ' the windows in row order');
+    assert.equal((h.match(/class="gp gm"/g) || []).length > 0, w.wide, ac + ' a middle group');
+    assert.match(h, /<button type="button" class="st wl tk" data-seat="2A" title="2A · X is seated"/);
+    assert.deepEqual(P.errors, []);
+  }
 });
 
 await test('the window page\'s look: English only, flat (no gradients, blurs, shadows or keyframes), its three typefaces, the Polaris star in the header and the Asset-31 mark once on the pass', () => {
@@ -846,7 +923,7 @@ await test('the window page\'s look: English only, flat (no gradients, blurs, sh
   /* the copy */
   for (const x of ['<title>Window Seats · Polaris Airways</title>', '<span class="pt">WINDOW SEATS</span>', '<i></i>LIVE</span>', 'SELECT A WINDOW SEAT', '<i class="sw"></i>Available', '<i class="sw tk"></i>Taken', '<i class="sw sel"></i>Selected', '<i class="sw sp"></i>On air',
     '<label for="nick">Nickname</label>', 'placeholder="Optional, max 12 chars"', '>Claim seat</button>', '>Pick random window</button>', '>Copy link</button>', '>Change seat</button>', '>Leave seat</button>',
-    '<h2>Boarding is closed</h2>', 'aria-label="Full screen"', '"Waiting for live cabin camera…"', 'ZN={fwd:"Forward",wing:"Over wing",aft:"Aft"}', '<span class="ex">EXIT</span>', '" SEATED"', '"BOARDING CLOSED"'])
+    '<h2>Boarding is closed</h2>', 'aria-label="Full screen"', '"Waiting for live cabin camera…"', 'ZW={fwd:"forward",wing:"over wing",aft:"aft"}', '"Over wing"', '"Aft"', '<span class="ex">EXIT</span>', '" SEATED"', '"BOARDING CLOSED"'])
     assert.ok(CABIN_HTML.includes(x), x);
 });
 
@@ -882,13 +959,13 @@ await test('the boarding pass on the page: every field from the state, the date 
   const W = mkWorld(); await open(W); const a = viewer(), v = viewer();
   await claim(W, a, '2A', 'First'); NOW += 1000; const P = await page(W, v);
   await P.run(0); assert.equal(P.el('#cnt').textContent, '1/50 SEATED');
-  P.el('#nick').value = 'Mango'; P.seat('4F'); assert.match(P.el('#selT').innerHTML, /^<b>4F<\/b><span>Right forward<\/span>$/);
+  P.el('#nick').value = 'Mango'; P.seat('4F'); assert.match(P.el('#selT').innerHTML, /^<b>4F<\/b><span>Right forward · Business<\/span>$/);
   P.click('claim'); await P.run(0);
   assert.equal(P.el('#seated').hidden, false); assert.equal(P.el('#cnt').textContent, '2/50 SEATED');
   const t = (id) => P.el('#' + id).textContent;
   assert.deepEqual([t('bpDep'), t('bpArr'), t('bpFl'), t('bpFlM'), t('bpRt'), t('bpFl2')], ['RCTP', 'RJAA', 'PAW123', 'PAW123', 'RCTP → RJAA', 'PAW123']);
   assert.deepEqual([t('bpNm'), t('bpNmM'), t('bpWin'), t('bpWinM'), t('bpSeat'), t('bpSeatM')], ['Mango', 'Mango', 'Right forward', 'Right forward', '4F', '4F']);
-  assert.deepEqual([t('bpSeq'), t('bpSeqF'), t('bpCab'), t('bpCabM'), t('bpSt'), P.el('#bpSt').className, t('bpAc')], ['002', '002', '2/50', '2/50', 'SEATED', 'fd', 'A321 · NARROWBODY']);
+  assert.deepEqual([t('bpSeq'), t('bpSeqF'), t('bpCab'), t('bpCabM'), t('bpSt'), P.el('#bpSt').className, t('bpAc')], ['002', '002', '2/50', '2/50', 'SEATED', 'fd', 'A321 · BUSINESS']);
   assert.deepEqual([t('bpDt'), t('bpDtM'), t('bpFt')], [date, date, 'PAW123 · ' + dd + M[x.getUTCMonth()] + ' · 4F']);
   assert.equal(t('hudS'), 'RIGHT FORWARD · 4F');
   assert.equal(P.el('#bpQr').innerHTML, '<img src="/live/cabin/' + W.code + '/qr.svg" alt="QR code to share this window seat" width="84" height="84">');
@@ -900,13 +977,18 @@ await test('the boarding pass on the page: every field from the state, the date 
   await leaveSeat(W, a); await P.run(5000);
   assert.deepEqual([t('bpSeq'), t('bpCab'), P.el('#cnt').textContent], ['001', '1/50', '1/50 SEATED']);
   assert.deepEqual(P.errors, []);
-  /* a widebody with no flight, airports or aircraft named: "—", never "undefined" or a made-up number */
-  const W2 = mkWorld(); await open(W2, { flight: '', from: '', to: '', ac: '', layout: 'wb' }); const P2 = await page(W2, viewer());
-  await P2.run(0); P2.seat('12K'); P2.click('claim'); await P2.run(0);
+  /* no flight, airports or aircraft named: "—", never "undefined" or a made-up number (the seat map: the A321neo's) */
+  const W2 = mkWorld(); await open(W2, { flight: '', from: '', to: '', ac: '' }); const P2 = await page(W2, viewer());
+  await P2.run(0); P2.seat('12F'); P2.click('claim'); await P2.run(0);
   const t2 = (id) => P2.el('#' + id).textContent;
-  assert.deepEqual([t2('bpDep'), t2('bpArr'), t2('bpFl'), t2('bpRt'), t2('bpAc'), t2('bpNm'), t2('bpWin'), t2('bpSeat'), t2('bpSeq')], ['—', '—', '—', '— → —', '— · WIDEBODY', 'Guest', 'Right over wing', '12K', '001']);
-  assert.equal(t2('bpFt'), '— · ' + dd + M[x.getUTCMonth()] + ' · 12K'); assert.equal(P2.el('#fno').textContent, 'POLARIS'); assert.equal(t2('hudS'), 'RIGHT OVER WING · 12K');
+  assert.deepEqual([t2('bpDep'), t2('bpArr'), t2('bpFl'), t2('bpRt'), t2('bpAc'), t2('bpNm'), t2('bpWin'), t2('bpSeat'), t2('bpSeq')], ['—', '—', '—', '— → —', '— · ECONOMY', 'Guest', 'Right over wing', '12F', '001']);
+  assert.equal(t2('bpFt'), '— · ' + dd + M[x.getUTCMonth()] + ' · 12F'); assert.equal(P2.el('#fno').textContent, 'POLARIS'); assert.equal(t2('hudS'), 'RIGHT OVER WING · 12F');
   assert.deepEqual(P2.errors, []);
+  /* the A350: a window in Business, its class on the pass */
+  const W3 = mkWorld(); await open(W3, { ac: 'A359' }); const P3 = await page(W3, viewer());
+  await P3.run(0); P3.seat('3K'); assert.match(P3.el('#selT').innerHTML, /^<b>3K<\/b><span>Right forward · Business<\/span>$/); P3.click('claim'); await P3.run(0);
+  assert.deepEqual([P3.el('#bpAc').textContent, P3.el('#bpSeat').textContent, P3.el('#bpWin').textContent], ['A359 · BUSINESS', '3K', 'Right forward']);
+  assert.deepEqual(P3.errors, []);
 });
 
 /* ---- 8. the relay's guest: one camera, nothing else ---- */

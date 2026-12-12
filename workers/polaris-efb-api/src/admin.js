@@ -991,6 +991,7 @@ main#bc{display:block;max-width:1480px}main#bc[hidden]{display:none!important}
 /* Broadcast › Cabin Window Seats (cabin.js): the viewers' window seats */
 .bc-cab .lh{justify-content:flex-start}.bc-cab .lh .au-sw{flex:none;margin-left:auto}
 .cb-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:0 14px}.cb-g .cb-u{text-transform:uppercase}.cb-g .cb-u::placeholder{text-transform:none}
+#cbLay{color:var(--label);cursor:default}
 #bcCab .actions{margin-top:14px;display:flex;gap:10px;flex-wrap:wrap}
 .cb-qr{margin-top:12px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}.cb-qr img{width:180px;height:180px;border-radius:6px;background:#fff;display:block;flex:none}.cb-qr .hint{flex:1 1 200px;margin:0}
 .cb-spot{margin-top:14px;padding:9px 12px;border-radius:8px;border:1px solid color-mix(in srgb,#E2A336 45%,transparent);background:color-mix(in srgb,#E2A336 11%,transparent);display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:14px}
@@ -1279,14 +1280,14 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
  <div class="bc-cg" id="bcCamG"><button type="button" class="bc-cc" data-camc="0"><div class="bc-cap"><b>Cam 1</b><span>—</span><em></em></div><div class="bc-fr"><canvas hidden></canvas><span class="bc-ph">No picture</span></div></button><button type="button" class="bc-cc" data-camc="1"><div class="bc-cap"><b>Cam 2</b><span>—</span><em></em></div><div class="bc-fr"><canvas hidden></canvas><span class="bc-ph">No picture</span></div></button><button type="button" class="bc-cc" data-camc="2"><div class="bc-cap"><b>Cam 3</b><span>—</span><em></em></div><div class="bc-fr"><canvas hidden></canvas><span class="bc-ph">No picture</span></div></button><button type="button" class="bc-cc" data-camc="3"><div class="bc-cap"><b>Cam 4</b><span>—</span><em></em></div><div class="bc-fr"><canvas hidden></canvas><span class="bc-ph">No picture</span></div></button></div>
  <p class="hint">The cockpit cameras from Polaris Cam on the simulator PC, only while this page is open: the streaming pilot’s own when their Polaris Cam signs in with Polaris Navdata (Auto), or the PC connected with the link under Setup (Direct link), which comes first and overrides Auto. Click a camera to see it large; click it again (or Esc) for all four.</p></section>
 <section class="bc-cab" id="bcCab"><div class="lh"><h2>Cabin Window Seats（全民靠窗座）</h2><div class="bc-st" id="cbSt"></div><label class="au-sw"><input type="checkbox" id="cbOn" class="bc-act" aria-label="Cabin Window Seats open"></label></div>
- <p class="hint">Viewers of the live broadcast take a window seat on their phone, with no sign-in (the link or QR code below), and look out of it: the left windows show one Polaris Cam camera, the right windows another. Keep Cam 1 and Cam 2 for the cockpit and the outside. At most 50 seats; a seat nobody has looked at for 10 minutes is freed.</p>
+ <p class="hint">Viewers of the live broadcast take a window seat on their phone, with no sign-in (the link or QR code below), and look out of it: the left windows show one Polaris Cam camera, the right windows another. Keep Cam 1 and Cam 2 for the cockpit and the outside. The seat map is the aircraft’s: the A320, the A321neo or the A350-900, with their Business and Economy rows. At most 50 seats; a seat nobody has looked at for 10 minutes is freed.</p>
  <div id="cbMsg"></div>
  <div class="cb-g">
   <div><label for="cbFlight">Flight</label><input type="text" id="cbFlight" class="bc-act cb-f cb-u" maxlength="8" autocomplete="off" spellcheck="false"></div>
   <div><label for="cbFrom">From</label><input type="text" id="cbFrom" class="bc-act cb-f cb-u" maxlength="4" autocomplete="off" spellcheck="false"></div>
   <div><label for="cbTo">To</label><input type="text" id="cbTo" class="bc-act cb-f cb-u" maxlength="4" autocomplete="off" spellcheck="false"></div>
   <div><label for="cbAc">Aircraft</label><input type="text" id="cbAc" class="bc-act cb-f cb-u" maxlength="8" autocomplete="off" spellcheck="false"></div>
-  <div><label for="cbLay">Window seats</label><select id="cbLay" class="bc-act cb-f"><option value="nb">Narrowbody · A and F</option><option value="wb">Widebody · A and K</option></select></div>
+  <div><label for="cbLay">Seat map</label><input type="text" id="cbLay" readonly tabindex="-1"></div>
   <div><label for="cbL">Left window</label><select id="cbL" class="bc-act cb-f"><option value="0">Cam 1</option><option value="1">Cam 2</option><option value="2">Cam 3</option><option value="3">Cam 4</option></select></div>
   <div><label for="cbR">Right window</label><select id="cbR" class="bc-act cb-f"><option value="0">Cam 1</option><option value="1">Cam 2</option><option value="2">Cam 3</option><option value="3">Cam 4</option></select></div>
   <div><label for="cbMax">Seats open</label><input type="text" id="cbMax" class="bc-act cb-f" inputmode="numeric" maxlength="2" autocomplete="off"></div>
@@ -4154,7 +4155,18 @@ setInterval(()=>{if(pgNow==="bc"&&!document.hidden)bcClock()},1000);
    who may direct the broadcast open and close the cabin, set the flight and the window cameras, put a seat on the
    overlay in OBS (WINDOW VIEW · SEAT 23A), take a seat away, reset the cabin and make a new link (twice to confirm) */
 const CB={v:null,err:"",busy:false,dirty:false,arm:"",armT:0,qr:false,lq:0};
-const CB_ZN={fwd:"Forward",wing:"Over the wing",aft:"Aft"};
+const CB_ZN={fwd:"Forward",wing:"Over the wing",aft:"Aft"},CB_CL={J:"Business",Y:"Economy"};
+/* the seat map of an aircraft type, as cabin.js's cabinOf (the A350's for any widebody, the A320's for the A320, A319
+   and A318, the A321neo's for anything else) */
+function cbCabOf(ac){const t=String(ac==null?"":ac).trim().toUpperCase().replace(/[^A-Z0-9]/g,"");if(!t)return"";
+ if(/^A35/.test(t))return"A359";if(/^(A21N|A321)/.test(t))return"A21N";if(/^(A20N|A320|A319|A318|A19N|A18N)/.test(t))return"A320";
+ if(/^(A30|A310|A33|A34|A38|B74|B76|B77|B78|IL9|MD11|DC10|L101)/.test(t))return"A359";return"A21N"}
+/* the seat map in a few words, and its classes' rows for the field's title */
+function cbCabTxt(k){return k?k.name+" · "+k.rows+" rows":""}
+function cbCabTip(k){return k?k.cls.map(c=>c.name+" rows "+c.from+"–"+c.to+" ("+c.groups.map(g=>g.length).join("-")+")").join(", ")+"; windows "+k.win.L+" and "+k.win.R:""}
+/* the seat map the fields make (what Save keeps): the aircraft typed, else the plan's, else the one kept */
+function cbCabUi(){const v=CB.v,f=$("#cbLay");if(!f||!v||!v.cabins)return;const P=BC.plan||{},id=cbCabOf($("#cbAc").value.trim()||P.ac||""),k=(id&&v.cabins[id])||v.cabin;
+ f.value=cbCabTxt(k);f.title=cbCabTip(k)}
 const cbDir=()=>!PERM||PERM.can.has("live");
 const cbUrl=()=>CB.v&&CB.v.cfg&&CB.v.cfg.code?location.origin+"/live/cabin/"+CB.v.cfg.code:"";
 const cbAgo=t=>{const s=Math.max(0,Math.round((Date.now()-(t||0))/1000));return s<45?"just now":s<3600?Math.max(1,Math.round(s/60))+" min ago":Math.floor(s/3600)+" h ago"};
@@ -4166,8 +4178,8 @@ function cbUi(){const el=$("#bcCab");if(!el)return;const v=CB.v,c=v&&v.cfg,d=cbD
  if(!c){st.innerHTML=CB.err?'<span class="bc-c bad"><i></i>'+esc(CB.err)+"</span>":'<span class="bc-c"><i></i>Loading…</span>';$("#cbOn").disabled=true;return}
  st.innerHTML=(c.on?'<span class="bc-c ok"><i></i>Open</span>':'<span class="bc-c"><i></i>Closed</span>')+'<span class="bc-c">'+v.count+" / "+v.maxSeats+" seated</span>"+(CB.err?'<span class="bc-c bad"><i></i>'+esc(CB.err)+"</span>":"");
  const on=$("#cbOn");on.checked=!!c.on;on.disabled=!d||CB.busy;
- if(!CB.dirty){$("#cbFlight").value=c.flight||"";$("#cbFrom").value=c.from||"";$("#cbTo").value=c.to||"";$("#cbAc").value=c.ac||"";$("#cbLay").value=c.layout;$("#cbL").value=String(c.cams.L);$("#cbR").value=String(c.cams.R);$("#cbMax").value=String(c.maxSeats)}
- const P=BC.plan||{};$("#cbFlight").placeholder=P.flight||"PAW123";$("#cbFrom").placeholder=(P.dep&&P.dep.icao)||"RCTP";$("#cbTo").placeholder=(P.arr&&P.arr.icao)||"RJTT";$("#cbAc").placeholder=P.ac||"A321";
+ if(!CB.dirty){$("#cbFlight").value=c.flight||"";$("#cbFrom").value=c.from||"";$("#cbTo").value=c.to||"";$("#cbAc").value=c.ac||"";$("#cbL").value=String(c.cams.L);$("#cbR").value=String(c.cams.R);$("#cbMax").value=String(c.maxSeats)}
+ const P=BC.plan||{};$("#cbFlight").placeholder=P.flight||"PAW123";$("#cbFrom").placeholder=(P.dep&&P.dep.icao)||"RCTP";$("#cbTo").placeholder=(P.arr&&P.arr.icao)||"RJTT";$("#cbAc").placeholder=P.ac||"A321";cbCabUi();
  el.querySelectorAll(".cb-f").forEach(x=>{x.disabled=!d||CB.busy});["#cbSave","#cbReset","#cbNew"].forEach(s=>{$(s).disabled=!d||CB.busy});
  if(CB.arm&&Date.now()-CB.armT>5000)CB.arm="";$("#cbReset").textContent=CB.arm==="reset"?"Press again: everyone leaves their seat":"Reset Cabin";$("#cbNew").textContent=CB.arm==="code"?"Press again: the old link stops":"New link";
  $("#cbReset").classList.toggle("arm",CB.arm==="reset");$("#cbNew").classList.toggle("arm",CB.arm==="code");
@@ -4178,7 +4190,7 @@ function cbUi(){const el=$("#bcCab");if(!el)return;const v=CB.v,c=v&&v.cfg,d=cbD
  if(sp)sb.innerHTML='<span class="bc-c air"><i></i>ON OBS</span><span>Now viewing <b>Seat '+esc(sp.seat)+"</b>"+(sp.name?" · "+esc(sp.name):"")+'</span><button type="button" class="bc-act bc-sm" data-cbspot=""'+(d?"":" disabled")+">Take it off the overlay</button>";
  const L=v.seats||[];
  $("#cbPax").innerHTML=!c.on?'<p class="hint">Closed: turn it on, and viewers can take a seat with the link above.</p>':!L.length?'<p class="hint">Nobody has taken a seat yet. Share the link, or show the QR code on the stream.</p>':
-  L.map(s=>'<div class="cb-p'+(s.seat===c.spotlight?" on":"")+'"><b>'+esc(s.seat)+"</b><span>"+esc(s.name||"Guest")+"<small>"+(s.side==="L"?"Left":"Right")+" window · Cam "+((s.side==="L"?c.cams.L:c.cams.R)+1)+" · "+esc(CB_ZN[s.zone]||"")+" · seen "+cbAgo(s.seen)+'</small></span><span class="cb-b">'+
+  L.map(s=>'<div class="cb-p'+(s.seat===c.spotlight?" on":"")+'"><b>'+esc(s.seat)+"</b><span>"+esc(s.name||"Guest")+"<small>"+(s.side==="L"?"Left":"Right")+" window · Cam "+((s.side==="L"?c.cams.L:c.cams.R)+1)+" · "+esc(CB_CL[s.cls]||"")+" · "+esc(CB_ZN[s.zone]||"")+" · seen "+cbAgo(s.seen)+'</small></span><span class="cb-b">'+
    (s.seat===c.spotlight?"":'<button type="button" class="bc-act bc-sm" data-cbspot="'+esc(s.seat)+'"'+(d?"":" disabled")+">Spotlight on OBS</button>")+
    '<button type="button" class="bc-act bc-sm" data-cbkick="'+esc(s.seat)+'" title="Take the seat away: its window closes"'+(d?"":" disabled")+">Remove</button></span></div>").join("")}
 async function cbPost(b,ok){if(CB.busy)return null;CB.busy=true;cbUi();
@@ -4186,9 +4198,8 @@ async function cbPost(b,ok){if(CB.busy)return null;CB.busy=true;cbUi();
  catch(e){cbSay(e.message);return null}finally{CB.busy=false;cbUi()}}
 /* what the fields say; one left empty takes the flight on the desk's (the pilot's plan) */
 function cbFields(){const v=s=>$(s).value.trim(),P=BC.plan||{};
- return {flight:v("#cbFlight")||P.flight||"",from:v("#cbFrom")||(P.dep&&P.dep.icao)||"",to:v("#cbTo")||(P.arr&&P.arr.icao)||"",ac:v("#cbAc")||P.ac||"",layout:$("#cbLay").value,cams:{L:+$("#cbL").value,R:+$("#cbR").value},maxSeats:+v("#cbMax")||50}}
-const cbWide=a=>/^(A3[3458]|A30|B7[4-8]|IL9)/.test(String(a||"").toUpperCase());
-document.addEventListener("input",e=>{const t=e.target;if(!t||!t.closest||!t.closest("#bcCab .cb-g"))return;CB.dirty=true;if(t.id==="cbAc"&&cbWide(t.value))$("#cbLay").value="wb"});
+ return {flight:v("#cbFlight")||P.flight||"",from:v("#cbFrom")||(P.dep&&P.dep.icao)||"",to:v("#cbTo")||(P.arr&&P.arr.icao)||"",ac:v("#cbAc")||P.ac||"",cams:{L:+$("#cbL").value,R:+$("#cbR").value},maxSeats:+v("#cbMax")||50}}
+document.addEventListener("input",e=>{const t=e.target;if(!t||!t.closest||!t.closest("#bcCab .cb-g"))return;CB.dirty=true;if(t.id==="cbAc")cbCabUi()});
 document.addEventListener("change",e=>{const t=e.target;if(!t||t.id!=="cbOn")return;const on=t.checked;
  cbPost({op:"cfg",on,...cbFields()},on?"The cabin is open: share the link":"The cabin is closed: every window seat is free again").then(j=>{if(j)CB.dirty=false})});
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("#cbSave,#cbReset,#cbNew,#cbCopy,#cbQrB,[data-cbspot],[data-cbkick]");if(!t||t.disabled)return;

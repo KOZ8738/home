@@ -79,7 +79,8 @@ const statsIn = (s) => {
 const json = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const upgrade = (req) => (req.headers.get('Upgrade') || '').toLowerCase() === 'websocket';
 const stub = (env) => env.DESK.get(env.DESK.idFromName('desk'));
-/* the window seat on the overlay (cabin.js), as kept: a seat like 23A, a nickname of 12 characters at most, a side */
+/* the window seat on the overlay (cabin.js), as kept: a seat like 23A (rows 1-99: the seat maps have up to 37), a
+   nickname of 12 characters at most, a side */
 /* the instant replay on air (from Navdata), as kept: { vs, g, dur, cam, at, until } */
 export const REPLAY_PAD = 5000;
 export function replayIn(j, now = Date.now()) {
@@ -90,7 +91,7 @@ export function replayIn(j, now = Date.now()) {
 }
 export function spotIn(s) {
   if (!s || typeof s !== 'object') return null;
-  const seat = String(s.seat || '').toUpperCase(); if (!/^([1-9]|[12][0-9]|30)[A-K]$/.test(seat)) return null;
+  const seat = String(s.seat || '').toUpperCase(); if (!/^[1-9][0-9]?[A-K]$/.test(seat)) return null;
   return { seat, name: [...line(s.name, 40)].slice(0, 12).join(''), side: s.side === 'R' ? 'R' : 'L', at: +s.at || Date.now() };
 }
 /* an admin's WebSocket whose Cloudflare Access sign-in has run out (exp, in seconds, kept with the socket) is closed

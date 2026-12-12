@@ -648,6 +648,26 @@ FileStamp file_stamp(const std::wstring& path) {
   return stamp;
 }
 
+unsigned valid_quality(unsigned lines) noexcept {
+  return lines == 720 || lines == 1080 ? lines : DefaultQuality;
+}
+void h264_output_size(unsigned width, unsigned height, unsigned quality, unsigned& out_width, unsigned& out_height) noexcept {
+  const unsigned lines = valid_quality(quality), columns = lines * 16 / 9;
+  out_width = width;
+  out_height = height;
+  if (width > columns || height > lines) {
+    // The side that reaches the box first decides; the other keeps the shape.
+    if (std::uint64_t{width} * lines >= std::uint64_t{height} * columns) {
+      out_width = columns;
+      out_height = static_cast<unsigned>(std::uint64_t{height} * columns / width);
+    } else {
+      out_height = lines;
+      out_width = static_cast<unsigned>(std::uint64_t{width} * lines / height);
+    }
+  }
+  out_width &= ~1u;
+  out_height &= ~1u;
+}
 void output_size(unsigned width, unsigned height, unsigned& out_width, unsigned& out_height) noexcept {
   out_width = width;
   out_height = height;
@@ -924,8 +944,21 @@ void RemoteStream::abort_handles() {
 
 void RemoteStream::set_cams(const std::array<CamInfo, Cams>& cams) {
   std::lock_guard lock(mutex_);
-  cams_ = cams;
+  sources_ = cams;
   build_hello_locked();
+}
+
+void RemoteStream::set_quality(unsigned lines) {
+  const auto quality = valid_quality(lines);
+  std::lock_guard lock(mutex_);
+  if (quality_.load() == quality)
+    return;
+  quality_.store(quality);
+  // A camera without an open encoder: the hello at once. One with: its encoder
+  // is made again at the new size with its next picture (encode_loop), and the
+  // hello changes with it.
+  build_hello_locked();
+  wake_.notify_all();
 }
 
 void RemoteStream::set_adapter(LUID adapter) {
@@ -936,9 +969,34 @@ void RemoteStream::set_adapter(LUID adapter) {
 
 // The hello as the cameras are now, each with how it goes; sent again when it changed.
 void RemoteStream::build_hello_locked() {
+  const auto quality = quality_.load();
   for (unsigned cam = 0; cam < Cams; ++cam) {
     codecs_[cam] = options_.prefer_h264 && h264_available_ && !h264_failed_[cam] ? Codec::h264 : Codec::jpeg;
+    const unsigned width_before = cams_[cam].width, height_before = cams_[cam].height;
+    cams_[cam] = sources_[cam];
     cams_[cam].codec = codecs_[cam];
+    // The size sent, by how it goes: an open encoder's own; otherwise as it
+    // will be (the picture's own size, at the quality for H.264).
+    const auto& source = sources_[cam];
+    const auto& slot = slots_[cam];
+    if (codecs_[cam] == Codec::h264 && slot.encoder_open) {
+      cams_[cam].width = slot.width_sent;
+      cams_[cam].height = slot.height_sent;
+    } else if (codecs_[cam] == Codec::h264) {
+      h264_output_size(source.width, source.height, quality, cams_[cam].width, cams_[cam].height);
+    } else {
+      output_size(source.width, source.height, cams_[cam].width, cams_[cam].height);
+    }
+    // Another size: what waits at the one before is not sent after this hello,
+    // and the next picture sent is a key picture.
+    if (codecs_[cam] == Codec::h264 && (cams_[cam].width != width_before || cams_[cam].height != height_before)) {
+      auto& queue = queues_[cam];
+      h264_.frames_dropped += queue.packets.size();
+      queue.packets.clear();
+      queue.bytes = 0;
+      queue.drop_until_key = true;
+      key_wanted_[cam] = true;
+    }
   }
   bool any = false;
   for (const auto& cam : cams_)
@@ -1512,7 +1570,9 @@ bool RemoteStream::push_locked(unsigned cam, const std::vector<unsigned char>& d
   };
   if (queue.drop_until_key && !key) {
     skip();
-    return false;
+    // Asked again now and then: an encoder may not have made the one asked for
+    // (ForceKeyFrame ignored), and without one this camera would send nothing.
+    return ++queue.waited % KeyAskEvery == 0;
   }
   if (size > MaximumMessage) {
     skip();
@@ -1520,7 +1580,8 @@ bool RemoteStream::push_locked(unsigned cam, const std::vector<unsigned char>& d
     ++h264_.key_requests;
     return true;
   }
-  if (!queue.packets.empty() && (queue.packets.size() + 1 > options_.queue_frames || queue.bytes + size > options_.queue_bytes)) {
+  const std::size_t queue_bytes = std::max(options_.queue_bytes, slots_[cam].queue_limit);
+  if (!queue.packets.empty() && (queue.packets.size() + 1 > options_.queue_frames || queue.bytes + size > queue_bytes)) {
     // The network is not keeping up: what waits is a second old. All of it
     // goes, and the next picture sent is a key picture.
     h264_.frames_dropped += queue.packets.size();
@@ -1535,6 +1596,7 @@ bool RemoteStream::push_locked(unsigned cam, const std::vector<unsigned char>& d
     }
   }
   queue.drop_until_key = false;
+  queue.waited = 0;
   Packet packet;
   packet.key = key;
   packet.message.resize(size);
@@ -1591,6 +1653,12 @@ void RemoteStream::encode_loop(unsigned cam) {
     if (counted)
       --h264_.encoders_open;
     counted = false;
+    if (slots_[cam].encoder_open) {
+      // The hello goes back to the size foreseen (another, when the quality or
+      // the picture changed: what waits at the old size goes).
+      slots_[cam].encoder_open = false;
+      build_hello_locked();
+    }
   };
   for (;;) {
     std::unique_lock lock(mutex_);
@@ -1621,11 +1689,15 @@ void RemoteStream::encode_loop(unsigned cam) {
     const LUID adapter = adapter_;
     const bool key = key_wanted_[cam];
     key_wanted_[cam] = false;
+    // The size sent at the window's quality now (set_quality).
+    const unsigned quality = quality_.load();
     lock.unlock();
 
-    if (encoder.is_open() && (width != in_width || height != in_height || (has_adapter && (adapter.LowPart != used.LowPart ||
-                                                                                          adapter.HighPart != used.HighPart))))
-      encoder.close();  // another size, or another card
+    unsigned want_width = 0, want_height = 0;
+    h264_output_size(width, height, quality, want_width, want_height);
+    if (encoder.is_open() && (width != in_width || height != in_height || want_width != out_width || want_height != out_height ||
+                              (has_adapter && (adapter.LowPart != used.LowPart || adapter.HighPart != used.HighPart))))
+      encoder.close();  // another size or quality, or another card
     if (!encoder.is_open()) {
       {
         std::lock_guard again(mutex_);
@@ -1634,9 +1706,8 @@ void RemoteStream::encode_loop(unsigned cam) {
       EncoderSettings settings;
       settings.in_width = width;
       settings.in_height = height;
-      output_size(width, height, out_width, out_height);
-      out_width &= ~1u;
-      out_height &= ~1u;
+      out_width = want_width;
+      out_height = want_height;
       settings.out_width = out_width;
       settings.out_height = out_height;
       settings.fps = std::clamp(1000u / std::max(options_.h264_interval_ms, 1u), 1u, 30u);
@@ -1655,10 +1726,26 @@ void RemoteStream::encode_loop(unsigned cam) {
       h264_.encoder = encoder.description();
       slot.width_sent = out_width;
       slot.height_sent = out_height;
+      slot.encoder_open = true;
+      build_hello_locked();  // its size, before any picture of it is queued
+      // Its first picture sent is a key picture: asked for below, and anything
+      // else it makes first is not sent (a new encoder at the same size too:
+      // another card, or another picture size with the same size sent).
+      key_wanted_[cam] = false;
+      queues_[cam].drop_until_key = true;
+      queues_[cam].waited = 0;
+      {
+        // About 1.25 s of its bit rate may wait to be sent, never less than queue_bytes.
+        const std::size_t rate = options_.h264_bitrate ? options_.h264_bitrate : h264_bitrate(out_width, out_height);
+        slot.queue_limit = std::max(options_.queue_bytes, rate / 8 + rate / 32);
+      }
       lock.unlock();
       in_width = width;
       in_height = height;
       used = adapter;
+      // A new encoder's first picture is a key picture, asked for rather than
+      // assumed: a key wanted earlier went to the encoder that was closed.
+      encoder.request_keyframe();
     }
     if (key)
       encoder.request_keyframe();

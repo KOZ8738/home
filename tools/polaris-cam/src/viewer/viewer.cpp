@@ -72,6 +72,8 @@ constexpr std::array<Preset, 6> Presets{{
 constexpr int CustomPreset = static_cast<int>(Presets.size());
 constexpr std::array<int, Feeds> DefaultPresets{0, 1, 3, 4};
 constexpr std::array<unsigned, 10> FpsChoices{5, 10, 15, 20, 24, 25, 30, 40, 50, 60};
+// The back office's H.264 size choices, in lines (remote_stream.hpp, set_quality).
+constexpr std::array<std::uint32_t, 3> RemoteQualities{540, 720, 1080};
 // The cameras' draw distance in metres; 0 as far as the main view.
 struct DrawDistance {
   std::uint32_t metres;
@@ -104,6 +106,7 @@ enum ControlId : int {
   IdDistance,
   IdSavePreset,
   IdAntialias,
+  IdRemoteQuality,
   IdCamera = 200,  // + feed
   IdPreset = 210,  // + feed
   IdField = 220,   // + 0..5
@@ -111,7 +114,7 @@ enum ControlId : int {
   IdRestore = 320,  // + preset
 };
 // Every id is one control's or one menu item's alone: the ranges never meet.
-static_assert(IdAntialias < IdCamera && IdCamera + static_cast<int>(Feeds) <= IdPreset && IdPreset + static_cast<int>(Feeds) <= IdField &&
+static_assert(IdRemoteQuality < IdCamera && IdCamera + static_cast<int>(Feeds) <= IdPreset && IdPreset + static_cast<int>(Feeds) <= IdField &&
                   IdField + 6 <= IdSaveAs && IdSaveAs + CustomPreset <= IdRestore,
               "control ids overlap");
 
@@ -129,6 +132,8 @@ struct Settings {
   // The back office (remote_stream.hpp): sent there or not, and the link it gave.
   bool remote = false;
   std::wstring remote_url;
+  // The back office's H.264 size: 540, 720 or 1080 lines (remote::set_quality).
+  std::uint32_t remote_quality = remote::DefaultQuality;
   // The instant replay (replay_buffer.hpp, replay_server.hpp), in the ini's
   // [replay] only: on, which cameras (bit 0 the first; only ticked ones, while
   // the broadcast is on), how long and how much memory, the port Polaris
@@ -473,6 +478,8 @@ void load_settings() {
     s.mask = 1;
   s.windows = GetPrivateProfileIntW(L"general", L"windows", 0, path.c_str()) == 1;
   s.remote = GetPrivateProfileIntW(L"remote", L"enabled", 0, path.c_str()) == 1;
+  s.remote_quality = remote::valid_quality(
+      static_cast<unsigned>(GetPrivateProfileIntW(L"remote", L"quality", remote::DefaultQuality, path.c_str())));
   {
     // Before 0.3.1 the link was in the ini in plain text: moved to the
     // encrypted file, then taken out of the ini.
@@ -526,6 +533,11 @@ void save_settings() {
   put(L"draw_distance", s.draw_distance);
   put(L"antialias", s.antialias ? 1 : 0);
   WritePrivateProfileStringW(L"remote", L"enabled", s.remote ? L"1" : L"0", path.c_str());
+  {
+    wchar_t quality[8];
+    std::swprintf(quality, 8, L"%u", s.remote_quality);
+    WritePrivateProfileStringW(L"remote", L"quality", quality, path.c_str());
+  }
   save_remote_link(s.remote_url);  // not in the ini (load_remote_link)
   {
     // Written as they are, so they can be found and changed in the ini.
@@ -1554,6 +1566,9 @@ void fill_controls() {
   Button_SetCheck(control(IdWindows), s.windows ? BST_CHECKED : BST_UNCHECKED);
   Button_SetCheck(control(IdRemote), s.remote ? BST_CHECKED : BST_UNCHECKED);
   SetDlgItemTextW(app.main, IdRemoteUrl, s.remote_url.c_str());
+  for (std::size_t i = 0; i < RemoteQualities.size(); ++i)
+    if (RemoteQualities[i] == s.remote_quality)
+      SendMessageW(control(IdRemoteQuality), CB_SETCURSEL, static_cast<WPARAM>(i), 0);
   Button_SetCheck(control(IdGuard), s.memory_guard ? BST_CHECKED : BST_UNCHECKED);
   Button_SetCheck(control(IdAntialias), s.antialias ? BST_CHECKED : BST_UNCHECKED);
   for (std::size_t i = 0; i < DrawDistances.size(); ++i)
@@ -1572,7 +1587,7 @@ void fill_controls() {
 //   card 278-428: 鏡頭 heading at 288 (paint_panel); cameras 1-4 at 310, 338, 366, 394 (22 high, combo 1 above)
 //   card 436-578: 鏡頭 N 的位置 24,449 | select 120,445 76 | 重設 202,444 52x26 | 存為預設… 258,444 78x26
 //     six fields at 480, 510, 540 (boxes 88x26; two columns, labels at 24 and 182)
-//   card 586-718: OBS output windows (switch) 24,596 | 傳送到後台監看 (switch) 24,624
+//   card 586-718: OBS output windows (switch) 24,596 | 傳送到後台監看 (switch) 24,624 | quality combo 256,623 80
 //     後台連結 24,661 | link box 92,656 244x26 | remote status 24,690 312x18
 //   help (HintShort, click for HintKeys) from PanelHintTop = 728 to the bottom
 void create_controls() {
@@ -1630,7 +1645,14 @@ void create_controls() {
   }
   make(L"BUTTON", L"開啟給 OBS 擷取的輸出視窗", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 596, 312, 24, IdWindows);
   // The back office: a switch, the link it gave, and how sending goes.
-  make(L"BUTTON", L"傳送到後台監看", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 624, 312, 24, IdRemote);
+  make(L"BUTTON", L"傳送到後台監看", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 624, 224, 24, IdRemote);
+  // The H.264's size there (the JPEG stays 540p): 540p, 720p, 1080p.
+  HWND quality = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 256, 623, 80, 200, IdRemoteQuality);
+  for (const auto lines : RemoteQualities) {
+    wchar_t text[16];
+    std::swprintf(text, 16, L"%up", lines);
+    SendMessageW(quality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
+  }
   make(L"STATIC", L"後台連結", 0, 24, 661, 64, 20, -1);
   HWND url = make_input(92, 656, PanelWidth - 24 - 92, 26, IdRemoteUrl);
   // Left empty: the automatic mode, as the pilot Polaris Navdata is paired as (remote_stream.hpp).
@@ -1641,11 +1663,12 @@ void create_controls() {
 
 // --- the back office ----------------------------------------------------------
 std::wstring preset_name(unsigned feed);
-// The cameras the hello names: ticked or not, their place's name, the size sent.
+// The cameras the hello names: ticked or not, their place's name, and their
+// pictures' own size (RemoteStream makes it the size sent).
 void remote_cams() {
   std::array<remote::CamInfo, remote::Cams> cams{};
-  unsigned width = 0, height = 0;
-  remote::output_size(app.settings.width(), app.settings.height, width, height);
+  const unsigned width = app.settings.width(), height = app.settings.height;
+  remote_stream.set_quality(app.settings.remote_quality);
   for (unsigned index = 0; index < Feeds && index < remote::Cams; ++index) {
     const std::wstring name = preset_name(index);
     cams[index].on = (app.settings.mask >> index) & 1u;
@@ -1931,6 +1954,14 @@ void on_command(int id, int code) {
     note(L"settings: remote %ls", s.remote ? L"on" : L"off");
     save_settings();
     apply_remote();
+  } else if (id == IdRemoteQuality && code == CBN_SELCHANGE) {
+    const auto choice = SendMessageW(control(IdRemoteQuality), CB_GETCURSEL, 0, 0);
+    if (choice >= 0 && choice < static_cast<LRESULT>(RemoteQualities.size()) && RemoteQualities[static_cast<std::size_t>(choice)] != s.remote_quality) {
+      s.remote_quality = RemoteQualities[static_cast<std::size_t>(choice)];
+      note(L"settings: remote quality %up", s.remote_quality);
+      save_settings();
+      remote_cams();
+    }
   } else if (id == IdRemoteUrl && code == EN_CHANGE) {
     app.remote_dirty_ms = GetTickCount64();  // used once the typing stops (tick)
   } else if (id == IdRemoteUrl && code == EN_KILLFOCUS) {

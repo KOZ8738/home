@@ -65,9 +65,10 @@
    Navdata pairing whose ticket signed it in, '' when the ticket said none or it came with a link); on a pilot's
    channel also unpaired { '*' | kid: at } (/revoke-pub, 2 minutes). Not kept: the pictures. In memory only, so a
    page opened midway shows something at once: a JPEG camera's latest picture; an H.264 camera's frames since its latest
-   key frame (the GOP: at most 75 frames and 768 KB a camera; past that it stops keeping them until the next key frame,
+   key frame (the GOP: at most 75 frames and 3 MiB a camera; past that it stops keeping them until the next key frame,
    and a page opening then asks Polaris Cam for one). Dropped when Polaris Cam leaves or comes back, and a camera's when
-   its codec changes.
+   its codec changes, or when its GOP is of another size than the hello now gives it or than a frame that is not a key
+   frame (a GOP of the old size, after another 後台畫質: a page opening then asks for a key frame of the new size).
    A slow page is not sent more than it can take. JPEG: once 8 pictures of a camera have gone to it without an ack that
    catches up, that camera pauses for that page (one fresh picture every 3 s, to see if it has caught up) until it acks.
    H.264: once 45 frames are out unacked, it is sent no more frames that depend on the ones it missed: nothing until a
@@ -92,7 +93,9 @@
 import { navWsTicketUser } from './auth.js';
 
 const CAMS = 4, HDR = 16, MIN_LEN = HDR + 2, MIN_H264 = HDR + 5, MAX_LEN = 1048576, PROBE_MS = 3000, RING = 96;
-const LAG_JPEG = 8, LAG_H264 = 45, RESUME_H264 = 15, GOP_FRAMES = 75, GOP_BYTES = 768 * 1024, KEY_MS = 1000;
+/* GOP_BYTES: a whole GOP of Polaris Cam's 1080p (6.1 Mbit/s, a key frame every 60: about 1.6 MB, its bursts allowed
+   for; 768 KB held 540p's only, so a page opening on a 720p or 1080p camera waited for a key frame asked for) */
+const LAG_JPEG = 8, LAG_H264 = 45, RESUME_H264 = 15, GOP_FRAMES = 75, GOP_BYTES = 3 * 1024 * 1024, KEY_MS = 1000;
 export const CAM_GONE = 'This Polaris Cam link is no longer in use';
 export const CAM_TICKET = 'Polaris Cam ticket expired or invalid';
 export const CAM_UNPAIRED = 'Polaris Navdata on this PC was unpaired or signed out';
@@ -434,7 +437,7 @@ export class CamRelay {
     f.ring.push(fr.seq); if (f.ring.length > RING) f.ring.shift(); f.sent++;
     return true;
   }
-  /* a page opened midway: the camera's GOP so far, at once and in order. It is at most 75 frames and 768 KB, and is
+  /* a page opened midway: the camera's GOP so far, at once and in order. It is at most 75 frames and 3 MiB, and is
      counted as one picture out (by its last seq), so the page's first ack lets the live frames after it through */
   replay(ws, g) {
     const f = this.fl(ws)[g.frames[0].cam];
@@ -461,6 +464,9 @@ export class CamRelay {
     if (fr.key) { this.gop[c] = n > GOP_BYTES ? { frames: [], bytes: 0, cut: true } : { frames: [fr], bytes: n, cut: false }; return; }
     const g = this.gop[c];
     if (!g || g.cut || !g.frames.length) return;     /* no key frame to start from */
+    /* another size, and not a key frame: nothing kept starts it, and pages already open cannot decode it either, so a
+       key frame of that size is asked for at once (at most once a second, as any) */
+    if (fr.w !== g.frames[0].w || fr.h !== g.frames[0].h) { g.cut = true; g.frames = []; g.bytes = 0; this.requestKey(c, now); return; }
     if (g.frames.length + 1 > GOP_FRAMES || g.bytes + n > GOP_BYTES) { g.cut = true; g.frames = []; g.bytes = 0; return; }
     g.frames.push(fr); g.bytes += n;
   }
@@ -512,8 +518,14 @@ export class CamRelay {
     /* nothing new: nothing kept, nobody told */
     if (was.on && JSON.stringify([was.v, was.mode, was.cams]) === JSON.stringify([h.v, h.mode, h.cams])) return;
     this.pub = { ...h, at: +was.at || +a.at || Date.now() };
-    /* a camera whose codec changed: what was kept of it is of no use now */
-    for (const k of h.cams) { if (k.codec === 'h264') this.last[k.i] = null; else this.gop[k.i] = null; }
+    /* a camera whose codec changed: what was kept of it is of no use now. Nor is a GOP of another size than the camera's
+       now. Its frames' own size is what is compared, not the hello before: a hello can wait up to HELLO_MS, and the new
+       size's key frame may have come (and started a GOP of that size) before it is taken */
+    for (const k of h.cams) {
+      if (k.codec === 'h264') this.last[k.i] = null; else this.gop[k.i] = null;
+      const g = this.gop[k.i];
+      if (g && g.frames.length && k.w && k.h && (g.frames[0].w !== k.w || g.frames[0].h !== k.h)) this.gop[k.i] = null;
+    }
     const pilot = this.pilotOf(ws);
     try { ws.serializeAttachment({ at: this.pub.at, pub: this.pub, pilot, auth: a.auth === 'ticket' ? 'ticket' : 'token', kid: kidOk(a.kid) }); } catch (e) { /* kept in memory only */ }
     this.to(this.viewers(), { t: 'pub', pub: this.pubOut(), watchers: this.watchers() });

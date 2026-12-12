@@ -396,7 +396,9 @@ void test_nal() {
   std::vector<unsigned char> pp = p;
   CHECK(!complete_key_frame(pp, sets) && pp == p);
   CHECK(h264_bitrate(960, 540) == 2000000 && h264_bitrate(640, 360) == 1200000);
-  CHECK(h264_bitrate(1920, 1080) == 8000000);
+  // Beyond 960 x 540 by area to the power 0.8: about 3.2 Mbit/s at 720p, 6.1 at 1080p.
+  CHECK(h264_bitrate(1280, 720) > 3100000 && h264_bitrate(1280, 720) < 3250000);
+  CHECK(h264_bitrate(1920, 1080) > 6000000 && h264_bitrate(1920, 1080) < 6150000);
 }
 
 // A picture to encode, which moves: BGRA rows of width + 256, read from a
@@ -562,6 +564,25 @@ void test_encoder() {
 }
 void test_shrink() {
   unsigned w = 0, h = 0;
+  // The H.264's size at each quality: fitted, never larger, the shape kept, even.
+  CHECK(valid_quality(540) == 540 && valid_quality(720) == 720 && valid_quality(1080) == 1080);
+  CHECK(valid_quality(0) == DefaultQuality && valid_quality(1440) == DefaultQuality && valid_quality(719) == DefaultQuality);
+  h264_output_size(1920, 1080, 540, w, h);
+  CHECK(w == 960 && h == 540);
+  h264_output_size(1920, 1080, 720, w, h);
+  CHECK(w == 1280 && h == 720);
+  h264_output_size(1920, 1080, 1080, w, h);
+  CHECK(w == 1920 && h == 1080);
+  h264_output_size(1280, 720, 540, w, h);
+  CHECK(w == 960 && h == 540);
+  h264_output_size(1280, 720, 1080, w, h);
+  CHECK(w == 1280 && h == 720);  // not made larger
+  h264_output_size(1920, 1078, 720, w, h);
+  CHECK(w == 1280 && h == 718);  // wider than 16:9: the width decides
+  h264_output_size(1080, 1920, 720, w, h);
+  CHECK(w == 404 && h == 720);  // taller: the height decides (405, even)
+  h264_output_size(0, 0, 1080, w, h);
+  CHECK(w == 0 && h == 0);
   output_size(1920, 1080, w, h);
   CHECK(w == 960 && h == 540);
   output_size(1280, 720, w, h);
@@ -873,6 +894,9 @@ function sps(nal) {
         }
       };
     }, 1500);
+  } else if (c.token === 'quality') {
+    // Watched from the start; the test changes the quality while it sends.
+    c.watch(1);
   } else if (c.token === 'stall') {
     // Watched; at the first key picture the relay stops reading (a network that
     // has stopped) until told to go on.
@@ -1272,12 +1296,13 @@ int run_relay_tests() {
     if (hardware) {
       // 2. H.264 on this computer's graphics card, two cameras: camera 0 from
       //    the texture as the window copies it (1920 x 1080 -> 960 x 540),
-      //    camera 1 from memory (1280 x 720 -> 640 x 360). Nothing while
+      //    camera 1 from memory (1280 x 720 -> 960 x 540: at the default
+      //    quality, 540 lines, whatever the picture). Nothing while
       //    unwatched; a key picture with SPS and PPS first; P pictures; a key
       //    picture within a few when the relay asks; encoders closed once unwatched.
       std::printf("== H.264: two cameras, a key picture asked for, watch 0, close 4004\n");
       auto two = cams;
-      two[1] = {true, L"鏡頭", 640, 360};
+      two[1] = {true, L"鏡頭", 1280, 720};
       two[2].on = false;
       RemoteStream stream;
       stream.set_cams(two);
@@ -1328,14 +1353,14 @@ int run_relay_tests() {
       CHECK(sending_text);
       CHECK(both_open);
       CHECK(closed_after);
-      CHECK(relay.count("HELLO_OK h264 mode=h264 codecs=h264,h264,h264,h264 sizes=960x540,640x360,960x540,960x540") >= 1);
+      CHECK(relay.count("HELLO_OK h264 mode=h264 codecs=h264,h264,h264,h264 sizes=960x540,960x540,960x540,960x540") >= 1);
       CHECK(relay.count("BADFRAME") == 0);
       CHECK(relay.count("EARLYFRAME") == 0);
       CHECK(relay.count("SPS h264") == 1);
       std::printf("  %s\n", relay.first("SPS h264").c_str());
       // Each camera's first picture: a key picture (AUD? SPS PPS IDR), seq 1.
       CHECK(relay.first("KEY h264 cam=0").find("w=960 h=540 seq=1 n=1 ") != std::string::npos);
-      CHECK(relay.first("KEY h264 cam=1").find("w=640 h=360 seq=1 n=1 ") != std::string::npos);
+      CHECK(relay.first("KEY h264 cam=1").find("w=960 h=540 seq=1 n=1 ") != std::string::npos);
       const auto pictures0 = relay.count("HF h264 cam=0"), pictures1 = relay.count("HF h264 cam=1");
       const auto keys0 = relay.count("KEY h264 cam=0");
       std::printf("  camera 0: %zu pictures (%zu key), camera 1: %zu pictures\n", pictures0, keys0, pictures1);
@@ -1357,8 +1382,88 @@ int run_relay_tests() {
     }
 
     if (hardware) {
+      // 2b. The quality (set_quality) while sending: 1080 lines from a 1920 x
+      //     1080 picture, then 720 (another encoder, 1280 x 720, the hello says
+      //     so first), then 1080 for a 1280 x 720 picture (the same size: the
+      //     encoder stays). Every picture the size its hello says (the relay
+      //     checks each), each change starting on a key picture.
+      std::printf("== H.264: the quality changed while sending (1080, 720, then 1080 at 720p)\n");
+      RemoteStream stream;
+      auto one = cams;
+      one[0].width = 1920;
+      one[0].height = 1080;
+      one[2].on = false;
+      stream.set_cams(one);
+      stream.set_quality(1080);
+      CHECK(stream.quality() == 1080);
+      std::swprintf(url, 160, L"http://127.0.0.1:%d/live/cam/quality", port);
+      stream.configure(true, url);
+      const Moving big(1920, 1080, false), hd720(1280, 720, false);
+      const auto started = now_ms();
+      unsigned n = 0, phase = 0;
+      std::size_t at_change = 0, at_same = 0;
+      const bool done = wait_fast(60000, [&] {
+        const auto now = now_ms();
+        const bool small = phase >= 2;
+        if ((now - started) * 30 / 1000 >= n) {
+          if (small)
+            stream.submit_bgra(0, hd720.frame(n), 1280, 720, hd720.stride, now);
+          else
+            stream.submit_bgra(0, big.frame(n), 1920, 1080, big.stride, now);
+          ++n;
+        }
+        const auto pictures = relay.count("HF quality cam=0");
+        if (phase == 0 && relay.count("KEY quality cam=0 w=1920 h=1080") >= 1 && pictures >= 30) {
+          phase = 1;
+          at_change = pictures;
+          stream.set_quality(720);
+        } else if (phase == 1 && relay.count("KEY quality cam=0 w=1280 h=720") >= 1 && pictures >= at_change + 30) {
+          // A 1280 x 720 picture from now on (the window tells its new size): at
+          // 720 lines the same size sent, then 1080 lines (still 1280 x 720).
+          phase = 2;
+          one[0].width = 1280;
+          one[0].height = 720;
+          stream.set_cams(one);
+        } else if (phase == 2 && pictures >= at_change + 60) {
+          phase = 3;
+          at_same = pictures;
+          stream.set_quality(1080);
+        } else if (phase == 3 && pictures >= at_same + 30) {
+          return true;
+        }
+        return false;
+      });
+      CHECK(done);
+      print_stats(stream);
+      std::printf("  %s\n  %s\n", relay.first("KEY quality cam=0 w=1920").c_str(), relay.first("KEY quality cam=0 w=1280").c_str());
+      CHECK(relay.count("HELLO_OK quality mode=h264 codecs=h264,h264,h264,h264 sizes=1920x1080,960x540,960x540,960x540") >= 1);
+      CHECK(relay.count("HELLO_OK quality mode=h264 codecs=h264,h264,h264,h264 sizes=1280x720,960x540,960x540,960x540") >= 1);
+      CHECK(relay.count("BADFRAME quality") == 0);
+      CHECK(relay.first("KEY quality cam=0").find("w=1920 h=1080 seq=1 n=1 ") != std::string::npos);
+      CHECK(relay.count("KEY quality cam=0 w=1280 h=720") >= 2);  // the change to 720, and the same size at 1080 again
+      // One key picture for each new encoder, never two in a row.
+      {
+        long last = -2;
+        bool adjacent = false;
+        for (std::size_t i = 1;; ++i) {
+          const auto line = relay.nth("KEY quality cam=0", i);
+          if (line.empty())
+            break;
+          const auto at = line.find("seq=");
+          const long seq = at == std::string::npos ? -10 : std::atol(line.c_str() + at + 4);
+          adjacent = adjacent || seq == last + 1;
+          last = seq;
+        }
+        CHECK(!adjacent);
+      }
+      CHECK(stream.h264_stats().encoders_opened == 3);  // 1080, 720 at 1080p, 720 at 720p; not one more at 1080 lines
+      stream.stop();
+    }
+
+    if (hardware) {
       // 3. A network that stops: the relay stops reading. A camera's queue never
-      //    holds more than a second (30 pictures, 512 KB); what would not fit
+      //    holds more than a second (30 pictures, and 512 KB or 1.25 s of its
+      //    bit rate: here 8 Mbit/s, 1.25 MB); what would not fit
       //    empties it, P pictures are dropped until a key picture, asked for at
       //    once. Once the network goes on, the first picture after the gap is a
       //    key picture (the relay checks each one).
@@ -1407,7 +1512,7 @@ int run_relay_tests() {
                   static_cast<unsigned long long>(stalled.queue_overflows));
       CHECK(stalled.queue_overflows >= 3);
       CHECK(most_mb <= at_overflow_mb + 16);
-      CHECK(stalled.queue_peak_frames <= 30 && stalled.queue_peak_bytes <= 512 * 1024);
+      CHECK(stalled.queue_peak_frames <= 30 && stalled.queue_peak_bytes <= 8000000 / 8 + 8000000 / 32);
       CHECK(stalled.frames_dropped > 0);
       const auto sent_before = relay.count("HF stall");
       relay.command("resume stall");

@@ -237,8 +237,11 @@ class RemoteStream {
   // again when they change.
   void set_cams(const std::array<CamInfo, Cams>& cams);
   // The H.264's size (DefaultQuality, 720 or 1080 lines). Each open encoder is
-  // made again at the new size with its next picture, which is a key picture;
-  // the hello says the new size.
+  // made again at the new size with its next picture, which is a key picture.
+  // The hello gives an open encoder's own size, so it changes when the encoder
+  // does; a camera whose size in the hello changes has what waits at the old
+  // size dropped (build_hello_locked), so nothing is sent at a size its hello
+  // does not give.
   void set_quality(unsigned lines);
   unsigned quality() const noexcept { return quality_.load(); }
   // The simulator's graphics card: the H.264 encoders open on it.
@@ -310,7 +313,9 @@ class RemoteStream {
     bool bgra = false;
     unsigned width_sent = 0, height_sent = 0;  // the H.264's (the encoder's output)
     std::size_t queue_limit = 0;  // the H.264 queue's bytes at its bit rate (0: Options::queue_bytes)
-    unsigned size_epoch = 0;      // quality_epoch_ its encoder was opened for
+    // Its encoder is open: the hello gives width_sent x height_sent, the size of
+    // every picture it makes (build_hello_locked), not the size foreseen.
+    bool encoder_open = false;
     bool full = false;  // waiting to be sent
     std::uint64_t taken_ms = 0;
     std::uint64_t taken_qpc_us = 0;  // the same moment on the shared clock (replay_buffer.hpp)
@@ -416,8 +421,7 @@ class RemoteStream {
   std::array<Queue, Cams> queues_{};
   std::array<CamInfo, Cams> sources_{};  // as set_cams was given them
   std::array<CamInfo, Cams> cams_{};     // as the hello gives them (build_hello_locked)
-  std::atomic<unsigned> quality_{DefaultQuality};  // changed under mutex_, with quality_epoch_
-  unsigned quality_epoch_ = 0;  // one more each quality: older pictures are not sent after the new hello
+  std::atomic<unsigned> quality_{DefaultQuality};  // changed under mutex_
   std::array<Codec, Cams> codecs_{};
   std::array<bool, Cams> h264_failed_{};
   std::array<bool, Cams> key_wanted_{};

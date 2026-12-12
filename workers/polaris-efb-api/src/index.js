@@ -5,6 +5,8 @@
  * read-only endpoints. Field names follow the official spec at https://vamsys.io/docs/operations.
  *
  *   GET /api/efb/health                 -> { ok, configured }
+ *   GET /api/health/navdata[?since=seq] -> Nav Data's incidents and events, for an ops puller (Authorization: Bearer
+ *                                          HEALTH_TOKEN, a secret; 503 while it is not set; see navhealth.js)
  *   GET /api/efb/pilot?username=XXX     -> pilot, rank, statistics, recent PIREPs
  *   GET /api/efb/bookings?username=XXX  -> the pilot's current bookings
  *   GET /api/efb/fleet                  -> fleets with their aircraft registrations
@@ -113,6 +115,7 @@ import { aeroRoute } from './aero.js';
 import { officialFirs, trimShared } from './fir.js';
 import { atcOnline, atcOpen } from './vatspy.js';
 import { navdataAdmin, navCron } from './navdata.js';
+import { navHealth, navHealthApi } from './navhealth.js';
 import { airacRemind } from './airacmail.js';
 import { cnPublic, aipPoints } from './cnaip.js';
 import { jpChartsList, jpChartPdf, cnChartsList, cnChartPdf } from './jpcharts.js';
@@ -1852,10 +1855,12 @@ export default {
     /* every minute: the gates, the OOOI times and arrival reports, the SIGMETs on the routes and Flight Watch's tracks */
     if (event.cron === LIVE_CRON) { for (const p of liveTick(env, ctx)) ctx.waitUntil(p); return; }
     /* every hour: the airport maps, FAA chart lists and eAIP lists (refreshMajor), and the Nav Data checks (each source
-       about every 6 hours, a few each run: navdata.js) */
+       about every 6 hours, a few each run: navdata.js), then the Nav Data health check on what they found (navhealth.js;
+       it runs whether the checks worked or not, and neither touches refreshMajor) */
     if (event.cron === HOURLY_CRON) {
       ctx.waitUntil(refreshMajor(env, ctx).catch((e) => console.warn('[refresh]', e && e.message)));
-      ctx.waitUntil(navCron(env, navDeps(env, ctx)).catch((e) => console.warn('[navdata]', e && e.message)));
+      ctx.waitUntil(navCron(env, navDeps(env, ctx)).catch((e) => console.warn('[navdata]', e && e.message))
+        .then(() => navHealth(env, navDeps(env, ctx))).catch((e) => console.warn('[navhealth]', e && e.message)));
       return;
     }
     /* every 20 minutes: destination weather for the checked-in flights, then the emails that go out at a time of day:
@@ -1869,6 +1874,8 @@ export default {
   async fetch(req, env, ctx) {
     /* the EFB privacy policy (linked from the "Login with vAMSYS" consent screen) */
     if (/^\/privacy\/?$/.test(new URL(req.url).pathname)) return new Response(PRIVACY_HTML, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' } });
+    /* Nav Data's health, for an ops puller with the token (see navhealth.js): no CORS, never cached */
+    if (/^\/api\/health\/navdata\/?$/.test(new URL(req.url).pathname)) return navHealthApi(req, env);
     /* the Polaris website's live flights and events: public, any origin (see site.js) */
     const siteDeps = { vget: (p, q) => vget(env, p, q), all: (p) => all(env, p), cached, edgeCache, configured: Boolean(env.VAMSYS_CLIENT_ID && env.VAMSYS_CLIENT_SECRET) };
     if (new URL(req.url).pathname.startsWith('/api/site/')) return siteRoute(req, new URL(req.url), siteDeps);

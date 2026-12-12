@@ -496,6 +496,34 @@ await test('H.264 <-> JPEG on the same camera: what is kept and each page\'s flo
   assert.equal(R.relay.flow.size, 0); assert.equal(p2.closed, null);
 });
 
+await test('H.264 GOP and the size (後台畫質): a hello giving a camera another size than its GOP drops it, and a page opening then asks for a key frame; a hello taken after the new size\'s key frame keeps that GOP; a frame of another size that is not a key frame cuts it', async () => {
+  const R = mkRelay(), t = (await state(R, 'dir')).token, p = await pubJoin(R, t);
+  const hello = (name, w, h) => send(R, p, JSON.stringify({ t: 'hello', v: '0.3.2', mode: 'h264', cams: [{ i: 0, name, codec: 'h264', w, h }] }));
+  await hello('Cockpit', 960, 540);
+  await send(R, p, h264({ key: true, seq: 1 })); for (let s = 2; s <= 5; s++) await send(R, p, h264({ seq: s }));
+  assert.equal(R.relay.gop[0].frames.length, 5);
+  /* another hello at the same size: kept */
+  await hello('Cockpit 2', 960, 540); assert.equal(R.relay.gop[0].frames.length, 5);
+  /* 1920 x 1080: the 960 x 540 GOP goes; a page opening now gets none of it, and a key frame is asked for */
+  await hello('Cockpit', 1920, 1080); assert.equal(R.relay.gop[0], null);
+  const keys = keysTo(p).length, late = await viewer(R, 'view');
+  assert.equal(late.bins().filter((b) => camOf(b) === 0).length, 0); assert.equal(keysTo(p).length, keys + 1);
+  /* the new size's key frame starts it again; a hello taken after it (they can wait up to a second) keeps it */
+  await send(R, p, h264({ key: true, seq: 6, w: 1920, h: 1080 })); await send(R, p, h264({ seq: 7, w: 1920, h: 1080 }));
+  assert.deepEqual(R.relay.gop[0].frames.map((f) => f.seq), [6, 7]);
+  await hello('Cockpit 3', 1920, 1080); assert.deepEqual(R.relay.gop[0].frames.map((f) => f.seq), [6, 7]);
+  /* a hello still giving the old size, taken late after the new size's key frame came: the GOP is the camera's
+     newest, of its frames' own size, and goes only because the hello disagrees with it; the next hello sets it right */
+  await hello('Cockpit 4', 960, 540); assert.equal(R.relay.gop[0], null);
+  await send(R, p, h264({ key: true, seq: 8, w: 1920, h: 1080 }));
+  await hello('Cockpit 5', 1920, 1080); assert.deepEqual(R.relay.gop[0].frames.map((f) => f.seq), [8]);
+  /* a frame of another size that is not a key frame: nothing at that size to start from, the GOP is cut */
+  await send(R, p, h264({ seq: 9, w: 1280, h: 720 }));
+  assert.equal(R.relay.gop[0].cut, true); assert.equal(R.relay.gop[0].frames.length, 0);
+  /* a key frame of that size starts it again */
+  await send(R, p, h264({ key: true, seq: 10, w: 1280, h: 720 })); assert.deepEqual(R.relay.gop[0].frames.map((f) => f.seq), [10]);
+});
+
 /* ---- 7. the admin page's player (admin.js), run here with WebCodecs stood in for ---- */
 const { ADMIN_HTML } = await import('../src/admin.js');
 const camSrc = (() => {

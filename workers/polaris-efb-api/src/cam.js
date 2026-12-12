@@ -67,7 +67,8 @@
    page opened midway shows something at once: a JPEG camera's latest picture; an H.264 camera's frames since its latest
    key frame (the GOP: at most 75 frames and 3 MiB a camera; past that it stops keeping them until the next key frame,
    and a page opening then asks Polaris Cam for one). Dropped when Polaris Cam leaves or comes back, and a camera's when
-   its codec changes.
+   its codec changes, or when its GOP is of another size than the hello now gives it or than a frame that is not a key
+   frame (a GOP of the old size, after another 後台畫質: a page opening then asks for a key frame of the new size).
    A slow page is not sent more than it can take. JPEG: once 8 pictures of a camera have gone to it without an ack that
    catches up, that camera pauses for that page (one fresh picture every 3 s, to see if it has caught up) until it acks.
    H.264: once 45 frames are out unacked, it is sent no more frames that depend on the ones it missed: nothing until a
@@ -463,6 +464,8 @@ export class CamRelay {
     if (fr.key) { this.gop[c] = n > GOP_BYTES ? { frames: [], bytes: 0, cut: true } : { frames: [fr], bytes: n, cut: false }; return; }
     const g = this.gop[c];
     if (!g || g.cut || !g.frames.length) return;     /* no key frame to start from */
+    /* another size, and not a key frame: nothing kept starts it */
+    if (fr.w !== g.frames[0].w || fr.h !== g.frames[0].h) { g.cut = true; g.frames = []; g.bytes = 0; return; }
     if (g.frames.length + 1 > GOP_FRAMES || g.bytes + n > GOP_BYTES) { g.cut = true; g.frames = []; g.bytes = 0; return; }
     g.frames.push(fr); g.bytes += n;
   }
@@ -514,8 +517,14 @@ export class CamRelay {
     /* nothing new: nothing kept, nobody told */
     if (was.on && JSON.stringify([was.v, was.mode, was.cams]) === JSON.stringify([h.v, h.mode, h.cams])) return;
     this.pub = { ...h, at: +was.at || +a.at || Date.now() };
-    /* a camera whose codec changed: what was kept of it is of no use now */
-    for (const k of h.cams) { if (k.codec === 'h264') this.last[k.i] = null; else this.gop[k.i] = null; }
+    /* a camera whose codec changed: what was kept of it is of no use now. Nor is a GOP of another size than the camera's
+       now. Its frames' own size is what is compared, not the hello before: a hello can wait up to HELLO_MS, and the new
+       size's key frame may have come (and started a GOP of that size) before it is taken */
+    for (const k of h.cams) {
+      if (k.codec === 'h264') this.last[k.i] = null; else this.gop[k.i] = null;
+      const g = this.gop[k.i];
+      if (g && g.frames.length && k.w && k.h && (g.frames[0].w !== k.w || g.frames[0].h !== k.h)) this.gop[k.i] = null;
+    }
     const pilot = this.pilotOf(ws);
     try { ws.serializeAttachment({ at: this.pub.at, pub: this.pub, pilot, auth: a.auth === 'ticket' ? 'ticket' : 'token', kid: kidOk(a.kid) }); } catch (e) { /* kept in memory only */ }
     this.to(this.viewers(), { t: 'pub', pub: this.pubOut(), watchers: this.watchers() });

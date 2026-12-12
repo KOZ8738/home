@@ -1441,6 +1441,21 @@ int run_relay_tests() {
       CHECK(relay.count("BADFRAME quality") == 0);
       CHECK(relay.first("KEY quality cam=0").find("w=1920 h=1080 seq=1 n=1 ") != std::string::npos);
       CHECK(relay.count("KEY quality cam=0 w=1280 h=720") >= 2);  // the change to 720, and the same size at 1080 again
+      // One key picture for each new encoder, never two in a row.
+      {
+        long last = -2;
+        bool adjacent = false;
+        for (std::size_t i = 1;; ++i) {
+          const auto line = relay.nth("KEY quality cam=0", i);
+          if (line.empty())
+            break;
+          const auto at = line.find("seq=");
+          const long seq = at == std::string::npos ? -10 : std::atol(line.c_str() + at + 4);
+          adjacent = adjacent || seq == last + 1;
+          last = seq;
+        }
+        CHECK(!adjacent);
+      }
       CHECK(stream.h264_stats().encoders_opened == 3);  // 1080, 720 at 1080p, 720 at 720p; not one more at 1080 lines
       stream.stop();
     }

@@ -1570,7 +1570,9 @@ bool RemoteStream::push_locked(unsigned cam, const std::vector<unsigned char>& d
   };
   if (queue.drop_until_key && !key) {
     skip();
-    return false;
+    // Asked again now and then: an encoder may not have made the one asked for
+    // (ForceKeyFrame ignored), and without one this camera would send nothing.
+    return ++queue.waited % KeyAskEvery == 0;
   }
   if (size > MaximumMessage) {
     skip();
@@ -1594,6 +1596,7 @@ bool RemoteStream::push_locked(unsigned cam, const std::vector<unsigned char>& d
     }
   }
   queue.drop_until_key = false;
+  queue.waited = 0;
   Packet packet;
   packet.key = key;
   packet.message.resize(size);
@@ -1725,7 +1728,12 @@ void RemoteStream::encode_loop(unsigned cam) {
       slot.height_sent = out_height;
       slot.encoder_open = true;
       build_hello_locked();  // its size, before any picture of it is queued
-      key_wanted_[cam] = false;  // its first picture is a key picture (asked for below)
+      // Its first picture sent is a key picture: asked for below, and anything
+      // else it makes first is not sent (a new encoder at the same size too:
+      // another card, or another picture size with the same size sent).
+      key_wanted_[cam] = false;
+      queues_[cam].drop_until_key = true;
+      queues_[cam].waited = 0;
       {
         // About 1.25 s of its bit rate may wait to be sent, never less than queue_bytes.
         const std::size_t rate = options_.h264_bitrate ? options_.h264_bitrate : h264_bitrate(out_width, out_height);

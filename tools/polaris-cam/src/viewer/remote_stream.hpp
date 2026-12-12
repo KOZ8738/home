@@ -331,7 +331,11 @@ class RemoteStream {
     std::deque<Packet> packets;
     std::size_t bytes = 0;
     bool drop_until_key = false;
+    // Pictures dropped while waiting for a key picture: every KeyAskEvery a
+    // key picture is asked for again, in case an encoder let the ask go by.
+    unsigned waited = 0;
   };
+  static constexpr unsigned KeyAskEvery = 5;
   struct Gpu {
     ID3D11Texture2D* staging = nullptr;
     ID3D11Device* device = nullptr;  // compared only, not held

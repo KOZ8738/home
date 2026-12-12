@@ -6,11 +6,11 @@
 <meta name="theme-color" content="#1A6772">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Polaris EFB">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="efb-build" content="1211.2250">
+<meta name="efb-build" content="1212.0940">
 <link rel="preload" href="app-1211.2250.js" as="script">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -785,6 +785,9 @@ i.by-pm,i.by-fo{background:color-mix(in srgb,var(--bronze) 18%,transparent);colo
 html.pwa-ios{height:100%!important;overflow:hidden;padding:0!important}
 html.pwa-ios body{position:fixed;inset:0;width:auto;height:auto;padding-top:var(--sat,0px);overflow:hidden}
 html.pwa-ios body::before{height:var(--sat,0px)}
+html.pwa-ios:not(.x-in) body{padding-top:0}
+html.pwa-ios:not(.x-in) body::before{height:0;background:transparent}
+html.pwa-ios:not(.x-in) .screen{--sbh:var(--sat,0px)}
 html.pwa-ios .home .dockwrap{padding-bottom:max(12px,calc(var(--sab,0px) - 12px))}
 html.pwa-ios .appwin{padding-bottom:var(--sab,0px);background:linear-gradient(var(--bg),var(--bg)) top/100% calc(100% - var(--sab,0px)) no-repeat,var(--panel)}
 /* pwa-chin: iOS keeps a strip below the page that shows only the page background. The dock sits

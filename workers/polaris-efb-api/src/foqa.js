@@ -9,7 +9,9 @@
      factor; flaps and sp (speed brake) 0..1 handle ratios; gear 1 down / 0 up; ap 1 engaged; onG 1 on the ground.
      Anything the simulator does not give is null (gear null is not "gear up").
    ctx: { vapp (kt), rwyLat, rwyLon, rwyHdg (true, degrees: the landing runway's threshold), touchdown (t, ms), tdVs
-          (the simulator's own touchdown rate, fpm, negative) }: each may be left out.
+          (the simulator's own touchdown rate, fpm, negative), tdG (the most G Navdata saw in the 1.5 s after the
+          touchdown, from every frame: the 5 Hz samples can miss the peak) }: each may be left out. A touchdown rate
+          neither given nor recorded is unknown (null), never taken for 0 fpm.
 
    Rules (each at most once a flight, at the moment it happened: t is the sample's):
      TOUCHDOWN         always, once there is a landing: ok; amber at -400 fpm or 1.55 G; red at -500 fpm or 1.75 G
@@ -22,7 +24,8 @@
      HIGH_BANK         more than 35° in the air (amber), more than 15° below 200 ft RA (red); its peak
      TAILSTRIKE_PITCH  the nose 8.5° up (amber), 9.5° (red), at the touchdown or the lift-off; the worse of the two
      HIGH_SINK_LOW     sinking faster than 1200 fpm below 1000 ft RA (red); its peak
-   (an RA of 0 in the air is taken as no reading: some aircraft give 0 out of the radio altimeter's range)
+   (an RA of 0 in the air is taken as no reading: some aircraft give 0 out of the radio altimeter's range; no gate, high
+   bank or high sink is judged on one)
    -> { score, worst, events: [{ id, t, code, sev, title, detail, val }], summary, wantClips: [{ evId, code, t, beforeMs,
         afterMs, evs }] }
    wantClips: the video worth keeping, around TOUCHDOWN and every amber or red event, coalesced: windows less than
@@ -159,12 +162,16 @@ export function analyzeFoqa(samples, ctx = {}) {
   let tdPitch = null;
   if (td > 0) {
     const T = S[td], P = S[td - 1];
-    const vs = fin(ctx.tdVs) && +ctx.tdVs < 0 && +ctx.tdVs > -6000 ? Math.round(+ctx.tdVs) : P.vs != null ? P.vs : T.vs != null ? T.vs : 0;
+    /* the rate: the simulator's own, else the samples' just before; null when neither has one (not 0 fpm) */
+    const vs = fin(ctx.tdVs) && +ctx.tdVs < 0 && +ctx.tdVs > -6000 ? Math.round(+ctx.tdVs) : P.vs != null ? P.vs : T.vs != null ? T.vs : null;
     let g = null; for (let i = td - 1; i < S.length && S[i].t - T.t <= FOQA.gMs; i++) if (S[i].g != null) g = g == null ? S[i].g : Math.max(g, S[i].g);
+    /* Navdata's peak, from every frame (5 samples a second can miss it) */
+    const cg = fin(ctx.tdG) && +ctx.tdG > 0 && +ctx.tdG <= 10 ? Math.round(+ctx.tdG * 100) / 100 : null;
+    if (cg != null) g = g == null ? cg : Math.max(g, cg);
     tdPitch = [P.pitch, T.pitch].filter((x) => x != null).reduce((a, b) => Math.max(a, b), -Infinity); if (!Number.isFinite(tdPitch)) tdPitch = null;
     Object.assign(summary, { tdVs: vs, tdG: g, tdPitch, tdT: T.t });
-    const red = vs <= FOQA.tdRedVs || (g != null && g >= FOQA.tdRedG), amber = vs <= FOQA.tdAmberVs || (g != null && g >= FOQA.tdAmberG);
-    const d = Math.round(vs) + ' fpm' + (g != null ? ' · ' + g.toFixed(2) + ' G' : '') + (tdPitch != null ? ' · pitch ' + r1(tdPitch) + '°' : '');
+    const red = (vs != null && vs <= FOQA.tdRedVs) || (g != null && g >= FOQA.tdRedG), amber = (vs != null && vs <= FOQA.tdAmberVs) || (g != null && g >= FOQA.tdAmberG);
+    const d = (vs != null ? Math.round(vs) + ' fpm' : 'rate unknown') + (g != null ? ' · ' + g.toFixed(2) + ' G' : '') + (tdPitch != null ? ' · pitch ' + r1(tdPitch) + '°' : '');
     add('TOUCHDOWN', td, red ? 'red' : amber ? 'amber' : 'ok', d, vs);
     if (red) add('HARD_LANDING', td, 'red', d + ' (limits ' + FOQA.tdRedVs + ' fpm, ' + FOQA.tdRedG + ' G)', vs);
     /* how far down the runway */
@@ -180,7 +187,8 @@ export function analyzeFoqa(samples, ctx = {}) {
       let k = -1;
       for (let i = td - 1; i > Math.max(0, lo); i--) {
         const a = S[i - 1], b = S[i];
-        if (air(a) && air(b) && a.ra != null && b.ra != null && a.ra > gate && b.ra <= gate) { k = i; break; }
+        /* (an RA of 0 in the air is no reading, not a crossing: as HIGH_BANK and HIGH_SINK_LOW) */
+        if (air(a) && air(b) && a.ra != null && b.ra != null && a.ra > gate && b.ra > 0 && b.ra <= gate) { k = i; break; }
       }
       if (k < 0) continue;
       const s = S[k], why = [];

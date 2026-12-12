@@ -171,12 +171,154 @@ async function unit() {
   } finally { Date.now = realNow; bb.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+/* ---- blackbox.js on its own, with Polaris Cam: the touchdown's clip cut at once and sent at IN (more than a minute
+   later, when Polaris Cam no longer has it); the instant replay's taken instead; a touch-and-go; the server's refusals
+   that stay refusals not asked again. Frames and both clocks stood in for; Polaris Cam's door played here, keeping the
+   last 60 s of pictures on that clock ---- */
+async function unitClips() {
+  const B = require('./blackbox'), { camRequest } = require('./replay'), sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pnd-bb-clips-')), files = path.join(dir, 'cam'), INFO = path.join(dir, 'replay.json'); fs.mkdirSync(files);
+  fs.writeFileSync(path.join(dir, B.SETTINGS_FILE), JSON.stringify({ cams: [0, 1] }));
+  const realNow = Date.now; let clock = 2e12; Date.now = () => clock; const us = () => clock * 1000;
+  const cam = { seen: [], files: [], token: crypto.randomBytes(16).toString('hex') };
+  const srv = http.createServer((q, r) => { let b = ''; q.on('data', (d) => { b += d; }); q.on('end', () => {
+    const send = (o, s = 200) => { r.statusCode = s; r.setHeader('Content-Type', 'application/json'); r.setHeader('Connection', 'close'); r.end(JSON.stringify(o)); };
+    if (q.headers.authorization !== 'Bearer ' + cam.token || q.headers.origin !== undefined) return send({ ok: false, error: 'no' }, 401);
+    const j = JSON.parse(b), seen = { us: us(), j }; cam.seen.push(seen);
+    const end = j.touchdown_qpc_us + j.after_ms * 1000, start = Math.max(j.touchdown_qpc_us - j.before_ms * 1000, us() - 60e6);
+    if (start >= end) { seen.status = 404; return send({ ok: false, error: 'no pictures of camera ' + (j.cam + 1) + ' kept for that time' }, 404); }
+    const n = Math.round((end - start) / 33333) + 1, file = path.join(files, 'c' + cam.files.length + '-cam' + (j.cam + 1) + '.mp4'), buf = mp4Of(n, start, end);
+    fs.writeFileSync(file, buf); cam.files.push({ file, cam: j.cam, start, end, sha: sha(buf) }); seen.status = 200;
+    send({ ok: true, path: file, frames: n, duration_ms: Math.round((end - start) / 1000), cam: j.cam, start_qpc_us: start, end_qpc_us: end, touchdown_qpc_us: j.touchdown_qpc_us, slow: 1 });
+  }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const info = { port: srv.address().port, token: cam.token }; fs.writeFileSync(INFO, JSON.stringify(info));
+  /* the EFB server: what it answers each time (SV.tel, SV.up), what it was sent */
+  const calls = [], ups = [], logs = [], SV = {
+    tel: (b) => ({ ok: true, id: 'R' + calls.length, worst: 'amber', events: [{ id: 'e1', code: 'TOUCHDOWN' }], wantClips: [{ evId: 'e1', code: 'TOUCHDOWN', t: b.td + 120, beforeMs: 20000, afterMs: 8000 }] }),
+    up: (buf) => ({ ok: true, size: buf.length }) };
+  const cloud = { on: true, oo: {}, cal: [1, 1], ac: 'B738', flight: { fid: 'F1', flight: 'PAW1', from: 'RJTT', to: 'RJAA' }, flying: () => true,
+    api: async (m, p, b, ms, out) => { calls.push({ p, b }); return SV.tel(b, out || {}); },
+    upload: async (p, buf, type, ms, out) => { ups.push({ q: Object.fromEntries(new URL('http://x' + p).searchParams), sha: sha(buf), size: buf.length }); return SV.up(buf, out || {}); } };
+  let RP = null;
+  const bb = new B.BlackBox({ log: (m) => logs.push(m), dir, info: INFO, cloud, procs: async () => null, changed() {}, nowUs: us, retryMs: 20, replay: () => RP }); clearInterval(bb.tick);
+  const feed = (ms, fr) => { for (let t = 0; t < ms; t += 100) { clock += 100; bb.onFrame({ h: 0, mv: 0, la: 35, lo: 140, alt: fr.g ? 0 : 2000, ra: fr.g ? 0 : 1500, gf: 1, ...fr }, 'xp'); } };
+  /* a flight to its touchdown: its time on the shared clock (before(us): just before it) */
+  const toTouchdown = (before) => {
+    cloud.oo = {}; feed(2000, { g: 1, gs: 5, ias: 0 }); cloud.oo = { OUT: '01:00' };
+    feed(2000, { g: 1, gs: 100, ias: 100 }); feed(15000, { g: 0, gs: 150, ias: 150, vs: -500 }); feed(300, { g: 0, gs: 130, ias: 130, vs: -400 });
+    const td = us() + 100000; if (before) before(td);
+    feed(100, { g: 1, gs: 128, ias: 128, gf: 1.3, tdv: -380 }); return td;
+  };
+  /* the landing over (taxiing slower than 25 kt, 20 s after the touchdown) and the flight sent */
+  const taxiIn = async () => { feed(21000, { g: 1, gs: 15, ias: 15 }); await until(() => bb.busy === 0 && !bb.rec, 5000); };
+  const fresh = () => { cam.seen.length = 0; calls.length = 0; ups.length = 0; logs.length = 0; };
+  const tdT0 = (td) => (u) => +u.q.t0 === Math.round((td - 20e6 - calls[0].b.qpcBaseUs) / 1000);
+  try {
+    /* ---- 1: IN 75 s after the touchdown: the clips cut then are sent, Polaris Cam not asked again ---- */
+    const td1 = toTouchdown(), R1 = bb.rec;
+    ck('(the touchdown seen, recording)', R1 && R1.td && R1.td.us === td1 && R1.td.vs === -380, R1 && R1.td);
+    await R1.cutting;
+    ck('the touchdown: its clip asked of Polaris Cam at once, each camera chosen (1 and 2) one after the other: the 20 s before it and the 8 s after, at normal speed', cam.seen.length === 2 && cam.seen.map((s) => s.j.cam).join() === '0,1' && cam.seen.every((s) => s.us === td1 && s.j.touchdown_qpc_us === td1 && s.j.before_ms === B.TD_BEFORE && s.j.after_ms === B.TD_AFTER && s.j.slow === 1), cam.seen.map((s) => s.j));
+    ck('kept with the recording: Polaris Cam\'s files, where they start and end on the shared clock', R1.saved.length === 2 && R1.saved.every((s) => s.startUs === td1 - 20e6 && s.endUs === td1 + 8e6 && s.dur === 28000 && cam.files.some((f) => f.file === s.path)) && logs.filter((l) => /^Black box: the touchdown's clip from camera [12] kept \(28\.0 s\), for the flight's replay\.$/.test(l)).length === 2, { saved: R1.saved, logs: logs.slice(-3) });
+    feed(75000, { g: 1, gs: 30, ias: 30 });
+    ck('75 s on, rolling out faster than 25 kt: still the landing, nothing sent yet', bb.rec === R1 && !calls.length);
+    cloud.oo.ON = '01:59'; cloud.oo.IN = '02:00'; bb.poll();
+    await until(() => bb.busy === 0 && !bb.last, 5000);
+    ck('IN: the flight sent, the touchdown wanted on video', calls.length === 1 && calls[0].p === '/api/nav/reel/telemetry' && logs.some((l) => /the landing is over \(IN\)/.test(l)));
+    ck('the touchdown\'s clips cut at the time sent on (Polaris Cam not asked again), each camera, the very files', cam.seen.length === 2 && ups.length === 2 && ups.map((u) => u.q.cam).join() === '0,1' && ups.every((u) => u.q.id === 'R1' && u.q.ev === 'e1' && cam.files.some((f) => f.sha === u.sha && f.cam === +u.q.cam)) && logs.includes('Black box: 2 of 2 clips sent with the flight (2 cut at the touchdown).'), { seen: cam.seen.length, ups, logs: logs.slice(-4) });
+    ck('their place on the recording\'s clock: where Polaris Cam cut them (the touchdown 20 s in), their length', ups.every(tdT0(td1)) && ups.every((u) => +u.q.dur === 28000), ups.map((u) => u.q));
+    const late = await camRequest(info, 'POST', '/replay/clip', { cam: 0, touchdown_qpc_us: td1 + 120000, before_ms: 20000, after_ms: 8000, slow: 1 }, 5000);
+    ck('(Polaris Cam asked now would have had none of it: the last minute only)', late.status === 404, late);
+    ck('the flight sent: its clips forgotten, nothing waited for', R1.saved.length === 0 && R1.cutting === null && bb.last === null && bb.waits.size === 0);
+
+    /* ---- 2: a kept clip gone from disk: Polaris Cam asked again (too late now: said and skipped) ---- */
+    fresh();
+    const td2 = toTouchdown(), R2 = bb.rec; await R2.cutting;
+    for (const s of R2.saved) fs.unlinkSync(s.path);
+    feed(75000, { g: 1, gs: 30, ias: 30 }); cloud.oo.ON = '01:59'; cloud.oo.IN = '02:00'; bb.poll();
+    await until(() => bb.busy === 0 && !bb.last, 5000);
+    ck('a kept clip no longer on disk: Polaris Cam asked again for the moment (it has none of it now): said, skipped', cam.seen.length === 4 && cam.seen.slice(2).every((s) => s.status === 404 && s.j.touchdown_qpc_us === td2 + 120000) && ups.length === 0 && logs.some((l) => /^Black box: TOUCHDOWN, camera 1: Polaris Cam: no pictures of camera 1/.test(l)) && logs.includes('Black box: 0 of 2 clips sent with the flight.'), { seen: cam.seen.map((s) => s.status), logs: logs.slice(-4) });
+
+    /* ---- 3: sent soon after the touchdown, the moment wanted wider than the touchdown's clip: Polaris Cam asked (it
+       still has it all), its clip sent ---- */
+    fresh(); SV.tel = (b) => ({ ok: true, id: 'R3', events: [{ id: 'e1', code: 'UNSTABLE_500' }, { id: 'e2', code: 'TOUCHDOWN' }], wantClips: [{ evId: 'e2', code: 'TOUCHDOWN', t: b.td, beforeMs: 30000, afterMs: 8000 }] });
+    const td3 = toTouchdown(); await bb.rec.cutting; await taxiIn();
+    const wide = cam.seen.slice(2);
+    ck('a wider moment, soon after: asked of Polaris Cam (its window as wanted), its longer clip sent instead', cam.seen.length === 4 && wide.every((s) => s.j.before_ms === 30000 && s.j.after_ms === 8000) && ups.length === 2 && ups.every((u) => +u.q.dur === 38000 && cam.files.some((f) => f.sha === u.sha && f.start === td3 - 30e6)) && logs.includes('Black box: 2 of 2 clips sent with the flight.'), { seen: cam.seen.map((s) => s.j), ups: ups.map((u) => u.q) });
+    SV.tel = (b) => ({ ok: true, id: 'R' + calls.length, events: [{ id: 'e1', code: 'TOUCHDOWN' }], wantClips: [{ evId: 'e1', code: 'TOUCHDOWN', t: b.td + 120, beforeMs: 20000, afterMs: 8000 }] });
+
+    /* ---- 4: a touch-and-go forgets the touchdown's clips; the landing after it, its own ---- */
+    fresh();
+    const tg = toTouchdown(), R4 = bb.rec; await R4.cutting;
+    ck('(a touchdown, its clips kept)', R4.saved.length === 2 && R4.saved.every((s) => s.startUs === tg - 20e6));
+    feed(1000, { g: 1, gs: 120, ias: 120 }); feed(12000, { g: 0, gs: 150, ias: 150, vs: 800 });
+    ck('airborne again (a touch-and-go): its clips forgotten', bb.rec === R4 && !R4.td && R4.saved.length === 0 && logs.some((l) => /airborne again/.test(l)));
+    feed(3000, { g: 0, gs: 140, ias: 140, vs: -500 }); const td4 = us() + 100000; feed(100, { g: 1, gs: 128, ias: 128, gf: 1.2, tdv: -250 });
+    await R4.cutting; await taxiIn();
+    ck('the landing after it: its own clips cut and sent (the touch-and-go\'s left out)', cam.seen.length === 4 && cam.seen.slice(2).every((s) => s.j.touchdown_qpc_us === td4) && ups.length === 2 && ups.every(tdT0(td4)) && calls[0].b.tdVs === -250, { ups: ups.map((u) => u.q), td4 });
+
+    /* ---- 5: the instant replay cutting the same (replay.js): its clip taken, Polaris Cam not asked twice ---- */
+    fresh();
+    const td5 = toTouchdown((td) => { RP = { cam: 0, us: td, beforeMs: 20000, afterMs: 8000, slow: 1 }; }), R5 = bb.rec; RP = null;
+    await until(() => R5.saved.length === 1, 3000);
+    ck('the instant replay cutting camera 1\'s: only camera 2 asked here, camera 1 waited for', cam.seen.length === 1 && cam.seen[0].j.cam === 1 && R5.saved[0].cam === 1 && bb.waits.size === 1);
+    const rpf = path.join(files, 'instant-replay.mp4'), rpb = mp4Of(840, td5 - 20e6, td5 + 8e6); fs.writeFileSync(rpf, rpb);
+    bb.noteClip({ ok: true, cam: 0, tdUs: td5, beforeMs: 20000, afterMs: 8000, slow: 1, path: rpf, startUs: td5 - 20e6, endUs: td5 + 8e6, dur: 28000 });
+    await R5.cutting;
+    ck('its clip kept for camera 1 (said so), no longer waited for', R5.saved.some((s) => s.cam === 0 && s.path === rpf) && bb.waits.size === 0 && logs.some((l) => /camera 1 kept \(28\.0 s, the instant replay's\)/.test(l)));
+    await taxiIn();
+    ck('sent: the instant replay\'s for camera 1, its own for camera 2; Polaris Cam asked once in all', cam.seen.length === 1 && ups.length === 2 && ups.find((u) => u.q.cam === '0').sha === sha(rpb) && ups.every(tdT0(td5)), ups.map((u) => u.q));
+    /* slowed (not on the recording's clock): cut here; the instant replay's not made: cut here after all */
+    fresh();
+    toTouchdown((td) => { RP = { cam: 0, us: td, beforeMs: 20000, afterMs: 8000, slow: 2 }; }); RP = null; await bb.rec.cutting;
+    ck('the instant replay slowed: both cameras cut here', cam.seen.length === 2 && bb.rec.saved.length === 2);
+    await taxiIn(); fresh();
+    const td6 = toTouchdown((td) => { RP = { cam: 0, us: td, beforeMs: 20000, afterMs: 8000, slow: 1 }; }), R6 = bb.rec; RP = null;
+    await until(() => R6.saved.length === 1, 3000);
+    bb.noteClip({ ok: false, cam: 0, tdUs: td6, beforeMs: 20000, afterMs: 8000, slow: 1 });
+    await R6.cutting;
+    ck('the instant replay\'s clip not made: camera 1\'s cut here after all', cam.seen.length === 2 && cam.seen[1].j.cam === 0 && cam.seen[1].j.touchdown_qpc_us === td6 && R6.saved.length === 2);
+    await taxiIn();
+
+    /* ---- 6: the server's refusals that stay refusals: not asked again (400, 413); offline or 5xx: asked again ---- */
+    for (const st of [400, 413]) {
+      fresh(); SV.tel = (b, out) => { out.status = st; return null; };
+      toTouchdown(); await bb.rec.cutting; await taxiIn();
+      ck('the recording refused (HTTP ' + st + '): not sent again, said; no clip', calls.length === 1 && ups.length === 0 && logs.includes('Black box: the EFB server refused the flight (HTTP ' + st + '): not sent again.'), { calls: calls.length, logs: logs.slice(-2) });
+    }
+    fresh(); SV.tel = (b, out) => { out.status = 503; return null; };
+    toTouchdown(); await bb.rec.cutting; await taxiIn();
+    ck('the server away (503): asked again, 3 times in all', calls.length === 3 && logs.some((l) => /did not take the flight \(offline/.test(l)), calls.length);
+    SV.tel = (b) => ({ ok: true, id: 'R' + calls.length, events: [{ id: 'e1', code: 'TOUCHDOWN' }], wantClips: [{ evId: 'e1', code: 'TOUCHDOWN', t: b.td + 120, beforeMs: 20000, afterMs: 8000 }] });
+    fresh(); SV.up = (buf, out) => { out.status = 413; return null; };
+    toTouchdown(); await bb.rec.cutting; await taxiIn();
+    ck('a clip refused (HTTP 413): not sent again; the next camera\'s still tried', ups.length === 2 && logs.filter((l) => /: the EFB server refused the clip \(HTTP 413\)\.$/.test(l)).length === 2 && logs.includes('Black box: 0 of 2 clips sent with the flight.'), { ups: ups.length, logs: logs.slice(-3) });
+    fresh(); SV.up = (buf, out) => { out.status = 404; return null; };
+    toTouchdown(); await bb.rec.cutting; await taxiIn();
+    ck('the reel gone (HTTP 404): no more clips for it', ups.length === 1 && logs.includes('Black box: no more video for this flight.'), { ups: ups.length, logs: logs.slice(-3) });
+    fresh(); SV.up = (buf, out) => { out.status = 502; return null; };
+    toTouchdown(); await bb.rec.cutting; await taxiIn();
+    ck('a clip not taken (502): sent again once, each camera', ups.length === 4 && logs.filter((l) => /: the EFB server did not take the clip\.$/.test(l)).length === 2, ups.length);
+    SV.up = (buf) => ({ ok: true, size: buf.length });
+
+    /* ---- 7: clips off in black-box.json: nothing asked at the touchdown; a rate not known is sent as null ---- */
+    fresh(); fs.writeFileSync(path.join(dir, B.SETTINGS_FILE), JSON.stringify({ cams: [0, 1], clips: false })); clock += 1000; bb.load();
+    cloud.oo = {}; feed(2000, { g: 1, gs: 5, ias: 0 }); cloud.oo = { OUT: '01:00' };
+    feed(2000, { g: 1, gs: 100, ias: 100 }); feed(15000, { g: 0, gs: 150, ias: 150 }); feed(300, { g: 0, gs: 130, ias: 130 }); feed(100, { g: 1, gs: 128, ias: 128, gf: 1.2 });
+    ck('clips off: none asked at the touchdown; its rate not known: null, said so', cam.seen.length === 0 && bb.rec && bb.rec.td && bb.rec.td.vs === null && logs.some((l) => /^Black box: touchdown \(its rate not known\)/.test(l)), bb.rec && bb.rec.td);
+    await taxiIn();
+    ck('sent with tdVs null (not 0 fpm); no clip', calls.length === 1 && calls[0].b.tdVs === null && ups.length === 0 && cam.seen.length === 0, calls[0] && calls[0].b.tdVs);
+  } finally { Date.now = realNow; bb.stop(); srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 (async () => {
   const SRC = path.join(__dirname, '..', '..', 'workers', 'polaris-efb-api', 'src');
   process.removeAllListeners('warning');   /* (node:sqlite says it is experimental) */
   FQ = await import(pathToFileURL(path.join(SRC, 'foqa.js')).href); RL = await import(pathToFileURL(path.join(SRC, 'reel.js')).href);
   REEL = new RL.FlightReel({ storage: { sql: mkSql() } });
   try { await unit(); } catch (e) { ck('blackbox.js on its own: no error', false, e.stack); }
+  try { await unitClips(); } catch (e) { ck('blackbox.js with Polaris Cam: no error', false, e.stack); }
   await new Promise((r) => esrv.listen(0, '127.0.0.1', r));
   const xpPort = await new Promise((r) => { const t = http.createServer(); t.listen(0, '127.0.0.1', () => { const pt = t.address().port; t.close(() => r(pt)); }); });
   fs.writeFileSync(path.join(DATA, 'cloud.json'), JSON.stringify({ key: KEY, enc: false, kid: 'K1', auto: true, cal: [1, 1] }));
@@ -245,19 +387,24 @@ async function unit() {
     ck('FOQA: what it says (the gear up; IAS against the approach speed)', /gear up/.test(u5.detail || '') && /IAS 1[67]\d kt \(Vapp\+\d+\)/.test(u1.detail || ''), { u1: u1.detail, u5: u5.detail });
     ck('FOQA: the touchdown on the runway (about 420 m past the threshold: not long)', Math.abs(A.summary.tdDistM - 420) < 60 && !codes.some((c) => /LONG_LANDING/.test(c)), A.summary.tdDistM);
     ck('the clips wanted: the touchdown\'s, and the approach\'s (within what Polaris Cam can cut)', A.wantClips.length >= 1 && A.wantClips.some((w) => w.code === 'TOUCHDOWN') && A.wantClips.every((w) => w.beforeMs <= 60000 && w.afterMs <= 30000), A.wantClips);
-    /* ---- the clips: asked of Polaris Cam, sent on ---- */
+    /* ---- the clips: the touchdown's cut at once (Polaris Cam keeps a minute or so), then each moment wanted, sent on ---- */
     const nWant = A.wantClips.length * 2;
     await until(() => /Black box: \d+ of \d+ clips? sent with the flight/.test(nav.out), 30000);
     const asked = CAM.seen.filter((s) => s.url === '/replay/clip'), bodies = asked.map((s) => JSON.parse(s.body));
-    ck('Polaris Cam asked for each moment, for cameras 1 and 3 (black-box.json), with its token and no Origin, on 127.0.0.1', asked.length === nWant && asked.every((s) => s.headers.authorization === 'Bearer ' + CAM.token && s.headers.origin === undefined && /^127\.0\.0\.1:\d+$/.test(s.headers.host)) && bodies.filter((b) => b.cam === 0).length === nWant / 2 && bodies.filter((b) => b.cam === 2).length === nWant / 2, { asked: asked.length, nWant, bodies });
-    const tdW = A.wantClips.find((w) => w.code === 'TOUCHDOWN'), tdB = bodies.filter((b) => Math.abs(b.touchdown_qpc_us - (j.qpcBaseUs + tdW.t * 1000)) < 2);
-    ck('the touchdown\'s clip asked on the shared clock: the recording\'s start plus the moment\'s time, its window as wanted', tdB.length === 2 && tdB.every((b) => b.before_ms === tdW.beforeMs && b.after_ms === tdW.afterMs && b.slow === 1) && Math.abs(tdB[0].touchdown_qpc_us - TD.us) < 300000, { tdB, wheels: TD.us });
-    const tdClips = SV.clips.filter((c) => c.ev === tdW.evId);
-    ck('the touchdown\'s clips sent on (each camera), as video/mp4, the very files, their start on the recording\'s clock and length', tdClips.length === 2 && tdClips.every((c) => c.ct === 'video/mp4' && c.id === T.id && CAM.files.some((f) => f.sha === c.sha && f.cam === c.cam)) && tdClips.every((c) => { const f = CAM.files.find((x) => x.sha === c.sha); return Math.abs(c.t0 - (f.start - j.qpcBaseUs) / 1000) <= 1 && Math.abs(c.dur - (f.end - f.start) / 1000) <= 1; }), tdClips);
-    const missing = asked.filter((s) => s.status === 404).length;
-    ck('each clip Polaris Cam made was sent; a moment it no longer kept, said and skipped', SV.clips.length === CAM.files.length && SV.clips.length + missing === nWant && (missing === 0 || /Polaris Cam: no pictures of camera/.test(nav.out)) && new RegExp('Black box: ' + SV.clips.length + ' of ' + nWant + ' clips? sent').test(nav.out), { clips: SV.clips.length, files: CAM.files.length, missing });
+    ck('Polaris Cam asked with its token and no Origin, on 127.0.0.1', asked.length >= 2 && asked.every((s) => s.headers.authorization === 'Bearer ' + CAM.token && s.headers.origin === undefined && /^127\.0\.0\.1:\d+$/.test(s.headers.host)), asked.length);
+    const cut = asked.slice(0, 2), cutB = bodies.slice(0, 2);
+    ck('the touchdown\'s clip asked at once (not when the flight is sent), for cameras 1 and 3 (black-box.json; one after the other, as Polaris Cam answers): the 20 s before and the 8 s after the wheels, on the shared clock', cut.length === 2 && cut[0].at - TD.at < 1500 && cut[0].at < T.at && cut[1].at - TD.at < 12000 && cutB.map((b) => b.cam).join() === '0,2' && cutB.every((b) => b.before_ms === 20000 && b.after_ms === 8000 && b.slow === 1 && Math.abs(b.touchdown_qpc_us - TD.us) < 300000), { cut: cut.map((s) => s.at - TD.at), cutB, wheels: TD.us });
+    ck('the touchdown\'s clips kept with the recording, said in the log', /Black box: the touchdown's clip from camera 1 kept \(28\.0 s\)/.test(nav.out) && /Black box: the touchdown's clip from camera 3 kept \(28\.0 s\)/.test(nav.out), nav.out.split('\n').filter((l) => /clip from camera/.test(l)));
+    /* each moment wanted: the touchdown's clip when it shows the moment's window (within 1 s), else Polaris Cam asked
+       (it still has it: the flight was sent seconds after the touchdown) */
+    const later = asked.slice(2), laterB = bodies.slice(2), reused = +((nav.out.match(/clips? sent with the flight \((\d+) cut at the touchdown\)/) || [])[1] || 0);
+    ck('then each moment wanted, for each camera: the touchdown\'s clip, or asked of Polaris Cam on the shared clock, its window as wanted', later.length + reused === nWant && laterB.every((b) => A.wantClips.some((w) => Math.abs(b.touchdown_qpc_us - (j.qpcBaseUs + w.t * 1000)) < 2 && b.before_ms === w.beforeMs && b.after_ms === w.afterMs && b.slow === 1)), { later: laterB, reused, nWant });
+    const tdW = A.wantClips.find((w) => w.code === 'TOUCHDOWN'), tdClips = SV.clips.filter((c) => c.ev === tdW.evId);
+    ck('the touchdown\'s clips sent on (each camera), as video/mp4, the very files Polaris Cam made, their start on the recording\'s clock and length', tdClips.length === 2 && tdClips.every((c) => c.ct === 'video/mp4' && c.id === T.id && CAM.files.some((f) => f.sha === c.sha && f.cam === c.cam)) && tdClips.every((c) => { const f = CAM.files.find((x) => x.sha === c.sha); return Math.abs(c.t0 - (f.start - j.qpcBaseUs) / 1000) <= 1 && Math.abs(c.dur - (f.end - f.start) / 1000) <= 1; }), tdClips);
+    const missing = later.filter((s) => s.status === 404).length;
+    ck('each clip sent one Polaris Cam made; a moment it no longer kept, said and skipped', SV.clips.every((c) => CAM.files.some((f) => f.sha === c.sha)) && SV.clips.length + missing === nWant && (missing === 0 || /Polaris Cam: no pictures of camera/.test(nav.out)) && new RegExp('Black box: ' + SV.clips.length + ' of ' + nWant + ' clips? sent').test(nav.out), { clips: SV.clips.length, files: CAM.files.length, missing });
     const tdC = tdClips[0] || {}, tdRel = tdW.t;
-    ck('the clip and the values line up: the touchdown inside the clip, where the recording has it', tdC.t0 <= tdRel - tdW.beforeMs + 50 && tdC.t0 + tdC.dur >= tdRel + tdW.afterMs - 50, { t0: tdC.t0, dur: tdC.dur, td: tdRel });
+    ck('the clip and the values line up: the touchdown inside the clip, where the recording has it; the window as wanted (a kept clip within 1 s of it)', tdC.t0 < tdRel && tdC.t0 + tdC.dur > tdRel && tdC.t0 <= tdRel - tdW.beforeMs + 1050 && tdC.t0 + tdC.dur >= tdRel + tdW.afterMs - 1050, { t0: tdC.t0, dur: tdC.dur, td: tdRel, before: tdW.beforeMs });
     /* ---- on the server: the reel, its telemetry and clips in R2, as the admin's Black Box Theater reads them ---- */
     const kept = REEL.call({ op: 'get', id: T.id }).reel || {}, keptClips = JSON.parse(kept.clips || '[]'), tel = R2.get(RL.telKey(T.id));
     const doc = tel ? JSON.parse(tel.v.toString('utf8')) : { rows: [] };
@@ -280,7 +427,7 @@ async function unit() {
     await until(() => SV.tel.length === 2, 30000);
     ck('the server away at first (503): sent again, 10 s later, with the same key', SV.tel.length === 2 && SV.tel[1].j.k !== SV.tel[0].j.k && SV.calls.filter((c) => c === 'POST /api/nav/reel/telemetry').length === 3 && SV.tel[1].j.fid === 'OFP-89', SV.calls.filter((c) => /reel/.test(c)));
     await until(() => /Polaris Cam is not running, or its replay is off/.test(nav.out), 8000);
-    ck('Polaris Cam closed: said, nothing asked of it, the flight kept without video; Navdata still running', /Black box: Polaris Cam is not running, or its replay is off \(no .*replay\.json\): the flight is kept without video/.test(nav.out) && CAM.seen.length === seen0 && nav.exitCode === null, nav.out.split('\n').filter((l) => /Black box/.test(l)).slice(-3));
+    ck('Polaris Cam closed: said once, nothing asked of it (nor at the touchdown), the flight kept without video; Navdata still running', /Black box: Polaris Cam is not running, or its replay is off \(no .*replay\.json\): the flight is kept without video/.test(nav.out) && (nav.out.match(/Black box: Polaris Cam is not running/g) || []).length === 1 && !/no clip of the touchdown/.test(nav.out) && CAM.seen.length === seen0 && nav.exitCode === null, nav.out.split('\n').filter((l) => /Black box/.test(l)).slice(-3));
     ck('no error in Navdata', !/Error \(kept running\)/.test(nav.out), nav.out.split('\n').filter((l) => /Error/.test(l)));
   } catch (e) { ck('no error', false, e.stack); }
   finally { try { nav.kill(); } catch (e) { /* gone */ } try { CAM.srv.close(); } catch (e) { /* closed */ } }

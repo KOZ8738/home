@@ -11,11 +11,12 @@
          reels/<id>/<evId>-c<cam>.mp4      a camera's clip of a moment
        (a lifecycle rule on this bucket that deletes old objects must leave reels/ out, as photos/)
      the Durable Object REEL, one named "reels" (SQLite): one row a reel (who, the flight, what FOQA found, its clips),
-     the latest REEL_LIMITS.keep (100); an older one goes with its files (best effort).
+     the latest REEL_LIMITS.keep (100); an older one goes with its files (best effort): everything under reels/<id>/,
+     as R2 lists it, so a clip its row no longer lists goes too.
 
    Polaris Navdata, with its key (Authorization: Bearer, see nav.js):
      POST /api/nav/reel/telemetry  JSON (4 MB at most) { k, fid, flight, from, to, ac, oo, vapp, rwy: { id, lat, lon,
-                                   hdg }, qpcBaseUs, t0, td, tdVs, cols, samples }  (samples: objects, or rows in the
+                                   hdg }, qpcBaseUs, t0, td, tdVs, tdG, cols, samples }  (samples: objects, or rows in the
                                    order cols gives; 60 000 at most, more are left out)
                                    -> { ok, id, worst, score, events, summary, wantClips }
                                    (k, the recording's own key: sent again, the same reel is kept, not a second one)
@@ -133,9 +134,33 @@ async function reels(env, a) {
 }
 /* a reel's files in R2 (its clips as its row lists them) */
 const filesOf = (row) => [telKey(row.id), ...parse(row.clips, []).filter((c) => EV.test(String(c.ev)) && c.cam >= 0 && c.cam < 4).map((c) => clipKey(row.id, c.ev, c.cam))];
+export const reelPrefix = (id) => 'reels/' + id + '/';
+/* everything under reels/<id>/ (a clip its row no longer lists: a moment gone when the recording was sent again, an
+   upload whose row was not updated), as R2 lists it; null when it cannot be listed (the tracked files then) */
+async function listed(B, id) {
+  if (typeof B.list !== 'function') return null;
+  const keys = []; let cursor;
+  try {
+    for (let n = 0; n < 20; n++) {
+      const r = await B.list({ prefix: reelPrefix(id), cursor, limit: 1000 });
+      for (const o of (r && r.objects) || []) if (o && typeof o.key === 'string' && o.key.startsWith(reelPrefix(id))) keys.push(o.key);
+      if (!r || !r.truncated || !r.cursor) return keys;
+      cursor = r.cursor;
+    }
+    return keys;
+  } catch (e) { console.warn('[reel] list', id, e && e.message); return null; }
+}
 async function dropFiles(env, rows) {
-  const B = bucket(env), keys = rows.flatMap(filesOf); if (!B || !keys.length) return;
-  try { await B.delete(keys); } catch (e) { console.warn('[reel] delete', e && e.message); }
+  const B = bucket(env); if (!B) return;
+  const keys = new Set();
+  for (const row of rows) {
+    if (!row || !ID.test(String(row.id || ''))) continue;
+    for (const k of filesOf(row)) keys.add(k);
+    for (const k of (await listed(B, row.id)) || []) keys.add(k);
+  }
+  /* (R2 deletes 1000 keys a call at most) */
+  const L = [...keys];
+  for (let i = 0; i < L.length; i += 1000) { try { await B.delete(L.slice(i, i + 1000)); } catch (e) { console.warn('[reel] delete', e && e.message); } }
 }
 /* a reel as staff see it (full: with what FOQA found, for the player) */
 export function reelView(row, full) {
@@ -160,7 +185,10 @@ async function telemetry(req, env, nav) {
   const S = cleanSamples(b.samples, b.cols, REEL_LIMITS.samples);
   if (S.length < 10) throw new ReelError(400, 'Too few samples');
   const rwy = rwyIn(b.rwy), vapp = fin(b.vapp) && b.vapp > 40 && b.vapp < 400 ? Math.round(b.vapp) : null;
-  const A = analyzeFoqa(S, { vapp, rwyLat: rwy && rwy.lat, rwyLon: rwy && rwy.lon, rwyHdg: rwy && rwy.hdg, touchdown: fin(b.td) ? b.td : null, tdVs: fin(b.tdVs) ? b.tdVs : null });
+  /* the touchdown as Navdata measured it (the simulator's rate; the most G from every frame, which 5 samples a second
+     can miss): numbers only, analyzeFoqa keeps them to their ranges */
+  const A = analyzeFoqa(S, { vapp, rwyLat: rwy && rwy.lat, rwyLon: rwy && rwy.lon, rwyHdg: rwy && rwy.hdg, touchdown: fin(b.td) ? b.td : null,
+    tdVs: fin(b.tdVs) ? b.tdVs : null, tdG: fin(b.tdG) ? b.tdG : null });
   const k = KEY.test(String(b.k || '')) ? String(b.k) : '';
   const id = (k && (await reels(env, { op: 'find', u: nav.u, k })).id) || newId();
   const flight = { fid: line(b.fid, 40), flight: code(b.flight, 12), dep: code(b.from, 4), arr: code(b.to, 4), ac: code(b.ac, 8) };

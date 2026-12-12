@@ -137,9 +137,10 @@ const OBS_FILE = path.join(LOG_DIR, 'obs.json'), OBSCFG = { remote: false };
 const OBS = new ObsLink({ log, changed: () => { tell(hello()); DESK.obsChanged(); }, ready: () => DESK.refresh(), event: (t, d) => { DESK.event(t, d); REPLAY.event(t, d); } });
 const DESK = new Desk({ log, version: VERSION, server: () => CLOUD.server, api: (m, p, b) => CLOUD.api(m, p, b), obs: OBS, remote: () => OBSCFG.remote, changed: () => { applyWant(); tell(hello()); }, take: (name) => REPLAY.take(name) });
 /* the landing again, on air in OBS (replay.js) */
-const REPLAY = new Replay({ log, obs: OBS, desk: DESK, info: opt('--replay-info'), dir: LOG_DIR, changed: () => applyWant() });
-/* the flight recorded for the Black Box Theater, with Polaris Cam's clips of what the server flags (blackbox.js) */
-const BLACKBOX = new BlackBox({ log, dir: LOG_DIR, info: opt('--replay-info'), cloud: CLOUD, procs: (ic) => procs(ic), changed: () => applyWant() });
+const REPLAY = new Replay({ log, obs: OBS, desk: DESK, info: opt('--replay-info'), dir: LOG_DIR, changed: () => applyWant(), clip: (c) => BLACKBOX.noteClip(c) });
+/* the flight recorded for the Black Box Theater, with Polaris Cam's clips of what the server flags (blackbox.js): the
+   touchdown's cut at once (the instant replay's when it cuts the same; REPLAY sees each frame first, live()) */
+const BLACKBOX = new BlackBox({ log, dir: LOG_DIR, info: opt('--replay-info'), cloud: CLOUD, procs: (ic) => procs(ic), changed: () => applyWant(), replay: () => REPLAY.cutting() });
 async function obsLoad() {
   try {
     const j = JSON.parse(fs.readFileSync(OBS_FILE, 'utf8'));

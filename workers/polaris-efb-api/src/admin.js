@@ -1704,7 +1704,7 @@ function bxDecode(tel){if(!tel||!Array.isArray(tel.rows))return[];const C=Array.
 /* where a clip starts and how long it is, on the recording's clock (from the clip, or else from its moment's window) */
 function bxClipSpan(c){const R=BX.reel,w=(R.want||[]).find(x=>x.evId===c.ev),e=(R.events||[]).find(x=>x.id===c.ev);
  const t0=c.t0!=null?c.t0:w?w.t-w.beforeMs:e?e.t-20000:0,dur=c.dur!=null&&c.dur>0?c.dur:w?w.beforeMs+w.afterMs:28000;return{t0,dur}}
-async function bxOpen(id){const n=++BX.seq;bxStop();$("#bxList").hidden=true;$("#bxPlay").hidden=false;$("#bxTitle").textContent="Loading…";$("#bxBadge").innerHTML="";$("#bxEvs").innerHTML="";$("#bxVids").innerHTML="";$("#bxHud").innerHTML="";$("#bxPMsg").innerHTML="";
+async function bxOpen(id){const n=++BX.seq;bxRelease(true);$("#bxList").hidden=true;$("#bxPlay").hidden=false;$("#bxTitle").textContent="Loading…";$("#bxBadge").innerHTML="";$("#bxEvs").innerHTML="";$("#bxVids").innerHTML="";$("#bxHud").innerHTML="";$("#bxPMsg").innerHTML="";
  let j;try{j=await api("/admin/api/reels/"+encodeURIComponent(id))}catch(e){if(n!==BX.seq)return;$("#bxTitle").textContent="Replay";$("#bxPMsg").innerHTML='<div class="msg err">'+esc(e.message)+"</div>";return}
  if(n!==BX.seq)return;const R=BX.reel=j.reel,S=BX.S=bxDecode(j.telemetry);
  $("#bxTitle").textContent=(R.flight||R.fid||"Flight")+" · "+([R.dep,R.arr].filter(Boolean).join(" → ")||"—")+(R.ac?" · "+R.ac:"");
@@ -1724,7 +1724,10 @@ async function bxOpen(id){const n=++BX.seq;bxStop();$("#bxList").hidden=true;$("
  $("#bxEvs").innerHTML=(R.events||[]).map(e=>'<button type="button" class="bx-ev '+esc(e.sev)+'" data-bxev="'+esc(e.id)+'" title="'+esc(e.detail||"")+'"><i></i><b>'+esc(e.code)+"</b><span>"+esc(e.detail||"")+"</span><small>"+(BX.td>=0?"TD "+bxMs(e.t-BX.td):bxMs(e.t-BX.t1))+"</small></button>").join("")||'<p class="empty">No events.</p>';
  const sc=$("#bxScrub");sc.min=String(BX.t1);sc.max=String(BX.t2);sc.step="100";
  bxProfPrep();bxSync(true);bxDraw()}
-function bxBack(){bxStop();BX.reel=null;BX.S=null;BX.tiles=[];$("#bxVids").innerHTML="";$("#bxPlay").hidden=true;$("#bxList").hidden=false;bxLoad()}
+/* the cameras' videos let go (paused, no src, load(): the browser drops what it buffered); drop: the tiles too (the
+   player closed), else they stay and bxSync gives them their clip again when the page is back */
+function bxRelease(drop){bxStop();for(const t of BX.tiles){const v=t.v;t.clip=null;if(v)try{v.pause();v.removeAttribute("src");v.load()}catch(e){}if(drop){t.v=null;t.el=null}}if(drop)BX.tiles=[]}
+function bxBack(){bxRelease(true);BX.reel=null;BX.S=null;BX.prof=null;$("#bxVids").innerHTML="";$("#bxPlay").hidden=true;$("#bxList").hidden=false;bxLoad()}
 /* the samples at time T: interpolated between the two around it (the heading the short way round) */
 function bxAt(T){const S=BX.S;if(!S||!S.length)return null;let lo=0,hi=S.length-1;if(T<=S[0].t)return S[0];if(T>=S[hi].t)return S[hi];
  while(hi-lo>1){const m=(lo+hi)>>1;if(S[m].t<=T)lo=m;else hi=m}
@@ -1826,9 +1829,10 @@ document.addEventListener("keydown",e=>{const t=e.target;if(e.key==="Enter"&&t&&
  if(e.key===" "){e.preventDefault();BX.play?bxStop():bxGo()}else if(e.key==="ArrowLeft"){e.preventDefault();bxSeek(BX.T-5000)}else if(e.key==="ArrowRight"){e.preventDefault();bxSeek(BX.T+5000)}});
 $("#bxScrub").addEventListener("input",()=>bxSeek(+$("#bxScrub").value));
 $("#bxFind").addEventListener("input",()=>{BX.q=$("#bxFind").value.trim();bxListUi()});
-window.addEventListener("pm:tab",()=>{if(document.body.dataset.tab!=="replays")bxStop()});
+window.addEventListener("pm:tab",()=>{if(document.body.dataset.tab!=="replays")bxRelease(false)});
 window.addEventListener("resize",()=>{if(BX.reel&&!$("#bxPlay").hidden)bxDraw()});
-PG_LOAD.replays=()=>{if(!BX.reel)bxLoad()};
+/* back on the page with a flight open: its videos again, where it was */
+PG_LOAD.replays=first=>{if(!BX.reel)bxLoad();else if(first&&BX.S&&BX.S.length&&!$("#bxPlay").hidden){bxSync(true);bxDraw()}};
 /* ---------- Documents tab: manuals and SOPs for the EFB's Documents ---------- */
 const DC={list:null,err:"",edit:null,file:null,cover:"",pages:0,busy:false,piece:8388608,fileMax:104857600};
 let dcLibP=null;

@@ -182,6 +182,36 @@ await test('FOQA: HIGH_SINK_LOW: faster than 1200 fpm below 1000 ft RA (red), it
   assert.equal(ev(analyzeFoqa(fly({ extra: [{ t: 310000, ra: 0 }, { t: 312000, ra: 0, vs: -2400 }, { t: 314000, ra: 0 }, { t: 316000 }] }).S), 'HIGH_SINK_LOW'), undefined, 'RA 0 up high: no reading');
 });
 
+await test('FOQA: an RA of 0 in the air (MSFS with no RADIO HEIGHT) is no 1000 / 500 ft gate crossing; a reading again is', () => {
+  /* the radio altimeter gone to 0 from 1500 ft to the touchdown, fast where it went: no gate was seen, nothing judged */
+  const f0 = fly(), t15 = f0.tAt(1500);
+  const S0 = f0.S.map((s) => (s.onG === 0 && s.t >= t15 ? { ...s, ra: 0, ias: s.t < t15 + 2000 ? 172 : s.ias } : s));
+  assert.ok(S0.some((s, i) => i && S0[i - 1].onG === 0 && s.onG === 0 && S0[i - 1].ra > 1000 && s.ra === 0), 'the drop to 0 is there (once taken for both gates)');
+  const A = analyzeFoqa(S0, { vapp: 140, ...RWY });
+  assert.deepEqual(codes(A), ['TOUCHDOWN']); assert.equal(A.worst, 'ok');
+  /* readings again before the gates (0 only from 1500 ft to 1200 ft): the real crossings, fast at 1000 ft, judged */
+  const t12 = f0.tAt(1200), t1000 = f0.tAt(1000);
+  const S1 = f0.S.map((s) => (s.onG === 0 && s.t >= t15 && s.t < t12 ? { ...s, ra: 0 } : s.t >= t1000 - 1500 && s.t <= t1000 + 1500 ? { ...s, ias: 163 } : s));
+  const A1 = analyzeFoqa(S1, { vapp: 140, ...RWY }), u = ev(A1, 'UNSTABLE_1000');
+  assert.equal(u.sev, 'amber'); assert.match(u.detail, /IAS 163 kt/); assert.ok(Math.abs(u.t - t1000) <= 600, u.t - t1000); assert.equal(ev(A1, 'UNSTABLE_500'), undefined);
+});
+
+await test('FOQA: Navdata\'s touchdown G (every frame) over the 5 Hz samples\' when higher; a touchdown rate not known stays null, never 0 fpm', () => {
+  const F = fly({ tdG: 1.22 });
+  let A = analyzeFoqa(F.S, { ...RWY, tdG: 1.93 }), T = ev(A, 'TOUCHDOWN');
+  assert.equal(A.summary.tdG, 1.93); assert.equal(T.sev, 'red'); assert.ok(ev(A, 'HARD_LANDING')); assert.match(T.detail, /1\.93 G/);
+  assert.equal(analyzeFoqa(F.S, { tdG: 1.05 }).summary.tdG, 1.22, 'the samples\' peak when it is the higher');
+  assert.equal(analyzeFoqa(F.S, { tdG: 1.234567 }).summary.tdG, 1.23, 'rounded as the samples are');
+  for (const g of [NaN, Infinity, -2, 0, 50, null, undefined, {}]) assert.equal(analyzeFoqa(F.S, { tdG: g }).summary.tdG, 1.22, String(g));
+  /* no rate anywhere: null (the event's value too), judged on G alone */
+  const U = F.S.map((s) => ({ ...s, vs: null }));
+  A = analyzeFoqa(U, RWY); T = ev(A, 'TOUCHDOWN');
+  assert.equal(A.summary.tdVs, null); assert.equal(T.val, null); assert.equal(T.sev, 'ok'); assert.match(T.detail, /^rate unknown · 1\.22 G/);
+  A = analyzeFoqa(U, { tdG: 1.8 }); assert.equal(ev(A, 'TOUCHDOWN').sev, 'red'); assert.equal(ev(A, 'HARD_LANDING').val, null); assert.equal(A.summary.tdVs, null);
+  assert.equal(analyzeFoqa(U, { tdVs: -230 }).summary.tdVs, -230, 'the simulator\'s rate when it gave one');
+  assert.equal(analyzeFoqa(U, { tdVs: 0 }).summary.tdVs, null, '0 from Navdata is not a rate');
+});
+
 await test('FOQA clips: windows under 30 s apart are one clip around the most important moment, within 60 s before / 30 s after; never overlapping; 4 at most, the touchdown first', () => {
   const T = 600000, E = (id, code, sev, t) => ({ id, code, sev, t });
   /* 1000 ft (T-85 s) and 500 ft (T-43 s) are one; the touchdown too far back to join them: its own, after theirs */
@@ -238,6 +268,14 @@ function mkEnv() {
     head: async (k) => { const x = r2.get(k); return x ? { size: x.v.length, httpEtag: x.etag, httpMetadata: { contentType: x.ct } } : null; },
     get: async (k, o) => { R2.ops.push(['get', k, o && o.range]); const x = r2.get(k); if (!x) return null; if (o && o.range) { const { offset = 0, length } = o.range; return obj(x, x.v.subarray(offset, length != null ? offset + length : undefined), o.range); } return obj(x, x.v); },
     delete: async (ks) => { for (const k of [].concat(ks)) { R2.ops.push(['del', k]); r2.delete(k); } },
+    /* R2's list: by prefix, page by page (page: how many a page, for the tests; the cursor is where the next begins) */
+    page: 1000,
+    list: async (o = {}) => {
+      R2.ops.push(['list', o.prefix, o.cursor]);
+      const all = [...r2.keys()].filter((k) => k.startsWith(o.prefix || '')).sort(), from = o.cursor ? +o.cursor : 0, n = Math.min(R2.page, o.limit || 1000);
+      const objects = all.slice(from, from + n).map((key) => ({ key, size: r2.get(key).v.length })), more = from + n < all.length;
+      return { objects, truncated: more, ...(more ? { cursor: String(from + n) } : {}) };
+    },
   };
   const env = { REEL: { idFromName: (x) => x, get: () => ({ fetch: (u, init) => reel.fetch(new Request(u, init)) }) }, CHARTS: R2 };
   return { env, reel, r2, R2 };
@@ -412,11 +450,61 @@ await test('retention: the latest 100 reels are kept; an older one goes with its
     NOW += 60000;
     const j = await (await navCall(W.env, PAW6, '/api/nav/reel/telemetry', { body: { ...telBody(S), k: 'rec-' + String(i).padStart(10, '0') } })).json();
     ids.push(j.id);
-    if (i === 0) { assert.equal((await navCall(W.env, PAW6, '/api/nav/reel/clip', { body: mp4(), ctype: 'video/mp4', q: '?id=' + j.id + '&ev=' + j.wantClips[0].evId + '&cam=1' })).status, 200); W.first = j.wantClips[0].evId; }
+    if (i === 0) {
+      assert.equal((await navCall(W.env, PAW6, '/api/nav/reel/clip', { body: mp4(), ctype: 'video/mp4', q: '?id=' + j.id + '&ev=' + j.wantClips[0].evId + '&cam=1' })).status, 200); W.first = j.wantClips[0].evId;
+      /* a clip its row no longer lists (a moment gone when the recording was sent again) */
+      await W.R2.put(RM.reelPrefix(j.id) + 'e9-c2.mp4', mp4(100), { httpMetadata: { contentType: 'video/mp4' } });
+    }
   }
   const L = W.reel.call({ op: 'list', n: 500 }).reels; assert.equal(L.length, REEL_LIMITS.keep); assert.equal(L[0].id, ids[100]); assert.ok(!L.some((r) => r.id === ids[0]));
   assert.equal(W.r2.has(telKey(ids[0])), false); assert.equal(W.r2.has(clipKey(ids[0], W.first, 1)), false); assert.equal(W.r2.has(telKey(ids[1])), true);
+  assert.deepEqual([...W.r2.keys()].filter((k) => k.startsWith(RM.reelPrefix(ids[0]))), [], 'nothing left under its prefix');
   const r = await (await adminApi(W, 'fw@p.test', '/admin/api/reels')).json(); assert.equal(r.reels.length, 100); assert.equal(r.reels[0].id, ids[100], 'newest first');
+});
+
+await test('R2 on DELETE: everything under reels/<id>/ goes (clips its row no longer lists too, listed page by page), nothing of another reel; without list(), the tracked files', async () => {
+  const W = mkEnv(), F = fly({ tdVs: -560 });
+  const j = await (await navCall(W.env, PAW6, '/api/nav/reel/telemetry', { body: telBody(F.S) })).json(), ev = j.wantClips[0].evId;
+  const o = await (await navCall(W.env, PAW9, '/api/nav/reel/telemetry', { body: telBody(F.S) })).json();
+  assert.equal((await navCall(W.env, PAW6, '/api/nav/reel/clip', { body: mp4(), ctype: 'video/mp4', q: '?id=' + j.id + '&ev=' + ev + '&cam=1' })).status, 200);
+  assert.equal((await navCall(W.env, PAW9, '/api/nav/reel/clip', { body: mp4(), ctype: 'video/mp4', q: '?id=' + o.id + '&ev=' + ev + '&cam=0' })).status, 200);
+  /* left behind by a resend or a retry (the row never listed them), and a key that only starts like it */
+  const orphans = ['e7-c0.mp4', 'e8-c3.mp4', 'e9-c1.mp4', 'telemetry.json.tmp'].map((k) => RM.reelPrefix(j.id) + k);
+  for (const k of orphans) await W.R2.put(k, mp4(64), {});
+  await W.R2.put('reels/' + j.id + 'Z/telemetry.json', '{}', {});
+  W.R2.page = 2; W.R2.ops.length = 0;
+  const u = new URL(ORIGIN + '/admin/api/reels/' + j.id), r = await reelsAdmin(new Request(u, { method: 'DELETE' }), u, u.pathname, W.env, 'adm@p.test', true);
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.deepEqual([...W.r2.keys()].filter((k) => k.startsWith(RM.reelPrefix(j.id))), [], 'nothing left under reels/<id>/');
+  for (const k of [telKey(j.id), clipKey(j.id, ev, 1), ...orphans]) assert.equal(W.r2.has(k), false, k);
+  assert.ok(W.r2.has(telKey(o.id)) && W.r2.has(clipKey(o.id, ev, 0)), 'another reel\'s files kept');
+  assert.ok(W.r2.has('reels/' + j.id + 'Z/telemetry.json'), 'only its own prefix (with the slash)');
+  const lists = W.R2.ops.filter((x) => x[0] === 'list'); assert.ok(lists.length >= 3 && lists.every((x) => x[1] === RM.reelPrefix(j.id)) && lists.some((x) => x[2]), JSON.stringify(lists));
+  /* a bucket stood in for without list() (as the Navdata end-to-end test's): the files its row lists, as before */
+  const V = mkEnv(), { list, page, ...noList } = V.R2; V.env.CHARTS = noList;
+  const k = await (await navCall(V.env, PAW6, '/api/nav/reel/telemetry', { body: telBody(F.S) })).json();
+  assert.equal((await navCall(V.env, PAW6, '/api/nav/reel/clip', { body: mp4(), ctype: 'video/mp4', q: '?id=' + k.id + '&ev=' + ev + '&cam=2' })).status, 200);
+  const u2 = new URL(ORIGIN + '/admin/api/reels/' + k.id);
+  assert.equal((await reelsAdmin(new Request(u2, { method: 'DELETE' }), u2, u2.pathname, V.env, 'adm@p.test', true)).status, 200);
+  assert.equal(V.r2.has(telKey(k.id)), false); assert.equal(V.r2.has(clipKey(k.id, ev, 2)), false);
+  /* list() failing: the tracked files all the same */
+  const X = mkEnv(); X.R2.list = async () => { throw new Error('R2 is down'); };
+  const x = await (await navCall(X.env, PAW6, '/api/nav/reel/telemetry', { body: telBody(F.S) })).json(), u3 = new URL(ORIGIN + '/admin/api/reels/' + x.id);
+  assert.equal((await reelsAdmin(new Request(u3, { method: 'DELETE' }), u3, u3.pathname, X.env, 'adm@p.test', true)).status, 200);
+  assert.equal(X.r2.has(telKey(x.id)), false);
+});
+
+await test('Navdata telemetry: its touchdown G (every frame) and rate go to the FOQA, numbers only; a rate not known is kept as null', async () => {
+  const W = mkEnv(), F = fly({ tdG: 1.22 }), send = async (extra, S = F.S) => (await navCall(W.env, PAW6, '/api/nav/reel/telemetry', { body: telBody(S, extra) })).json();
+  let j = await send({ k: 'rec-g00000000001', tdG: 1.93, tdVs: -180 });
+  assert.equal(j.summary.tdG, 1.93); assert.equal(j.summary.tdVs, -180); assert.equal(j.worst, 'red'); assert.deepEqual(j.events.map((e) => e.code), ['TOUCHDOWN', 'HARD_LANDING']);
+  let row = W.reel.call({ op: 'get', id: j.id }).reel; assert.equal(row.tdg, 1.93); assert.equal(row.tdvs, -180);
+  for (const [n, g] of [[2, '1.93'], [3, 99], [4, -1], [5, null], [6, { v: 2 }]]) {
+    j = await send({ k: 'rec-g0000000000' + n, tdG: g, tdVs: 'x' }); assert.equal(j.summary.tdG, 1.22, JSON.stringify(g)); assert.equal(j.summary.tdVs, -150);
+  }
+  j = await send({ k: 'rec-g00000000007' }, F.S.map((s) => ({ ...s, vs: null })));
+  assert.equal(j.summary.tdVs, null); assert.equal(j.events[0].val, null); row = W.reel.call({ op: 'get', id: j.id }).reel; assert.equal(row.tdvs, null);
+  const L = (await (await adminApi(W, 'fw@p.test', '/admin/api/reels')).json()).reels; assert.equal(L.find((x) => x.id === j.id).tdVs, null);
 });
 
 /* ================= the desk: Navdata's instant replay on the overlay ================= */
@@ -485,6 +573,34 @@ await test('the overlay (OBS): INSTANT REPLAY with the touchdown\'s fpm and G wh
 });
 
 /* ================= the Replays page and the wiring ================= */
+await test('admin player: closing it (‹ All replays, another flight) or leaving #replays lets every <video> go (paused, src removed, load()), the tiles dropped on close; back on the page, their clips again', () => {
+  const S = [...ADMIN_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n');
+  const fn = (name) => { const m = S.match(new RegExp('^function ' + name + '\\(.*$', 'm')); assert.ok(m, name); return m[0]; };
+  const video = (src) => { const v = { calls: [], attrs: { src }, paused: false, pause() { v.calls.push('pause'); v.paused = true; }, removeAttribute(a) { v.calls.push('rm:' + a); delete v.attrs[a]; }, load() { v.calls.push('load'); }, getAttribute: (a) => v.attrs[a] ?? null }; return v; };
+  const els = { '#bxVids': { innerHTML: '<div>…</div>' }, '#bxPlay': { hidden: false }, '#bxList': { hidden: true }, '#bxPlayB': { textContent: '❚❚ Pause' } };
+  /* paused first, then no src and load(): the browser lets go of what it buffered */
+  const released = (v) => { assert.ok(v.paused); assert.deepEqual(v.calls.filter((x) => x !== 'pause'), ['rm:src', 'load']); assert.ok(v.calls.indexOf('pause') < v.calls.indexOf('rm:src'), v.calls.join()); };
+  const g = { $: (s) => els[s] || null, cancelAnimationFrame: () => {}, loads: 0, bxLoad() { g.loads++; } };
+  vm.createContext(g);
+  vm.runInContext('var BX;' + fn('bxStop') + '\n' + fn('bxRelease') + '\n' + fn('bxBack'), g);
+  const mk = () => { const a = video('/admin/api/reels/AAAAAAAAAAAAAAAA/clip/e1/0'), b = video('/admin/api/reels/AAAAAAAAAAAAAAAA/clip/e1/2');
+    g.BX = { play: true, raf: 7, reel: { id: 'AAAAAAAAAAAAAAAA' }, S: [{ t: 0 }], prof: {}, tiles: [{ cam: 0, clip: { ev: 'e1' }, v: a, el: {} }, { cam: 2, clip: { ev: 'e1' }, v: b, el: {} }, { cam: 3, clip: null, v: null, el: {} }] }; return [a, b]; };
+  /* leaving the page: let go, the tiles kept for when it is back */
+  let [a, b] = mk(); vm.runInContext('bxRelease(false)', g);
+  for (const v of [a, b]) { released(v); assert.equal(v.getAttribute('src'), null); }
+  assert.equal(g.BX.play, false); assert.equal(g.BX.raf, 0); assert.equal(g.BX.tiles.length, 3); assert.ok(g.BX.tiles.every((t) => t.clip === null)); assert.equal(g.BX.tiles[0].v, a, 'kept: bxSync gives it its clip again');
+  /* ‹ All replays: let go and dropped, the list again */
+  [a, b] = mk(); const T = g.BX.tiles; vm.runInContext('bxBack()', g);
+  for (const v of [a, b]) released(v);
+  assert.equal(g.BX.tiles.length, 0); assert.ok(T.every((t) => t.v === null && t.el === null), 'no references left'); assert.equal(g.BX.reel, null); assert.equal(g.BX.S, null);
+  assert.equal(els['#bxVids'].innerHTML, ''); assert.equal(els['#bxPlay'].hidden, true); assert.equal(els['#bxList'].hidden, false); assert.equal(g.loads, 1);
+  /* wired: leaving #replays, opening another flight; back on the page with a flight open, its videos again */
+  assert.match(S, /window\.addEventListener\("pm:tab",\(\)=>\{if\(document\.body\.dataset\.tab!=="replays"\)bxRelease\(false\)\}\)/);
+  assert.match(S, /async function bxOpen\(id\)\{const n=\+\+BX\.seq;bxRelease\(true\);/);
+  assert.match(S, /PG_LOAD\.replays=first=>\{if\(!BX\.reel\)bxLoad\(\);else if\(first&&BX\.S&&BX\.S\.length&&!\$\("#bxPlay"\)\.hidden\)\{bxSync\(true\);bxDraw\(\)\}\};/);
+  assert.match(S, /if\(t\.v\.getAttribute\("src"\)!==u\)\{t\.v\.src=u;t\.v\.load\(\)\}/, 'a let-go video gets its src again');
+});
+
 await test('admin page: Replays in the sidebar (Flight Watch or Reports), its page and player; every inline <script> parses, <style> braces balance, node --check', () => {
   for (const f of ['foqa.js', 'reel.js', 'desk.js', 'admin.js', 'mail.js', 'nav.js', 'index.js']) execFileSync(process.execPath, ['--check', fileURLToPath(new URL('../src/' + f, import.meta.url))], { stdio: 'pipe' });
   execFileSync(process.execPath, ['--check', fileURLToPath(import.meta.url)], { stdio: 'pipe' });

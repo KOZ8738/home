@@ -65,7 +65,9 @@ export const EA = {
   },
   SG: {
     country: 'Singapore', pre: 'WSxx', test: 'WSSS', apt: /^WS[A-Z]{2}$/, label: 'AIP Singapore', host: 'CAAS AIM-SG', home: 'https://aim-sg.caas.gov.sg/aip/',
-    eds: (t) => [...t.matchAll(/aim-content\/uploads\/aip\/([^/"'<>\s]+)\/AIP\/(\d{4}-\d{2}-\d{2})-000000\/html\/index-en-GB\.html/g)].map((m) => ({ eff: m[2], pub: m[1], base: `https://aim-sg.caas.gov.sg/aim-content/uploads/aip/${m[1]}/AIP/${m[2]}-000000/`, index: 'html/index-en-GB.html' })),
+    /* "aim-content/uploads/aip/16-NOV-2026/AIP/2026-10-29-000000/html/index-en-GB.html"; since the 10-DEC-2026 package the
+       folder in it is "AIP-2" (the old name there is the site's 404 page), so the folder is read from the link too */
+    eds: (t) => [...t.matchAll(/aim-content\/uploads\/aip\/([^/"'<>\s]+)\/(AIP[^/"'<>\s]*)\/(\d{4}-\d{2}-\d{2})-000000\/html\/index-en-GB\.html/g)].map((m) => ({ eff: m[3], pub: m[1], base: `https://aim-sg.caas.gov.sg/aim-content/uploads/aip/${m[1]}/${m[2]}/${m[3]}-000000/`, index: 'html/index-en-GB.html' })),
     page: (i) => `html/eAIP/SG-AD-2-${i}-en-GB.html`, enr: (n) => `html/eAIP/SG-ENR-${n}-en-GB.html`,
     skip: /\/old\//,
   },

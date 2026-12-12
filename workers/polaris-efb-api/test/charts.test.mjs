@@ -10,7 +10,7 @@ const realNow = Date.now; Date.now = () => NOW;
 const realFetch = globalThis.fetch;
 
 const { jpChartPdf, jpChartsList, cnChartPdf } = await import('../src/jpcharts.js');
-const { eaChartPdf, eaChartsList } = await import('../src/eaip.js');
+const { eaChartPdf, eaChartsList, eaStatus, EA } = await import('../src/eaip.js');
 
 let passed = 0;
 async function test(name, fn) {
@@ -262,6 +262,48 @@ await test('eaip Denmark: its list is the one in force and its addresses name no
   env.CHARTS.objs.set('ea/DK20261029/' + f, PDF);
   assert.equal((await eaChartPdf(U('cycle=DK20261029&file=' + encodeURIComponent(f)), env, {}, pilot, d)).status, 200);
   assert.equal(pdfs(site).length, 1);
+});
+
+/* Singapore (Nav Data incident nav:ext:ea-sg, Dec 2026): from the 10-DEC-2026 package the front page links the edition in
+   a folder named "AIP-2", no longer "AIP"; at the old name the site sends its own 404 page with HTTP 200 */
+const SG_FRONT = (pkg, dir) => `<ul style="padding-left: 20px;"><li>To view/download the latest AIP, AIP AMDT, AIP SUP in HTML/PDF, click
+  <a href="/aim-content/uploads/aip/${pkg}/${dir}/2026-10-29-000000/html/index-en-GB.html"
+    target="_blank" rel="noopener noreferrer">here.</a></li></ul>`;
+const SG_PDF = 'pdf/SG-AD-2-WSSS-AD-2-WSSS-ADC-1.pdf';
+const SG_AD = `<div class="Body"><h4 class="TitleSectionGrey"><span class="Numbering"> </span>  WSSS AD 2.24 CHARTS RELATED TO AN AERODROME</h4>
+<table cellspacing="0" class="chartTable"><thead><tr><th>Chart Name</th><th>Page</th></tr></thead><tbody>
+<tr><td>AERODROME CHART - ICAO</td><td>AD-2-WSSS-ADC-1<div><div class="Figure"><div class="graphic-box "><a target="_blank" href="../../${SG_PDF}">SG-AD-2-WSSS-AD-2-WSSS-ADC-1.pdf</a></div></div></div></td></tr>
+</tbody></table></div><h4>WSSS AD 2.25 VISUAL SEGMENT SURFACE (VSS) PENETRATION</h4>`;
+function sgSite(pkg, dir) {
+  const site = { calls: [] }, ed = `https://aim-sg.caas.gov.sg/aim-content/uploads/aip/${pkg}/${dir}/2026-10-29-000000/`;
+  globalThis.fetch = async (u) => {
+    const url = String(u instanceof Request ? u.url : u); site.calls.push(url);
+    if (url === 'https://aim-sg.caas.gov.sg/aip/') return new Response(SG_FRONT(pkg, dir), { status: 200 });
+    if (url === ed + 'html/eAIP/SG-AD-2-WSSS-en-GB.html') return new Response(SG_AD, { status: 200 });
+    if (url === ed + SG_PDF) return new Response(PDF, { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+    return new Response('<html><head><title>404 - Not Found</title></head><body>Page not found</body></html>', { status: 200 });
+  };
+  return site;
+}
+
+await test('eaip Singapore: the front page\'s edition in the "AIP-2" folder is found; Nav Data\'s check, the WSSS list and its chart PDF all use that folder', async () => {
+  const site = sgSite('10-DEC-2026', 'AIP-2'), env = eaEnv(), d = mkDeps(env);
+  const ed = 'https://aim-sg.caas.gov.sg/aim-content/uploads/aip/10-DEC-2026/AIP-2/2026-10-29-000000/';
+  const s = await eaStatus('SG', d);
+  assert.equal(s.eff, '2026-10-29'); assert.equal(s.eds, 1); assert.equal(s.err, ''); assert.equal(s.nf, false); assert.equal(s.n, 1);
+  const l = await eaChartsList('WSSS', env, pilot, d);
+  assert.equal(l.cycle, 'SG20261029'); assert.equal(l.aip, ed + 'html/index-en-GB.html');
+  assert.deepEqual(l.charts.map((c) => [c.group, c.pdf]), [['Airport diagram', SG_PDF]]);
+  const r = await eaChartPdf(U('cycle=SG20261029&file=' + encodeURIComponent(SG_PDF)), env, {}, pilot, d);
+  assert.equal(r.status, 200); assert.deepEqual(pdfs(site), [ed + SG_PDF]);
+  assert.equal(site.calls.some((u) => u.includes('/AIP/')), false, 'nothing asked at the old folder name');
+});
+
+await test('eaip Singapore: a front page in the earlier layout ("AIP") still gives its edition; other links under the package are not editions', async () => {
+  assert.deepEqual(EA.SG.eds(SG_FRONT('16-NOV-2026', 'AIP')), [{ eff: '2026-10-29', pub: '16-NOV-2026',
+    base: 'https://aim-sg.caas.gov.sg/aim-content/uploads/aip/16-NOV-2026/AIP/2026-10-29-000000/', index: 'html/index-en-GB.html' }]);
+  assert.deepEqual(EA.SG.eds('<a href="/aim-content/uploads/aip/10-DEC-2026/AIP-2/2026-10-29-000000/pdf/SG-AD-2-WSSS.pdf">AD 2</a>'
+    + '<a href="/aim-content/uploads/aip/10-DEC-2026/SUP/2026-10-29-000000/html/index-en-GB.html">SUP</a>'), []);
 });
 
 /* the files changed parse */

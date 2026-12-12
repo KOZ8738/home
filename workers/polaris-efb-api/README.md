@@ -63,6 +63,7 @@ repo 裡另外有一個 GitHub Actions 的部署流程（`.github/workflows/depl
 | `OPENAIP_API_KEY` | 建議 | openAIP 的空域圖層（`/api/efb/oaip/...`），以及官方 FIR 邊界（`/api/efb/fir`） | Map 的 openAIP 空域圖層讀不到；FIR 邊界只剩 VATSpy 的資料；`/api/efb/health` 的 `openaip` 會是 `false` |
 | `SESSION_KEY` | 建議 | 簽發飛行員的登入狀態，請用一串隨機字串（例如 `openssl rand -base64 32` 產生的） | 改用 `VAMSYS_CLIENT_SECRET` 推算出來的金鑰，所以換 vAMSYS 金鑰時所有人都會被登出；兩個都沒有時，會在 KV 裡自動產生一個 |
 | `ADMIN_EMAILS` | 建議 | `/admin` 的額外允許名單，多個信箱用逗號分隔 | 只靠 Cloudflare Access 的政策把關，任何通過 Access 的人都能進後台 |
+| `HEALTH_TOKEN` | 選用 | 讀 `GET /api/health/navdata`（Nav Data 每小時健康檢查的事件，見下面「Nav Data 健康檢查」）用的 Bearer token，請用一串隨機字串（例如 `openssl rand -base64 32` 產生的） | 這個網址一律回 503；健康檢查照樣每小時跑，結果照樣存在 KV |
 
 注意事項：
 - 一定要選 Secret，不要選 Text。Text 類型的變數會在下次部署時被 `wrangler.toml` 蓋掉，Secret 不會。`ADMIN_EMAILS` 雖然不算機密，也要選 Secret。
@@ -102,6 +103,13 @@ repo 裡另外有一個 GitHub Actions 的部署流程（`.github/workflows/depl
 - 換檔案（Replace file）會變成新版本，舊版本的檔案在新版本上傳完成後刪掉。EFB 發現新版本時會自己下載換掉，刪掉的文件也會從飛行員的裝置上移除。
 - 給飛行員的檔案和封面連結帶簽章，6 到 12 小時後失效，跟 Mail 附件一樣；EFB 會自己重新拿清單。
 - 上傳到一半中斷留下的碎片，一天後會在工作人員打開 Documents 分頁時清掉。
+
+## Nav Data 健康檢查（`src/navhealth.js`）
+
+每小時的 cron（`7 * * * *`）做完 Nav Data 的來源檢查後，接著檢查導航資料有沒有正常供應：KV、ops ledger、R2 的航圖讀不讀得到（P0），使用中的 AIRAC 有沒有上傳、KV 的副本有沒有跟上 ledger、FAA 航圖、來源檢查有沒有停擺、openAIP 金鑰（P1），以及衍生資料過期、單一外部來源連續兩次失敗、Polaris Navdata 下載點（P2）。結果存在 KV `health:v1:nav`，不寄信。
+
+- 外部程式用 `Authorization: Bearer <HEALTH_TOKEN>` 讀 `GET /api/health/navdata?since=<seq>`，拿到 `{ ok, at, seq, summary, items, events }`，`events` 只有 `seq` 比 `since` 大的（open / escalate / reminder / resolve）。
+- 要暫時不通知某一項：在 KV 放 `health:v1:mute:<id>`（值隨便，記得設 expiration），例如 `health:v1:mute:navdata:exe`。拿掉後會補通知一次。
 
 ## 定時工作（每 20 分鐘）
 

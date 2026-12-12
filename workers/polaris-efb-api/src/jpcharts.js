@@ -296,7 +296,31 @@ function mk(R) {
     if (!o) return jsonRes({ error: 'The chart file is missing' }, 404, h);
     return new Response(o.body, { status: 200, headers: { ...h, 'Content-Type': 'application/pdf', 'Cache-Control': 'private, max-age=86400', Vary: 'Authorization' } });
   }
-  return { pick, admin, list, pdf, status: (env) => adminIdx(env), effT };
+  /* the hourly health check (navhealth.js): one chart in force, the way a pilot is sent to it: the first aerodrome
+     (by code) with a version in force in KV's index (what the Charts list reads), that version's list, and its first
+     PDF's head in R2. -> { ok: true, skipped: true } with nothing in force yet; { ok, apt, eff, key, err }. A storage
+     error throws (StoreError), never "nothing uploaded" */
+  async function probe(env, now = Date.now()) {
+    const A = (await readIdx(env, true)).apts || {};
+    let apt = null, act = null;
+    for (const a of Object.keys(A).sort()) {
+      if (!aptOk(a) || !Array.isArray(A[a])) continue;
+      const p = pick(A[a].filter((v) => v && effOk(String(v.eff))), now);
+      if (p.act && !p.pending) { apt = a; act = p.act; break; }
+    }
+    if (!apt) return { ok: true, skipped: true };
+    const at = { apt, eff: act.eff };
+    if (!env.CHARTS) return { ok: false, ...at, err: 'The chart storage (R2) is not connected' };
+    const L = await readList(env, apt, act.eff);
+    const f = L && Array.isArray(L.files) ? L.files.find((x) => x && Number.isInteger(x.i)) : null;
+    if (!f) return { ok: false, ...at, err: 'The index names this version but its chart list is ' + (L ? 'empty' : 'not in KV') };
+    const key = OK(apt, act.eff, f.i, L.up);
+    let h; try { h = await env.CHARTS.head(key); } catch (e) { return { ok: false, ...at, key, err: 'R2 did not answer: ' + String((e && e.message) || e).slice(0, 160) }; }
+    return h ? { ok: true, ...at, key } : { ok: false, ...at, key, err: 'The chart ' + key + ' is not in R2' };
+  }
+  /* KV's copy of the index, read now (what the pilots' side reads; the health check compares it with the ledger's) */
+  const kvIdx = (env) => readIdx(env, true);
+  return { pick, admin, list, pdf, status: (env) => adminIdx(env), effT, probe, kvIdx };
 }
 
 const JP = mk({ p: 'jpch', r2: 'jp', path: 'jpcharts', apt: /^R[JO][A-Z]{2}$/, off: 0, src: 'jp', label: 'AIP Japan', aip: SWIM, cy: 'JP', info: jpChartInfo, sort: true });

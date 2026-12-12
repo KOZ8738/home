@@ -52,7 +52,7 @@ const SRC = [
    has no prototype, so "constructor" or "__proto__" is no check. (Before Dec 2026 CHECKS[id] took "constructor":
    Object(env) answered, and every variable and secret of the Worker was kept in nav:v1:chk. readChk keeps only the
    real sources' answers, so such a record is cleaned on the next write.) */
-const CHECKS = Object.assign(Object.create(null), {
+export const CHECKS = Object.assign(Object.create(null), {
   async 'us-charts'(env, d) {
     const c = d.airac(), n = d.airac(Date.parse(c.to) + 60_000);
     const has = async (cy) => { const r = await fetchT(`https://aeronav.faa.gov/d-tpp/${cy}/xml_data/d-TPP_Metafile.xml`, 15000, { method: 'HEAD', headers: UA }); return r.ok; };
@@ -99,13 +99,14 @@ for (const k of Object.keys(EA)) CHECKS['ea-' + k.toLowerCase()] = (env, d) => e
 
 export const isCheck = (id) => typeof id === 'string' && Object.hasOwn(CHECKS, id);
 /* what is kept: { at, r: { source id: its answer } }, the real sources' only (anything else in the record is
-   dropped, and so is an answer that is not a plain record) */
-function cleanChk(v) {
+   dropped, and so is an answer that is not a plain record). The health check (navhealth.js) reads the record itself with
+   kvJson (a read that fails is a failure there, not "nothing checked") and cleans it here */
+export function cleanChk(v) {
   const r = {}, src = v && typeof v === 'object' && v.r && typeof v.r === 'object' && !Array.isArray(v.r) ? v.r : {};
   for (const id of Object.keys(src)) if (isCheck(id) && src[id] && typeof src[id] === 'object' && !Array.isArray(src[id])) r[id] = src[id];
   return { at: Math.max(0, +(v && v.at) || 0), r };
 }
-async function readChk(kv) { try { return cleanChk(await kv.get(CHK, 'json')); } catch (e) { return { at: 0, r: {} }; } }
+export async function readChk(kv) { try { return cleanChk(await kv.get(CHK, 'json')); } catch (e) { return { at: 0, r: {} }; } }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /* the sources most in need of a check: never checked first, then the oldest */
 const stalest = (chk, n, older = 0, now = Date.now()) => Object.keys(CHECKS).filter((i) => !chk.r[i] || now - (chk.r[i].at || 0) > older)
@@ -162,8 +163,9 @@ function aipCard(o, idx, cur, next, now, fail, apt) {
   o.line = 'AIRAC ' + act.cycle + ' in use';
   if (!nx && Date.parse(cur.to) - now < 14 * DAY) { o.state = 'warn'; o.line = 'AIRAC ' + next.cycle + ' starts ' + inDays(Date.parse(next.from), now) + ': upload it'; }
 }
-/* a card for one AIP's charts kept in R2 (jpcharts.js): Japan's, China's */
-function chartsCard(o, st, S, now, fail) {
+/* a card for one AIP's charts kept in R2 (jpcharts.js): Japan's, China's. cur: the AIRAC in force, which must have its
+   upload, as for aipCard */
+function chartsCard(o, st, S, now, fail, cur) {
         if (!st) { fail('The chart storage (R2) is not connected'); return; }
         const A = (st && st.apts) || {}, ids = Object.keys(A).sort();
         o.at = (st && st.at) || 0;
@@ -179,6 +181,13 @@ function chartsCard(o, st, S, now, fail) {
         o.rows.push(['Waiting', later.length ? list(later) : 'none']);
         if (early.length) o.rows.push(['Not in force yet', list(early) + ': pilots see the waiting charts until then. Upload the AIP date in force to fill the gap.']);
         o.rows.push(['Uploaded', day(o.at) + ' · ' + ago(o.at, now)]);
+        /* the AIRAC in force not uploaded: pilots still get the charts from before it. A version dated from the cycle's
+           first day on is that cycle's (China's take effect at 00:00 Beijing, the day before), as the AIRAC reminder
+           emails count it (airacmail.js remindNeeds) */
+        if (cur) {
+          const from = Date.parse(cur.from) - DAY, newest = ids.map((a) => A[a].reduce((m, v) => Math.max(m, S.effT(v.eff)), 0)).reduce((m, t) => Math.max(m, t), 0);
+          if (!ids.some((a) => A[a].some((v) => S.effT(v.eff) >= from))) fail('AIRAC ' + cur.cycle + ' is not uploaded: pilots still get the charts of before it (the newest in force from ' + day(newest) + ')');
+        }
 }
 async function navStatus(env, d) {
   const kv = env.STORE, now = Date.now(), cur = d.airac(now), next = d.airac(Date.parse(cur.to) + 60_000), chk = await readChk(kv);
@@ -213,8 +222,8 @@ async function navStatus(env, d) {
         break;
       case 'cn-aip': aipCard(o, cn, cur, next, now, fail, true); break;
       case 'jp-aip': aipCard(o, jp, cur, next, now, fail, false); break;
-      case 'jp-charts': chartsCard(o, jpc, AIPCH.jp, now, fail); break;
-      case 'cn-charts': chartsCard(o, cnc, AIPCH.cn, now, fail); break;
+      case 'jp-charts': chartsCard(o, jpc, AIPCH.jp, now, fail, cur); break;
+      case 'cn-charts': chartsCard(o, cnc, AIPCH.cn, now, fail, cur); break;
       case 'openaip':
         if (!r) { o.state = 'off'; o.line = 'Not checked yet'; break; }
         if (r.err) { fail(r.err); break; }
@@ -233,7 +242,8 @@ async function navStatus(env, d) {
         const t = +aptsT || 0;
         if (!t) { o.state = 'off'; o.line = 'Built the first time the EFB asks'; break; }
         o.at = t; o.line = 'Built ' + ago(t, now); o.rows.push(['Built', day(t) + ' · ' + ago(t, now)]);
-        if (now - t > 30 * DAY) { o.state = 'warn'; o.line = 'Not rebuilt for ' + Math.round((now - t) / DAY) + ' days'; }
+        /* rebuilt every 14 days (and kept 30, so a warning at 30 could never show) */
+        if (now - t > 16 * DAY) { o.state = 'warn'; o.line = 'Not rebuilt for ' + Math.round((now - t) / DAY) + ' days'; }
         break; }
       case 'layouts':
         if (!r) { o.state = 'off'; o.line = 'Not checked yet'; break; }

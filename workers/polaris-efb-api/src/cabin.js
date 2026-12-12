@@ -3,7 +3,7 @@
    out of it: the left windows show one of Polaris Cam's cameras, the right windows another (the director picks which,
    so the pilot keeps Cam 1 and Cam 2 for the cockpit and the outside). Each row looks a little different (where the
    window is cropped and how far it is zoomed: forward, over the wing, aft). The director turns the cabin on, sees who
-   sits where, and can put one seat on the overlay in OBS ("WINDOW VIEW · SEAT 23A · <nickname>").
+   sits where, and can put one seat on the overlay in OBS ("全民靠窗座" over "23A · <nickname>").
    One Durable Object ('cabin', this class) keeps the cabin; the pictures come from Polaris Cam's relay (cam.js), on the
    channel Broadcast shows (its own 'cam' when a PC is on it with Broadcast's link, else the streaming pilot's
    'pilot:<ID>' while the desk is on: Option A), to a read-only 'guest' socket that gets one camera. A pilot's channel
@@ -566,336 +566,292 @@ export class Cabin {
   }
 }
 
-/* ---- the page: the boarding pass and the window (mobile first, no frameworks), in the Polaris website's own design
-   (tokens.css at night: teal #1A6772 and #7CC2C9, bronze #C3A487, mist; Marcellus, Jost and IBM Plex Mono). Its script
+/* ---- the page: the boarding pass and the window (mobile first, no frameworks), in the Polaris website's light
+   architectural look: admin.js's tokens (a #F3F7F7 ground, white panels, #CCD7D7 hairlines, ink #0F2A2E, label
+   #51696C, teal #1A6772, bronze #A78970), neutral charcoal on a dark device, Jost alone. Flat fills and 1px lines: no
+   gradients, glows or blurs, and the Polaris logo once, in the header. Seated, the camera's 16:9 picture on black
+   leads. Chinese only (zh-Hant); English only for codes (flight, airports, aircraft, seats, EXIT, LIVE). Its script
    has no backslash, no ` and no template strings: it is inside this one ---- */
 const LOGO = ((ADMIN_HTML.match(/<svg class="logo"[\s\S]*?<\/svg>/) || [''])[0]).replace('class="logo"', 'class="logo" aria-label="Polaris Airways"');
-/* the compass star of the Polaris emblem (four long points, four short), alone and in its ring; the route's aeroplane */
-const STAR_D = 'M12 .5 13.25 10.1 16.6 7.4 13.9 10.75 21 12 13.9 13.25 16.6 16.6 13.25 13.9 12 23.5 10.75 13.9 7.4 16.6 10.1 13.25 3 12 10.1 10.75 7.4 7.4 10.75 10.1Z';
-const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="' + STAR_D + '"/></svg>';
-const EMBLEM = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width=".4"/><path fill="currentColor" d="' + STAR_D + '"/></svg>';
-const STAR_URL = (fill) => 'url("data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="' + fill + '" d="' + STAR_D + '"/></svg>') + '")';
-/* a wing (left; the right one is its mirror), stretched to rows 10-19: its outline drawn, an engine under it */
-const WING = (side) => '<svg class="wing ' + side + '" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wf" d="M100 1 0 26 0 44 100 88"/><rect class="en" x="58" y="1" width="9" height="15" rx="4.5" ry="1.6"/></svg>';
-const PLANE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z" transform="rotate(90 12 12)"/></svg>';
-/* the website's typefaces (the page's CSP lets in these two hosts, and nothing else) */
-const FONTS = '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Jost:wght@400;500;600&family=Marcellus&display=swap">';
-const GONE_HTML = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="theme-color" content="#061012"><title>Polaris Airways · Window Seats</title>${FONTS}
-<style>html{background:#04090B}body{margin:0;min-height:100vh;color:#E8EDED;font:16px/1.6 Jost,"Avenir Next","Segoe UI",system-ui,sans-serif;background:radial-gradient(70% 22% at 50% 0,rgba(195,164,135,.13),transparent 75%),radial-gradient(130% 75% at 50% -10%,#11353B 0,#0A2226 30%,#061012 62%,#04090B 100%) fixed}
-main{max-width:440px;margin:0 auto;padding:20vh 24px 40px;text-align:center}svg{width:42px;height:42px;color:#C3A487}small{display:block;margin:18px 0 12px;font:500 10.5px/1.2 Jost,system-ui,sans-serif;letter-spacing:.16em;text-transform:uppercase;color:#C3A487}
-h1{font:400 28px/1.2 Marcellus,Georgia,serif;margin:0 0 14px}p{color:#93A9AB;margin:0;font-size:15px}</style></head>
-<body><main>${EMBLEM}<small>Polaris Airways · Cabin Window</small><h1>This boarding link is not valid</h1><p>這個登機連結無效或已更新。請從直播畫面上的連結或 QR code 重新進入。</p><p style="margin-top:8px">Open the link shown on the live broadcast again.</p></main></body></html>`;
-export const CABIN_HTML = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><meta name="theme-color" content="#061012">
-<title>Polaris Airways · Window Seats 全民靠窗座</title>${FONTS}
-<style>
-:root{--ink:#E8EDED;--label:#93A9AB;--dim:#62787B;--teal:#1A6772;--teal2:#2E8B97;--accent:#7CC2C9;--bronze:#C3A487;--bronze-d:#A78970;--bronze-s:#C9B39F;--mist:#E3E9E9;--red:#F06A6A;--line:rgba(195,164,135,.2);
- --f-ui:Jost,"Avenir Next","Segoe UI",system-ui,-apple-system,sans-serif;--f-disp:Marcellus,Optima,"Palatino Linotype",Georgia,serif;--f-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
- --st:30px;--rp:36px;--md:15px;--ai:14px;--rn:20px;--g:3px;--np:84px;--zh:30px;color-scheme:dark}
+/* the website's typeface (the page's CSP lets in these two hosts, and nothing else); Chinese in the device's own */
+const FONTS = '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&display=swap">';
+const META = '<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1A1A1C" media="(prefers-color-scheme: dark)">';
+/* the colours: light, and charcoal when the device is dark (both pages) */
+const TOKENS = ':root{color-scheme:light;--bg:#F3F7F7;--panel:#FFFFFF;--line:#CCD7D7;--hair:#E3E9E9;--ink:#0F2A2E;--label:#51696C;--teal:#1A6772;--teal-h:#124C55;--link:#1A6772;--bronze:#A78970;--red:#B42828;' +
+  '--seat:#FFFFFF;--mid:#E3E9E9;--tk:#CCD7D7;--ok:#2C7A4B;--ok-bg:#E6F0E9;--ok-l:#CFE3D6;--err:#B42828;--err-bg:#F6E5E5;--err-l:#E6C4C4;--lg1:#1A6770;--lg2:#A78970;' +
+  '--f:Jost,"PingFang TC","Microsoft JhengHei",system-ui,-apple-system,"Segoe UI",sans-serif}\n' +
+  '@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#121213;--panel:#1A1A1C;--line:#2E2E32;--hair:#242427;--ink:#E8E8E9;--label:#9C9CA1;--teal-h:#22808D;--link:#7CC2C9;' +
+  '--seat:#1A1A1C;--mid:#26262A;--tk:#3A3A3F;--ok:#8FCFA6;--ok-bg:#1D2A23;--ok-l:#2B4434;--err:#F2A3A3;--err-bg:#3A1C1E;--err-l:#4A2427;--lg1:#8FCBD0;--lg2:#C2A88F}}';
+/* the header both pages share: the logo, the product */
+const HEAD_CSS = '.top{background:var(--panel);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top)}\n' +
+  '.top .in{display:flex;align-items:center;gap:12px;max-width:1120px;height:56px;margin:0 auto;padding:0 16px}\n' +
+  '.top .logo{display:block;flex:none;height:22px;width:auto;aspect-ratio:15092/3905}.lg1{fill:var(--lg1)}.lg2{fill:var(--lg2)}\n' +
+  '.pt{padding-left:12px;border-left:1px solid var(--line);font:500 16px/22px var(--f);color:var(--ink);white-space:nowrap}';
+const GONE_HTML = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">${META}<title>全民靠窗座 · Polaris Airways</title>${FONTS}
+<style>${TOKENS}
+*{box-sizing:border-box}html{background:var(--bg)}body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:400 15px/1.6 var(--f);-webkit-font-smoothing:antialiased}
+${HEAD_CSS}
+main{max-width:480px;margin:0 auto;padding:18vh 16px 40px;text-align:center}h1{margin:0 0 8px;font:500 20px/1.4 var(--f)}p{margin:0;font-size:14px;color:var(--label)}</style></head>
+<body><header class="top"><div class="in">${LOGO}<span class="pt">全民靠窗座</span></div></header><main><h1>這個登機連結無效</h1><p>連結可能已更新。請從直播畫面上的連結或 QR Code 重新進入。</p></main></body></html>`;
+export const CABIN_HTML = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex">${META}
+<title>全民靠窗座 · Polaris Airways</title>${FONTS}
+<style>${TOKENS}
+:root{--st:28px;--md:28px;--ai:26px;--g:4px;--rp:34px;--fp:12px;--nose:44px}
 *{box-sizing:border-box}[hidden]{display:none!important}
-html{background:#04090B}
-body{margin:0;min-height:100vh;color:var(--ink);font:400 15px/1.5 var(--f-ui);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
-/* the night cabin: a deep teal sky with a warm horizon at the top, and the website's hairline grid fading out below it */
-body::before{content:"";position:fixed;inset:0;z-index:-2;background:radial-gradient(70% 22% at 50% 0,rgba(195,164,135,.14),transparent 75%),radial-gradient(130% 75% at 50% -10%,#11353B 0,#0A2226 30%,#061012 62%,#04090B 100%)}
-body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(rgba(124,194,201,.05) 1px,transparent 1px) 0 0/72px 72px,linear-gradient(90deg,rgba(124,194,201,.05) 1px,transparent 1px) 0 0/72px 72px;-webkit-mask:radial-gradient(90% 55% at 50% 0,#000,transparent 80%);mask:radial-gradient(90% 55% at 50% 0,#000,transparent 80%)}
-button,input{font:inherit;color:inherit}
-button{cursor:pointer;min-height:48px;padding:8px 14px;border-radius:4px;border:1px solid rgba(195,164,135,.42);background:rgba(195,164,135,.04);color:var(--bronze-s);font:500 14.5px/1.2 var(--f-ui);letter-spacing:.04em;transition:background-color .2s,border-color .2s,color .2s,box-shadow .2s,transform .2s}
-button:not(:disabled):not(.st):hover{background:rgba(195,164,135,.1);border-color:var(--bronze);color:#EEE2D5}
-button small{display:block;margin-top:3px;font:500 9.5px/1.2 var(--f-ui);letter-spacing:.18em;text-transform:uppercase;opacity:.7}
-button:disabled{opacity:.4;cursor:default}
-button.pri{background:linear-gradient(180deg,#2E8B97,#1A6772);border-color:rgba(124,194,201,.55);color:#fff;box-shadow:0 10px 26px rgba(26,103,114,.36),inset 0 1px 0 rgba(255,255,255,.2)}
-button.pri:not(:disabled):hover{background:linear-gradient(180deg,#38A3B0,#1E7783);border-color:var(--accent);color:#fff}
-button:focus-visible,input:focus-visible,.shade:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.eb{margin:0;font:500 10.5px/1.2 var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--bronze)}
-h2{margin:8px 0 0;font:400 27px/1.15 var(--f-disp);letter-spacing:.01em}h2 small{display:block;margin-top:6px;font:400 13px/1.4 var(--f-ui);letter-spacing:.08em;color:var(--label)}
-/* the masthead: the Polaris logo, a bronze hairline, the product */
-.top{display:flex;align-items:center;gap:14px;max-width:1080px;margin:0 auto;padding:calc(16px + env(safe-area-inset-top)) 16px 15px;background:linear-gradient(90deg,transparent,rgba(195,164,135,.42),transparent) 0 100%/100% 1px no-repeat}
-.top .logo{height:24px;width:auto;aspect-ratio:15092/3905;display:block;flex:none}.lg1{fill:#E3E9E9}.lg2{fill:#C3A487}
-.top .sep{flex:none;width:1px;height:30px;background:linear-gradient(transparent,rgba(195,164,135,.7),transparent)}
-.tt{min-width:0}.tt small{display:block;font:500 9.5px/1 var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--bronze);white-space:nowrap}
-.tt b{display:block;margin-top:6px;font:400 16px/1 var(--f-disp);color:var(--ink);white-space:nowrap}
-.air{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:999px;border:1px solid rgba(240,106,106,.32);background:rgba(240,106,106,.07);font:500 10px/1 var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:#F6DCDC;white-space:nowrap}
-.air i,.hud .lv i{width:6px;height:6px;border-radius:50%;background:var(--red);animation:lp 2s infinite}
-@keyframes lp{0%{box-shadow:0 0 0 0 rgba(240,106,106,.6)}70%,100%{box-shadow:0 0 0 6px rgba(240,106,106,0)}}
-main{max-width:1080px;margin:0 auto;padding:0 16px calc(28px + env(safe-area-inset-bottom));overflow-x:clip}
-/* the flight: number and aircraft, the route, how full the cabin is */
-.fl{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"fi rt oc";align-items:center;gap:10px 36px;margin:22px 0 18px;padding:18px 26px;border:1px solid var(--line);border-radius:8px;background:linear-gradient(180deg,rgba(14,40,44,.78),rgba(8,24,27,.62));box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 18px 44px rgba(0,0,0,.32)}
-.fl small,.bp small,.strip small,.sl small{display:block;font:500 9.5px/1.2 var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--bronze);white-space:nowrap}
-.fi{grid-area:fi;min-width:0}.fi b{display:block;margin-top:5px;font:500 19px/1.15 var(--f-mono);letter-spacing:.05em;color:var(--accent)}.fi span{display:block;margin-top:4px;font:400 12.5px/1.3 var(--f-ui);color:var(--label);white-space:nowrap}
-.rt{display:flex;align-items:center;gap:16px;min-width:0}.rt b{display:block;font:400 34px/1 var(--f-disp);letter-spacing:.05em}.rt small{margin-top:7px;color:var(--label)}.rt .to{text-align:right}
-.fl .rt{grid-area:rt}.fl.sm{padding-top:14px;padding-bottom:14px}.fl.sm .rt{display:none}
-.path{position:relative;flex:1;min-width:44px;height:20px}
-.path::before{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:linear-gradient(90deg,rgba(195,164,135,.08),rgba(195,164,135,.66) 50%,rgba(195,164,135,.08));-webkit-mask:linear-gradient(90deg,#000 calc(50% - 17px),transparent 0 calc(50% + 17px),#000 0);mask:linear-gradient(90deg,#000 calc(50% - 17px),transparent 0 calc(50% + 17px),#000 0)}
-.path svg{position:absolute;left:50%;top:50%;width:20px;height:20px;margin:-10px 0 0 -10px;fill:var(--bronze)}
-.oc{grid-area:oc;min-width:0;text-align:right}.oc b{display:block;margin-top:5px;font:500 19px/1.15 var(--f-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
-.oc .bar{display:block;width:132px;max-width:100%;height:2px;margin:9px 0 0 auto;border-radius:2px;background:rgba(227,233,233,.1);overflow:hidden}.oc .bar i{display:block;width:0;height:100%;background:linear-gradient(90deg,#A78970,#E0C9AF);transition:width .6s}
-.oc span:last-child{display:block;margin-top:7px;font:400 12px/1.2 var(--f-ui);color:var(--label);white-space:nowrap}
-#msg:empty{display:none}#msg{margin:0 0 18px;padding:12px 16px;border-radius:4px;border:1px solid rgba(240,106,106,.32);border-left:2px solid var(--red);background:rgba(240,106,106,.08);font-size:14px}
-#msg.ok{border-color:rgba(124,194,201,.3);border-left-color:var(--accent);background:rgba(124,194,201,.08)}
-.card{border:1px solid var(--line);border-radius:8px;background:linear-gradient(180deg,rgba(14,40,44,.72),rgba(8,24,27,.6));padding:22px}
-.cl{padding:44px 24px;text-align:center}.cl .em{display:block;width:44px;height:44px;margin:0 auto 18px;color:var(--bronze)}.cl .em svg{display:block;width:100%;height:100%}.cl .tx{max-width:520px;margin:14px auto 0;color:var(--label)}
-/* choosing a window: the cabin, and beside it (below, on a phone) the selection */
-.bh{margin:8px 0 18px}
-.lg{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:16px;font:400 12.5px/1.2 var(--f-ui);color:var(--label)}.lg span{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
-.sw{display:inline-block;width:14px;height:16px;border-radius:5px 5px 3px 3px;border:1px solid rgba(124,194,201,.55);background:rgba(124,194,201,.08);box-shadow:inset 0 -2px 0 rgba(124,194,201,.25)}
-.sw.tk{border-color:rgba(195,164,135,.42);background:rgba(195,164,135,.18);box-shadow:inset 0 -2px 0 rgba(195,164,135,.25)}.sw.sel{border-color:var(--mist);background:linear-gradient(160deg,#38A3B0,#1A6772)}.sw.sp{border-color:var(--bronze);box-shadow:0 0 0 2px rgba(195,164,135,.28),0 0 10px rgba(195,164,135,.55)}
-.mapw{padding:4px 0 26px}
-/* the fuselage, nose up: the Polaris star on the nose, the flight deck's windows, the wings at rows 10-19, the aisles */
-.fus{position:relative;margin:0 auto;width:max-content;max-width:100%;padding:var(--np) 12px 84px;border-radius:50%/150px 150px 120px 120px;border:1px solid rgba(124,194,201,.22);
- background:linear-gradient(90deg,rgba(124,194,201,.09),rgba(124,194,201,.015) 16%,transparent 50%,rgba(124,194,201,.015) 84%,rgba(124,194,201,.09)),linear-gradient(180deg,#0F2C31,#0A2024 38%,#081A1D);
- box-shadow:inset 0 1px 0 rgba(255,255,255,.06),inset 0 0 36px rgba(0,0,0,.4),0 34px 70px rgba(0,0,0,.5)}
-.fus::before{content:"";position:absolute;left:50%;top:50px;width:54px;height:12px;margin-left:-27px;border-radius:50% 50% 4px 4px/100% 100% 4px 4px;background:linear-gradient(90deg,rgba(124,194,201,.36) 0 46%,transparent 46% 54%,rgba(124,194,201,.36) 54%)}
-.fus .nz{position:absolute;left:50%;top:20px;width:20px;height:20px;margin-left:-10px;color:var(--bronze)}.fus .nz svg{display:block;width:100%;height:100%}
-.fus .tl{position:absolute;left:50%;bottom:16px;width:1px;height:26px;margin-left:-.5px;background:linear-gradient(rgba(195,164,135,0),rgba(195,164,135,.55))}
-.fus.wb{--md:11px;--ai:10px;--g:2px}
-.wing{position:absolute;top:calc(var(--np) + 2 * var(--zh) + 9 * var(--rp));height:calc(10 * var(--rp));width:46px;overflow:visible;pointer-events:none}
-.wing.l{left:-47px}.wing.r{right:-47px;transform:scaleX(-1)}
-.wing .wf{fill:rgba(124,194,201,.1);stroke:rgba(195,164,135,.62);stroke-width:1;stroke-linejoin:round;vector-effect:non-scaling-stroke}
-.wing .en{display:none;fill:rgba(124,194,201,.14);stroke:rgba(124,194,201,.42);stroke-width:1;vector-effect:non-scaling-stroke}
-.row{display:flex;align-items:center;gap:var(--g);height:var(--rp)}
-.row .rn{flex:none;width:var(--rn);text-align:center;font:500 10px/1 var(--f-mono);color:var(--dim);font-variant-numeric:tabular-nums}
-.row .ai{flex:none;width:var(--ai);align-self:stretch;background:linear-gradient(rgba(195,164,135,.16),rgba(195,164,135,.16)) 50% 0/1px 100% no-repeat}
-.row .mid{flex:none;width:var(--md);height:calc(var(--st) - 9px);border-radius:4px 4px 3px 3px;background:rgba(227,233,233,.045);box-shadow:inset 0 -2px 0 rgba(227,233,233,.06)}
-.zl{display:flex;align-items:center;gap:10px;width:0;min-width:100%;height:var(--zh);font:500 9px/1 var(--f-ui);letter-spacing:.2em;text-transform:uppercase;color:var(--bronze);white-space:nowrap}
-.zl::before,.zl::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,transparent,rgba(195,164,135,.4))}.zl::after{background:linear-gradient(90deg,rgba(195,164,135,.4),transparent)}
-/* a window seat: free (dark glass), taken (bronze glass, someone in it), chosen, yours (Polaris teal in a bronze ring), on air (a star) */
-.st{position:relative;flex:none;width:var(--st);height:var(--st);min-height:0;padding:0;border-radius:9px 9px 6px 6px;border:1px solid rgba(124,194,201,.5);color:var(--accent);background:linear-gradient(180deg,rgba(124,194,201,.13),rgba(124,194,201,.04));box-shadow:inset 0 -3px 0 rgba(124,194,201,.2),inset 0 1px 0 rgba(255,255,255,.06);transition:transform .18s,box-shadow .18s,background-color .18s,border-color .18s}
-.st::after{content:"";position:absolute;top:28%;bottom:28%;width:2px;border-radius:2px;background:currentColor;opacity:.5}.st.wl::after{left:3px}.st.wr::after{right:3px}
-.st:not(.tk):not(.me):not(.sel):hover{transform:translateY(-1px);border-color:var(--accent);background:linear-gradient(180deg,rgba(124,194,201,.3),rgba(124,194,201,.1));box-shadow:inset 0 -3px 0 rgba(124,194,201,.3),0 0 0 3px rgba(124,194,201,.12),0 0 18px rgba(124,194,201,.42)}
-.st.tk{cursor:default;color:var(--bronze);border-color:rgba(195,164,135,.36);background:linear-gradient(180deg,rgba(195,164,135,.22),rgba(195,164,135,.08));box-shadow:inset 0 -3px 0 rgba(195,164,135,.18)}
-.st i{position:absolute;left:50%;top:20%;width:28%;height:28%;transform:translateX(-50%);border-radius:50%;background:currentColor;opacity:.8}
-.st i::after{content:"";position:absolute;left:50%;top:125%;width:210%;height:90%;transform:translateX(-50%);border-radius:999px 999px 2px 2px;background:inherit}
-.st.sel{color:#fff;border-color:var(--mist);background:linear-gradient(160deg,#38A3B0,#1A6772);box-shadow:0 0 0 2px #071417,0 0 0 3.5px rgba(227,233,233,.9),0 0 22px rgba(124,194,201,.55)}
-.st.me{color:#fff;border-color:var(--bronze);background:linear-gradient(160deg,#2E8B97,#1A6772);box-shadow:0 0 0 2px #071417,0 0 0 4px var(--bronze),0 0 18px rgba(195,164,135,.4);animation:mp 2.6s ease-in-out infinite}
-@keyframes mp{50%{box-shadow:0 0 0 2px #071417,0 0 0 4px var(--bronze),0 0 30px 5px rgba(195,164,135,.6)}}
-.st.sp{background:linear-gradient(180deg,rgba(214,186,156,.34),rgba(195,164,135,.12));box-shadow:0 0 0 2px #071417,0 0 0 3.5px var(--bronze),0 0 18px 3px rgba(195,164,135,.55)}
-.st.sp::before{content:"";position:absolute;top:-8px;right:-8px;z-index:2;width:16px;height:16px;border-radius:50%;background:${STAR_URL('#1B1510')} 50% 50%/10px 10px no-repeat,linear-gradient(180deg,#E6D0B9,#B08F72);box-shadow:0 2px 6px rgba(0,0,0,.55)}
-/* the selection: in the side panel (a computer) or held at the bottom of the screen (a phone) */
-.pick{display:grid;gap:12px}
-.sl{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"b s" "b t";align-items:center;gap:3px 14px}
-.sl b{grid-area:b;min-width:64px;height:52px;padding:0 10px;display:grid;place-items:center;border-radius:4px;border:1px solid rgba(195,164,135,.36);background:rgba(195,164,135,.06);font:400 26px/1 var(--f-disp);color:#F2E6D9}
-.sl b.no{color:var(--dim)}.sl b.tk{color:var(--bronze);border-style:dashed}
-.sl small{grid-area:s;align-self:end}.sl span{grid-area:t;align-self:start;min-width:0;font:400 13px/1.35 var(--f-ui);color:var(--label)}
-.nk label{display:block;margin:0 0 7px;font:500 9.5px/1.2 var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--label)}
-.nk input{width:100%;height:48px;padding:0 14px;border-radius:4px;border:1px solid rgba(195,164,135,.3);background:rgba(3,10,12,.55);font:400 16px var(--f-ui);transition:border-color .2s,box-shadow .2s}
-.nk input::placeholder{color:var(--dim)}.nk input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px rgba(124,194,201,.16)}
-.pick .bt{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.sticky{position:sticky;bottom:0;z-index:6;margin:0 -16px;padding:14px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:linear-gradient(180deg,rgba(6,18,20,.84),rgba(4,12,14,.95));-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
-.mini{display:flex;align-items:center;gap:16px;padding-bottom:18px;border-bottom:1px solid rgba(195,164,135,.14)}
-.mini .mb{flex:none;width:60px;height:82px;padding:7px;border-radius:50%/40%;background:radial-gradient(ellipse at 50% 28%,#2E4549,#13262A);box-shadow:0 0 0 1px rgba(195,164,135,.32),inset 0 -6px 12px rgba(0,0,0,.5)}
-.mini .mw{display:grid;place-items:center;width:100%;height:100%;border-radius:47%/38%;background:repeating-linear-gradient(180deg,rgba(255,255,255,.02) 0 1px,transparent 1px 5px),linear-gradient(180deg,#1D3539,#11252A);color:rgba(195,164,135,.6)}.mini .mw svg{width:20px;height:20px}
-.mini p{margin:0;font-size:12.5px;line-height:1.5;color:var(--label)}
-/* seated: the boarding pass, and the window */
-.view{display:grid;gap:18px}.cabin{order:-1}
-#bp{filter:drop-shadow(0 22px 34px rgba(0,0,0,.5))}
-.bpT,.bpB{position:relative;border:1px solid rgba(195,164,135,.26)}
-.bpT{border-bottom:0;border-radius:12px 12px 0 0;background:linear-gradient(180deg,#10292D,#0C2124);-webkit-mask:radial-gradient(circle 11px at 0 100%,transparent 10.5px,#000 11px) 0 0/51% 100% no-repeat,radial-gradient(circle 11px at 100% 100%,transparent 10.5px,#000 11px) 100% 0/51% 100% no-repeat;mask:radial-gradient(circle 11px at 0 100%,transparent 10.5px,#000 11px) 0 0/51% 100% no-repeat,radial-gradient(circle 11px at 100% 100%,transparent 10.5px,#000 11px) 100% 0/51% 100% no-repeat}
-.bpB{border-top:0;border-radius:0 0 12px 12px;background:linear-gradient(180deg,#0C2124,#091B1E);-webkit-mask:radial-gradient(circle 11px at 0 0,transparent 10.5px,#000 11px) 0 0/51% 100% no-repeat,radial-gradient(circle 11px at 100% 0,transparent 10.5px,#000 11px) 100% 0/51% 100% no-repeat;mask:radial-gradient(circle 11px at 0 0,transparent 10.5px,#000 11px) 0 0/51% 100% no-repeat,radial-gradient(circle 11px at 100% 0,transparent 10.5px,#000 11px) 100% 0/51% 100% no-repeat}
-.bpB::before{content:"";position:absolute;left:18px;right:18px;top:0;border-top:1.5px dashed rgba(195,164,135,.42)}
-.bnd{position:relative;overflow:hidden;margin:-1px -1px 0;padding:16px 20px 18px;border-radius:12px 12px 0 0;background:linear-gradient(135deg,#1A6772,#0D3B42);color:#fff}
-.bnd .wm{position:absolute;right:-30px;top:-34px;width:156px;height:156px;color:rgba(227,233,233,.13);pointer-events:none}.bnd .wm svg{display:block;width:100%;height:100%}
-.bnd .hd2{position:relative;display:flex;justify-content:space-between;align-items:baseline;gap:12px}
-.bnd .br{font:400 12.5px/1 var(--f-disp);letter-spacing:.2em;text-transform:uppercase;color:var(--mist);white-space:nowrap}.bnd .eb{color:#DCC2A6;white-space:nowrap}
-.who{position:relative;display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin-top:22px}
-.bnd small{color:rgba(227,233,233,.68)}
-.who .px{min-width:0}.who .px b{display:block;margin-top:6px;font:500 20px/1.2 var(--f-ui);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.who .sn{flex:none;text-align:right}.who .sn b{display:block;margin-top:4px;font:400 50px/.92 var(--f-disp);letter-spacing:.02em;color:#F4E8DB;text-shadow:0 2px 16px rgba(0,0,0,.25)}
-.bp .rt{padding:18px 20px 22px}.bp .rt b{font-size:28px}
-.bpB .g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 14px;padding:22px 20px 16px}
-.g b{display:block;margin-top:6px;font:500 13.5px/1.2 var(--f-mono);letter-spacing:.05em;text-transform:uppercase;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.g b.ok{color:var(--accent)}.g b.on{color:#E6D0B9}.g b svg{width:11px;height:11px;margin-right:6px;vertical-align:-1px;color:var(--bronze)}
-.bpB .f{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 20px;padding:12px 0 16px;border-top:1px solid rgba(195,164,135,.12)}
-.bpB .f span{min-width:0;font:500 11px/1.2 var(--f-mono);letter-spacing:.1em;color:var(--label);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bpB .f svg{flex:none;width:120px;height:30px;color:rgba(227,233,233,.8)}
-.acts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
-/* the window: a cabin sidewall, its bezel, the picture behind the pane, the shade, and over it all the recessed rim */
-.cabin{position:relative;padding:16px 18px 18px;border:1px solid var(--line);border-radius:10px;background:radial-gradient(120% 55% at 50% 0,rgba(124,194,201,.1),transparent 65%),linear-gradient(180deg,#112A2E,#0C1F22 55%,#091719);box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 26px 60px rgba(0,0,0,.45)}
-.cabin::before{content:"";position:absolute;left:12%;right:12%;top:-1px;height:1px;background:linear-gradient(90deg,transparent,rgba(195,164,135,.75),transparent)}
-.hud{display:flex;align-items:center;gap:10px;width:max-content;max-width:100%;margin:0 auto 18px;padding:5px 5px 5px 14px;border-radius:999px;border:1px solid rgba(124,194,201,.2);background:rgba(4,16,18,.62);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);font:500 10px/1 var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--label);white-space:nowrap}
-.hud .lv,.hud .sb{flex:none;display:inline-flex;align-items:center;gap:7px;color:var(--ink)}.hud .sb{color:var(--label)}.hud .sb i{width:7px;height:7px;border-radius:50%;border:1px solid var(--label)}
-.hud .lv:not([hidden])+.sb{display:none}
-.hud .hs{min-width:0;padding-left:10px;border-left:1px solid rgba(124,194,201,.22);color:var(--ink);overflow:hidden;text-overflow:ellipsis}
-.hud .hc{flex:none;padding:4px 7px;border-radius:999px;border:1px solid rgba(124,194,201,.3);font:500 9.5px/1 var(--f-mono);letter-spacing:.06em;color:var(--accent)}.hud .hc:empty{display:none}
-.hud .fs{flex:none;display:grid;place-items:center;width:30px;height:30px;min-height:0;padding:0;border-radius:50%;border:1px solid rgba(195,164,135,.42);background:rgba(195,164,135,.06);color:var(--bronze-s)}
-.hud .fs svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.hud .fs .x2,.full .hud .fs .x1{display:none}.full .hud .fs .x2{display:block}
-.bez{position:relative;width:min(74vw,300px);aspect-ratio:5/7;margin:0 auto;padding:18px;border-radius:50%/40%;background:radial-gradient(ellipse at 50% 26%,#2E4549 0,#1B2F33 46%,#0F1F22 100%);box-shadow:0 0 0 1px rgba(195,164,135,.3),inset 0 2px 1px rgba(255,255,255,.1),inset 0 -14px 26px rgba(0,0,0,.5),0 24px 46px rgba(0,0,0,.55),0 0 90px rgba(124,194,201,.07)}
-.bez::before{content:"";position:absolute;inset:7px;border-radius:50%/40%;border:1px solid rgba(255,255,255,.05);pointer-events:none}
-.win{position:relative;width:100%;height:100%;border-radius:47%/38%;overflow:hidden;isolation:isolate;background:linear-gradient(180deg,#0B252A,#123B42 55%,#1F5560)}
-.win canvas{position:absolute;inset:0;width:100%;height:100%;display:block;opacity:0;transition:opacity .8s}.win canvas.on{opacity:1}
-.win .vig{position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 50%,transparent 50%,rgba(0,0,0,var(--vig,.42)) 100%)}
-.win .gl{position:absolute;inset:0;pointer-events:none;background:linear-gradient(125deg,rgba(255,255,255,.16) 0,rgba(255,255,255,.04) 22%,transparent 42%)}
-.shade{position:absolute;left:0;right:0;top:0;z-index:2;height:100%;overflow:hidden;cursor:ns-resize;touch-action:none;transition:height 1.1s cubic-bezier(.2,.8,.2,1);background:repeating-linear-gradient(180deg,rgba(255,255,255,.022) 0 1px,transparent 1px 6px),linear-gradient(180deg,#1D3539,#142A2E 60%,#11252A);box-shadow:0 6px 16px rgba(0,0,0,.55)}
-.shade::after{content:"";position:absolute;left:50%;bottom:10px;width:46px;height:6px;margin-left:-23px;border-radius:3px;background:linear-gradient(180deg,#DCC4AA,#A78970);box-shadow:0 1px 2px rgba(0,0,0,.55)}
-.shade.drag{transition:none}
-.shade .sm{position:absolute;left:50%;top:22%;width:46px;height:46px;margin-left:-23px;color:rgba(195,164,135,.55);transition:opacity .6s}.shade .sm svg{display:block;width:100%;height:100%}
-.shade .sm+b{position:absolute;left:0;right:0;top:calc(22% + 60px);text-align:center;font:500 9px/1 var(--f-ui);letter-spacing:.26em;text-transform:uppercase;color:rgba(195,164,135,.66);transition:opacity .6s}
-.win.vid .shade .sm,.win.vid .shade .sm+b{opacity:0}
-.rim{position:absolute;inset:0;z-index:3;border-radius:inherit;pointer-events:none;box-shadow:inset 0 0 0 1.5px rgba(195,164,135,.5),inset 0 0 0 6px rgba(6,14,16,.7),inset 0 12px 26px rgba(0,0,0,.55)}
-.ph{position:absolute;left:50%;top:54%;z-index:4;width:max-content;max-width:78%;transform:translateX(-50%);text-align:center;font:400 13px/1.5 var(--f-ui);color:var(--mist);text-shadow:0 1px 3px rgba(0,0,0,.7);pointer-events:none}
-.win.vid .ph{top:auto;bottom:14%;padding:7px 14px;border-radius:16px;border:1px solid rgba(124,194,201,.22);background:rgba(4,14,16,.76);font-size:12px}
-.strip{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);margin-top:20px;padding-top:14px;border-top:1px solid rgba(195,164,135,.16)}
-.strip div{min-width:0;padding:0 6px;text-align:center;border-left:1px solid rgba(124,194,201,.12)}.strip div:first-child{border-left:0}.strip small{overflow:hidden;text-overflow:ellipsis}
-.strip b{display:block;margin-top:6px;font:500 15px/1.2 var(--f-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+html{background:var(--bg)}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:400 15px/1.5 var(--f);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit}button{cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.ol,.pri{min-height:44px;padding:0 16px;border-radius:4px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:500 14px/1.2 var(--f);transition:border-color .15s,background-color .15s}
+.ol:not(:disabled):hover{border-color:var(--label)}
+.pri{border-color:var(--teal);background:var(--teal);color:#fff}.pri:not(:disabled):hover{border-color:var(--teal-h);background:var(--teal-h)}
+.lnk{min-height:36px;padding:0 2px;border:0;background:none;color:var(--link);font:500 14px/1.2 var(--f)}
+.lnk:not(:disabled):hover{text-decoration:underline;text-underline-offset:3px}
+.eb{margin:0;font:500 13px/1.2 var(--f);letter-spacing:.08em;color:var(--bronze)}
+/* the header: the logo (the one Polaris mark on the page), the product, and LIVE while boarding is open */
+${HEAD_CSS}
+.air{display:inline-flex;align-items:center;gap:6px;flex:none;margin-left:auto;height:26px;padding:0 10px;border:1px solid var(--line);border-radius:999px;font:500 12px/1 var(--f);letter-spacing:.06em;white-space:nowrap}
+.air i{width:6px;height:6px;border-radius:50%;background:var(--red)}
+main{max-width:1120px;margin:0 auto;padding:0 16px calc(24px + env(safe-area-inset-bottom));overflow-x:clip}
+/* the flight, on one line */
+.fl{display:flex;flex-wrap:wrap;align-items:baseline;margin:16px 0;font-size:14px;line-height:1.6;color:var(--label);font-variant-numeric:tabular-nums}
+.fl>*{white-space:nowrap}.fl b,#frt,#fac{font-weight:500;color:var(--ink)}.fl b{font-weight:600}
+.fl>span:empty{display:none}.fl>span::before{content:"·";margin:0 8px;color:var(--label)}
+#msg{margin:0 0 16px;padding:10px 14px;border:1px solid var(--err-l);border-radius:4px;background:var(--err-bg);color:var(--err);font-size:14px}
+#msg:empty{display:none}#msg.ok{border-color:var(--ok-l);background:var(--ok-bg);color:var(--ok)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.closed{padding:40px 24px;text-align:center}.closed h2{margin:0;font:500 18px/1.4 var(--f)}.closed p{max-width:420px;margin:8px auto 0;font-size:14px;color:var(--label)}
+/* choosing a window: the cabin, and the selection (beside it on a computer, held at the bottom of a phone) */
+.mapc{padding:16px 12px 20px}
+.mh{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:0 4px 16px}
+.lg{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px;color:var(--label)}.lg span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.sw{position:relative;display:inline-block;width:14px;height:14px;border-radius:3px;border:1px solid var(--label);background:var(--seat)}
+.sw.tk,.sw.sp{border-color:var(--tk);background:var(--tk)}.sw.sel{border-color:var(--teal);background:var(--teal)}
+.sw.sp::after{content:"";position:absolute;left:2px;right:2px;bottom:1px;height:2px;background:var(--bronze)}
+/* the cabin from above, nose up: its outline, the column letters, a hairline and a name for each part of the cabin
+   (an EXIT at each end where a door is), the row numbers in the aisle; the window seats are buttons, the others drawn */
+.mapw{display:flex;justify-content:center}
+.fus{position:relative;width:max-content;max-width:100%;padding:var(--nose) var(--fp) 16px;border:1px solid var(--line);border-radius:50% 50% 14px 14px/var(--nose) var(--nose) 14px 14px;background:var(--panel)}
+.fus.wb{--md:16px;--ai:16px;--g:2px;--fp:8px}
+.row{position:relative;display:flex;align-items:center;justify-content:center;gap:var(--g);height:var(--rp)}.row.cols{height:22px}
+.c,.mid{flex:none;width:var(--md)}.c.cw{width:var(--st)}
+.c,.ai{font:500 11px/1 var(--f);color:var(--label);text-align:center;font-variant-numeric:tabular-nums}
+.ai{flex:none;width:var(--ai)}
+.mid{height:var(--st);border-radius:4px;background:var(--mid)}
+.zl{display:flex;align-items:center;gap:8px;height:30px}.zl i{flex:1;height:1px;background:var(--hair)}.zl b{font:500 11px/1 var(--f);color:var(--label);white-space:nowrap}
+.ex{font:600 9px/1 var(--f);letter-spacing:.06em;color:var(--label);padding:2px 3px;border:1px solid var(--line);border-radius:2px}
+/* a window seat: free (white, a teal tick for its window), taken (grey, someone in it), chosen or yours (teal), on air
+   (a bronze bar) */
+.st{position:relative;flex:none;width:var(--st);height:var(--st);padding:0;border:1px solid var(--label);border-radius:4px;background:var(--seat);color:#fff;font:600 11px/1 var(--f);font-variant-numeric:tabular-nums;transition:border-color .15s}
+.st::before{content:"";position:absolute;top:25%;bottom:25%;width:2px;border-radius:1px;background:var(--teal)}
+.st.wl::before{left:calc(var(--fp) / -2 - 2px)}.st.wr::before{right:calc(var(--fp) / -2 - 2px)}
+.st:not(.tk):not(.sel):not(.me):hover{border-color:var(--link)}
+.st.tk{cursor:default;border-color:var(--tk);background:var(--tk)}.st.tk::before{background:var(--line)}
+.st i{position:absolute;left:50%;top:calc(50% - 8px);width:8px;height:8px;margin-left:-4px;border-radius:50%;background:var(--label)}
+.st i::after{content:"";position:absolute;left:50%;top:10px;width:14px;height:6px;margin-left:-7px;border-radius:7px 7px 2px 2px;background:var(--label)}
+.st.sel,.st.me{border-color:var(--teal);background:var(--teal)}
+.st.sp::after{content:"";position:absolute;left:3px;right:3px;bottom:2px;height:2px;border-radius:1px;background:var(--bronze)}
+.pick{position:sticky;bottom:0;z-index:5;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"sl rd" "nk go";align-items:center;gap:8px 10px;margin:16px -16px 0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--panel)}
+.sl{grid-area:sl;display:flex;align-items:baseline;gap:8px;min-width:0}
+.sl b{flex:none;font:600 18px/1.2 var(--f);font-variant-numeric:tabular-nums}.sl b.no,.sl b.tk{color:var(--label)}
+.sl span{min-width:0;font-size:13px;color:var(--label);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#rand{grid-area:rd;justify-self:end}
+.nk{grid-area:nk;min-width:0}
+.nk label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.nk input{width:100%;height:44px;padding:0 12px;border:1px solid var(--line);border-radius:4px;background:var(--panel);font-size:16px;transition:border-color .15s}
+.nk input::placeholder{color:var(--label)}.nk input:focus{border-color:var(--link);outline:1px solid var(--link);outline-offset:0}
+#claim{grid-area:go;min-width:96px}
+/* seated: the window (the camera's 16:9 picture on black, edge to edge on a phone), and the boarding pass */
+.stage{position:relative;aspect-ratio:16/9;margin:0 -16px 16px;overflow:hidden;background:#0B0B0C;color:#fff}
+.stage.vid{background:#000}
+.stage canvas{position:absolute;inset:0;display:block;width:100%;height:100%;opacity:0;transition:opacity .4s}.stage canvas.on{opacity:1}
+.ph{position:absolute;left:50%;top:50%;z-index:2;width:max-content;max-width:84%;margin:0;transform:translate(-50%,-50%);text-align:center;font:400 13px/1.5 var(--f);color:#9C9CA1;pointer-events:none}
+.vid .ph{padding:6px 12px;border-radius:4px;background:rgba(0,0,0,.55);color:#fff}
+.hud{position:absolute;left:12px;bottom:12px;z-index:3;display:flex;align-items:center;max-width:calc(100% - 68px);height:28px;padding:0 10px;border-radius:4px;background:rgba(0,0,0,.55);font:500 12px/1 var(--f);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+.hud .lv{display:inline-flex;align-items:center;gap:6px}.hud .lv i{width:6px;height:6px;border-radius:50%;background:#E5484D}.hud .lv::after{content:"·";margin-right:6px}
+#hudS{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.fs{position:absolute;right:12px;bottom:12px;z-index:3;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:4px;background:rgba(0,0,0,.55);color:#fff;transition:background-color .15s}
+.fs:hover{background:rgba(0,0,0,.75)}
+.fs svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.fs .x2,.full .fs .x1{display:none}.full .fs .x2{display:block}
 /* the full view: the whole picture, uncropped, edge to edge (the browser's full screen where it has one) */
-.cabin.full{position:fixed;inset:0;z-index:60;margin:0;padding:0;border:0;border-radius:0;background:#000}
-.cabin.full::before,.full .vig,.full .gl,.full .rim,.full .shade,.full .strip{display:none}
-.full .bez{position:absolute;inset:0;width:auto;height:auto;aspect-ratio:auto;padding:0;border-radius:0;background:#000;box-shadow:none}.full .bez::before{display:none}
-.full .win{border-radius:0;background:#000}.full .win.vid .ph{bottom:84px}
-.full .hud{position:absolute;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));z-index:6;margin:0;transform:translateX(-50%);background:rgba(2,8,10,.66)}
-/* the seat map over the window seat (moving seats) */
-.drawer{position:fixed;inset:0;z-index:50;display:flex;align-items:flex-end;justify-content:center;background:rgba(2,8,10,.66);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
-.sheet{width:100%;max-width:600px;max-height:88vh;overflow:auto;padding:0 16px calc(18px + env(safe-area-inset-bottom));border:1px solid var(--line);border-bottom:0;border-radius:14px 14px 0 0;background:linear-gradient(180deg,#0E2428,#091A1D);box-shadow:0 -20px 60px rgba(0,0,0,.5)}
-.sheet .hd{position:sticky;top:0;z-index:7;padding:18px 0 6px;background:linear-gradient(#0E2428 86%,rgba(14,36,40,0))}.sheet .hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
-.sheet .hd h2{font-size:23px;margin:0}.sheet .hd button{min-height:40px;padding:6px 14px;font-size:13px}
-.hint{margin:0 0 12px;font-size:13px;color:var(--label)}.hint b{font:400 15px var(--f-disp);color:var(--bronze-s)}
-.foot{margin:40px 0 0;padding-top:20px;border-top:1px solid rgba(195,164,135,.14);text-align:center;font:400 12px/1.6 var(--f-ui);color:var(--dim)}.foot b{display:block;margin-bottom:4px;font:400 11px/1.4 var(--f-disp);letter-spacing:.32em;text-transform:uppercase;color:var(--bronze)}
-@media(max-width:859px){.nk label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.mini{display:none}}
-@media(max-width:719px){.fl{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"fi oc" "rt rt";gap:14px 16px;margin-top:16px;padding:16px 18px}.fl .rt{padding-top:14px;border-top:1px solid rgba(195,164,135,.14)}.fl.sm{grid-template-areas:"fi oc"}.rt b{font-size:28px}.top .ttx{display:none}}
-@media(max-width:420px){.air .x{display:none}.bnd{padding-left:16px;padding-right:16px}.bp .rt{padding-left:16px;padding-right:16px}.bpB .g{padding-left:16px;padding-right:16px}.bpB .f{margin:0 16px}.who .sn b{font-size:44px}.cabin{padding-left:12px;padding-right:12px}}
-/* small phones: a widebody's wings narrower below 400px, and below 350px the seats a little smaller, so the cabin fits the screen */
-@media(max-width:400px){.wb .wing{width:26px}.wb .wing.l{left:-27px}.wb .wing.r{right:-27px}}
-@media(max-width:400px){.nb .wing{width:40px}.nb .wing.l{left:-41px}.nb .wing.r{right:-41px}}
-@media(max-width:350px){.row{gap:2px}:root{--st:26px;--rp:32px;--md:12px;--ai:12px;--rn:16px}.fus{padding-left:8px;padding-right:8px}.fus.wb{--md:9px;--ai:8px}.top{gap:10px}.top .logo{height:20px}.tt b{font-size:14px}.sl b{min-width:56px;font-size:23px}.hud{gap:8px;padding-left:11px}}
-@media(min-width:760px){.drawer{align-items:center}.sheet{max-height:90vh;border-bottom:1px solid var(--line);border-radius:12px}}
-@media(min-width:860px){main{padding-left:24px;padding-right:24px}.top{padding-left:24px;padding-right:24px}.top .logo{height:26px}.tt b{font-size:17px}
- :root{--st:34px;--rp:42px;--md:18px;--ai:22px;--rn:24px;--g:4px;--np:92px}.fus.wb{--md:16px;--ai:18px;--g:3px}.fus::before{top:56px}.fus .nz{top:24px}
- .wing{width:44px}.wing.l{left:-45px}.wing.r{right:-45px}
- .brd{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-areas:"bh pk" "mp pk";gap:0 32px;align-items:start}.bh{grid-area:bh}.mapw{grid-area:mp}
- .sticky{grid-area:pk;position:sticky;top:20px;bottom:auto;margin:8px 0 0;padding:22px;border:1px solid var(--line);border-radius:8px;background:linear-gradient(180deg,rgba(14,40,44,.84),rgba(8,24,27,.74));box-shadow:0 24px 60px rgba(0,0,0,.4)}.pick{gap:16px}
- .view{grid-template-columns:minmax(0,420px) minmax(0,1fr);gap:28px;align-items:start}.cabin{order:0;padding:18px 28px 20px}.hud{margin-bottom:16px}.bez{width:316px}
- .fl.sm{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"fi oc";padding:12px 24px}.fl.sm .fi,.fl.sm .oc{display:flex;align-items:center;gap:16px}.fl.sm .fi>*,.fl.sm .oc>*{margin:0}.fl.sm .oc .bar{width:96px}}
-/* a computer's own seat map (not the one over the window): long swept wings, engines under them */
-@media(min-width:1100px){.mapw .wing{width:132px}.mapw .wing.l{left:-133px}.mapw .wing.r{right:-133px}.mapw .wing .en{display:inline}}
+.stage.full{position:fixed;inset:0;z-index:60;margin:0;border-radius:0;aspect-ratio:auto}
+.full .hud,.full .fs{bottom:calc(12px + env(safe-area-inset-bottom))}
+.bp{padding:16px 20px 0;border:1px solid var(--line);border-top:3px solid var(--teal);border-radius:6px;background:var(--panel)}
+.bh{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.bs{font:500 13px/1.2 var(--f);color:var(--link);white-space:nowrap}.bs.on{color:var(--bronze)}
+.bm{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-top:14px}
+.nm{min-width:0;font:600 18px/1.3 var(--f);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sn{flex:none;font:600 36px/1 var(--f);font-variant-numeric:tabular-nums}
+.bx{margin:10px 0 0;font-size:13px;line-height:1.5;color:var(--label);font-variant-numeric:tabular-nums}
+.qr{display:flex;align-items:center;gap:14px;margin-top:16px;padding:16px 0;border-top:1px solid var(--hair)}
+.qr img{flex:none;display:block;width:88px;height:88px;border-radius:2px;background:#fff}
+.qr p{margin:0 0 2px;font-size:13px;line-height:1.5}
+.acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+/* changing seats: the seat map over the window */
+.drawer{position:fixed;inset:0;z-index:50;display:flex;align-items:flex-end;justify-content:center;background:rgba(15,42,46,.45)}
+.sheet{width:100%;max-width:600px;max-height:88vh;overflow:auto;padding:0 16px calc(16px + env(safe-area-inset-bottom));border:1px solid var(--line);border-bottom:0;border-radius:8px 8px 0 0;background:var(--panel)}
+.sheet .hd{position:sticky;top:0;z-index:7;padding:16px 0 8px;background:var(--panel)}
+.hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}.hdr h2{margin:0;font:500 17px/1.3 var(--f)}.hdr small{display:block;margin-top:2px;font-size:12.5px;color:var(--label)}
+.hint{margin:0 0 8px;font-size:13px;color:var(--label)}.hint b{font-weight:600;color:var(--ink)}#mvGo{width:100%;margin-bottom:8px}
+.foot{margin:32px 0 0;padding-top:16px;border-top:1px solid var(--line);text-align:center;font-size:12px;color:var(--label)}
+/* a phone: seated, the window right under the header (the boarding pass names the flight) */
+@media(max-width:859px){.fl.sm{display:none}}
+@media(min-width:760px){.drawer{align-items:center}.sheet{max-height:90vh;border-bottom:1px solid var(--line);border-radius:8px}}
+/* a computer: bigger seats, the wings beside rows 10-19, the selection beside the cabin, the window beside the pass */
+@media(min-width:860px){:root{--st:34px;--md:34px;--ai:36px;--g:6px;--rp:40px;--fp:16px;--nose:56px}.fus.wb{--md:28px;--ai:30px;--g:4px;--fp:14px}
+ main{padding-left:24px;padding-right:24px}.top .in{height:60px;padding:0 24px}.top .logo{height:24px}.fl{margin:20px 0}
+ .row.wg::before,.row.wg::after{content:"";position:absolute;top:0;bottom:0;width:36px;background:var(--hair)}
+ .row.wg::before{right:calc(100% + var(--fp) + 1px)}.row.wg::after{left:calc(100% + var(--fp) + 1px)}
+ .row.w0::before{border-top-left-radius:6px}.row.w0::after{border-top-right-radius:6px}.row.w9::before{border-bottom-left-radius:6px}.row.w9::after{border-bottom-right-radius:6px}
+ .mapc{padding:20px 24px 28px}
+ .brd{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:24px;align-items:start}
+ .pick{top:16px;bottom:auto;grid-template-columns:minmax(0,1fr);grid-template-areas:"sl" "nk" "go" "rd";gap:16px;margin:0;padding:20px;border:1px solid var(--line);border-radius:6px}
+ .sl{display:block}.sl b{display:block;font-size:32px;line-height:1.1}.sl span{display:block;margin-top:4px}
+ .nk label{position:static;display:block;width:auto;height:auto;margin:0 0 6px;overflow:visible;clip:auto;font-size:13px;color:var(--label)}
+ #claim{width:100%}#rand{justify-self:center}
+ .view{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px;align-items:start}.stage{margin:0;border-radius:6px}}
+@media(min-width:1024px){.view{grid-template-columns:minmax(0,1fr) 320px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
-<header class="top">${LOGO}<span class="sep"></span><div class="tt"><small>Cabin Window</small><b>全民靠窗座<span class="ttx"> · Window Seats</span></b></div><span class="air" id="air" hidden><i></i>Live<span class="x"> broadcast</span></span></header>
+<header class="top"><div class="in">${LOGO}<span class="pt">全民靠窗座</span><span class="air" id="air" hidden><i></i>LIVE</span></div></header>
 <main>
-<section class="fl" id="fl"><div class="fi"><small>Flight 航班</small><b id="fno">POLARIS</b><span id="fac"></span></div>
- <div class="rt"><div><b id="from">———</b><small>Depart 出發</small></div><span class="path">${PLANE}</span><div class="to"><b id="to">———</b><small>Arrive 抵達</small></div></div>
- <div class="oc"><small>Seated 已登機</small><b id="cnt">—</b><span class="bar"><i id="cntB"></i></span><span id="fmt">Polaris live broadcast</span></div></section>
+<p class="fl" id="fl"><b id="fno"></b><span id="frt"></span><span id="fac"></span><span id="cnt"></span></p>
 <div id="msg" role="status" aria-live="polite"></div>
-<section id="closed" class="card cl" hidden><span class="em">${EMBLEM}</span><p class="eb">Cabin closed · 艙門已關閉</p><h2>Boarding has closed<small>登機已結束</small></h2><p class="tx">The window seats open during Polaris live broadcasts. Keep this page: it opens again with the next one.<br>靠窗座只在 Polaris 直播期間開放，下次直播時再回來這個頁面。</p></section>
-<section id="board" class="brd" hidden><div class="bh"><p class="eb">Seat selection · 選位</p><h2>Choose your window<small>選擇你的靠窗座位</small></h2>
- <div class="lg"><span><i class="sw"></i>Free 空位</span><span><i class="sw tk"></i>Taken 已有人</span><span><i class="sw sel"></i>Your pick 你的選擇</span><span><i class="sw sp"></i>On air 直播中</span></div></div>
- <div class="mapw"><div id="map"></div></div>
- <div class="pick sticky"><div class="mini" aria-hidden="true"><div class="mb"><div class="mw">${STAR}</div></div><p>Your window opens here once you have a seat: the flight's live camera, framed as your row sees it.<br>選好座位後，專屬你的窗景就在這裡。</p></div>
-  <div class="sl" id="selT"><b class="no">—</b><small>Your window 你的座位</small><span>Tap a window seat, or let us pick one. 點選一個靠窗座位，或隨機分配。</span></div>
-  <div class="nk"><label for="nick">Nickname 暱稱 · optional, 12 characters</label><input id="nick" maxlength="12" autocomplete="nickname" placeholder="Nickname 暱稱 (optional)" enterkeyhint="go"></div>
-  <div class="bt"><button type="button" class="pri" id="claim">領取登機證<small>Claim seat</small></button><button type="button" id="rand">隨機靠窗<small>Random window</small></button></div></div></section>
+<section id="closed" class="card closed" hidden><h2>目前沒有開放登機</h2><p>靠窗座只在直播期間開放，下次直播時再回到這個頁面即可。</p></section>
+<section id="board" class="brd" hidden>
+ <div class="card mapc"><div class="mh"><h2 class="eb">選擇靠窗座位</h2><div class="lg"><span><i class="sw"></i>可選</span><span><i class="sw tk"></i>有人</span><span><i class="sw sel"></i>已選</span><span><i class="sw sp"></i>上直播</span></div></div><div class="mapw" id="map"></div></div>
+ <div class="pick"><div class="sl" id="selT"><b class="no">—</b><span>尚未選位</span></div>
+  <div class="nk"><label for="nick">暱稱</label><input id="nick" maxlength="12" autocomplete="nickname" placeholder="選填，最多 12 字" enterkeyhint="done"></div>
+  <button type="button" class="pri" id="claim" disabled>入座</button><button type="button" class="lnk" id="rand">幫我隨便選一個</button></div>
+</section>
 <section id="seated" hidden><div class="view">
- <div><div class="bp" id="bp"></div><div class="acts"><button type="button" id="mapB">換座位<small>Change seat</small></button><button type="button" id="leave">離座<small>Leave seat</small></button></div></div>
- <div class="cabin" id="cab"><div class="hud"><span class="lv" id="live" hidden><i></i>Live</span><span class="sb"><i></i>Standby</span><span class="hs" id="hudS">Window</span><span class="hc" id="hudC"></span><button type="button" class="fs" id="fsB" aria-pressed="false" aria-label="Full view 全景" title="Full view 全景"><svg class="x1" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg><svg class="x2" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg></button></div>
-  <div class="bez"><div class="win" id="win"><canvas id="cv"></canvas><div class="vig" id="vig"></div><div class="gl"></div><div class="shade" id="shade" role="slider" aria-label="Window shade 遮光板" aria-valuemin="0" aria-valuemax="100" tabindex="0"><span class="sm">${STAR}</span><b>Polaris · Cabin Window</b></div><div class="rim"></div><div class="ph" id="ph">Connecting…</div></div></div>
-  <div class="strip" id="strip"></div></div></div></section>
-<footer class="foot"><b>Polaris Airways</b>Polaris Airways is a virtual airline for flight simulation. 這是模擬飛行的虛擬航空公司直播。</footer>
+ <div class="stage" id="cab"><canvas id="cv"></canvas><p class="ph" id="ph">連線中…</p><div class="hud"><span class="lv" id="live" hidden><i></i>直播</span><span id="hudS"></span></div><button type="button" class="fs" id="fsB" aria-pressed="false" aria-label="全螢幕" title="全螢幕"><svg class="x1" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg><svg class="x2" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg></button></div>
+ <div class="side"><div class="bp" id="bp"></div><div class="acts"><button type="button" class="ol" id="mapB">換座位</button><button type="button" class="ol" id="leave">離座</button></div></div>
+</div></section>
+<footer class="foot">模擬飛行虛擬航空公司的直播活動</footer>
 </main>
-<div class="drawer" id="drawer" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="dwT"><div class="hd"><div class="hdr"><h2 id="dwT">Seat map<small id="dwN"></small></h2><button type="button" id="dwX">Close 關閉</button></div><div id="dwMsg"></div></div><div id="map2"></div></div></div>
+<div class="drawer" id="drawer" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="dwT"><div class="hd"><div class="hdr"><div><h2 id="dwT">換座位</h2><small id="dwN"></small></div><button type="button" class="ol" id="dwX">關閉</button></div><div id="dwMsg"></div></div><div class="mapw" id="map2"></div></div></div>
 <script>
 (function(){"use strict";
 var CODE=location.pathname.split("/")[3]||"",KEY="pcab:"+CODE;
 var $=function(s){return document.querySelector(s)};
 var esc=function(v){return String(v==null?"":v).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})};
-var STAR='${STAR}',EMBLEM='${EMBLEM}',PLANE='${PLANE}',WINGS='${WING('l') + WING('r')}';
-var S=null,ME=null,PASS="",SEL="",MV="",busy=false,pollT=0,lost=false,hidT=0,pkT=0,FULL=false;
+var S=null,ME=null,PASS="",SEL="",MV="",BPH="",busy=false,pollT=0,lost=false,hidT=0,pkT=0,msgT=0,cpT=0,FULL=false;
 try{PASS=sessionStorage.getItem(KEY)||""}catch(e){}
 try{$("#nick").value=localStorage.getItem("pcab:nick")||""}catch(e){}
 function keep(p){PASS=p||"";try{if(PASS)sessionStorage.setItem(KEY,PASS);else sessionStorage.removeItem(KEY)}catch(e){}}
-function say(t,ok){var m=$("#msg");m.textContent=t||"";m.className=ok?"ok":""}
-var ZN={fwd:"Forward cabin 前艙",wing:"Over the wing 機翼上方",aft:"Aft cabin 後艙"},ZL={fwd:"Forward 前艙",wing:"Over wing 機翼",aft:"Aft 後艙"},ZS={fwd:"Forward",wing:"Over wing",aft:"Aft"},
- PN={parked:"At the gate",taxi:"Taxiing",takeoff:"Takeoff",climb:"Climbing",cruise:"Cruising",descent:"Descending",approach:"On approach",landing:"Landing"};
+/* the line at the top: a problem stays, good news goes after a few seconds */
+function say(t,ok){var m=$("#msg");clearTimeout(msgT);msgT=0;m.textContent=t||"";m.className=ok?"ok":"";if(t&&ok)msgT=setTimeout(function(){msgT=0;m.textContent="";m.className=""},6000)}
+var ZN={fwd:"前段",wing:"機翼上方",aft:"後段"},SD={L:"左側",R:"右側"};
+/* the server's refusals (in English, for the API), said in the page's own words */
+function why(e){var d=(e&&e.data)||{},s=e&&e.status,t=(e&&e.message)||"",n;
+ if(d.taken)return "這個座位剛被選走，請換一個。";
+ if(d.full)return d.count>=d.maxSeats?"目前客滿（"+d.count+"/"+d.maxSeats+"），有人離座後就會釋出座位。":"目前沒有空的靠窗座。";
+ if(s===429){n=/([0-9]+) window seats/.exec(t);return n?"同一個網路最多只能坐 "+n[1]+" 個座位，請先離開其中一個。":"操作太頻繁，請稍候再試。"}
+ if(s===403)return "目前沒有開放登機：靠窗座只在直播期間開放。";
+ if(s===400)return "請選擇一個靠窗座位。";
+ if(s===503)return "靠窗座暫時無法使用，請稍後再試。";
+ return "連線發生問題，請稍後再試。"}
 function call(path,opt){opt=opt||{};var o={credentials:"same-origin",cache:"no-store",method:opt.method||"GET",headers:opt.headers||{}};if(opt.body)o.body=opt.body;
  return fetch("/live/cabin/"+CODE+path,o).then(function(r){return r.json().catch(function(){return null}).then(function(j){if(!r.ok){var e=new Error((j&&j.error)||("HTTP "+r.status));e.status=r.status;e.data=j;throw e}return j})})}
 function post(path,b){return call(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)})}
 /* the state: every 5 s while seated (it keeps the seat), every 10 s while choosing; not while the page is hidden */
 function poll(){clearTimeout(pollT);pollT=0;if(document.hidden)return Promise.resolve();
- return call("/state",{headers:PASS?{"X-Cabin-Pass":PASS}:{}}).then(apply,function(e){if(e.status===404){location.reload();return}if(e.status!==429)say(e.message)}).then(function(){if(!document.hidden){clearTimeout(pollT);pollT=setTimeout(poll,ME?5000:10000)}})}
+ return call("/state",{headers:PASS?{"X-Cabin-Pass":PASS}:{}}).then(apply,function(e){if(e.status===404){location.reload();return}if(e.status!==429)say(why(e))}).then(function(){if(!document.hidden){clearTimeout(pollT);pollT=setTimeout(poll,ME?5000:10000)}})}
 function apply(j){if(!j)return;
  /* Broadcast's source moved to another channel (src): the window connects again at once, to the new one */
  if(S&&j.src!==S.src&&V.ws){var w=V.ws;V.ws=null;try{w.close()}catch(e){}vReset()}
  S=j;var m=j.mine;
- if(m){ME=m;keep(m.pass);lost=false}else{if(ME&&!lost){lost=true;say("Your seat was released (10 minutes away, or the cabin was reset). Pick a window again. 你的座位已釋出，請重新選位。")}ME=null;keep("");vClose()}
+ if(m){ME=m;keep(m.pass);lost=false}else{if(ME&&!lost){lost=true;say("你的座位已釋出（離開超過 10 分鐘，或客艙已重設），請重新選位。")}ME=null;keep("");vClose()}
  render()}
-function flTxt(f){if(!f)return [];var o=[];if(f.alt!=null)o.push(["Altitude 高度",f.alt>=18000?"FL"+String(Math.round(f.alt/100)).padStart(3,"0"):Math.round(f.alt).toLocaleString("en-US")+" ft"]);if(f.gs!=null)o.push(["Speed 地速",Math.round(f.gs)+" kt"]);if(f.ph)o.push(["Now 階段",PN[f.ph]||f.ph]);return o}
-function render(){if(!S)return;
- var sm=!!(S.on&&ME);$("#fl").className=sm?"fl sm":"fl";$("#fno").textContent=S.flight||"POLARIS";
- $("#fac").textContent=sm?[S.from&&S.to?S.from+" → "+S.to:"",S.ac].filter(Boolean).join(" · "):(S.ac?S.ac+" · ":"")+(S.layout==="wb"?"Widebody 廣體":"Narrowbody 窄體");$("#from").textContent=S.from||"———";$("#to").textContent=S.to||"———";
- $("#cnt").textContent=S.on?S.count+" / "+S.maxSeats:"—";$("#cntB").style.width=(S.on&&S.maxSeats?Math.min(100,Math.round(S.count/S.maxSeats*100)):0)+"%";
- $("#fmt").textContent=S.on?(S.active?"Boarding now · 登機中":"Cabin full · 客滿"):"Boarding closed · 已關閉";$("#air").hidden=!S.on;
- $("#closed").hidden=!!S.on;$("#board").hidden=!S.on||!!ME;$("#seated").hidden=!S.on||!ME;
- if(!S.on){vClose();$("#live").hidden=true;return}
+function render(){if(!S)return;var on=!!S.on;
+ $("#fl").className=on&&ME?"fl sm":"fl";$("#fno").textContent=S.flight||"POLARIS";
+ $("#frt").textContent=S.from&&S.to?S.from+" → "+S.to:"";$("#fac").textContent=S.ac||"";
+ $("#cnt").textContent=on?(S.active?S.count+"/"+S.maxSeats+" 人已入座":"客滿 "+S.count+"/"+S.maxSeats):"未開放登機";
+ $("#air").hidden=!on;$("#closed").hidden=on;$("#board").hidden=!on||!!ME;$("#seated").hidden=!on||!ME;
+ if(!on){vClose();dwClose();return}
  if(ME){seated();if(!V.retry)vOpen()}else{if(SEL&&S.seats[SEL])SEL="";$("#map").innerHTML=mapHtml(SEL,"");selUi()}
  if(!$("#drawer").hidden)dwUi()}
-/* the seat map: the fuselage nose up, the windows are buttons, the seats between only drawn */
-function mapHtml(sel,mine){var L=S.letters.split(""),W=S.win,ai=S.layout==="wb"?[3,7]:[3],h='<div class="fus '+S.layout+'"><span class="nz">'+STAR+"</span>"+WINGS;
- for(var r=1;r<=S.rows;r++){if(r===1||r===10||r===20)h+='<div class="zl">'+esc(ZL[r===1?"fwd":r===10?"wing":"aft"])+"</div>";h+='<div class="row"><span class="rn">'+r+"</span>";
-  for(var i=0;i<L.length;i++){var l=L[i];if(ai.indexOf(i)>=0)h+='<span class="ai"></span>';if(l!==W.L&&l!==W.R){h+='<span class="mid"></span>';continue}
-   var id=r+l,o=S.seats[id],on=S.spotlight&&S.spotlight.seat===id,c="st "+(l===W.L?"wl":"wr");if(o&&id!==mine)c+=" tk";if(id===mine)c+=" me";if(id===sel)c+=" sel";if(on)c+=" sp";
-   h+='<button type="button" class="'+c+'" data-seat="'+id+'" title="'+esc(id+(o?" · "+(o.name||"Passenger"):" · free"))+'" aria-label="'+esc("Seat "+id+(id===mine?", yours":o?", taken by "+(o.name||"a passenger"):", free")+(on?", on the broadcast":""))+'"'+(o&&id!==mine?' aria-disabled="true"':"")+">"+(o?"<i></i>":"")+"</button>"}
-  h+='<span class="rn">'+r+"</span></div>"}
- return h+'<span class="tl"></span></div>'}
+/* the seat map: the cabin nose up, the window seats are buttons, the seats between only drawn, the row numbers in the aisle */
+function mapHtml(sel,mine){var L=S.letters.split(""),W=S.win,ai=S.layout==="wb"?[3,7]:[3],h='<div class="fus '+esc(S.layout)+'"><div class="row cols">',i,l,r;
+ for(i=0;i<L.length;i++){if(ai.indexOf(i)>=0)h+='<span class="ai"></span>';h+='<span class="c'+(L[i]===W.L||L[i]===W.R?" cw":"")+'">'+esc(L[i])+"</span>"}
+ h+="</div>";
+ for(r=1;r<=S.rows;r++){if(r===1||r===10||r===20)h+=zone(r);
+  h+='<div class="row'+(r>=10&&r<=19?" wg"+(r===10?" w0":r===19?" w9":""):"")+'">';
+  for(i=0;i<L.length;i++){l=L[i];if(ai.indexOf(i)>=0)h+='<span class="ai">'+r+"</span>";if(l!==W.L&&l!==W.R){h+='<span class="mid"></span>';continue}
+   var id=r+l,o=S.seats[id],on=!!(S.spotlight&&S.spotlight.seat===id),c="st "+(l===W.L?"wl":"wr"),lab="";
+   if(o&&id!==mine)c+=" tk";if(id===mine){c+=" me";lab=id}if(id===sel){c+=" sel";lab=id}if(on)c+=" sp";
+   h+='<button type="button" class="'+c+'" data-seat="'+esc(id)+'" title="'+esc(id+" · "+(id===mine?"你的座位":o?(o.name||"旅客")+" 已入座":"可選"))+'" aria-label="'+esc(id+(id===mine?"，你的座位":o?"，"+(o.name||"旅客")+" 已入座":"，可選")+(on?"，上直播中":""))+'"'+(o&&id!==mine?' aria-disabled="true"':"")+">"+(lab?esc(lab):o?"<i></i>":"")+"</button>"}
+  h+="</div>"}
+ return h+"</div>"}
+/* each part of the cabin: its name on a hairline, an EXIT at each end where a door is */
+function zone(r){var x=r===1?"":'<span class="ex">EXIT</span>';return '<div class="zl">'+x+"<i></i><b>"+ZN[r===1?"fwd":r===10?"wing":"aft"]+"</b><i></i>"+x+"</div>"}
 function sideOf(id){return id.slice(-1)===S.win.L?"L":"R"}
 function zoneOf(id){var r=parseInt(id,10);return r<=9?"fwd":r<=19?"wing":"aft"}
-function selUi(){clearTimeout(pkT);pkT=0;var t=$("#selT");
- if(SEL)t.innerHTML="<b>"+esc(SEL)+"</b><small>Your window 你的座位</small><span>"+(sideOf(SEL)==="L"?"Left window 左側":"Right window 右側")+" · "+esc(ZN[zoneOf(SEL)])+"</span>";
- else t.innerHTML='<b class="no">—</b><small>Your window 你的座位</small><span>Tap a window seat, or let us pick one. 點選一個靠窗座位，或隨機分配。</span>';
- $("#claim").disabled=busy||!S||!S.active;$("#rand").disabled=busy||!S||!S.active}
+function selUi(){clearTimeout(pkT);pkT=0;var t=$("#selT"),c=$("#claim");
+ t.innerHTML=SEL?"<b>"+esc(SEL)+"</b><span>"+esc(SD[sideOf(SEL)]+"・"+ZN[zoneOf(SEL)])+"</span>":'<b class="no">—</b><span>尚未選位</span>';
+ c.textContent=S&&S.on&&!S.active?"客滿":"入座";c.disabled=busy||!S||!S.active||!SEL;$("#rand").disabled=busy||!S||!S.active}
 /* a taken seat tapped: who sits there, for a moment (the selection stays) */
-function peek(id,dw){var o=S&&S.seats[id];if(!o)return;var n=esc(o.name||"A passenger");
- if(dw){$("#dwMsg").innerHTML='<p class="hint"><b>'+esc(id)+"</b> · "+n+" is seated here 已有旅客</p>";return}
- clearTimeout(pkT);$("#selT").innerHTML='<b class="tk">'+esc(id)+"</b><small>Taken 已有人</small><span>"+n+" is seated here 已有旅客</span>";pkT=setTimeout(selUi,2600)}
-function bars(s){var h=0,x=0,o="";for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))>>>0;for(var k=0;k<38&&x<118;k++){h=(h*1103515245+12345)>>>0;var w=1+(h>>>16)%3;if(k%2===0)o+='<rect x="'+x+'" y="0" width="'+w+'" height="30"/>';x+=w+1}return '<svg viewBox="0 0 120 30" aria-hidden="true" fill="currentColor">'+o+"</svg>"}
-function seated(){var m=ME,fno=S.flight||"POLARIS",on=S.spotlight&&S.spotlight.seat===m.seat,sd=m.side==="L"?"Left":"Right";
- $("#bp").innerHTML='<div class="bpT"><div class="bnd"><span class="wm">'+EMBLEM+'</span><div class="hd2"><span class="br">Polaris Airways</span><span class="eb">Boarding pass · 登機證</span></div>'+
-  '<div class="who"><div class="px"><small>Passenger 旅客</small><b>'+esc(m.name||"Guest 旅客")+'</b></div><div class="sn"><small>Seat 座位</small><b>'+esc(m.seat)+"</b></div></div></div>"+
-  '<div class="rt"><div><b>'+esc(S.from||"———")+'</b><small>From 出發</small></div><span class="path">'+PLANE+'</span><div class="to"><b>'+esc(S.to||"———")+"</b><small>To 抵達</small></div></div></div>"+
-  '<div class="bpB"><div class="g"><div><small>Flight 航班</small><b>'+esc(fno+(S.ac?" · "+S.ac:""))+'</b></div><div><small>Side / View 窗側</small><b>'+sd+" · "+esc(m.seat.slice(-1))+'</b></div>'+
-  '<div><small>Cabin 艙區</small><b>'+esc(ZS[m.zone]||"—")+'</b></div><div><small>Status 狀態</small>'+(on?'<b class="on">'+STAR+"On air 直播中</b>":'<b class="ok">Seated 已入座</b>')+"</div></div>"+
-  '<div class="f"><span>'+esc(fno+" · SEAT "+m.seat+" · "+sd.toUpperCase())+"</span>"+bars(m.seat+fno)+"</div></div>";
- $("#hudS").textContent=sd+" "+(m.zone==="wing"?"wing":m.zone==="fwd"?"forward":"aft")+" · "+m.seat;
- $("#vig").style.setProperty("--vig",String(m.vignette));
- var f=flTxt(S.fl);$("#strip").innerHTML=f.length?f.map(function(x){return "<div><small>"+esc(x[0])+"</small><b>"+esc(x[1])+"</b></div>"}).join(""):"<div><small>Flight data 飛行資料</small><b>—</b></div>"}
+function peek(id,dw){var o=S&&S.seats[id];if(!o)return;var n=esc(o.name||"旅客");
+ if(dw){$("#dwMsg").innerHTML='<p class="hint"><b>'+esc(id)+"</b> "+n+" 已入座</p>";return}
+ clearTimeout(pkT);$("#selT").innerHTML='<b class="tk">'+esc(id)+"</b><span>"+n+" 已入座</span>";pkT=setTimeout(selUi,2600)}
+/* the boarding pass (drawn again only when it changes, so its QR code is not fetched again with every state) */
+function seated(){var m=ME,on=!!(S.spotlight&&S.spotlight.seat===m.seat),where=SD[m.side]+ZN[m.zone],
+ meta=[S.flight||"POLARIS",S.from&&S.to?S.from+" → "+S.to:"",S.ac,where].filter(Boolean).join(" · "),
+ h='<div class="bh"><h2 class="eb">登機證</h2>'+(on?'<span class="bs on">上直播中</span>':'<span class="bs">已入座</span>')+"</div>"+
+  '<div class="bm"><b class="nm">'+esc(m.name||"旅客")+'</b><b class="sn">'+esc(m.seat)+"</b></div>"+
+  '<p class="bx">'+esc(meta)+"</p>"+
+  '<div class="qr"><img src="/live/cabin/'+esc(encodeURIComponent(CODE))+'/qr.svg" alt="分享靠窗座 QR Code" width="88" height="88"><div><p>掃描分享給朋友一起入座</p><button type="button" class="lnk" id="copy">複製連結</button></div></div>';
+ if(h!==BPH){BPH=h;$("#bp").innerHTML=h}
+ $("#hudS").textContent=where+" · "+m.seat}
+/* the page's own link, for a friend */
+function copy(b){var u=location.protocol+"//"+location.host+"/live/cabin/"+CODE,done=function(ok){b.textContent=ok?"已複製":"無法複製，請直接分享網址";clearTimeout(cpT);cpT=setTimeout(function(){b.textContent="複製連結"},2400)};
+ try{navigator.clipboard.writeText(u).then(function(){done(true)},function(){done(false)})}catch(e){done(false)}}
 /* ---- claiming, moving, leaving ---- */
 function claim(seat){if(busy)return;busy=true;selUi();var name=$("#nick").value;try{localStorage.setItem("pcab:nick",name)}catch(e){}
  var was=ME&&ME.seat;vClose();
- return post("/claim",{seat:seat,name:name,pass:PASS}).then(function(j){SEL="";MV="";lost=false;apply(j);say(j.moved?"Moved to seat "+j.seat+". 已換到 "+j.seat+"。":"Welcome aboard, seat "+j.seat+"! 歡迎登機！",true);dwClose()},
-  function(e){if(e.data&&e.data.seats){S.seats=e.data.seats;S.count=e.data.count;S.active=e.data.active}say(e.message);if(was)vOpen();render()}).then(function(){busy=false;selUi();poll()})}
-function leave(){if(busy)return;busy=true;vClose();post("/leave",{pass:PASS}).catch(function(){}).then(function(){busy=false;ME=null;keep("");lost=false;say("You left your seat. 你已離座。",true);poll()})}
+ return post("/claim",{seat:seat,name:name,pass:PASS}).then(function(j){SEL="";MV="";lost=false;apply(j);say(j.moved?"已換到 "+j.seat+"。":"已入座 "+j.seat+"，歡迎登機。",true);dwClose()},
+  function(e){if(e.data&&e.data.seats){S.seats=e.data.seats;S.count=e.data.count;S.active=e.data.active}say(why(e));if(was)vOpen();render()}).then(function(){busy=false;selUi();poll()})}
+function leave(){if(busy)return;busy=true;vClose();post("/leave",{pass:PASS}).catch(function(){}).then(function(){busy=false;ME=null;keep("");lost=false;say("你已離座。",true);poll()})}
 document.addEventListener("click",function(e){var t=e.target.closest&&e.target.closest("button");if(!t||t.disabled)return;
  var id=t.getAttribute("data-seat");
  if(id){if(t.getAttribute("aria-disabled")==="true"){peek(id,!!t.closest("#map2"));return}if(t.closest("#map")){SEL=SEL===id?"":id;$("#map").innerHTML=mapHtml(SEL,"");selUi();return}
   if(t.closest("#map2")&&ME&&id!==ME.seat){MV=MV===id?"":id;dwUi()}return}
- if(t.id==="claim"){claim(SEL||"random");return}if(t.id==="rand"){claim("random");return}if(t.id==="fsB"){full(!FULL);return}
+ if(t.id==="claim"){claim(SEL||"random");return}if(t.id==="rand"){claim("random");return}if(t.id==="fsB"){full(!FULL);return}if(t.id==="copy"){copy(t);return}
  if(t.id==="leave"){leave();return}if(t.id==="mapB"){$("#drawer").hidden=false;dwUi();var me=$("#map2 .me");if(me&&me.scrollIntoView)me.scrollIntoView({block:"center"});return}if(t.id==="dwX"){dwClose();return}if(t.id==="mvGo"){claim(MV);return}});
 $("#drawer").addEventListener("click",function(e){if(e.target===$("#drawer"))dwClose()});
 document.addEventListener("keydown",function(e){if(e.key!=="Escape")return;if(FULL){full(false);return}if(!$("#drawer").hidden)dwClose()});
 function dwClose(){$("#drawer").hidden=true;MV=""}
-function dwUi(){if(!S)return;$("#dwN").textContent=S.count+" / "+S.maxSeats+" aboard · 已登機";if(MV&&S.seats[MV])MV="";$("#map2").innerHTML=mapHtml(MV,ME?ME.seat:"");
- $("#dwMsg").innerHTML=MV?'<div class="acts" style="grid-template-columns:1fr;margin:0 0 14px"><button type="button" class="pri" id="mvGo">Move to seat '+esc(MV)+"<small>換到 "+esc(MV)+"</small></button></div>":'<p class="hint">Tap a free window to move there. 點空位即可換座。</p>'}
+function dwUi(){if(!S)return;$("#dwN").textContent=S.count+"/"+S.maxSeats+" 人已入座";if(MV&&S.seats[MV])MV="";$("#map2").innerHTML=mapHtml(MV,ME?ME.seat:"");
+ $("#dwMsg").innerHTML=MV?'<button type="button" class="pri" id="mvGo">換到 '+esc(MV)+"</button>":'<p class="hint">點選空的靠窗座位即可換座。</p>'}
 /* the full view: the camera's whole picture (not the row's crop), edge to edge, in the browser's full screen where it has one */
 function full(on){FULL=!!on;var c=$("#cab"),fe=document.fullscreenElement||document.webkitFullscreenElement||null,f;
- if(FULL)c.classList.add("full");else c.classList.remove("full");$("#fsB").setAttribute("aria-pressed",FULL?"true":"false");
+ if(FULL)c.classList.add("full");else c.classList.remove("full");$("#fsB").setAttribute("aria-pressed",FULL?"true":"false");$("#fsB").setAttribute("aria-label",FULL?"離開全螢幕":"全螢幕");
  try{document.documentElement.style.overflow=FULL?"hidden":""}catch(e){}
  try{if(FULL&&!fe){f=c.requestFullscreen||c.webkitRequestFullscreen;if(f){f=f.call(c);if(f&&f.catch)f.catch(function(){})}}
   else if(!FULL&&fe){f=document.exitFullscreen||document.webkitExitFullscreen;if(f){f=f.call(document);if(f&&f.catch)f.catch(function(){})}}}catch(e){}}
 function fsOff(){if(FULL&&!(document.fullscreenElement||document.webkitFullscreenElement))full(false)}
 document.addEventListener("fullscreenchange",fsOff);document.addEventListener("webkitfullscreenchange",fsOff);
 /* ---- the window: one camera, live (cam.js 'guest': a 16-byte header, then a JPEG or H.264 Annex-B) ---- */
-var V={ws:null,want:false,retry:0,fails:0,live:false,cam:-1,w:0,h:0,dur:33,seq:0,acked:0,un:0,codec:0,dec:null,cfg:"",cw:0,ch:0,needKey:true,tsUs:0,keyAt:0,errN:0,retryAt:0,busy:false,next:null,frame:null,raf:0,shown:false,lastAt:0,nowc:false,offAt:0,cl:0};
+var V={ws:null,want:false,retry:0,fails:0,live:false,cam:-1,w:0,h:0,dur:33,seq:0,acked:0,un:0,codec:0,dec:null,cfg:"",cw:0,ch:0,needKey:true,tsUs:0,keyAt:0,errN:0,retryAt:0,busy:false,next:null,frame:null,raf:0,shown:false,lastAt:0,nowc:false,offAt:0};
 var cv=$("#cv"),g2=cv.getContext("2d");
 function ph(t){var p=$("#ph");p.textContent=t||"";p.hidden=!t}
 function vOpen(){if(V.ws||!ME||!PASS||document.hidden||!S||!S.on)return;V.want=true;clearTimeout(V.retry);V.retry=0;var w;
  try{w=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/live/cabin/"+CODE+"/ws?pass="+encodeURIComponent(PASS))}catch(e){vLater();return}
- w.binaryType="arraybuffer";V.ws=w;if(!V.shown)ph("Connecting to the window camera… 連線中");
+ w.binaryType="arraybuffer";V.ws=w;if(!V.shown)ph("連線中…");
  w.onmessage=function(e){if(V.ws!==w)return;if(typeof e.data==="string"){var j;try{j=JSON.parse(e.data)}catch(x){return}vMsg(j)}else if(e.data instanceof ArrayBuffer)vFrame(e.data)};
  w.onclose=function(e){if(V.ws!==w)return;V.ws=null;vReset();
-  if(e.code===4004){ph("This window seat is no longer yours. 座位已釋出");poll();return}
+  if(e.code===4004){ph("這個座位已不屬於你。");poll();return}
   if(e.code===4001){poll().then(function(){vLater(400)});return}
-  if(e.code===4029){ph("The window cameras are full right now: trying again shortly. 目前滿座，稍後重試");vLater(30000);return}
-  if(e.code===4028){ph("Busy right now: trying again shortly. 連線太頻繁，稍後重試");vLater(10000);return}
+  if(e.code===4029){ph("窗景連線已滿，稍後自動重試。");vLater(30000);return}
+  if(e.code===4028){ph("連線太頻繁，稍後自動重試。");vLater(10000);return}
   if(e.code===4012||e.code===4002){vLater(300);return}
-  ph("Reconnecting… 重新連線中");vLater()};
+  ph("重新連線中…");vLater()};
  w.onerror=function(){}}
 /* the window again in ms (or after a growing wait); the state's polls do not open it sooner (a 4028 or 4029 waits) */
 function vLater(ms){clearTimeout(V.retry);V.retry=0;if(!V.want||!ME)return;var n=V.fails=V.fails+1;V.retry=setTimeout(function(){V.retry=0;vOpen()},ms!=null?ms:Math.min(30000,2000*Math.pow(2,Math.min(4,n-1))))}
-function vClose(){if(FULL)full(false);V.want=false;clearTimeout(V.retry);V.retry=0;var w=V.ws;V.ws=null;if(w)try{w.close()}catch(e){}vReset();shade(1);V.shown=false;cv.className="";$("#win").classList.remove("vid");$("#live").hidden=true}
+function vClose(){if(FULL)full(false);V.want=false;clearTimeout(V.retry);V.retry=0;var w=V.ws;V.ws=null;if(w)try{w.close()}catch(e){}vReset();V.shown=false;cv.className="";$("#cab").classList.remove("vid");$("#live").hidden=true}
 function vDecStop(){var d=V.dec;V.dec=null;V.cfg="";V.cw=0;V.ch=0;if(d)try{if(d.state!=="closed")d.close()}catch(e){}if(V.frame){try{V.frame.close()}catch(e){}V.frame=null}}
 function vReset(){vDecStop();V.seq=0;V.acked=0;V.un=0;V.codec=0;V.needKey=true;V.tsUs=0;V.next=null;V.busy=false;V.live=false;V.offAt=0}
 /* the window's own socket closed here and opened again (ms later): the picture stays until the new one comes */
@@ -904,14 +860,13 @@ function vRe(ms){var w=V.ws;V.ws=null;if(w)try{w.close()}catch(e){}vReset();vLat
 function vMsg(j){if(j.t==="hello"){V.fails=0;V.cam=j.cam;V.live=!!j.live}else if(j.t==="cam"){V.live=!!j.live}else return;
  if(V.live){V.offAt=0;return}
  if(!V.offAt)V.offAt=Date.now();vDecStop();V.needKey=true;
- ph(V.shown?"":"The window camera is not on yet. It shows here as soon as it is. 窗外鏡頭尚未開啟");if(!V.shown)shade(1)}
+ ph(V.shown?"":"目前等待窗景畫面連入…")}
 function vAck(){var w=V.ws;if(!V.seq||V.seq===V.acked||!w||w.readyState!==1)return;try{w.send(JSON.stringify({t:"ack",cam:V.cam,seq:V.seq}));V.acked=V.seq;V.un=0}catch(e){}}
 function vKey(){var w=V.ws,now=Date.now();if(now-V.keyAt<1000||!w||w.readyState!==1)return;try{w.send(JSON.stringify({t:"key",cam:V.cam}));V.keyAt=now}catch(e){}}
 setInterval(vAck,400);setInterval(function(){if(V.ws&&V.ws.readyState===1)try{V.ws.send("ping")}catch(e){}},30000);
 function vFrame(buf){if(buf.byteLength<18)return;var b=new Uint8Array(buf,0,16),d=new DataView(buf);if(b[0]!==80||b[1]!==1)return;
  var cam=b[2],codec=b[3],key=(b[4]&1)===1;if(V.cam>=0&&cam!==V.cam)return;
  V.seq=d.getUint32(12,true);V.w=d.getUint16(6,true);V.h=d.getUint16(8,true);V.dur=d.getUint16(10,true)||33;V.lastAt=Date.now();
- if(codec!==V.cl){V.cl=codec;$("#hudC").textContent=codec===2?"H.264":codec===1?"JPEG":""}
  if(++V.un>=(codec===2?8:4))vAck();
  if(codec===2){if(V.codec!==2){V.codec=2;V.next=null;V.needKey=true}vH264(buf,key);return}
  if(codec!==1)return;if(V.codec!==1){vDecStop();V.codec=1}
@@ -922,7 +877,7 @@ function vJpeg(buf){V.busy=true;var done=function(){V.busy=false;if(V.next&&V.co
  var u=URL.createObjectURL(blob),im=new Image();im.onload=function(){URL.revokeObjectURL(u);try{if(V.codec===1)paint(im,im.naturalWidth,im.naturalHeight)}catch(e){}done()};im.onerror=function(){URL.revokeObjectURL(u);done()};im.src=u}
 /* the codec string from the key frame's SPS (NAL type 7) */
 function avc(b,w){var hx=function(x){return (x|256).toString(16).slice(1)};for(var i=0;i+6<b.length;i++){if(b[i]===0&&b[i+1]===0&&b[i+2]===1){if((b[i+3]&31)===7)return "avc1."+hx(b[i+4])+hx(b[i+5])+hx(b[i+6]);i+=2}}return w>1280?"avc1.640028":"avc1.64001f"}
-function vH264(buf,key){if(typeof VideoDecoder!=="function"||typeof EncodedVideoChunk!=="function"){if(!V.nowc){V.nowc=true;ph("This browser cannot play the window camera (H.264). Try Chrome, Edge, or Safari 16.4 or later. 請改用 Chrome、Edge 或新版 Safari")}return}
+function vH264(buf,key){if(typeof VideoDecoder!=="function"||typeof EncodedVideoChunk!=="function"){if(!V.nowc){V.nowc=true;ph("這個瀏覽器無法播放窗景畫面（H.264），請改用 Chrome、Edge 或 Safari 16.4 以上版本。")}return}
  var data=new Uint8Array(buf,16);
  if(!V.dec||V.needKey||V.cw!==V.w||V.ch!==V.h){if(!key){vKey();return}if(V.retryAt&&Date.now()<V.retryAt)return;
   var codec=avc(data,V.w);
@@ -942,20 +897,10 @@ function paint(src,w,h){if(!ME||!w||!h)return;var r=cv.getBoundingClientRect(),d
  if(FULL){var q=Math.min(W/w,H/h),dw=Math.round(w*q),dh=Math.round(h*q);g2.clearRect(0,0,W,H);g2.drawImage(src,0,0,w,h,Math.round((W-dw)/2),Math.round((H-dh)/2),dw,dh)}
  else{var k=Math.max(W/w,H/h)*(ME.zoom||1),vw=W/k,vh=H/k,t=performance.now()/1000,px=Math.max(-1,Math.min(1,(ME.panX||0)+Math.sin(t/4.3)*0.03)),py=Math.max(-1,Math.min(1,(ME.panY||0)+Math.sin(t/3.1)*0.03));
   g2.drawImage(src,(w-vw)/2*(1+px),(h-vh)/2*(1+py),vw,vh,0,0,W,H)}
- if(!V.shown){V.shown=true;cv.className="on";$("#win").classList.add("vid");ph("");setTimeout(function(){if(V.shown&&SH.v>0.9)shade(0.12)},250)}
+ if(!V.shown){V.shown=true;cv.className="on";$("#cab").classList.add("vid");ph("")}
  $("#live").hidden=false}
 setInterval(function(){if(V.ws&&V.ws.readyState===1&&!V.live&&V.offAt&&Date.now()-V.offAt>30000){vRe(0);return}
- if(V.shown&&Date.now()-V.lastAt>6000){ph("The picture paused… 畫面暫停");$("#live").hidden=true}else if(V.shown&&$("#ph").textContent&&Date.now()-V.lastAt<2000){ph("");$("#live").hidden=false}},1000);
-/* the shade: dragged up or down, or tapped to open or close */
-var SH={v:1,y0:0,v0:1,moved:false,down:false};
-function shade(v){SH.v=Math.max(0,Math.min(1,v));var s=$("#shade");s.style.height=(SH.v*100)+"%";s.setAttribute("aria-valuenow",String(Math.round(SH.v*100)))}
-(function(){var s=$("#shade");
- s.addEventListener("pointerdown",function(e){SH.down=true;SH.moved=false;SH.y0=e.clientY;SH.v0=SH.v;s.classList.add("drag");try{s.setPointerCapture(e.pointerId)}catch(x){}});
- s.addEventListener("pointermove",function(e){if(!SH.down)return;var H=$("#win").getBoundingClientRect().height||1,dy=e.clientY-SH.y0;if(Math.abs(dy)>4)SH.moved=true;if(SH.moved)shade(SH.v0+dy/H)});
- var up=function(){if(!SH.down)return;SH.down=false;s.classList.remove("drag");if(!SH.moved)shade(SH.v>0.5?0.12:0.95)};
- s.addEventListener("pointerup",up);s.addEventListener("pointercancel",up);
- s.addEventListener("keydown",function(e){if(e.key==="ArrowUp"){shade(SH.v-0.1);e.preventDefault()}else if(e.key==="ArrowDown"){shade(SH.v+0.1);e.preventDefault()}else if(e.key===" "||e.key==="Enter"){shade(SH.v>0.5?0.12:0.95);e.preventDefault()}})})();
-shade(1);
+ if(V.shown&&Date.now()-V.lastAt>6000){ph("畫面暫停中…");$("#live").hidden=true}else if(V.shown&&$("#ph").textContent&&Date.now()-V.lastAt<2000){ph("");$("#live").hidden=false}},1000);
 /* hidden for a minute: the window closes (Polaris Cam sends nothing for it) and the seat is no longer kept; back: at once */
 document.addEventListener("visibilitychange",function(){clearTimeout(hidT);if(document.hidden){hidT=setTimeout(function(){if(document.hidden)vClose()},60000);clearTimeout(pollT);pollT=0}else{poll().then(function(){if(ME)vOpen()})}});
 poll()})();

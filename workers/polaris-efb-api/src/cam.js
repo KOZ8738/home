@@ -464,8 +464,9 @@ export class CamRelay {
     if (fr.key) { this.gop[c] = n > GOP_BYTES ? { frames: [], bytes: 0, cut: true } : { frames: [fr], bytes: n, cut: false }; return; }
     const g = this.gop[c];
     if (!g || g.cut || !g.frames.length) return;     /* no key frame to start from */
-    /* another size, and not a key frame: nothing kept starts it */
-    if (fr.w !== g.frames[0].w || fr.h !== g.frames[0].h) { g.cut = true; g.frames = []; g.bytes = 0; return; }
+    /* another size, and not a key frame: nothing kept starts it, and pages already open cannot decode it either, so a
+       key frame of that size is asked for at once (at most once a second, as any) */
+    if (fr.w !== g.frames[0].w || fr.h !== g.frames[0].h) { g.cut = true; g.frames = []; g.bytes = 0; this.requestKey(c, now); return; }
     if (g.frames.length + 1 > GOP_FRAMES || g.bytes + n > GOP_BYTES) { g.cut = true; g.frames = []; g.bytes = 0; return; }
     g.frames.push(fr); g.bytes += n;
   }

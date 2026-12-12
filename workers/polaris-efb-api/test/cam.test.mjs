@@ -496,7 +496,7 @@ await test('H.264 <-> JPEG on the same camera: what is kept and each page\'s flo
   assert.equal(R.relay.flow.size, 0); assert.equal(p2.closed, null);
 });
 
-await test('H.264 GOP and the size (後台畫質): a hello giving a camera another size than its GOP drops it, and a page opening then asks for a key frame; a hello taken after the new size\'s key frame keeps that GOP; a frame of another size that is not a key frame cuts it', async () => {
+await test('H.264 GOP and the size (後台畫質): a hello giving a camera another size than its GOP drops it, and a page opening then asks for a key frame; a hello taken after the new size\'s key frame keeps that GOP; a hello without sizes drops nothing; a frame of another size that is not a key frame cuts it and asks for a key frame', async () => {
   const R = mkRelay(), t = (await state(R, 'dir')).token, p = await pubJoin(R, t);
   const hello = (name, w, h) => send(R, p, JSON.stringify({ t: 'hello', v: '0.3.2', mode: 'h264', cams: [{ i: 0, name, codec: 'h264', w, h }] }));
   await hello('Cockpit', 960, 540);
@@ -517,9 +517,16 @@ await test('H.264 GOP and the size (後台畫質): a hello giving a camera anoth
   await hello('Cockpit 4', 960, 540); assert.equal(R.relay.gop[0], null);
   await send(R, p, h264({ key: true, seq: 8, w: 1920, h: 1080 }));
   await hello('Cockpit 5', 1920, 1080); assert.deepEqual(R.relay.gop[0].frames.map((f) => f.seq), [8]);
-  /* a frame of another size that is not a key frame: nothing at that size to start from, the GOP is cut */
+  /* a hello without sizes (an older Polaris Cam) drops nothing */
+  await send(R, p, JSON.stringify({ t: 'hello', v: '0.3.1', mode: 'h264', cams: [{ i: 0, name: 'Cockpit 6', codec: 'h264' }] }));
+  assert.deepEqual(R.relay.gop[0].frames.map((f) => f.seq), [8]);
+  /* a frame of another size that is not a key frame: nothing at that size to start from, the GOP is cut, and a key
+     frame is asked for at once; a page opening then gets no broken GOP */
+  NOW += 1001; const asked = keysTo(p).length;
   await send(R, p, h264({ seq: 9, w: 1280, h: 720 }));
   assert.equal(R.relay.gop[0].cut, true); assert.equal(R.relay.gop[0].frames.length, 0);
+  assert.equal(keysTo(p).length, asked + 1);
+  const late2 = await viewer(R, 'view'); assert.equal(late2.bins().filter((b) => camOf(b) === 0).length, 0);
   /* a key frame of that size starts it again */
   await send(R, p, h264({ key: true, seq: 10, w: 1280, h: 720 })); assert.deepEqual(R.relay.gop[0].frames.map((f) => f.seq), [10]);
 });

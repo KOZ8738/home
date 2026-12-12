@@ -35,7 +35,9 @@ std::vector<unsigned char> parameter_sets(const unsigned char* data, std::size_t
 // without its SPS or PPS gets sequence_header (Annex-B SPS + PPS) in front,
 // after an access unit delimiter when it starts with one.
 bool complete_key_frame(std::vector<unsigned char>& frame, const std::vector<unsigned char>& sequence_header);
-// The bit rate for a size: 2.0 Mbit/s at 960 x 540, 1.2 at 640 x 360, by area between and beyond.
+// The bit rate for a size: 2.0 Mbit/s at 960 x 540, 1.2 at 640 x 360, by area
+// between; beyond 960 x 540 by area to the power 0.8 (3.2 at 1280 x 720, 6.1 at
+// 1920 x 1080), at most 12.
 unsigned h264_bitrate(unsigned width, unsigned height) noexcept;
 // Whether this computer has a hardware H.264 encoder at all (none is opened).
 // COM has to be set up on the calling thread.

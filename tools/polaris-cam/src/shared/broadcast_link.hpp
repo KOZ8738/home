@@ -21,8 +21,8 @@ inline constexpr wchar_t LinkName[] = L"Local\\PolarisCam.Link.4";
 // window need not poll for it.
 inline constexpr wchar_t FrameEventName[] = L"Local\\PolarisCam.Frame.4";
 // The prototype's own version, beside the Taxi Cam version it is built on.
-#define POLARIS_CAM_VERSION "0.3.1"
-#define POLARIS_CAM_VERSION_WIDE L"0.3.1"
+#define POLARIS_CAM_VERSION "0.3.2"
+#define POLARIS_CAM_VERSION_WIDE L"0.3.2"
 inline constexpr std::uint32_t LinkMagic = 0x4D434C50;  // "PLCM"
 // Each version's block is "Local\PolarisCam.Link.<version>".
 // 1: 0.1.0 and 0.1.1, and the 0.1.0 builds with the guarded status text

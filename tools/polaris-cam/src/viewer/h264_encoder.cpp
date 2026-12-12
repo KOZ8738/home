@@ -11,6 +11,7 @@
 #include <codecapi.h>
 #include <icodecapi.h>
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -212,7 +213,7 @@ unsigned h264_bitrate(unsigned width, unsigned height) noexcept {
   else if (area <= Large)
     rate = 1200000.0 + (2000000.0 - 1200000.0) * (area - Small) / (Large - Small);
   else
-    rate = 2000000.0 * area / Large;
+    rate = 2000000.0 * std::pow(area / Large, 0.8);  // less than by area: about 3.2 Mbit/s at 720p, 6.1 at 1080p
   return static_cast<unsigned>(std::clamp(rate, 200000.0, 12000000.0));
 }
 

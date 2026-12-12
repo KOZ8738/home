@@ -9,9 +9,11 @@
 // DPAPI, buys a one-use ticket from POST /api/nav/ticket for
 // /live/cam/pilot/ws?ticket=). Over it go a hello
 // that lists the cameras, a "ping" every 25 s, and, only while someone in the
-// back office watches, each camera at most 960 x 540: as H.264 from the
-// graphics card's own encoder, up to 30 a second (h264_encoder.hpp), or, where
-// there is none or it fails, as JPEG pictures, about five a second. Nothing of
+// back office watches, each camera: as H.264 from the graphics card's own
+// encoder, up to 30 a second (h264_encoder.hpp), fitted into 960 x 540,
+// 1280 x 720 or 1920 x 1080 as the window chooses (set_quality), or, where
+// there is none or it fails, as JPEG pictures of at most 960 x 540, about five
+// a second. Nothing of
 // it runs on the window's thread but the copy of a picture out of the GPU,
 // which never waits for the GPU (maybe_capture).
 //
@@ -20,7 +22,8 @@
 // the one before has gone on. A JPEG is made from it when it is its turn to be
 // sent, so a slow network drops JPEG pictures and never queues them. H.264
 // pictures are made on the camera's own thread as they come and wait in the
-// camera's queue (at most 30, about a second, and 512 KB): one that would not
+// camera's queue (at most 30, about a second, and 512 KB or about 1.25 s of its
+// bit rate, whichever is more): one that would not
 // fit empties the queue, and nothing more is sent of that camera until the
 // key picture asked for at once has come, so the back office never gets a
 // picture it cannot decode.
@@ -52,7 +55,13 @@ class ReplayBuffer;
 namespace polaris_cam::remote {
 inline constexpr unsigned Cams = 4;
 inline constexpr std::size_t HeaderSize = 16;
-inline constexpr unsigned MaximumWidth = 960;  // wider pictures are halved (2 x 2 average)
+inline constexpr unsigned MaximumWidth = 960;  // JPEG: wider pictures are halved (2 x 2 average)
+// The H.264's size, as the window chooses it (set_quality): the picture fitted
+// into 960 x 540, 1280 x 720 or 1920 x 1080 (540, 720 or 1080 lines), its
+// shape kept, never made larger. The JPEG stays at most 960 wide whatever it is.
+inline constexpr unsigned DefaultQuality = 540;
+// 540, 720 or 1080; anything else is DefaultQuality.
+unsigned valid_quality(unsigned lines) noexcept;
 inline constexpr std::size_t MaximumMessage = 1u << 20;  // header and picture, as the relay takes them
 
 enum class Codec : unsigned char { jpeg = 1, h264 = 2 };
@@ -149,7 +158,9 @@ void write_header(unsigned char* out,
 struct CamInfo {
   bool on = false;
   std::wstring name;
-  unsigned width = 0, height = 0;  // the size sent (output_size)
+  // set_cams takes the camera's own picture size; the hello gives the size sent
+  // (h264_output_size at the quality for H.264, output_size for JPEG).
+  unsigned width = 0, height = 0;
   Codec codec = Codec::jpeg;       // how it is sent (RemoteStream fills it in)
 };
 std::string utf8(std::wstring_view text);
@@ -164,8 +175,11 @@ int watch_count(std::string_view message);
 // cam of {"t":"key","cam":<0..3>} (a key picture of it, now); -1 for any other message.
 int key_request(std::string_view message);
 
-// The size a picture is sent at: halved while wider than MaximumWidth.
+// The size a JPEG is sent at: halved while wider than MaximumWidth.
 void output_size(unsigned width, unsigned height, unsigned& out_width, unsigned& out_height) noexcept;
+// The size an H.264 is sent at: fitted into the quality's 16:9 box (valid_quality),
+// the shape kept, never larger than the picture, both even.
+void h264_output_size(unsigned width, unsigned height, unsigned quality, unsigned& out_width, unsigned& out_height) noexcept;
 // 32-bit BGRA rows to 24-bit BGR at output_size, averaging 2 x 2 when halved.
 void shrink_to_bgr(const unsigned char* bgra,
                    unsigned width,
@@ -193,9 +207,9 @@ struct Options {
   unsigned frame_interval_ms = 200;  // per camera, as JPEG
   unsigned h264_interval_ms = 33;    // per camera, as H.264 (the bridge's own rate, at most 30 fps)
   bool prefer_h264 = true;           // false: JPEG only
-  unsigned h264_bitrate = 0;         // 0: h264_bitrate (2.0 Mbit/s at 960 x 540)
+  unsigned h264_bitrate = 0;         // 0: h264_bitrate (2.0 Mbit/s at 960 x 540, about 6 at 1920 x 1080)
   unsigned queue_frames = 30;        // a camera's H.264 waiting to be sent: about 1 s
-  std::size_t queue_bytes = 512 * 1024;
+  std::size_t queue_bytes = 512 * 1024;  // at least; about 1.25 s of a higher bit rate
   unsigned fail_h264_after = 0;  // for the test: an encoder failure after this many pictures (0 never)
   unsigned silence_ms = 70000;       // nothing heard for this long: the connection is gone
   unsigned first_retry_ms = 1000, last_retry_ms = 15000;
@@ -219,8 +233,14 @@ class RemoteStream {
   // On or off, and the link. Connects again only when either changed. On with
   // no link (or only spaces): the automatic mode, as Polaris Navdata's pilot.
   void configure(bool enabled, std::wstring_view url);
-  // The cameras the hello lists; it is sent again when they change.
+  // The cameras the hello lists, each with its own picture size; it is sent
+  // again when they change.
   void set_cams(const std::array<CamInfo, Cams>& cams);
+  // The H.264's size (DefaultQuality, 720 or 1080 lines). Each open encoder is
+  // made again at the new size with its next picture, which is a key picture;
+  // the hello says the new size.
+  void set_quality(unsigned lines);
+  unsigned quality() const noexcept { return quality_.load(); }
   // The simulator's graphics card: the H.264 encoders open on it.
   void set_adapter(LUID adapter);
   // Called after a camera's picture went to its windows. Copies it to a
@@ -289,6 +309,8 @@ class RemoteStream {
     unsigned width = 0, height = 0;
     bool bgra = false;
     unsigned width_sent = 0, height_sent = 0;  // the H.264's (the encoder's output)
+    std::size_t queue_limit = 0;  // the H.264 queue's bytes at its bit rate (0: Options::queue_bytes)
+    unsigned size_epoch = 0;      // quality_epoch_ its encoder was opened for
     bool full = false;  // waiting to be sent
     std::uint64_t taken_ms = 0;
     std::uint64_t taken_qpc_us = 0;  // the same moment on the shared clock (replay_buffer.hpp)
@@ -392,7 +414,10 @@ class RemoteStream {
   std::condition_variable wake_;
   std::array<Slot, Cams> slots_{};
   std::array<Queue, Cams> queues_{};
-  std::array<CamInfo, Cams> cams_{};
+  std::array<CamInfo, Cams> sources_{};  // as set_cams was given them
+  std::array<CamInfo, Cams> cams_{};     // as the hello gives them (build_hello_locked)
+  std::atomic<unsigned> quality_{DefaultQuality};  // changed under mutex_, with quality_epoch_
+  unsigned quality_epoch_ = 0;  // one more each quality: older pictures are not sent after the new hello
   std::array<Codec, Cams> codecs_{};
   std::array<bool, Cams> h264_failed_{};
   std::array<bool, Cams> key_wanted_{};

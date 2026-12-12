@@ -1011,7 +1011,7 @@ main#bc{display:block;max-width:1480px}main#bc[hidden]{display:none!important}
 .lv-f .fw-cb{display:inline-flex;align-items:center;gap:4px;margin-left:8px;padding:1px 6px;border-radius:4px;font:600 10px Jost,system-ui,sans-serif;letter-spacing:.08em;color:var(--green);background:color-mix(in srgb,#30A46C 14%,transparent);vertical-align:2px}
 .fo-camh{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}.fo-camh h4{margin:0}
 .fo-camb{display:flex;gap:4px}.fo-camb button{margin:0;padding:3px 10px;font-size:12px;height:26px}
-.fo-camst{margin-left:0}.fo-cg{gap:8px;margin-top:10px}.fo-cg .bc-cc{padding:6px}
+.fo-camst{margin-left:0;align-items:center;gap:6px 10px}.fo-camm{font-size:12.5px;color:var(--label);font-variant-numeric:tabular-nums;min-width:0}.fo-cg{gap:8px;margin-top:10px}.fo-cg .bc-cc{padding:6px}
 .fo-cg .bc-cap{gap:6px;margin-bottom:6px;min-height:18px}.fo-cg .bc-cap b{font-size:10.5px}.fo-cg .bc-cap span{font-size:12.5px}.fo-cg:not(.one) .bc-cap em{display:none}
 @media(max-width:600px){.fo-cg,.fo-cg.one{grid-template-columns:minmax(0,1fr)}}
 /* one camera on: that camera, large (the others are not drawn) */
@@ -4109,7 +4109,9 @@ function fwCamCard(){const p=FW_CAM.pilot,fl=!!FO.f,fc=$("#foCam"),gc=$("#fwCamG
  fwCamStrip()}
 function fwCamUi(){const st=$("#foCamSt");if(!st)return;const p=FW_CAM.pilot,V=FWV,P=V.pub||{},ch=(cls,t)=>'<span class="bc-c '+cls+'"><i></i>'+esc(t)+"</span>";
  const n=(P.cams||[]).filter(k=>k.on!==false).length;
- st.innerHTML=FW_CAM.paused?ch("","Paused"):V.ws&&V.role?(P.on?ch("ok","Online")+(P.v?ch("","v"+P.v):"")+ch("",V.mode())+(n?ch("",n+" camera"+(n===1?"":"s")):"")+ch("",V.watchers+" watching"):ch("bad","Offline")+(FW_CAM.manual?ch("","Waiting for Polaris Cam"):"")):V.want?ch("","Connecting…"):fwCamOn(p)?ch("ok","Online"):ch("bad","Offline");
+ /* one light, for the state; what is known about the stream as plain text beside it (a grey light reads as "off") */
+ const meta=L=>{L=L.filter(Boolean);return L.length?'<span class="fo-camm">'+L.map(esc).join(" · ")+"</span>":""};
+ st.innerHTML=FW_CAM.paused?ch("","Paused"):V.ws&&V.role?(P.on?ch("ok","Online")+meta([P.v?"v"+P.v:"",V.mode(),n?n+" camera"+(n===1?"":"s"):"",V.watchers+" watching"]):ch("bad","Offline")+meta([FW_CAM.manual?"Waiting for Polaris Cam":""])):V.want?ch("","Connecting…"):fwCamOn(p)?ch("ok","Online"):ch("bad","Offline");
  const wait=V.want&&FW_CAM.manual&&!P.on,b=$("#foCamGo");if(b){b.textContent=wait?"Cancel":V.want?"Pause":FW_CAM.paused||fwCamOn(p)?"Watch":"Connect";
   b.title=wait?"Stop waiting for their Polaris Cam":V.want?"Stop the pictures: their PC sends nothing then":fwCamOn(p)?"See the cockpit cameras":"Wait for their Polaris Cam to come on, and show it then"}
  const g=$("#foCamG");if(g)g.hidden=!V.want;

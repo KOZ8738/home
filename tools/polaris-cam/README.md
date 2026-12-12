@@ -31,6 +31,7 @@ cockpit displays then. With the broadcast off it behaves as Taxi Cam does.
 | `src/camera/view_clip.hpp`, `.cpp`, `src/camera/probe.hpp`, `.cpp` | `limit_camera_far` caps the far distances each camera view is given (the main view's) at the broadcast's draw distance, set through `request_scene_draw_distance`; `plausible_camera_clip` moved into the header. |
 | `src/viewer/` (new) | `polaris-cam.exe`, the window: settings, a 2×2 preview, an output window per camera (each remembers where it was), camera positions with presets the user can replace per aircraft. Direct3D 11, copies only. |
 | `src/viewer/remote_stream.hpp`, `.cpp`, `h264_encoder.hpp`, `.cpp` (new) | The cameras sent to the website's back office ("後台監看") over one WebSocket to its relay: at most 960×540, as H.264 from the graphics card's own encoder (Media Foundation), or as JPEG where there is none; only while someone there watches. With no link, the automatic mode: as the pilot Polaris Navdata on the PC is paired as (its key from `%LOCALAPPDATA%\Polaris Navdata\cloud.json`, under the Windows user's DPAPI, buys a one-use ticket at `POST /api/nav/ticket` for `/live/cam/pilot/ws`); a link may be the Broadcast one or a pilot's own (`/live/cam/p/<pilot>/<token>`). |
+| `src/viewer/replay_buffer.hpp`, `.cpp`, `mp4_muxer.hpp`, `.cpp`, `replay_server.hpp`, `.cpp` (new); `remote_stream.hpp`, `.cpp`, `viewer.cpp` | The instant replay (Black Box Theater, phase 1): the last 60 s of the replay cameras' H.264 (the back office's encoder, kept open for it while the broadcast is on), each picture stamped on Windows' QueryPerformanceCounter in microseconds, the clock Node's `process.hrtime` reads too; at most 128 MB, let go a whole group of pictures at a time. Polaris Navdata asks for a clip around the touchdown on `127.0.0.1:2051` (`GET /replay/status`, `POST /replay/clip`), with the token Polaris Cam writes at each start to `%LOCALAPPDATA%\Polaris Cam\replay.json`; a request with an `Origin` (a web page's) or another `Host` is refused. The clip is written as an `.mp4` (no library: `ftyp`, `moov`, `mdat`, the real picture times) to `%LOCALAPPDATA%\Polaris Cam\replays`, the last 20 kept. Settings in the ini's `[replay]`. |
 | `src/app/companion.cpp`, `app.rc`, `src/bridge/bridge.rc` | The title and file descriptions say it is the Polaris Cam build; the updater is off; Report a bug, What's new and the GitHub link are left out, as they lead to Taxi Cam's own public tracker and notes (a report there asks for a zip of the user's logs and profiles). |
 | `src/app/launcher.hpp` | The bridge's entry point is read from the export table of the image MSFS has loaded (`loaded_export_rva`), not from the DLL now on disk at that path, which may have been replaced since. |
 | `src/bridge/crash_evidence.hpp` | The arm-time copy of the simulator's code around the renderer fault reads the image's headers and sections only where VirtualQuery shows them readable, region by region (a guard or no-access page is skipped), and is written once per simulator build. |
@@ -50,7 +51,8 @@ On Linux, with the llvm-mingw release Taxi Cam pins
     LLVM_MINGW=/path/to/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64 ./build-linux.sh out
 
 It makes `taxi-cam.exe`, `taxi-camera-bridge.dll`, `polaris-cam.exe` and `polaris-cam-selftest.exe` in `out`; named as a
-target, `remotetest` also makes `polaris-cam-remote-test.exe`, the back-office stream against a stand-in relay.
+target, `remotetest` also makes `polaris-cam-remote-test.exe`, the back-office stream against a stand-in relay, and
+`replaytest` `polaris-cam-replay-test.exe`, the instant replay.
 `.github/workflows/build-polaris-cam.yml` does this on every change, tests the result on Windows and publishes it.
 
 ## Test
@@ -69,6 +71,12 @@ what the screen shows (kept on the `polaris-cam-test` release), and reads each c
 Taxi Cam's own validation, which covers what it does with the broadcast off; then, on Taxi Cam's fixture,
 `test/broadcast_runtime_validation.cpp`: a stand-in simulator queue draws four camera outputs, submits them through the
 real capture manager, and `scene_runtime::service` has to bring each snapshot to its camera's shared picture.
+
+`polaris-cam-replay-test.exe` tests the instant replay on Windows: the shared clock against Node's, the buffer, the
+`.mp4` (every box, and decoded by Media Foundation, and by FFmpeg when `ffprobe` is on the PATH), the door on 127.0.0.1
+(the token, `Origin`, `Host`, a clip asked for before its end) and, with a hardware H.264 encoder, the encoder kept for
+it. Its `--serve` mode stands in for the window in Polaris Navdata's `test_replay_flight.js`
+(`POLARIS_CAM_REPLAY_TEST_EXE`).
 
 What none of them can show is the part inside the simulator: the views at this size, their cost, and how long it runs.
 That is tested by flying.

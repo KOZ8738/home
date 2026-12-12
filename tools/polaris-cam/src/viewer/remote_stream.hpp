@@ -24,6 +24,12 @@
 // fit empties the queue, and nothing more is sent of that camera until the
 // key picture asked for at once has come, so the back office never gets a
 // picture it cannot decode.
+//
+// The same encoders feed the instant replay (replay_buffer.hpp): a camera
+// whose replay is on (set_replay) is taken, encoded and kept there with the
+// moment it was taken (QueryPerformanceCounter, in microseconds) whether or
+// not anyone watches, or the back office is on at all; one that is also sent
+// is encoded once, for both. The encoders run while either needs them.
 #pragma once
 #include <d3d11_1.h>
 #include <windows.h>
@@ -38,6 +44,10 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+
+namespace polaris_cam::replay {
+class ReplayBuffer;
+}
 
 namespace polaris_cam::remote {
 inline constexpr unsigned Cams = 4;
@@ -231,6 +241,12 @@ class RemoteStream {
   bool submit_bgra(unsigned cam, const unsigned char* bgra, unsigned width, unsigned height, std::size_t stride, std::uint64_t now);
   // Before the Direct3D device goes: the copies made on it.
   void release_gpu();
+  // The instant replay: each camera in mask (bit 0 the first) has its H.264
+  // kept in buffer, its encoder open for it even with nobody watching (or the
+  // back office off). Null or 0: none. A camera taken out of the mask has what
+  // was kept of it let go. buffer has to outlive this, or be set to null first.
+  void set_replay(replay::ReplayBuffer* buffer, unsigned mask);
+  unsigned replay_mask() const noexcept { return replay_mask_.load(); }
   // Each pass of the window: the copies the GPU has made since, read without
   // waiting for the camera's next picture (which at 5 fps is 200 ms away).
   void poll(ID3D11Device* device, ID3D11DeviceContext* context);
@@ -275,6 +291,7 @@ class RemoteStream {
     unsigned width_sent = 0, height_sent = 0;  // the H.264's (the encoder's output)
     bool full = false;  // waiting to be sent
     std::uint64_t taken_ms = 0;
+    std::uint64_t taken_qpc_us = 0;  // the same moment on the shared clock (replay_buffer.hpp)
     double due_ms = 0;  // the next may be taken from then (less a little)
     bool taken = false;
     std::uint32_t seq = 0;  // the last sent; never reset, so a viewer never sees it go back
@@ -294,6 +311,7 @@ class RemoteStream {
     UINT width = 0, height = 0;
     bool pending = false;  // copied, not read yet
     std::uint64_t copied_ms = 0;
+    std::uint64_t copied_qpc_us = 0;
   };
   struct Outcome {
     bool upgraded = false;
@@ -327,7 +345,12 @@ class RemoteStream {
   void handle_text(std::string_view message);
   void abort_handles();
   void encode_loop(unsigned cam);
-  bool h264_needed_locked(unsigned cam) const;
+  void start_encoders();  // the window's thread: running from now on (once is enough)
+  void stop_encoders();   // the window's thread
+  bool encoders_stopping() const noexcept { return encoders_stop_.load(); }
+  bool replay_on(unsigned cam) const noexcept { return cam < Cams && ((replay_mask_.load() >> cam) & 1u); }
+  bool network_h264_locked(unsigned cam) const;  // its H.264 goes to the back office now
+  bool h264_needed_locked(unsigned cam) const;   // there, or to the replay
   bool push_locked(unsigned cam, const std::vector<unsigned char>& data, bool key);  // true: a key picture is wanted
   void restart_h264_locked();  // a new connection or viewer: nothing until a key picture
   void fall_back_locked(unsigned cam, const std::wstring& why);
@@ -337,6 +360,7 @@ class RemoteStream {
   bool stopping() const noexcept { return stop_.load(); }
   bool wants_locked(unsigned cam, std::uint64_t now) const;
   bool sending() const noexcept;
+  bool capturing_locked(unsigned cam) const;  // its pictures are taken: sent, or kept for the replay
   void read_copy(unsigned cam, ID3D11DeviceContext* context);
   bool store(unsigned cam,
              const unsigned char* bgra,
@@ -344,6 +368,7 @@ class RemoteStream {
              unsigned height,
              std::size_t stride,
              std::uint64_t taken_ms,
+             std::uint64_t taken_qpc_us,
              bool take);
   void take_locked(unsigned cam, std::uint64_t now);
 
@@ -353,6 +378,8 @@ class RemoteStream {
   std::atomic<std::uint64_t> frames_sent_{0}, bytes_sent_{0};
   std::atomic<unsigned> connections_{0};
   std::atomic<bool> stop_{false};
+  std::atomic<bool> encoders_stop_{false};  // the encoders' own: they outlive the connection while the replay needs them
+  std::atomic<unsigned> replay_mask_{0};
   std::atomic<std::uint64_t> heard_ms_{0};
   std::atomic<bool> auto_{false};
   std::atomic<unsigned> tickets_{0};
@@ -382,6 +409,7 @@ class RemoteStream {
   unsigned close_code_ = 0;
   std::string key_pilot_;    // the automatic mode's pilot, as Navdata's key says
   std::string relay_pilot_;  // as the relay said ({"t":"id"})
+  replay::ReplayBuffer* replay_ = nullptr;  // where set_replay's cameras are kept
   void* session_ = nullptr;  // HINTERNET, as the rest
   void* connection_ = nullptr;
   void* request_ = nullptr;

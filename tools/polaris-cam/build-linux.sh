@@ -10,6 +10,8 @@
 #                         selftest polaris-cam-selftest.exe, run by the build on Windows (test/selftest.cpp)
 #         and, only when named: remotetest polaris-cam-remote-test.exe, the back-office stream (H.264 on this computer's
 #                         graphics card, and JPEG) against a stand-in relay in Node (test/remote_stream_test.cpp)
+#                         replaytest polaris-cam-replay-test.exe, the instant replay: the shared clock, the buffer, the
+#                         .mp4, the 127.0.0.1 door, and the encoder kept for it (test/replay_test.cpp)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")" && pwd)
 OUT=${1:?out dir}; shift
@@ -48,6 +50,9 @@ LIBS=(-ld3d12 -ldxgi -ldxguid -ld3dcompiler)
 # Media Foundation, for the back office's H.264 (src/viewer/h264_encoder.cpp). The viewer and remotetest also take
 # crypt32: CryptUnprotectData, for Polaris Navdata's pairing in the automatic mode (src/viewer/remote_stream.cpp).
 MEDIA=(-lmfplat -lmfuuid -lmf)
+# The instant replay (src/viewer/replay_*.cpp, mp4_muxer.cpp): the buffer the encoders feed, the .mp4, and the
+# 127.0.0.1 door for Polaris Navdata (Winsock; bcrypt for its token).
+REPLAY=(src/viewer/replay_buffer.cpp src/viewer/mp4_muxer.cpp src/viewer/replay_server.cpp)
 # Every program and the bridge: a reproducible image, and the DLLs they import
 # at load time (version, winhttp, dxgi, ...) only from System32
 # (LOAD_LIBRARY_SEARCH_SYSTEM32), never from the folder the download was
@@ -92,8 +97,9 @@ fi
 if wants viewer; then
   "$WINDRES" -I "$OUT/generated" -I "$ROOT/src/viewer" -i "$ROOT/src/viewer/viewer.rc" -O coff -o "$OUT/obj/viewer.res.o"
   "$CXX" "${COMMON[@]}" -municode -mwindows "$ROOT/src/viewer/viewer.cpp" "$ROOT/src/viewer/remote_stream.cpp" \
-    "$ROOT/src/viewer/h264_encoder.cpp" "$OUT/obj/viewer.res.o" -ld3d11 -ldxgi -ldxguid -lcomctl32 -lshell32 -lole32 -loleaut32 -lgdi32 \
-    -lwinhttp -lwindowscodecs -lcrypt32 -ldwmapi -luxtheme -lgdiplus "${MEDIA[@]}" "${LINK[@]}" -o "$OUT/polaris-cam.exe"
+    "$ROOT/src/viewer/h264_encoder.cpp" "${REPLAY[@]/#/$ROOT/}" "$OUT/obj/viewer.res.o" -ld3d11 -ldxgi -ldxguid -lcomctl32 -lshell32 \
+    -lole32 -loleaut32 -lgdi32 -lwinhttp -lwindowscodecs -lcrypt32 -ldwmapi -luxtheme -lgdiplus "${MEDIA[@]}" -lws2_32 -lbcrypt \
+    "${LINK[@]}" -o "$OUT/polaris-cam.exe"
   echo "built polaris-cam.exe"
 fi
 if wants selftest; then
@@ -105,7 +111,13 @@ if wants selftest; then
 fi
 if wants remotetest; then
   "$CXX" "${COMMON[@]}" "$ROOT/test/remote_stream_test.cpp" "$ROOT/src/viewer/remote_stream.cpp" "$ROOT/src/viewer/h264_encoder.cpp" \
-    -ld3d11 -ldxgi -ldxguid -lole32 -loleaut32 -lwinhttp -lwindowscodecs -lcrypt32 "${MEDIA[@]}" "${LINK[@]}" \
-    -o "$OUT/polaris-cam-remote-test.exe"
+    "${REPLAY[@]/#/$ROOT/}" -ld3d11 -ldxgi -ldxguid -lole32 -loleaut32 -lwinhttp -lwindowscodecs -lcrypt32 "${MEDIA[@]}" -lws2_32 -lbcrypt \
+    "${LINK[@]}" -o "$OUT/polaris-cam-remote-test.exe"
   echo "built polaris-cam-remote-test.exe"
+fi
+if wants replaytest; then
+  "$CXX" "${COMMON[@]}" -municode "$ROOT/test/replay_test.cpp" "$ROOT/src/viewer/remote_stream.cpp" "$ROOT/src/viewer/h264_encoder.cpp" \
+    "${REPLAY[@]/#/$ROOT/}" -ld3d11 -ldxgi -ldxguid -lole32 -loleaut32 -lwinhttp -lwindowscodecs -lcrypt32 "${MEDIA[@]}" -lmfreadwrite \
+    -lws2_32 -lbcrypt "${LINK[@]}" -o "$OUT/polaris-cam-replay-test.exe"
+  echo "built polaris-cam-replay-test.exe"
 fi

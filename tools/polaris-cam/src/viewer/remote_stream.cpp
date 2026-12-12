@@ -13,6 +13,7 @@
 #include <cstring>
 #include "../shared/broadcast_link.hpp"
 #include "h264_encoder.hpp"
+#include "replay_buffer.hpp"
 
 namespace polaris_cam::remote {
 namespace {
@@ -767,6 +768,7 @@ bool send_text(HINTERNET socket, std::string_view text) {
 // --- the connection ------------------------------------------------------------
 RemoteStream::~RemoteStream() {
   stop();
+  stop_encoders();
   release_gpu();
 }
 
@@ -822,14 +824,64 @@ void RemoteStream::start(const Endpoint& endpoint) {
   watchers_ = 0;
   set_state(State::connecting);
   worker_ = std::thread([this, endpoint] { run(endpoint); });
-  if (options_.prefer_h264)
+  start_encoders();  // (already running when the replay has them)
+}
+
+void RemoteStream::start_encoders() {
+  if (!options_.prefer_h264 || encoders_[0].joinable())
+    return;
+  encoders_stop_ = false;
+  for (unsigned cam = 0; cam < Cams; ++cam)
+    encoders_[cam] = std::thread([this, cam] { encode_loop(cam); });
+}
+
+void RemoteStream::stop_encoders() {
+  if (!encoders_[0].joinable())
+    return;
+  encoders_stop_ = true;
+  {
+    std::lock_guard lock(mutex_);
+    wake_.notify_all();
+  }
+  for (auto& encoder : encoders_)
+    if (encoder.joinable())
+      encoder.join();
+}
+
+void RemoteStream::set_replay(replay::ReplayBuffer* buffer, unsigned mask) {
+  mask = buffer ? mask & ((1u << Cams) - 1) : 0;
+  replay::ReplayBuffer* old = nullptr;
+  unsigned gone = 0;
+  {
+    std::lock_guard lock(mutex_);
+    const unsigned before = replay_mask_.load();
+    if (buffer == replay_ && mask == before)
+      return;
+    old = replay_;
+    gone = old != buffer ? before : before & ~mask;
     for (unsigned cam = 0; cam < Cams; ++cam)
-      encoders_[cam] = std::thread([this, cam] { encode_loop(cam); });
+      if (((mask >> cam) & 1u) && !(((before >> cam) & 1u) && buffer == replay_))
+        key_wanted_[cam] = true;  // its first picture kept is a key picture
+    replay_ = buffer;
+    replay_mask_ = mask;
+    wake_.notify_all();  // an encoder no longer needed closes
+  }
+  // (after the lock: no encoder appends to old once replay_ changed)
+  for (unsigned cam = 0; cam < Cams; ++cam)
+    if (old && (gone >> cam) & 1u)
+      old->clear(cam);
+  if (mask)
+    start_encoders();
+  else if (!worker_.joinable())
+    stop_encoders();
 }
 
 void RemoteStream::stop() {
-  if (!worker_.joinable())
+  if (!worker_.joinable()) {
+    if (!replay_mask_.load())
+      stop_encoders();
     return;
+  }
   const bool connected = state_.load() == State::connected;
   stop_ = true;
   {
@@ -850,10 +902,15 @@ void RemoteStream::stop() {
     }
   }
   worker_.join();
-  for (auto& encoder : encoders_)
-    if (encoder.joinable())
-      encoder.join();
   watchers_ = 0;
+  // The encoders stay while the replay needs them (each closes what the back
+  // office alone had open); otherwise they go with the connection.
+  if (!replay_mask_.load()) {
+    stop_encoders();
+  } else {
+    std::lock_guard lock(mutex_);
+    wake_.notify_all();
+  }
 }
 
 void RemoteStream::abort_handles() {
@@ -1411,14 +1468,23 @@ void RemoteStream::handle_text(std::string_view message) {
     wake_.notify_all();
   } else if (watchers > 0 && before == 0) {
     std::lock_guard lock(mutex_);
+    // An encoder the replay kept open is mid-stream: the first viewer starts
+    // from a key picture at once, as from a newly opened one.
+    for (unsigned cam = 0; cam < Cams; ++cam)
+      if (replay_on(cam))
+        key_wanted_[cam] = true;
     wake_.notify_all();
   }
 }
 
 // --- H.264 ---------------------------------------------------------------------
-// A camera's encoder is open only while it is watched over a connection.
-bool RemoteStream::h264_needed_locked(unsigned cam) const {
+// A camera's encoder is open only while it is watched over a connection, or
+// its replay is on.
+bool RemoteStream::network_h264_locked(unsigned cam) const {
   return codecs_[cam] == Codec::h264 && state_.load() == State::connected && watchers_.load() > 0 && !unwatched_;
+}
+bool RemoteStream::h264_needed_locked(unsigned cam) const {
+  return network_h264_locked(cam) || (codecs_[cam] == Codec::h264 && replay_on(cam) && replay_);
 }
 
 // Whatever waits goes, and each camera starts again from a key picture.
@@ -1506,6 +1572,20 @@ void RemoteStream::encode_loop(unsigned cam) {
   unsigned in_width = 0, in_height = 0, out_width = 0, out_height = 0;
   LUID used{};
   std::uint64_t encoded = 0;
+  // Each picture's moment on the shared clock, by the time given to the
+  // encoder (its outputs carry that time back; usually the picture just given).
+  struct Stamp {
+    std::uint64_t ms = 0, qpc_us = 0;
+  };
+  std::array<Stamp, 8> stamps{};
+  unsigned next_stamp = 0;
+  std::uint64_t last_qpc_us = 0;
+  const auto qpc_of = [&](std::uint64_t ms) {
+    for (const auto& stamp : stamps)
+      if (stamp.qpc_us && stamp.ms == ms)
+        return stamp.qpc_us;
+    return last_qpc_us;
+  };
   bool counted = false;  // in h264_.encoders_open
   auto closed = [&] {   // with the lock held
     if (counted)
@@ -1515,9 +1595,9 @@ void RemoteStream::encode_loop(unsigned cam) {
   for (;;) {
     std::unique_lock lock(mutex_);
     wake_.wait_for(lock, std::chrono::milliseconds(100), [&] {
-      return stopping() || (slots_[cam].full && slots_[cam].bgra) || (encoder.is_open() && !h264_needed_locked(cam));
+      return encoders_stopping() || (slots_[cam].full && slots_[cam].bgra) || (encoder.is_open() && !h264_needed_locked(cam));
     });
-    if (stopping())
+    if (encoders_stopping())
       break;
     if (!h264_needed_locked(cam)) {
       if (encoder.is_open()) {
@@ -1534,6 +1614,8 @@ void RemoteStream::encode_loop(unsigned cam) {
     pixels.swap(slot.pixels);
     const unsigned width = slot.width, height = slot.height;
     const std::uint64_t taken_ms = slot.taken_ms;
+    last_qpc_us = slot.taken_qpc_us;
+    stamps[next_stamp++ % stamps.size()] = {taken_ms, last_qpc_us};
     slot.full = false;
     const bool has_adapter = has_adapter_;
     const LUID adapter = adapter_;
@@ -1601,8 +1683,14 @@ void RemoteStream::encode_loop(unsigned cam) {
       continue;
     }
     bool want_key = false;
-    for (const auto& frame : outputs)
-      want_key = push_locked(cam, frame.data, frame.key) || want_key;
+    if (network_h264_locked(cam))
+      for (const auto& frame : outputs)
+        want_key = push_locked(cam, frame.data, frame.key) || want_key;
+    // Kept for the replay as made (under the lock: set_replay never sees one
+    // go to a buffer it has just let go of; the buffer copies, nothing waits).
+    if (replay_on(cam) && replay_)
+      for (const auto& frame : outputs)
+        replay_->append(cam, qpc_of(frame.time_ms), frame.data.data(), frame.data.size());
     if (want_key || key_wanted_[cam]) {
       key_wanted_[cam] = false;
       lock.unlock();
@@ -1656,11 +1744,15 @@ void RemoteStream::take_locked(unsigned cam, std::uint64_t now) {
 bool RemoteStream::sending() const noexcept {
   return enabled_ && state_.load() == State::connected && watchers_.load() > 0;
 }
+// Sent, or (H.264 only) kept for the replay.
+bool RemoteStream::capturing_locked(unsigned cam) const {
+  return sending() || (replay_on(cam) && replay_ && options_.prefer_h264 && codecs_[cam] == Codec::h264);
+}
 bool RemoteStream::wants_frame(unsigned cam, std::uint64_t now) {
-  if (cam >= Cams || !sending())
+  if (cam >= Cams || (!sending() && !replay_on(cam)))
     return false;
   std::lock_guard lock(mutex_);
-  return wants_locked(cam, now);
+  return capturing_locked(cam) && wants_locked(cam, now);
 }
 
 bool RemoteStream::submit_bgra(unsigned cam,
@@ -1671,7 +1763,7 @@ bool RemoteStream::submit_bgra(unsigned cam,
                                std::uint64_t now) {
   if (!wants_frame(cam, now))
     return false;
-  return store(cam, bgra, width, height, stride, now, true);
+  return store(cam, bgra, width, height, stride, now, replay::qpc_now_us(), true);
 }
 bool RemoteStream::store(unsigned cam,
                          const unsigned char* bgra,
@@ -1679,10 +1771,13 @@ bool RemoteStream::store(unsigned cam,
                          unsigned height,
                          std::size_t stride,
                          std::uint64_t taken_ms,
+                         std::uint64_t taken_qpc_us,
                          bool take) {
-  if (cam >= Cams || !bgra || !width || !height || stride < std::size_t{width} * 4 || !sending())
+  if (cam >= Cams || !bgra || !width || !height || stride < std::size_t{width} * 4 || (!sending() && !replay_on(cam)))
     return false;
   const bool h264 = codec(cam) == Codec::h264;
+  if (!h264 && !sending())
+    return false;  // the replay keeps H.264 only
   unsigned out_width = 0, out_height = 0;
   if (h264) {
     // As it is: the encoder's video processor makes it smaller.
@@ -1697,7 +1792,7 @@ bool RemoteStream::store(unsigned cam,
   }
   std::lock_guard lock(mutex_);
   auto& slot = slots_[cam];
-  if (slot.full || (codecs_[cam] == Codec::h264) != h264)
+  if (slot.full || (codecs_[cam] == Codec::h264) != h264 || !capturing_locked(cam))
     return false;
   slot.pixels.swap(scratch_);
   slot.width = out_width;
@@ -1707,6 +1802,7 @@ bool RemoteStream::store(unsigned cam,
   if (take)
     take_locked(cam, taken_ms);  // maybe_capture took its turn when it copied
   slot.taken_ms = taken_ms;
+  slot.taken_qpc_us = taken_qpc_us;
   wake_.notify_all();
   return true;
 }
@@ -1752,6 +1848,7 @@ void RemoteStream::maybe_capture(unsigned cam,
   context->Flush();
   gpu.pending = true;
   gpu.copied_ms = now;
+  gpu.copied_qpc_us = replay::qpc_now_us();  // the moment the picture was taken, for the replay
   std::lock_guard lock(mutex_);
   take_locked(cam, now);
 }
@@ -1766,7 +1863,7 @@ void RemoteStream::read_copy(unsigned cam, ID3D11DeviceContext* context) {
   gpu.pending = false;
   if (SUCCEEDED(status)) {
     // Its turn was taken when it was copied (store drops it when the watchers went since).
-    store(cam, static_cast<const unsigned char*>(mapped.pData), gpu.width, gpu.height, mapped.RowPitch, gpu.copied_ms, false);
+    store(cam, static_cast<const unsigned char*>(mapped.pData), gpu.width, gpu.height, mapped.RowPitch, gpu.copied_ms, gpu.copied_qpc_us, false);
     context->Unmap(gpu.staging, 0);
   }
 }

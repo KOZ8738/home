@@ -11,7 +11,9 @@
    From the desk: put a scene on air; start or stop the stream or the recording (only if allowed on the EFB here); the
    auto director's rules. Nothing else from the desk reaches OBS: a scene must be one of OBS's own.
    Auto director: by the flight's phase (from the simulator's values), the scene the director chose for that phase goes
-   on air; a phase with several scenes takes them in turn (every N seconds). The director's own TAKE turns it off. */
+   on air; a phase with several scenes takes them in turn (every N seconds). The director's own TAKE turns it off.
+   The instant replay (replay.js) holds the programme while it is on air: the auto director waits (a phase that changed
+   meanwhile is taken up when it ends), and the director's TAKE ends it (or, before it, means none). */
 'use strict';
 const WebSocket = require('ws');
 
@@ -36,12 +38,14 @@ function phaseRaw(f, prev) {
 
 class Desk {
   /* o = { log(), version, server() (the EFB server), api(method, path, body) (Navdata's key: cloud.js), obs (ObsLink),
-           remote() (may the desk start and stop the stream), changed() (what it wants from the simulator changed) } */
+           remote() (may the desk start and stop the stream), changed() (what it wants from the simulator changed),
+           take(name) (the director's TAKE, for the instant replay) } */
   constructor(o) {
     this.o = o; this.want = false; this.ws = null; this.opening = false; this.retry = null; this.watch = 0; this.away = 0;
     this.cfg = { auto: { on: false, rules: {}, every: 180 } }; this.scenes = []; this.pgm = ''; this.pvw = '';
     this.f = null; this.fAt = 0; this.ph = ''; this.phRaw = ''; this.phSince = 0; this.lastSwitch = 0; this.rot = {};
     this.timers = []; this.shotBusy = false; this.thumbI = -1; this.tick = 0; this.statsAt = 0; this.sBytes = null;
+    this.held = false; this.heldPhase = false; this.lastTake = 0;
   }
   get on() { return !!(this.ws && this.ws.readyState === 1); }
   /* the simulator's values: wanted while on the desk (the overlay's numbers, the auto director) */
@@ -156,6 +160,7 @@ class Desk {
   }
   /* ---- the auto director ---- */
   auto(changed) {
+    if (this.held) { if (changed) this.heldPhase = true; return; }
     const A = this.cfg.auto; if (!this.on || !A || !A.on || !this.ph || this.o.obs.st !== 'on') return;
     const want = [].concat((A.rules && A.rules[this.ph]) || []).map(String).filter((s) => this.scenes.includes(s)); if (!want.length) return;
     const every = Math.max(20, Math.min(3600, +A.every || 180)) * 1000, now = Date.now();
@@ -166,6 +171,14 @@ class Desk {
     else if (!want.includes(this.pgm)) next = want[0];
     if (!next) return;
     if (next !== this.pgm) this.put(next, 'auto'); else this.lastSwitch = now;
+  }
+  /* the instant replay on air (on) or ended: when it ends, the scene the auto director wants now if the phase changed
+     meanwhile ('' otherwise) */
+  hold(on) {
+    this.held = !!on; const was = this.heldPhase; this.heldPhase = false;
+    const A = this.cfg.auto; if (on || !was || !this.on || !A || !A.on || !this.ph) return '';
+    const want = [].concat((A.rules && A.rules[this.ph]) || []).map(String).filter((s) => this.scenes.includes(s));
+    return want.length ? want[(this.rot[this.ph] || 0) % want.length] : '';
   }
   async put(name, by) {
     this.lastSwitch = Date.now();
@@ -196,6 +209,7 @@ class Desk {
       const name = String(c.name || '');
       if (!this.scenes.includes(name)) await this.refresh();
       if (!this.scenes.includes(name)) return ack('OBS has no scene called “' + name.slice(0, 60) + '”');
+      this.lastTake = Date.now(); if (this.o.take) this.o.take(name);
       return ack(await this.put(name, 'desk'));
     }
     if (op === 'refresh') { await this.refresh(); return ack(this.o.obs.st === 'on' ? '' : 'OBS is not connected'); }

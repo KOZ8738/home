@@ -868,6 +868,36 @@ main#pilots.pf .pl-t th:nth-child(3),main#pilots.pf .pl-t td:nth-child(3),main#p
  #ibView,#cmItem,#cmCompose{scroll-margin-top:118px}
 }
 
+/* ---------- Replays (Black Box Theater, Dec 2026): recorded flights, FOQA events, the synchronized player ---------- */
+main#replays{display:block;max-width:1280px}main#replays[hidden]{display:none!important}
+html.no-p-fw.no-p-reports .side a[data-tab="replays"]{display:none!important}
+html.no-a-roles [data-bxdel]{display:none!important}
+.bx-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px}
+.bx-bar input{max-width:300px;width:100%;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:4px;padding:8px 11px}.bx-bar .hint{margin:0}
+.bx-t tbody tr{cursor:pointer}.bx-t tbody tr:hover td,.bx-t tbody tr:focus td{background:var(--soft)}.bx-t tbody tr:focus{outline:2px solid var(--accent);outline-offset:-2px}
+.bx-sev{display:inline-block;font-size:11.5px;font-weight:600;letter-spacing:.03em;border-radius:9px;padding:2px 8px;white-space:nowrap}
+.bx-sev.ok{background:var(--ok-bg);color:var(--green)}.bx-sev.amber{background:#FBEFD5;color:#8A5A00}.bx-sev.red{background:var(--err-bg);color:var(--red)}
+:root[data-theme=dark] .bx-sev.amber{background:#3A2F1A;color:#E8B86A}@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .bx-sev.amber{background:#3A2F1A;color:#E8B86A}}
+.bx-code{display:inline-block;margin-left:6px;font:600 10.5px "IBM Plex Mono",ui-monospace,Consolas,monospace;color:var(--label);border:1px solid var(--line);border-radius:3px;padding:1px 5px}
+.bx-ph{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}.bx-ph h2{margin:0;font-size:20px}.bx-ph #bxDel{margin-left:auto}
+.bx-stage{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:14px;align-items:start}
+.bx-vids{display:grid;gap:8px;grid-template-columns:repeat(var(--n,1),minmax(0,1fr))}
+.bx-v{position:relative;aspect-ratio:16/9;background:#0B0F12;border-radius:6px;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.bx-v video{width:100%;height:100%;object-fit:contain;display:block;background:#000}.bx-v video[hidden]{display:none}
+.bx-cam{position:absolute;left:8px;top:8px;font:600 11px/1 system-ui,sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#fff;background:rgba(8,14,28,.7);border-radius:3px;padding:4px 7px}
+.bx-nv{color:#9FB4D0;font-size:13.5px;padding:18px;text-align:center;max-width:46ch}.bx-v.bx-none{aspect-ratio:auto;min-height:120px}.bx-v.bx-err::after{content:"This clip could not be played";position:absolute;bottom:8px;left:8px;color:#F2A3A3;font-size:12px}
+.bx-side{display:flex;flex-direction:column;gap:10px}
+#bxAtt{width:250px;height:250px;display:block;background:#0B0F12;border-radius:6px}
+.bx-hud{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.bx-hud>div{background:var(--bg);padding:6px 9px}.bx-hud small{display:block;font-size:10.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--label)}
+.bx-hud b{font:600 15px "IBM Plex Mono",ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}.bx-hud b i{font-style:normal;font-size:11px;color:var(--label);margin-left:3px;font-family:system-ui,sans-serif}
+.bx-ctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}.bx-ctl input[type=range]{flex:1;min-width:200px;accent-color:var(--teal)}
+.bx-ctl #bxPlayB{min-width:96px}.bx-clock{font:600 13px "IBM Plex Mono",ui-monospace,Consolas,monospace;color:var(--label);white-space:nowrap}
+.bx-evs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.bx-ev{display:flex;align-items:center;gap:8px;max-width:100%;text-align:left;padding:6px 10px;border-radius:5px}.bx-ev i{flex:none;width:9px;height:9px;border-radius:50%;background:var(--green)}
+.bx-ev.amber i{background:#E5A00D}.bx-ev.red i{background:#D64545}.bx-ev b{font:600 12px "IBM Plex Mono",ui-monospace,Consolas,monospace}.bx-ev span{font-size:12.5px;color:var(--label);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34ch}.bx-ev small{font:600 11px "IBM Plex Mono",ui-monospace,Consolas,monospace;color:var(--label)}
+#bxProf{width:100%;height:280px;display:block;border:1px solid var(--line);border-radius:6px;background:var(--bg);cursor:pointer}
+@media(max-width:900px){.bx-stage{grid-template-columns:minmax(0,1fr)}.bx-side{flex-direction:row;flex-wrap:wrap}#bxAtt{width:200px;height:200px}.bx-hud{flex:1;min-width:220px}}
 /* ---------- Photos (Dec 2026): the pilots' album in the EFB ---------- */
 main#photos{display:block;max-width:1180px}main#photos[hidden]{display:none!important}
 .pa-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px}
@@ -958,6 +988,19 @@ main#bc{display:block;max-width:1480px}main#bc[hidden]{display:none!important}
 .bc-cc .bc-cap em{background:none;color:var(--label);font-weight:500;letter-spacing:0;padding:0;font-variant-numeric:tabular-nums}
 @media(max-width:600px){.bc-cg{grid-template-columns:minmax(0,1fr)}}
 .bc-c.bc-src{background:color-mix(in srgb,var(--accent) 12%,transparent);border-color:color-mix(in srgb,var(--accent) 40%,transparent);color:var(--ink);font-weight:600}
+/* Broadcast › Cabin Window Seats (cabin.js): the viewers' window seats */
+.bc-cab .lh{justify-content:flex-start}.bc-cab .lh .au-sw{flex:none;margin-left:auto}
+.cb-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:0 14px}.cb-g .cb-u{text-transform:uppercase}.cb-g .cb-u::placeholder{text-transform:none}
+#bcCab .actions{margin-top:14px;display:flex;gap:10px;flex-wrap:wrap}
+.cb-qr{margin-top:12px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}.cb-qr img{width:180px;height:180px;border-radius:6px;background:#fff;display:block;flex:none}.cb-qr .hint{flex:1 1 200px;margin:0}
+.cb-spot{margin-top:14px;padding:9px 12px;border-radius:8px;border:1px solid color-mix(in srgb,#E2A336 45%,transparent);background:color-mix(in srgb,#E2A336 11%,transparent);display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:14px}
+.cb-spot b{font-weight:600}.cb-spot button{margin-left:auto}
+.cb-pax{margin-top:12px;max-height:360px;overflow-y:auto}
+.cb-p{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;align-items:center;padding:7px 6px;border-top:1px solid var(--line);font-size:13.5px;border-radius:4px}.cb-p:first-child{border-top:0}
+.cb-p>b{font:600 14px "IBM Plex Mono",ui-monospace,Consolas,monospace}.cb-p>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cb-p small{display:block;color:var(--label);font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.cb-p .cb-b{display:flex;gap:6px}.cb-p.on{background:color-mix(in srgb,#E2A336 10%,transparent)}
+#bcCab button.arm{background:#E5484D;border-color:#E5484D;color:#fff}
+@media(max-width:600px){.cb-p{grid-template-columns:44px minmax(0,1fr)}.cb-p .cb-b{grid-column:1/-1}}
 /* Flight Watch: who has Polaris Cam on, and the open flight's Cockpit Monitor (the camera grid as Broadcast's, smaller) */
 .fw-cam{padding:10px 16px}.fw-cps{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .fw-cp{display:inline-flex;align-items:center;gap:6px;margin:0;padding:3px 10px 3px 8px;height:auto;border-radius:999px;font-size:12.5px;font-weight:500;background:var(--soft);border:1px solid var(--line);color:var(--ink)}
@@ -1067,6 +1110,7 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
 <a href="#gates" data-tab="gates"><svg viewBox="0 0 24 24"><path d="M3.5 20.5h17"/><path d="M5.5 20.5V8.5l6.5-4 6.5 4v12"/><path d="M9.5 20.5v-6h5v6"/></svg><span>Gates</span></a>
 <a href="#auto" data-tab="auto"><svg viewBox="0 0 24 24"><path d="M20.5 3.5 3.5 10.6l6.9 2.5 2.5 6.9z"/><path d="M10.4 13.1 20.5 3.5"/></svg><span>Automatic messages</span></a>
 <a href="#reports" data-tab="reports"><svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 16.5v-5M12 16.5V7M17 16.5v-8"/></svg><span>Reports</span></a>
+<a href="#replays" data-tab="replays"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10.2 9.3v5.4l4.5-2.7z"/><path d="M3 9h2M3 15h2M19 9h2M19 15h2"/></svg><span>Replays</span></a>
 <a href="#navdata" data-tab="navdata"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M15.6 8.4 13.4 13.4 8.4 15.6 10.6 10.6z"/><path d="M12 3.5v1.6M12 18.9v1.6M3.5 12h1.6M18.9 12h1.6"/></svg><span>Nav Data</span><span class="fw-n" id="ndN" hidden></span></a>
 <div class="sg" data-sg="crew">Crew</div>
 <a href="#pilots" data-tab="pilots"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17" cy="9" r="2.4"/><path d="M15.9 14.3c2.3.2 3.9 1.8 4.4 4.5"/></svg><span>Pilots</span></a>
@@ -1234,6 +1278,23 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
 <section class="bc-cam" id="bcCam"><div class="lh"><h2>Polaris Cam</h2><div class="bc-st" id="bcCamSt"></div></div>
  <div class="bc-cg" id="bcCamG"><button type="button" class="bc-cc" data-camc="0"><div class="bc-cap"><b>Cam 1</b><span>—</span><em></em></div><div class="bc-fr"><canvas hidden></canvas><span class="bc-ph">No picture</span></div></button><button type="button" class="bc-cc" data-camc="1"><div class="bc-cap"><b>Cam 2</b><span>—</span><em></em></div><div class="bc-fr"><canvas hidden></canvas><span class="bc-ph">No picture</span></div></button><button type="button" class="bc-cc" data-camc="2"><div class="bc-cap"><b>Cam 3</b><span>—</span><em></em></div><div class="bc-fr"><canvas hidden></canvas><span class="bc-ph">No picture</span></div></button><button type="button" class="bc-cc" data-camc="3"><div class="bc-cap"><b>Cam 4</b><span>—</span><em></em></div><div class="bc-fr"><canvas hidden></canvas><span class="bc-ph">No picture</span></div></button></div>
  <p class="hint">The cockpit cameras from Polaris Cam on the simulator PC, only while this page is open: the streaming pilot’s own when their Polaris Cam signs in with Polaris Navdata (Auto), or the PC connected with the link under Setup (Direct link), which comes first and overrides Auto. Click a camera to see it large; click it again (or Esc) for all four.</p></section>
+<section class="bc-cab" id="bcCab"><div class="lh"><h2>Cabin Window Seats（全民靠窗座）</h2><div class="bc-st" id="cbSt"></div><label class="au-sw"><input type="checkbox" id="cbOn" class="bc-act" aria-label="Cabin Window Seats open"></label></div>
+ <p class="hint">Viewers of the live broadcast take a window seat on their phone, with no sign-in (the link or QR code below), and look out of it: the left windows show one Polaris Cam camera, the right windows another. Keep Cam 1 and Cam 2 for the cockpit and the outside. At most 50 seats; a seat nobody has looked at for 10 minutes is freed.</p>
+ <div id="cbMsg"></div>
+ <div class="cb-g">
+  <div><label for="cbFlight">Flight</label><input type="text" id="cbFlight" class="bc-act cb-f cb-u" maxlength="8" autocomplete="off" spellcheck="false"></div>
+  <div><label for="cbFrom">From</label><input type="text" id="cbFrom" class="bc-act cb-f cb-u" maxlength="4" autocomplete="off" spellcheck="false"></div>
+  <div><label for="cbTo">To</label><input type="text" id="cbTo" class="bc-act cb-f cb-u" maxlength="4" autocomplete="off" spellcheck="false"></div>
+  <div><label for="cbAc">Aircraft</label><input type="text" id="cbAc" class="bc-act cb-f cb-u" maxlength="8" autocomplete="off" spellcheck="false"></div>
+  <div><label for="cbLay">Window seats</label><select id="cbLay" class="bc-act cb-f"><option value="nb">Narrowbody · A and F</option><option value="wb">Widebody · A and K</option></select></div>
+  <div><label for="cbL">Left window</label><select id="cbL" class="bc-act cb-f"><option value="0">Cam 1</option><option value="1">Cam 2</option><option value="2">Cam 3</option><option value="3">Cam 4</option></select></div>
+  <div><label for="cbR">Right window</label><select id="cbR" class="bc-act cb-f"><option value="0">Cam 1</option><option value="1">Cam 2</option><option value="2">Cam 3</option><option value="3">Cam 4</option></select></div>
+  <div><label for="cbMax">Seats open</label><input type="text" id="cbMax" class="bc-act cb-f" inputmode="numeric" maxlength="2" autocomplete="off"></div>
+ </div>
+ <div class="actions"><button type="button" class="primary bc-act" id="cbSave">Save</button><button type="button" class="bc-act" id="cbReset">Reset Cabin</button></div>
+ <div class="bc-url"><label for="cbUrl">The window seats, for viewers</label><div class="bc-urlr"><input type="text" id="cbUrl" readonly><button type="button" id="cbCopy">Copy</button><button type="button" id="cbQrB" aria-expanded="false" aria-controls="cbQr">QR code</button><button type="button" class="bc-act" id="cbNew">New link</button></div><div class="cb-qr" id="cbQr" hidden></div></div>
+ <div class="cb-spot" id="cbSpot" hidden></div>
+ <div class="cb-pax" id="cbPax"></div></section>
 <section class="bc-wall"><div class="lh"><h2>Cameras and scenes</h2><button type="button" class="bc-act bc-sm" id="bcRef">Ask OBS again</button></div><div class="bc-tiles" id="bcTiles"></div></section>
 <div class="bc-cols">
  <section class="bc-ovs"><h2>Overlays on the picture</h2><div id="bcOv"></div></section>
@@ -1281,6 +1342,20 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
  
  <div id="plMsg"></div></section>
 <section class="pl-prof" id="plProf" hidden></section>
+</main>
+<main id="replays" hidden>
+<section id="bxList"><div class="pg-h"><h2>Replays</h2><details class="help"><summary aria-label="About replays">?</summary><div><p>Black Box Theater: each flight Polaris Navdata recorded on a pilot's simulator PC (5 times a second), sent here after it landed and slowed to taxi. The server looks every landing over the way an airline's flight data monitoring (FOQA) does and marks what it found: the touchdown (amber from −400 fpm or 1.55 G, red from −500 fpm or 1.75 G), an unstable approach at 1000 ft or 500 ft, a long landing, a high bank, the nose high at the touchdown or the lift-off, a high sink rate low down.</p><p>Where Polaris Cam ran on that PC, its cockpit cameras' clips of those moments come with the flight. Open a flight to play them with the numbers, the attitude and the glidepath in step; the events jump every camera to that moment. Space plays and pauses, ← and → go 5 s.</p><p>The latest 100 flights are kept. Administrators can delete one.</p></div></details></div>
+ <div class="bx-bar"><input type="search" id="bxFind" placeholder="Callsign, route, pilot ID or event" autocomplete="off" aria-label="Find a replay"><span class="hint" id="bxSum"></span></div>
+ <div id="bxTbl"><p class="empty">Loading…</p></div>
+</section>
+<section id="bxPlay" hidden>
+ <div class="bx-ph"><button type="button" id="bxBack">‹ All replays</button><h2 id="bxTitle"></h2><span id="bxBadge"></span><button type="button" class="warn" id="bxDel" data-bxdel>Delete</button></div>
+ <div id="bxPMsg"></div>
+ <div class="bx-stage"><div class="bx-vids" id="bxVids"></div><aside class="bx-side"><canvas id="bxAtt" width="250" height="250" aria-label="Attitude"></canvas><div class="bx-hud" id="bxHud"></div></aside></div>
+ <div class="bx-ctl"><button type="button" id="bxPlayB">▶ Play</button><div class="pa-seg" role="group" aria-label="Speed"><button type="button" data-bxspd="0.5" aria-pressed="false">0.5×</button><button type="button" data-bxspd="1" aria-pressed="true">1×</button></div><input type="range" id="bxScrub" min="0" max="1" step="100" value="0" aria-label="Timeline"><span class="bx-clock" id="bxClock"></span></div>
+ <div class="bx-evs" id="bxEvs"></div>
+ <canvas id="bxProf" width="1200" height="280" aria-label="Altitude and glidepath"></canvas>
+</section>
 </main>
 <main id="photos" hidden>
 <section><div class="pg-h"><h2>Photos</h2><details class="help"><summary aria-label="About photos">?</summary><div><p>Pictures pilots upload in the EFB’s Photos app. Every pilot signed in to the EFB sees a photo as soon as it is uploaded; there is no review first.</p><p><b>Take down</b> deletes a photo for good: it goes from every EFB at once. Its caption, who uploaded it and your reason stay here under Taken down. The pilot isn’t sent a message.</p><p>A pilot can upload 30 photos a day and keep 300; they can delete their own in the app.</p></div></details></div>
@@ -1332,8 +1407,8 @@ const fmt=ms=>new Date(ms).toLocaleDateString("en-GB",{day:"numeric",month:"shor
 const kb=n=>n>1048576?(n/1048576).toFixed(1)+" MB":Math.max(1,Math.round(n/1024))+" KB";
 /* ---------- pages: the sidebar's sections, one at a time (Nov 2026). Old addresses (#mail, #live, #ot, #inbox,
    #stands, #aoc) open the page that has their part now. ---------- */
-const PG={home:"home",tasks:"tasks",fw:"live",bc:"bc",gates:"stands",auto:"auto",reports:"ot",navdata:"navdata",pilots:"pilots",cal:"cal",photos:"photos",comms:"comms",docs:"docs",settings:"settings"};
-const PG_T={home:"Home",tasks:"Tasks",fw:"Flight Watch",bc:"Broadcast",gates:"Gates",auto:"Automatic messages",reports:"Reports",navdata:"Nav Data",pilots:"Pilots",cal:"Calendar",photos:"Photos",comms:"Messages",docs:"Documents",settings:"Settings"};
+const PG={home:"home",tasks:"tasks",fw:"live",bc:"bc",gates:"stands",auto:"auto",reports:"ot",replays:"replays",navdata:"navdata",pilots:"pilots",cal:"cal",photos:"photos",comms:"comms",docs:"docs",settings:"settings"};
+const PG_T={home:"Home",tasks:"Tasks",fw:"Flight Watch",bc:"Broadcast",gates:"Gates",auto:"Automatic messages",reports:"Reports",replays:"Replays",navdata:"Nav Data",pilots:"Pilots",cal:"Calendar",photos:"Photos",comms:"Messages",docs:"Documents",settings:"Settings"};
 const PG_OLD={live:"fw",stands:"gates",ot:"reports",mail:"comms",inbox:"comms",aoc:"comms",templates:"comms",sent:"comms"};
 const PG_LOAD={},PG_TICK={};let pgNow="",pgTimer=0,pgAsk="";
 const pgOf=()=>{const h=location.hash.slice(1);return PG[h]?h:PG_OLD[h]||"home"};
@@ -1359,7 +1434,8 @@ let ROLE="admin",PERM=null,ME_AT=0,ROLES_ON=false;
 const RL_PAGES=[["fw","Flight Watch"],["bc","Broadcast"],["gates","Gates"],["settings","Automatic messages"],["reports","Reports"],["navdata","Nav Data"],["pilots","Pilots"],["cal","Calendar"],["photos","Photos"],["comms","Messages"],["docs","Documents"]];
 const RL_ACTS=[["msg","Send messages","Notices, AOC messages and inbox replies, also from Flight Watch and Pilots","comms"],["gates","Change gates","The gate plan, and a flight’s gate (sends GATE CHANGE)","gates"],["delay","Delay reasons","On a flight in Flight Watch, and in Reports","reports"],["cal","Edit the calendar","Entries, and which vAMSYS events show","cal"],["docs","Upload and edit documents","New documents, their details, replacing a file","docs"],["docsdel","Delete documents","","docs"],["pilots","Sign pilots out","Ends a pilot’s EFB sign-ins on every device","pilots"],["photos","Take photos down","Deletes a pilot’s photo from the EFB’s Photos","photos"],["navdata","Nav Data checks and uploads","Checking sources, uploading AIP Japan and China charts","navdata"],["live","Direct the live broadcast","Scenes, overlays and the auto director on Broadcast; starting and ending the stream","bc"],["settings","Change automatic messages","On or off, timing and wording; the From names and AOC templates in Messages","settings"],["tasks","Publish tasks","Make tasks for any department, change and delete them, and see what every department is doing",""]];
 /* Automatic messages is the role page "settings" (its name before Nov 2026); Settings itself (People, Roles) is for administrators */
-const pgHas=p=>!PERM||(p==="settings"?PERM.can.has("roles"):PERM.pages.has(p==="auto"?"settings":p));
+/* Replays (Black Box Theater) is no role page of its own: whoever sees Flight Watch or Reports sees it */
+const pgHas=p=>!PERM||(p==="settings"?PERM.can.has("roles"):p==="replays"?PERM.pages.has("fw")||PERM.pages.has("reports"):PERM.pages.has(p==="auto"?"settings":p));
 function permSet(j){ROLE=j.role||"admin";ROLES_ON=!!j.roles;const R=document.documentElement;
  const pg=new Set(j.pages||["home","tasks"].concat(RL_PAGES.map(x=>x[0]))),can=new Set(j.can||RL_ACTS.map(x=>x[0]).concat(["roles"]));
  RL_PAGES.forEach(x=>R.classList.toggle("no-p-"+x[0],!pg.has(x[0])));RL_ACTS.map(x=>x[0]).concat(["roles"]).forEach(k=>R.classList.toggle("no-a-"+k,!can.has(k)));
@@ -1597,6 +1673,166 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-pa],
 document.addEventListener("keydown",e=>{const t=e.target;if(e.key!=="Enter"||!t||!t.matches||!t.matches("[data-pawhy]"))return;e.preventDefault();const g=document.querySelector('[data-pago="'+CSS.escape(t.dataset.pawhy)+'"]');if(g&&!g.disabled)g.click()});
 $("#paFind").addEventListener("input",()=>{clearTimeout(PA.t);PA.t=setTimeout(()=>{const v=$("#paFind").value.trim().replace(/[^A-Za-z0-9_-]/g,"");if(v===PA.u)return;PA.u=v;paLoad()},350)});
 PG_LOAD.photos=()=>paLoad();
+/* ---------- Replays (Black Box Theater, Dec 2026): the flights Polaris Navdata recorded (reel.js), what the FOQA rules
+   found in them, and the player: Polaris Cam's clips of each camera in step with the numbers, a small attitude
+   indicator and the glidepath, one clock for all of them (a clip's own while one plays, the page's otherwise).
+   Seen by whoever sees Flight Watch or Reports; deleted by administrators. seq: only the latest answer is shown ---------- */
+const BX={list:null,err:"",q:"",seq:0,reel:null,S:null,cols:null,T:0,t1:0,t2:0,play:false,spd:1,raf:0,last:0,tiles:[],td:-1,prof:null};
+const BX_F=["t","lat","lon","alt","ra","gs","ias","vs","hdg","pitch","bank","g","flaps","gear","sp","ap","onG"];
+const BX_SEV={ok:"OK",amber:"Amber",red:"Red"};
+const bxNum=(v,d)=>v==null||!isFinite(v)?"—":(+v).toFixed(d||0);
+const bxFpm=v=>v==null||!isFinite(v)?"—":(v<0?"−":v>0?"+":"")+Math.abs(Math.round(v));
+const bxSevTag=(s,score)=>'<span class="bx-sev '+esc(s||"ok")+'">'+esc(BX_SEV[s]||"OK")+(score!=null?" · "+(+score):"")+"</span>";
+/* mm:ss from a number of ms, with its sign */
+function bxMs(ms){const n=Math.round(Math.abs(ms)/1000),m=Math.floor(n/60),s=n%60;return(ms<0?"−":"")+m+":"+String(s).padStart(2,"0")}
+async function bxLoad(){if(!pgHas("replays"))return;const n=++BX.seq;BX.err="";if(!BX.list)bxListUi();
+ try{const j=await api("/admin/api/reels");if(n!==BX.seq)return;BX.list=j.reels||[]}catch(e){if(n!==BX.seq)return;BX.err=e.message}
+ bxListUi()}
+function bxRow(r){const route=[r.dep,r.arr].filter(Boolean).join(" → ")||"—",td=r.tdVs!=null?bxFpm(r.tdVs)+" fpm"+(r.tdG!=null?" · "+(+r.tdG).toFixed(2)+" G":""):"—";
+ const codes=(r.codes||[]).filter(c=>c!=="TOUCHDOWN").map(c=>'<span class="bx-code">'+esc(c)+"</span>").join("");
+ return '<tr tabindex="0" data-bxid="'+esc(r.id)+'"><td>'+esc(fmt(r.t))+'</td><td class="pl-p"><b>'+esc(r.flight||r.fid||"—")+"</b></td><td>"+esc(route)+"</td><td>"+esc(r.ac||"—")+'</td><td class="pl-p"><span>'+esc(r.u)+"</span></td><td>"+esc(td)+"</td><td>"+bxSevTag(r.worst,r.score)+codes+"</td><td>"+(r.clips?(+r.clips)+" clip"+(r.clips===1?"":"s"):'<span class="hint">none</span>')+"</td></tr>"}
+function bxListUi(){const el=$("#bxTbl");if(!el)return;const L=BX.list,q=BX.q.toUpperCase();
+ if(BX.err){el.innerHTML='<div class="msg err">'+esc(BX.err)+"</div>";$("#bxSum").textContent="";return}
+ if(!L){el.innerHTML='<p class="empty">Loading…</p>';return}
+ const F=q?L.filter(r=>[r.flight,r.fid,r.dep,r.arr,r.u,r.ac,(r.codes||[]).join(" ")].join(" ").toUpperCase().includes(q)):L;
+ $("#bxSum").textContent=L.length?F.length+(q?" of "+L.length:"")+" flight"+(F.length===1?"":"s"):"";
+ el.innerHTML=F.length?'<div class="pl-wrap"><table class="pl-t bx-t"><thead><tr><th>Landed</th><th>Flight</th><th>Route</th><th>Aircraft</th><th>Pilot</th><th>Touchdown</th><th>FOQA</th><th>Video</th></tr></thead><tbody>'+F.map(bxRow).join("")+"</tbody></table></div>"
+  :'<p class="empty">'+(q?"No replays match.":"No flights recorded yet. Polaris Navdata sends each flight here after it lands, when it is paired with the EFB on the simulator PC.")+"</p>"}
+/* ---- the player ---- */
+function bxDecode(tel){if(!tel||!Array.isArray(tel.rows))return[];const C=Array.isArray(tel.cols)?tel.cols:BX_F;
+ return tel.rows.map(r=>{const o={};C.forEach((k,i)=>{o[k]=r[i]});return o}).filter(s=>s&&isFinite(s.t))}
+/* where a clip starts and how long it is, on the recording's clock (from the clip, or else from its moment's window) */
+function bxClipSpan(c){const R=BX.reel,w=(R.want||[]).find(x=>x.evId===c.ev),e=(R.events||[]).find(x=>x.id===c.ev);
+ const t0=c.t0!=null?c.t0:w?w.t-w.beforeMs:e?e.t-20000:0,dur=c.dur!=null&&c.dur>0?c.dur:w?w.beforeMs+w.afterMs:28000;return{t0,dur}}
+async function bxOpen(id){const n=++BX.seq;bxRelease(true);$("#bxList").hidden=true;$("#bxPlay").hidden=false;$("#bxTitle").textContent="Loading…";$("#bxBadge").innerHTML="";$("#bxEvs").innerHTML="";$("#bxVids").innerHTML="";$("#bxHud").innerHTML="";$("#bxPMsg").innerHTML="";
+ let j;try{j=await api("/admin/api/reels/"+encodeURIComponent(id))}catch(e){if(n!==BX.seq)return;$("#bxTitle").textContent="Replay";$("#bxPMsg").innerHTML='<div class="msg err">'+esc(e.message)+"</div>";return}
+ if(n!==BX.seq)return;const R=BX.reel=j.reel,S=BX.S=bxDecode(j.telemetry);
+ $("#bxTitle").textContent=(R.flight||R.fid||"Flight")+" · "+([R.dep,R.arr].filter(Boolean).join(" → ")||"—")+(R.ac?" · "+R.ac:"");
+ $("#bxBadge").innerHTML=bxSevTag(R.worst,R.score)+' <span class="hint">'+esc(R.u)+" · "+esc(fmt(R.t))+(R.vapp?" · Vapp "+(+R.vapp)+" kt":"")+(R.rwy&&R.rwy.id?" · RWY "+esc(R.rwy.id):"")+"</span>";
+ if(!S.length){$("#bxPMsg").innerHTML='<div class="msg err">The recording of this flight could not be read.</div>';return}
+ BX.t1=S[0].t;BX.t2=S[S.length-1].t;const sm=R.summary||{};BX.td=sm.tdT!=null?sm.tdT:-1;
+ const clips=(R.clips||[]).map(c=>Object.assign({},c,bxClipSpan(c)));
+ BX.T=clips.length?Math.max(BX.t1,Math.min(BX.t2,clips.reduce((a,c)=>Math.min(a,c.t0),Infinity))):BX.td>=0?Math.max(BX.t1,BX.td-20000):BX.t1;
+ /* the cameras: a tile each, playing whichever of its clips covers the moment */
+ const cams=[...new Set(clips.map(c=>c.cam))].sort((a,b)=>a-b);
+ BX.tiles=cams.map(cam=>({cam,clips:clips.filter(c=>c.cam===cam).sort((a,b)=>a.t0-b.t0),clip:null,v:null,el:null}));
+ const vids=$("#bxVids");vids.style.setProperty("--n",BX.tiles.length>1?2:1);
+ vids.innerHTML=BX.tiles.length?BX.tiles.map((t,i)=>'<div class="bx-v" data-bxv="'+i+'"><video muted playsinline preload="auto"></video><span class="bx-cam">Cam '+(t.cam+1)+'</span><span class="bx-nv" hidden>No video of this moment</span></div>').join("")
+  :'<div class="bx-v bx-none"><span class="bx-nv">No video was uploaded for this flight (Polaris Cam was not running on the simulator PC, or the upload did not finish). The numbers and the glidepath below play on their own.</span></div>';
+ BX.tiles.forEach((t,i)=>{t.el=vids.querySelector('[data-bxv="'+i+'"]');t.v=t.el.querySelector("video");
+  t.v.addEventListener("loadedmetadata",()=>{if(t.clip)bxSeekTile(t,true)});t.v.addEventListener("error",()=>{t.el.classList.add("bx-err")})});
+ $("#bxEvs").innerHTML=(R.events||[]).map(e=>'<button type="button" class="bx-ev '+esc(e.sev)+'" data-bxev="'+esc(e.id)+'" title="'+esc(e.detail||"")+'"><i></i><b>'+esc(e.code)+"</b><span>"+esc(e.detail||"")+"</span><small>"+(BX.td>=0?"TD "+bxMs(e.t-BX.td):bxMs(e.t-BX.t1))+"</small></button>").join("")||'<p class="empty">No events.</p>';
+ const sc=$("#bxScrub");sc.min=String(BX.t1);sc.max=String(BX.t2);sc.step="100";
+ bxProfPrep();bxSync(true);bxDraw()}
+/* the cameras' videos let go (paused, no src, load(): the browser drops what it buffered); drop: the tiles too (the
+   player closed), else they stay and bxSync gives them their clip again when the page is back */
+function bxRelease(drop){bxStop();for(const t of BX.tiles){const v=t.v;t.clip=null;if(v)try{v.pause();v.removeAttribute("src");v.load()}catch(e){}if(drop){t.v=null;t.el=null}}if(drop)BX.tiles=[]}
+function bxBack(){bxRelease(true);BX.reel=null;BX.S=null;BX.prof=null;$("#bxVids").innerHTML="";$("#bxPlay").hidden=true;$("#bxList").hidden=false;bxLoad()}
+/* the samples at time T: interpolated between the two around it (the heading the short way round) */
+function bxAt(T){const S=BX.S;if(!S||!S.length)return null;let lo=0,hi=S.length-1;if(T<=S[0].t)return S[0];if(T>=S[hi].t)return S[hi];
+ while(hi-lo>1){const m=(lo+hi)>>1;if(S[m].t<=T)lo=m;else hi=m}
+ const a=S[lo],b=S[hi],f=(T-a.t)/Math.max(1,b.t-a.t),o=Object.assign({},a);
+ for(const k of ["lat","lon","alt","ra","gs","ias","vs","pitch","bank","g"])if(a[k]!=null&&b[k]!=null)o[k]=a[k]+(b[k]-a[k])*f;
+ if(a.hdg!=null&&b.hdg!=null){let d=b.hdg-a.hdg;if(d>180)d-=360;if(d<-180)d+=360;o.hdg=(a.hdg+d*f+360)%360}
+ o.i=lo;return o}
+const bxCover=(t,T)=>t.clips.find(c=>T>=c.t0&&T<=c.t0+c.dur)||null;
+const bxUrl=c=>"/admin/api/reels/"+encodeURIComponent(BX.reel.id)+"/clip/"+encodeURIComponent(c.ev)+"/"+c.cam;
+/* a camera's video to the moment (seek: always; else only when it has drifted) */
+function bxSeekTile(t,seek){const v=t.v,c=t.clip;if(!v||!c||v.readyState<1)return;const want=Math.max(0,(BX.T-c.t0)/1000);
+ if(seek||Math.abs(v.currentTime-want)>.3){try{v.currentTime=Math.min(want,isFinite(v.duration)?Math.max(0,v.duration-.05):want)}catch(e){}}}
+function bxSync(seek){for(const t of BX.tiles){const c=bxCover(t,BX.T),nv=t.el.querySelector(".bx-nv");let sk=seek;
+  if(c!==t.clip){t.clip=c;t.el.classList.remove("bx-err");if(c){const u=bxUrl(c);if(t.v.getAttribute("src")!==u){t.v.src=u;t.v.load()}sk=true}else{try{t.v.pause()}catch(e){}}}
+  t.v.hidden=!c;nv.hidden=!!c;if(!c)continue;
+  t.v.playbackRate=BX.spd;bxSeekTile(t,sk);
+  if(BX.play&&t.v.paused&&t.v.readyState>=2)t.v.play().catch(()=>{});if(!BX.play&&!t.v.paused)t.v.pause()}}
+/* the clock: the first camera playing a clip of this moment, or the page's own */
+function bxMaster(){return BX.tiles.find(t=>t.clip&&t.v&&!t.v.paused&&t.v.readyState>=2&&!t.v.ended)||null}
+function bxTick(ts){BX.raf=0;if(!BX.play)return;const m=bxMaster();
+ if(m){const T=m.clip.t0+m.v.currentTime*1000;BX.T=T>=m.clip.t0+m.clip.dur-40?m.clip.t0+m.clip.dur+1:T}else BX.T+=Math.min(250,ts-(BX.last||ts))*BX.spd;
+ BX.last=ts;if(BX.T>=BX.t2){BX.T=BX.t2;bxStop()}
+ bxSync(false);bxDraw();if(BX.play)BX.raf=requestAnimationFrame(bxTick)}
+function bxGo(){if(!BX.S)return;if(BX.T>=BX.t2)BX.T=BX.t1;BX.play=true;BX.last=0;bxSync(false);$("#bxPlayB").textContent="❚❚ Pause";if(!BX.raf)BX.raf=requestAnimationFrame(bxTick)}
+function bxStop(){BX.play=false;if(BX.raf)cancelAnimationFrame(BX.raf);BX.raf=0;for(const t of BX.tiles)try{t.v.pause()}catch(e){}const b=$("#bxPlayB");if(b)b.textContent="▶ Play"}
+function bxSeek(T){BX.T=Math.max(BX.t1,Math.min(BX.t2,T));BX.last=0;bxSync(true);bxDraw()}
+/* ---- the numbers, the attitude and the glidepath ---- */
+function bxDraw(){const s=bxAt(BX.T);if(!s)return;const sc=$("#bxScrub");if(sc&&document.activeElement!==sc)sc.value=String(Math.round(BX.T));
+ const R=BX.reel,utc=R&&R.t0?new Date(R.t0+BX.T).toISOString().slice(11,19)+"Z":"";
+ $("#bxClock").textContent=(BX.td>=0?"TD "+bxMs(BX.T-BX.td):bxMs(BX.T-BX.t1))+(utc?" · "+utc:"");
+ const cell=(k,v,u)=>'<div><small>'+k+"</small><b>"+v+(u?"<i>"+u+"</i>":"")+"</b></div>",yn=(v,a,b)=>v==null?"—":v?a:b;
+ $("#bxHud").innerHTML=cell("IAS",bxNum(s.ias),"kt")+cell("GS",bxNum(s.gs),"kt")+cell("ALT",bxNum(s.alt),"ft")+cell("RA",s.onG?"0":bxNum(s.ra),"ft")+cell("V/S",bxFpm(s.vs),"fpm")+cell("HDG",s.hdg==null?"—":String(Math.round(s.hdg)%360).padStart(3,"0"),"°")
+  +cell("Pitch",bxNum(s.pitch,1),"°")+cell("Bank",bxNum(s.bank,1),"°")+cell("G",bxNum(s.g,2),"")+cell("Flaps",s.flaps==null?"—":Math.round(s.flaps*100)+"%","")+cell("Gear",yn(s.gear,"Down","Up"),"")+cell("Spd brk",s.sp==null?"—":s.sp<0?"Armed":Math.round(s.sp*100)+"%","")
+  +cell("A/P",yn(s.ap,"On","Off"),"")+cell("Wheels",s.onG?"Ground":"Air","");
+ bxAtt(s);bxProf(s)}
+function bxCv(c){const d=window.devicePixelRatio||1,W=c.clientWidth||c.width,H=c.clientHeight||c.height;if(c.width!==Math.round(W*d)||c.height!==Math.round(H*d)){c.width=Math.round(W*d);c.height=Math.round(H*d)}const g=c.getContext("2d");g.setTransform(d,0,0,d,0,0);return{g,W,H}}
+/* a small attitude indicator: the horizon by pitch and bank, the bank scale, the speed and the altitude */
+function bxAtt(s){const c=$("#bxAtt");if(!c||!c.getContext)return;const{g,W,H}=bxCv(c),cx=W/2,cy=H/2,r=Math.min(W,H)/2-6,pp=r/22,P=s.pitch||0,B=(s.bank||0)*Math.PI/180;
+ g.clearRect(0,0,W,H);g.save();g.beginPath();g.arc(cx,cy,r,0,Math.PI*2);g.clip();g.translate(cx,cy);g.rotate(-B);
+ g.fillStyle="#2E7CC0";g.fillRect(-2*r,-3*r+P*pp,4*r,3*r);g.fillStyle="#8A5A2B";g.fillRect(-2*r,P*pp,4*r,3*r);
+ g.strokeStyle="#fff";g.lineWidth=1.5;g.beginPath();g.moveTo(-2*r,P*pp);g.lineTo(2*r,P*pp);g.stroke();
+ g.fillStyle="#fff";g.font="10px system-ui,sans-serif";g.textAlign="right";g.textBaseline="middle";
+ for(let a=-20;a<=20;a+=5){if(!a)continue;const y=(P-a)*pp,w=a%10?r*.12:r*.25;g.beginPath();g.moveTo(-w,y);g.lineTo(w,y);g.stroke();if(!(a%10))g.fillText(String(Math.abs(a)),-w-3,y)}
+ g.restore();
+ /* the bank scale (0, 10, 20, 30, 45, 60) and its pointer */
+ g.save();g.translate(cx,cy);g.strokeStyle="#fff";g.lineWidth=1.5;g.beginPath();g.arc(0,0,r-2,-Math.PI/2-Math.PI/3,-Math.PI/2+Math.PI/3);g.stroke();
+ for(const a of [-60,-45,-30,-20,-10,0,10,20,30,45,60]){const q=(a-90)*Math.PI/180,l=a%30?6:10;g.beginPath();g.moveTo(Math.cos(q)*(r-2),Math.sin(q)*(r-2));g.lineTo(Math.cos(q)*(r-2-l),Math.sin(q)*(r-2-l));g.stroke()}
+ g.rotate(-B);g.fillStyle="#F6C445";g.beginPath();g.moveTo(0,-r+12);g.lineTo(-6,-r+22);g.lineTo(6,-r+22);g.closePath();g.fill();g.restore();
+ /* the aircraft */
+ g.strokeStyle="#F6C445";g.lineWidth=4;g.lineCap="round";g.beginPath();g.moveTo(cx-r*.55,cy);g.lineTo(cx-r*.18,cy);g.lineTo(cx-r*.1,cy+8);g.moveTo(cx+r*.55,cy);g.lineTo(cx+r*.18,cy);g.lineTo(cx+r*.1,cy+8);g.stroke();
+ g.fillStyle="#F6C445";g.beginPath();g.arc(cx,cy,3,0,Math.PI*2);g.fill();
+ g.font="600 12px system-ui,sans-serif";g.textBaseline="middle";const box=(x,t,al)=>{g.textAlign=al;const w=g.measureText(t).width+10,bx=al==="left"?x:x-w;g.fillStyle="rgba(8,14,28,.78)";g.fillRect(bx,cy-10,w,20);g.fillStyle="#fff";g.fillText(t,al==="left"?x+5:x-5,cy)};
+ box(2,bxNum(s.ias)+" kt","left");box(W-2,bxNum(s.alt)+" ft","right");g.textAlign="center";g.fillStyle="rgba(255,255,255,.92)";g.font="600 11px system-ui,sans-serif";g.fillText(bxFpm(s.vs)+" fpm",cx,H-12)}
+/* the glidepath: height above the touchdown against the distance to it (3° drawn from the aiming point), and the
+   whole flight's altitude above it, with the events and the moment */
+function bxProfPrep(){const S=BX.S,R=BX.reel,td=BX.td>=0?S.findIndex(x=>x.t>=BX.td):-1,T=td>=0?S[td]:null;BX.prof=null;if(!T||T.lat==null)return;
+ const rw=R.rwy&&R.rwy.lat!=null&&R.rwy.hdg!=null?R.rwy:null,RAD=Math.PI/180;
+ const dist=(a,b,c,d)=>{const x=Math.sin((c-a)*RAD/2)**2+Math.cos(a*RAD)*Math.cos(c*RAD)*Math.sin((d-b)*RAD/2)**2;return 2*6371008.8*Math.asin(Math.min(1,Math.sqrt(x)))};
+ const brg=(a,b,c,d)=>{const y=Math.sin((d-b)*RAD)*Math.cos(c*RAD),x=Math.cos(a*RAD)*Math.sin(c*RAD)-Math.sin(a*RAD)*Math.cos(c*RAD)*Math.cos((d-b)*RAD);return Math.atan2(y,x)/RAD};
+ /* metres to go to the aiming point: along the runway when it is known (300 m past its threshold), else to the touchdown */
+ const togo=rw?(s)=>300-dist(rw.lat,rw.lon,s.lat,s.lon)*Math.cos((brg(rw.lat,rw.lon,s.lat,s.lon)-rw.hdg)*RAD):(s)=>{const d=dist(T.lat,T.lon,s.lat,s.lon);return s.t<=T.t?d:-d};
+ BX.prof={el:T.alt||0,togo,pts:S.filter(s=>s.lat!=null&&s.alt!=null&&s.t>=T.t-900000&&s.t<=T.t+60000).map(s=>({t:s.t,x:togo(s)/1852,h:s.alt-(T.alt||0)})).filter(p=>p.x<=12&&p.x>=-2)}}
+function bxProf(s){const c=$("#bxProf");if(!c||!c.getContext)return;const{g,W,H}=bxCv(c),S=BX.S;g.clearRect(0,0,W,H);
+ const dk=getComputedStyle(document.documentElement).getPropertyValue("--ink").trim()||"#0F2A2E",lb=getComputedStyle(document.documentElement).getPropertyValue("--label").trim()||"#51696C",ln=getComputedStyle(document.documentElement).getPropertyValue("--line").trim()||"#D5DEDE";
+ const top=70,pad=40;g.font="11px system-ui,sans-serif";g.textBaseline="middle";
+ /* the whole flight */
+ let mx=1;for(const p of S)if(p.alt!=null&&p.alt>mx)mx=p.alt;
+ const X=t=>pad+(t-BX.t1)/Math.max(1,BX.t2-BX.t1)*(W-pad-10),Y=a=>8+(1-a/mx)*(top-20);
+ g.strokeStyle=ln;g.strokeRect(pad,8,W-pad-10,top-20);g.strokeStyle="#1A6772";g.lineWidth=1.5;g.beginPath();let f=true;const st=Math.max(1,Math.floor(S.length/1500));
+ for(let i=0;i<S.length;i+=st){const p=S[i];if(p.alt==null)continue;const x=X(p.t),y=Y(p.alt);if(f){g.moveTo(x,y);f=false}else g.lineTo(x,y)}g.stroke();
+ for(const e of (BX.reel.events||[])){g.fillStyle=e.sev==="red"?"#D64545":e.sev==="amber"?"#E5A00D":"#2C7A4B";g.fillRect(X(e.t)-1.5,8,3,top-20)}
+ g.fillStyle=lb;g.textAlign="right";g.fillText(Math.round(mx/100)*100+" ft",pad-4,12);g.fillText("0",pad-4,top-12);
+ g.strokeStyle=dk;g.lineWidth=1.5;g.beginPath();g.moveTo(X(BX.T),4);g.lineTo(X(BX.T),top-8);g.stroke();
+ /* the approach */
+ const P=BX.prof,y0=top+16,h2=H-y0-24;
+ g.fillStyle=lb;g.textAlign="left";
+ if(!P){g.fillText("No touchdown in this recording: no glidepath to draw.",pad,y0+20);return}
+ const HX=3500,XM=10,gx=x=>pad+(XM-x)/(XM+1)*(W-pad-10),gy=h=>y0+(1-Math.max(-100,Math.min(HX,h))/HX)*h2;
+ g.strokeStyle=ln;g.lineWidth=1;g.strokeRect(pad,y0,W-pad-10,h2);
+ for(let n=0;n<=XM;n+=2){const x=gx(n);g.beginPath();g.moveTo(x,y0+h2);g.lineTo(x,y0+h2+4);g.stroke();g.textAlign="center";g.fillText(n+" NM",x,y0+h2+13)}
+ for(const a of [1000,2000,3000]){g.textAlign="right";g.fillText(a+" ft",pad-4,gy(a));g.beginPath();g.setLineDash([2,4]);g.moveTo(pad,gy(a));g.lineTo(W-10,gy(a));g.stroke();g.setLineDash([])}
+ /* 3°: 318 ft a nautical mile from the aiming point */
+ g.strokeStyle="#B48A2C";g.lineWidth=1.5;g.setLineDash([6,4]);g.beginPath();g.moveTo(gx(0),gy(0));g.lineTo(gx(XM),gy(XM*318.4));g.stroke();g.setLineDash([]);
+ g.fillStyle="#B48A2C";g.textAlign="left";g.fillText("3° glidepath",gx(XM)+4,gy(XM*318.4)+12);
+ g.strokeStyle="#1A6772";g.lineWidth=2;g.beginPath();f=true;for(const p of P.pts){if(p.x>XM)continue;const x=gx(p.x),y=gy(p.h);if(f){g.moveTo(x,y);f=false}else g.lineTo(x,y)}g.stroke();
+ if(s.lat!=null&&s.alt!=null){const x=P.togo(s)/1852;if(x<=XM+.5&&x>=-1.5){const px=gx(Math.min(XM,x)),py=gy(s.alt-P.el);g.fillStyle="#F6C445";g.strokeStyle=dk;g.lineWidth=1.5;g.beginPath();g.arc(px,py,5,0,Math.PI*2);g.fill();g.stroke();
+  const dev=s.alt-P.el-Math.max(0,x)*318.4;if(x>0.3){g.fillStyle=dk;g.textAlign="left";g.fillText((dev>=0?"+":"−")+Math.abs(Math.round(dev))+" ft on the 3°",Math.min(px+8,W-120),py-12)}}}}
+document.addEventListener("click",e=>{const b=e.target.closest("[data-bxid],[data-bxev],[data-bxspd],#bxBack,#bxPlayB,#bxDel,#bxProf");if(!b)return;
+ if(b.dataset.bxid){bxOpen(b.dataset.bxid);return}
+ if(b.id==="bxBack"){bxBack();return}
+ if(b.id==="bxPlayB"){BX.play?bxStop():bxGo();return}
+ if(b.dataset.bxev){const ev=((BX.reel&&BX.reel.events)||[]).find(x=>x.id===b.dataset.bxev);if(ev)bxSeek(ev.t);return}
+ if(b.dataset.bxspd){BX.spd=+b.dataset.bxspd||1;document.querySelectorAll("[data-bxspd]").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));for(const t of BX.tiles)if(t.v)t.v.playbackRate=BX.spd;return}
+ if(b.id==="bxProf"){const r=b.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;if(y<70&&x>40){bxSeek(BX.t1+(x-40)/Math.max(1,r.width-50)*(BX.t2-BX.t1))}return}
+ if(b.id==="bxDel"&&BX.reel){if(!confirm("Delete this replay for good? Its recording and its video go with it."))return;b.disabled=true;
+  api("/admin/api/reels/"+encodeURIComponent(BX.reel.id),{method:"DELETE"}).then(()=>{b.disabled=false;bxBack()}).catch(er=>{b.disabled=false;$("#bxPMsg").innerHTML='<div class="msg err">'+esc(er.message)+"</div>"})}});
+document.addEventListener("keydown",e=>{const t=e.target;if(e.key==="Enter"&&t&&t.dataset&&t.dataset.bxid){bxOpen(t.dataset.bxid);return}
+ if(document.body.dataset.tab!=="replays"||!BX.reel||$("#bxPlay").hidden||(t&&t.matches&&t.matches("input,textarea,select,button")))return;
+ if(e.key===" "){e.preventDefault();BX.play?bxStop():bxGo()}else if(e.key==="ArrowLeft"){e.preventDefault();bxSeek(BX.T-5000)}else if(e.key==="ArrowRight"){e.preventDefault();bxSeek(BX.T+5000)}});
+$("#bxScrub").addEventListener("input",()=>bxSeek(+$("#bxScrub").value));
+$("#bxFind").addEventListener("input",()=>{BX.q=$("#bxFind").value.trim();bxListUi()});
+window.addEventListener("pm:tab",()=>{if(document.body.dataset.tab!=="replays")bxRelease(false)});
+window.addEventListener("resize",()=>{if(BX.reel&&!$("#bxPlay").hidden)bxDraw()});
+/* back on the page with a flight open: its videos again, where it was */
+PG_LOAD.replays=first=>{if(!BX.reel)bxLoad();else if(first&&BX.S&&BX.S.length&&!$("#bxPlay").hidden){bxSync(true);bxDraw()}};
 /* ---------- Documents tab: manuals and SOPs for the EFB's Documents ---------- */
 const DC={list:null,err:"",edit:null,file:null,cover:"",pages:0,busy:false,piece:8388608,fileMax:104857600};
 let dcLibP=null;
@@ -3425,7 +3661,7 @@ function bcCbDrop(){const L=Object.entries(BC.cb||{});BC.cb={};for(const [id,f] 
 function bcClose(){BC.want=false;clearTimeout(BC.retry);const w=BC.ws;BC.ws=null;BC.conn=false;if(w)try{w.close()}catch(e){}}
 setInterval(()=>{if(BC.ws&&BC.ws.readyState===1)try{BC.ws.send("ping")}catch(e){}},30000);
 function bcIn(j){const P=BC.pc;switch(j.t){
- case "hello":wsOk(BC);BC.role=j.role;BC.me=j.me||"";BC.cfg=j.cfg;BC.pc=j.pc||{on:false};BC.pvw=j.pvw||"";BC.log=j.log||[];BC.plan=j.plan||null;BC.oo=j.oo||null;BC.land=j.land||null;BC.fl=BC.pc.fl||null;BC.flAt=BC.pc.flAt||0;BC.ph=BC.pc.ph||"";BC.imgs={};BC.tileKey="";bcAll();bcCamLink();break;
+ case "hello":wsOk(BC);BC.role=j.role;BC.me=j.me||"";BC.cfg=j.cfg;BC.pc=j.pc||{on:false};BC.pvw=j.pvw||"";BC.log=j.log||[];BC.plan=j.plan||null;BC.oo=j.oo||null;BC.land=j.land||null;BC.replay=j.replay||null;BC.fl=BC.pc.fl||null;BC.flAt=BC.pc.flAt||0;BC.ph=BC.pc.ph||"";BC.imgs={};BC.tileKey="";bcAll();bcCamLink();break;
  case "cfg":BC.cfg=j.cfg;if(BC.rw&&BC.cfg&&BC.cfg.auto)BC.cfg.auto.rules=BC.rw;bcSetUi(false);bcStatus();bcOvs();bcAuto();bcEm();bcMon();bcCamLink();break;
  case "pc":BC.pc=j.pc||{on:false};if(!BC.pc.on){BC.imgs={};BC.fl=null;BC.ph=""}else{BC.fl=BC.pc.fl||null;BC.ph=BC.pc.ph||""}BC.tileKey="";bcAll();break;
  case "obs":if(P.on){P.obs=j.obs;if(!j.obs||j.obs.st!=="on"){P.scenes=[];P.pgm="";BC.imgs={}}}BC.tileKey="";bcAll();break;
@@ -3439,6 +3675,8 @@ function bcIn(j){const P=BC.pc;switch(j.t){
  case "plan":BC.plan=j.plan||null;bcFlight();bcSetUi(false);break;
  case "oo":BC.oo=j.oo||null;BC.land=j.land||null;bcFlight();break;
  case "log":BC.log.push(j.e);if(BC.log.length>100)BC.log.shift();bcLogUi();break;
+ /* Navdata's instant replay of the landing on air (Black Box Theater): a chip while it is */
+ case "replay":BC.replay=j.replay||null;clearTimeout(BC.rpT);if(BC.replay)BC.rpT=setTimeout(()=>{BC.replay=null;bcStatus()},Math.max(0,+BC.replay.left||25000));bcStatus();break;
  case "ack":{const f=BC.cb[j.id];delete BC.cb[j.id];if(f)f(j);else if(!j.ok)bcSay(j.err);break}
  default:}}
 /* everything again (a new connection, the PC or OBS coming or going): Setup keeps what is being typed (bcSetUi(false));
@@ -3454,6 +3692,7 @@ function bcStatus(){const el=$("#bcSt");if(!el)return;const c=BC.cfg,ch=(k,t)=>'
  if(s&&s.stream&&s.stream.on)out.push('<span class="bc-c air" id="bcClock"><i></i>ON AIR '+bcDur(s.stream.dur+(Date.now()-(BC.pc.statsAt||Date.now())))+"</span>");
  else if(bcObsOn())out.push(ch("","Off air"));
  if(s&&s.rec&&s.rec.on)out.push(ch("bad","REC"));
+ if(BC.replay)out.push(ch("ok","Instant replay on air"+(BC.replay.vs!=null?" · "+Math.round(BC.replay.vs)+" fpm":"")+(BC.replay.g!=null?" · "+(+BC.replay.g).toFixed(2)+" G":"")));
  if(BC.role==="view")out.push(ch("","Watching only"));
  el.innerHTML=out.join("")}
 function bcClock(){const e=$("#bcClock"),s=bcSt();if(e&&s&&s.stream&&s.stream.on)e.lastChild.textContent="ON AIR "+bcDur(s.stream.dur+(Date.now()-(BC.pc.statsAt||Date.now())))}
@@ -3907,6 +4146,61 @@ PG_LOAD.bc=()=>{BC.want=true;bcOpen();bcAll();bcCamOn()};
 window.addEventListener("pm:tab",()=>{if(pgNow!=="bc")bcClose()});
 document.addEventListener("visibilitychange",()=>{if(pgNow!=="bc")return;clearTimeout(BC.hidT);if(document.hidden)BC.hidT=setTimeout(()=>{if(document.hidden&&pgNow==="bc")bcClose()},60000);else if(!BC.want){BC.want=true;bcOpen()}});
 setInterval(()=>{if(pgNow==="bc"&&!document.hidden)bcClock()},1000);
+/* ---------- Broadcast › Cabin Window Seats 全民靠窗座 (cabin.js, Dec 2026). The viewers of the live broadcast take a
+   window seat on their phone (the link, or its QR code: /live/cabin/<code>/qr.svg, also an Image source for OBS) and
+   watch the left or the right window's Polaris Cam camera through it. Asked for every 5 s while Broadcast shows. Those
+   who may direct the broadcast open and close the cabin, set the flight and the window cameras, put a seat on the
+   overlay in OBS (WINDOW VIEW · SEAT 23A), take a seat away, reset the cabin and make a new link (twice to confirm) */
+const CB={v:null,err:"",busy:false,dirty:false,arm:"",armT:0,qr:false,lq:0};
+const CB_ZN={fwd:"Forward",wing:"Over the wing",aft:"Aft"};
+const cbDir=()=>!PERM||PERM.can.has("live");
+const cbUrl=()=>CB.v&&CB.v.cfg&&CB.v.cfg.code?location.origin+"/live/cabin/"+CB.v.cfg.code:"";
+const cbAgo=t=>{const s=Math.max(0,Math.round((Date.now()-(t||0))/1000));return s<45?"just now":s<3600?Math.max(1,Math.round(s/60))+" min ago":Math.floor(s/3600)+" h ago"};
+async function cbLoad(){if(!pgHas("bc")||document.querySelector(".deny"))return;const q=++CB.lq;
+ try{const j=await api("/admin/api/cabin");if(q!==CB.lq)return;CB.v=j;CB.err=""}catch(e){if(q!==CB.lq)return;CB.err=e.message}
+ if(pgNow==="bc")cbUi()}
+function cbSay(t,ok){const m=$("#cbMsg");if(!m)return;m.innerHTML=t?'<div class="msg '+(ok?"ok":"err")+'">'+esc(t)+"</div>":"";if(t&&ok)setTimeout(()=>{if(m.textContent===t)m.innerHTML=""},3500)}
+function cbUi(){const el=$("#bcCab");if(!el)return;const v=CB.v,c=v&&v.cfg,d=cbDir(),st=$("#cbSt");
+ if(!c){st.innerHTML=CB.err?'<span class="bc-c bad"><i></i>'+esc(CB.err)+"</span>":'<span class="bc-c"><i></i>Loading…</span>';$("#cbOn").disabled=true;return}
+ st.innerHTML=(c.on?'<span class="bc-c ok"><i></i>Open</span>':'<span class="bc-c"><i></i>Closed</span>')+'<span class="bc-c">'+v.count+" / "+v.maxSeats+" seated</span>"+(CB.err?'<span class="bc-c bad"><i></i>'+esc(CB.err)+"</span>":"");
+ const on=$("#cbOn");on.checked=!!c.on;on.disabled=!d||CB.busy;
+ if(!CB.dirty){$("#cbFlight").value=c.flight||"";$("#cbFrom").value=c.from||"";$("#cbTo").value=c.to||"";$("#cbAc").value=c.ac||"";$("#cbLay").value=c.layout;$("#cbL").value=String(c.cams.L);$("#cbR").value=String(c.cams.R);$("#cbMax").value=String(c.maxSeats)}
+ const P=BC.plan||{};$("#cbFlight").placeholder=P.flight||"PAW123";$("#cbFrom").placeholder=(P.dep&&P.dep.icao)||"RCTP";$("#cbTo").placeholder=(P.arr&&P.arr.icao)||"RJTT";$("#cbAc").placeholder=P.ac||"A321";
+ el.querySelectorAll(".cb-f").forEach(x=>{x.disabled=!d||CB.busy});["#cbSave","#cbReset","#cbNew"].forEach(s=>{$(s).disabled=!d||CB.busy});
+ if(CB.arm&&Date.now()-CB.armT>5000)CB.arm="";$("#cbReset").textContent=CB.arm==="reset"?"Press again: everyone leaves their seat":"Reset Cabin";$("#cbNew").textContent=CB.arm==="code"?"Press again: the old link stops":"New link";
+ $("#cbReset").classList.toggle("arm",CB.arm==="reset");$("#cbNew").classList.toggle("arm",CB.arm==="code");
+ $("#cbUrl").value=cbUrl();
+ const qr=$("#cbQr"),src=cbUrl()?cbUrl()+"/qr.svg":"";qr.hidden=!CB.qr||!src;$("#cbQrB").setAttribute("aria-expanded",String(!qr.hidden));
+ if(!qr.hidden){const im=qr.querySelector("img");if(!im||im.getAttribute("src")!==src)qr.innerHTML='<img src="'+esc(src)+'" alt="QR code of the window seats link" width="180" height="180"><p class="hint">Point a phone’s camera at it. On the stream: an Image source in OBS with <a href="'+esc(src)+'" target="_blank" rel="noopener">this QR code</a>.</p>'}
+ const sp=c.spotlight?v.seats.find(s=>s.seat===c.spotlight):null,sb=$("#cbSpot");sb.hidden=!sp;
+ if(sp)sb.innerHTML='<span class="bc-c air"><i></i>ON OBS</span><span>Now viewing <b>Seat '+esc(sp.seat)+"</b>"+(sp.name?" · "+esc(sp.name):"")+'</span><button type="button" class="bc-act bc-sm" data-cbspot=""'+(d?"":" disabled")+">Take it off the overlay</button>";
+ const L=v.seats||[];
+ $("#cbPax").innerHTML=!c.on?'<p class="hint">Closed: turn it on, and viewers can take a seat with the link above.</p>':!L.length?'<p class="hint">Nobody has taken a seat yet. Share the link, or show the QR code on the stream.</p>':
+  L.map(s=>'<div class="cb-p'+(s.seat===c.spotlight?" on":"")+'"><b>'+esc(s.seat)+"</b><span>"+esc(s.name||"Guest")+"<small>"+(s.side==="L"?"Left":"Right")+" window · Cam "+((s.side==="L"?c.cams.L:c.cams.R)+1)+" · "+esc(CB_ZN[s.zone]||"")+" · seen "+cbAgo(s.seen)+'</small></span><span class="cb-b">'+
+   (s.seat===c.spotlight?"":'<button type="button" class="bc-act bc-sm" data-cbspot="'+esc(s.seat)+'"'+(d?"":" disabled")+">Spotlight on OBS</button>")+
+   '<button type="button" class="bc-act bc-sm" data-cbkick="'+esc(s.seat)+'" title="Take the seat away: its window closes"'+(d?"":" disabled")+">Remove</button></span></div>").join("")}
+async function cbPost(b,ok){if(CB.busy)return null;CB.busy=true;cbUi();
+ try{const j=await api("/admin/api/cabin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});CB.v=j;CB.err="";if(ok)cbSay(ok,true);return j}
+ catch(e){cbSay(e.message);return null}finally{CB.busy=false;cbUi()}}
+/* what the fields say; one left empty takes the flight on the desk's (the pilot's plan) */
+function cbFields(){const v=s=>$(s).value.trim(),P=BC.plan||{};
+ return {flight:v("#cbFlight")||P.flight||"",from:v("#cbFrom")||(P.dep&&P.dep.icao)||"",to:v("#cbTo")||(P.arr&&P.arr.icao)||"",ac:v("#cbAc")||P.ac||"",layout:$("#cbLay").value,cams:{L:+$("#cbL").value,R:+$("#cbR").value},maxSeats:+v("#cbMax")||50}}
+const cbWide=a=>/^(A3[3458]|A30|B7[4-8]|IL9)/.test(String(a||"").toUpperCase());
+document.addEventListener("input",e=>{const t=e.target;if(!t||!t.closest||!t.closest("#bcCab .cb-g"))return;CB.dirty=true;if(t.id==="cbAc"&&cbWide(t.value))$("#cbLay").value="wb"});
+document.addEventListener("change",e=>{const t=e.target;if(!t||t.id!=="cbOn")return;const on=t.checked;
+ cbPost({op:"cfg",on,...cbFields()},on?"The cabin is open: share the link":"The cabin is closed: every window seat is free again").then(j=>{if(j)CB.dirty=false})});
+document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("#cbSave,#cbReset,#cbNew,#cbCopy,#cbQrB,[data-cbspot],[data-cbkick]");if(!t||t.disabled)return;
+ const arm=k=>{if(CB.arm===k&&Date.now()-CB.armT<5000){CB.arm="";return true}CB.arm=k;CB.armT=Date.now();cbUi();setTimeout(()=>{if(CB.arm===k&&Date.now()-CB.armT>=4900){CB.arm="";cbUi()}},5000);return false};
+ if(t.id==="cbSave"){cbPost({op:"cfg",...cbFields()},"Saved").then(j=>{if(j)CB.dirty=false});return}
+ if(t.id==="cbReset"){if(arm("reset"))cbPost({op:"reset"},"The cabin is reset: every seat is free and every window closed");return}
+ if(t.id==="cbNew"){if(arm("code"))cbPost({op:"code"},"A new link: the old one no longer works");return}
+ if(t.id==="cbCopy"){const u=cbUrl();if(!u)return;(navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(()=>cbSay("The link is copied",true),()=>{$("#cbUrl").select();cbSay("Copy the selected link")});return}
+ if(t.id==="cbQrB"){CB.qr=!CB.qr;cbUi();return}
+ if(t.dataset.cbspot!=null){const s=t.dataset.cbspot;cbPost({op:"spotlight",seat:s},s?"Seat "+s+" is on the overlay in OBS":"Taken off the overlay");return}
+ if(t.dataset.cbkick)cbPost({op:"kick",seat:t.dataset.cbkick},"Seat "+t.dataset.cbkick+" is free again")});
+window.addEventListener("pm:tab",()=>{if(pgNow==="bc")cbLoad()});
+setInterval(()=>{if(pgNow==="bc"&&!document.hidden)cbLoad()},5000);
+document.addEventListener("visibilitychange",()=>{if(pgNow==="bc"&&!document.hidden)cbLoad()});
 if(!document.querySelector(".deny")){if(!window.PM_PERM)meLoad();load();preview();if(opsOk("set"))opsGet("set",6e5).then(j=>setApply(j.settings)).catch(()=>{})}
 window.addEventListener("hashchange",route);route();
 </script>

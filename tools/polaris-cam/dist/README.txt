@@ -99,6 +99,26 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   手動貼的連結也一樣：加密存在 %LOCALAPPDATA%\Polaris Cam\remote-link.bin，只有這台電腦的
   這個 Windows 使用者解得開，不寫在設定檔裡（舊版存在 polaris-cam.ini 的連結，第一次開新版時會搬過去）。
 
+落地重播（OBS 自動重播落地）
+  落地後 12 秒，OBS 自動切到「REPLAY」場景，播放落地前 20 秒到落地後 8 秒的鏡頭 1 畫面，
+  播完再切回原本的場景。
+  需要：
+  - 直播模式開著，鏡頭 1 有勾，顯示卡有 H.264 硬體編碼器。
+  - 這台電腦的 Polaris Navdata 已連上 OBS（EFB 的 Ground › Simulator PC › Broadcast）。
+  - OBS 裡有一個叫「REPLAY」的場景。裡面的媒體來源「Polaris Replay」第一次重播時會自動建立，
+    自己先建好也可以（名稱要一樣）。
+  Polaris Cam 只把鏡頭 1 最近 60 秒的 H.264 畫面放在記憶體裡（最多 128 MB），平常不寫硬碟；
+  只有落地時才把那一段存成 .mp4，放在 %LOCALAPPDATA%\Polaris Cam\replays\（只留最近 20 個）。
+  導播在後台手動切場景（TAKE）時，重播會讓開：落地後切過就不播，播放中切走就停在導播選的場景。
+  自動導播開著時，重播期間不會切走；重播完切到當時階段的場景。
+  只接受這台電腦（127.0.0.1）上、帶著 Polaris Cam 每次啟動時新產生的通行碼
+  （%LOCALAPPDATA%\Polaris Cam\replay.json）的要求，網頁發出的要求一律拒絕。
+  設定：polaris-cam.ini 的 [replay]：enabled=0 關掉；cameras 哪幾顆鏡頭（1＝鏡頭 1，3＝鏡頭 1 和 2）；
+  seconds 留幾秒；memory_mb 最多用多少記憶體；port 埠；keep 留幾個 .mp4。
+  時間和場景名稱：%LOCALAPPDATA%\Polaris Navdata\instant-replay.json，例如
+    { "delayMs": 12000, "beforeMs": 20000, "afterMs": 8000, "scene": "REPLAY", "source": "Polaris Replay", "cam": 0 }
+  （cam 0＝鏡頭 1；"enabled": false 關掉）。
+
 
 四、這個原型想回答的三件事
 --------------------------

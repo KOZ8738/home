@@ -111,10 +111,19 @@ class Cloud {
   stop() { clearInterval(this.timer); this.timer = null; this.clear(); this.want = []; this.answered = {}; this.setWant(false, false); if (this.o.desk) this.o.desk(false); }
   setWant(l, g) { if (l !== this.wantLive || g !== this.wantGsx) { this.wantLive = l; this.wantGsx = g; this.o.changed(); } }
   /* ---- the server ---- */
-  async api(method, p, body) {
-    const ac = new AbortController(), t = setTimeout(() => ac.abort(), 10000);
+  /* (ms: how long it may take; 10 s unless said: the black box's recording, larger, longer; out: given, out.status is
+     the server's HTTP status, 0 when it did not answer: the black box asks again only when it may answer otherwise) */
+  async api(method, p, body, ms, out) {
+    return this.request(method, p, body ? JSON.stringify(body) : undefined, body ? 'application/json' : '', ms || 10000, out);
+  }
+  /* bytes as they are (the black box's .mp4 clips, blackbox.js) */
+  async upload(p, bytes, type, ms, out) { return this.request('POST', p, bytes, type || 'application/octet-stream', ms || 120000, out); }
+  async request(method, p, data, type, ms, out) {
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+    if (out) out.status = 0;
     try {
-      const r = await fetch(this.server + p, { method, headers: { Authorization: 'Bearer ' + this.key, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: ac.signal });
+      const r = await fetch(this.server + p, { method, headers: { Authorization: 'Bearer ' + this.key, ...(type ? { 'Content-Type': type } : {}) }, body: data, signal: ac.signal });
+      if (out) out.status = r.status;
       if (r.status === 401) { let j = null; try { j = await r.json(); } catch (e) { /* not JSON */ } return this.refused(j && j.unpaired === true); }
       /* the key counts as taken again only on the server's own answer (JSON), not a page in between (a captive
          portal's HTML 200) */
@@ -272,7 +281,8 @@ class Cloud {
   /* the fast values: to the relay while a device watches; the touchdown; X-Plane's ground values */
   onFrame(F, from) {
     if (!this.active()) return;
-    const now = Date.now(), { ac, pbrk, eng, fob, ...f } = F; f.t = now;
+    /* (to the relay the PFD's values only: not Ground's, nor the black box's gear, flaps, spoilers, autopilot) */
+    const now = Date.now(), { ac, pbrk, eng, fob, gear, flaps, sp, ap, ...f } = F; f.t = now;
     if (from === 'msfs') { f.p = +(f.p * this.cal[1]).toFixed(2); f.b = +(f.b * this.cal[0]).toFixed(2); }
     else if (this.flight && now - this.gsAt >= 500) { this.gsAt = now; this.simIn({ gnd: f.g ? 1 : 0, kt: +f.gs || 0, eng: +eng || 0, la: f.la, lo: f.lo, ac: String(ac || '') }); }
     /* touchdown (the EFB's bpLandCheck): the vertical speed at contact, and the most G in the next 1.5 s */

@@ -23,6 +23,9 @@ const PFD = [
   ['la', 'PLANE LATITUDE', 'degrees'], ['lo', 'PLANE LONGITUDE', 'degrees'], ['oat', 'AMBIENT TEMPERATURE', 'celsius'],
   ['wsp', 'AMBIENT WIND VELOCITY', 'knots'], ['wd', 'AMBIENT WIND DIRECTION', 'degrees'], ['gf', 'G FORCE', 'gforce'],
   ['td', 'PLANE TOUCHDOWN NORMAL VELOCITY', 'feet per minute'],
+  /* for the black box (blackbox.js): the gear lever, the flap and spoiler levers (0-1), the autopilot */
+  ['gear', 'GEAR HANDLE POSITION', 'bool'], ['flaps', 'FLAPS HANDLE PERCENT', 'percent over 100'], ['sp', 'SPOILERS HANDLE POSITION', 'percent over 100'],
+  ['ap', 'AUTOPILOT MASTER', 'bool'],
 ];
 /* GSX Pro's L:vars, by the keys the EFB uses for them (GX_L in the EFB) */
 const GSX = [['coua', 'FSDT_GSX_COUATL_STARTED'], ['board', 'FSDT_GSX_BOARDING_STATE'], ['deboard', 'FSDT_GSX_DEBOARDING_STATE'], ['cater', 'FSDT_GSX_CATERING_STATE'],
@@ -52,6 +55,7 @@ function frameOf(v, now, td) {
     la: pos ? fx(la, 5) : null, lo: pos ? fx(lo, 5) : null, mv: fx(mv, 1), oat: fx(n(v.oat) || 0, 1),
     wsp: Math.round(n(v.wsp) || 0), wd: Math.round(wrap(n(v.wd) || 0)), gf: fx(n(v.gf) != null ? v.gf : 1, 2),
     tdv: td && now - td.at < 5000 ? td.v : 0,
+    gear: n(v.gear) == null ? null : v.gear ? 1 : 0, flaps: n(v.flaps) == null ? null : fx(v.flaps, 2), sp: n(v.sp) == null ? null : fx(v.sp, 2), ap: n(v.ap) == null ? null : v.ap ? 1 : 0,
   };
 }
 

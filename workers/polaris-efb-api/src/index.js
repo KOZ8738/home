@@ -60,6 +60,10 @@
  *   GET/POST /api/efb/photos, POST /api/efb/photos/del -> Photos: the pilots' shared album of simulator pictures, for
  *       signed-in pilots; GET /api/efb/photos/i/<id>/<f|t> a picture by signed link; /admin/api/photos(/down) (see photos.js)
  *   GET /api/site/live, /api/site/events -> the Polaris website's Network and Events pages, any origin (see site.js)
+ *   GET /live/cabin/<code>[/state|/claim|/leave|/ws|/qr.svg] -> Cabin Window Seats 全民靠窗座: the viewers of a live
+ *       broadcast take a window seat and watch a Polaris Cam camera through it; /admin/api/cabin on Broadcast (see cabin.js)
+ *   POST /api/nav/reel/telemetry, /api/nav/reel/clip -> Black Box Theater: Polaris Navdata's 5 Hz flight recording, looked
+ *       over with the FOQA rules (foqa.js), and Polaris Cam's clips of what it found; /admin/api/reels on Replays (see reel.js)
  *   GET /privacy                        -> the EFB privacy policy (shown on the Login with vAMSYS consent screen)
  *   /auth/start, /auth/callback, /auth/me, /auth/logout -> pilot sign-in with vAMSYS (see auth.js)
  *
@@ -96,6 +100,9 @@ import { deskPublic } from './desk.js';
 export { CamRelay } from './cam.js';
 export { OpsLedger } from './ledger.js';
 export { PhotoAlbum } from './photos.js';
+export { Cabin } from './cabin.js';
+export { FlightReel } from './reel.js';
+import { cabinPublic, CABIN_ROUTE } from './cabin.js';
 import { photosPublic, photoImage, PHOTO_ROUTE } from './photos.js';
 import { hasLedger, ledger } from './ledger.js';
 import { camPublic } from './cam.js';
@@ -1992,13 +1999,16 @@ export default {
       return kbPublic(req, new URL(req.url), env, h, me);
     }
     /* Polaris Navdata on the pilot's simulator PC, sending without an EFB open there (see nav.js) */
-    if (/^\/api\/(efb\/nav\/(pair|pairs|unpair|want)|nav\/(ticket|flight|gsx|navproc|desk\/ws))\/?$/.test(new URL(req.url).pathname)) { try { return await navRoute(req, new URL(req.url), env, h); } catch (e) { return json({ error: e.message || 'Error' }, e.status || 500, h); } }
+    if (/^\/api\/(efb\/nav\/(pair|pairs|unpair|want)|nav\/(ticket|flight|gsx|navproc|desk\/ws|reel\/(telemetry|clip)))\/?$/.test(new URL(req.url).pathname)) { try { return await navRoute(req, new URL(req.url), env, h); } catch (e) { return json({ error: e.message || 'Error' }, e.status || 500, h); } }
     /* the broadcast desk's overlay page, for OBS on the streaming pilot's PC (see desk.js) */
     if (/^\/live\/o\/[A-Za-z0-9_-]{24,40}(\/ws)?\/?$/.test(new URL(req.url).pathname)) { try { const r = await deskPublic(req, new URL(req.url), env); if (r) return r; } catch (e) { return json({ error: e.message || 'Error' }, 500, h); } }
     /* Polaris Cam on a pilot's simulator PC, sending its cockpit cameras to Flight Watch and Broadcast (see cam.js):
        signed in by Polaris Navdata (/live/cam/pilot/ws), a pilot's own link (/live/cam/p/<ID>/<token>/ws) or
        Broadcast's link (/live/cam/<token>/ws) */
     if (/^\/live\/cam\/(pilot\/ws|p\/[^/]{1,40}\/[^/]{1,200}\/ws|[^/]{1,200}\/ws)\/?$/.test(new URL(req.url).pathname)) { try { return await camPublic(req, new URL(req.url), env); } catch (e) { return json({ error: e.message || 'Error' }, 500, h); } }
+    /* Cabin Window Seats: the viewers' boarding pass and window page, its state, claiming and leaving a seat, and the
+       window's picture (a read-only socket to Polaris Cam's relay; see cabin.js) */
+    if (CABIN_ROUTE.test(new URL(req.url).pathname)) { try { return await cabinPublic(req, new URL(req.url), env); } catch (e) { console.warn('[cabin]', e && e.message); return json({ error: 'Window seats are not available right now' }, 500, h); } }
     /* Share my flight: the pilot's link and the public page (see share.js) */
     if (/^\/(api\/efb\/share|s\/[A-Za-z0-9_-]+(\/data)?)\/?$/.test(new URL(req.url).pathname)) { try { const r = await shareRoute(req, new URL(req.url), env, h, { pawLive }); if (r) return r; } catch (e) { return json({ error: e.message || 'Error' }, 500, h); } }
     /* backup PFD: the simulator PC's attitude and speeds relayed to the pilot's devices (see pfd.js) */

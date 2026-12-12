@@ -21,7 +21,7 @@
      GET  https://desk/cabin               -> { on, pilot, fl: { alt, gs, ph } | null, flAt }   whose cameras the window
                                               seats show (the streaming pilot, Option A), and its numbers (the state's fl)
      POST https://desk/spot { spot: { seat, name, side } | null }   the seat the director put on the overlay
-                                              ("全民靠窗座" over "23A · <nickname>"), or none; kept in storage (spot) so the
+                                              ("WINDOW SEAT" over "23A · <nickname>"), or none; kept in storage (spot) so the
                                               overlay still shows it after the desk was away from memory
    Black Box Theater (Dec 2026): Polaris Navdata's instant replay of the landing (its replay.js) tells the desk
      { t:'replay', on:true, vs, g, dur, cam } when it goes on air in OBS and { t:'replay', on:false } when it ends; the
@@ -522,7 +522,7 @@ html,body{margin:0;width:100vw;height:100vh;overflow:hidden;background:transpare
 </style></head><body>
 <div id="live" hidden><div class="pill"><i></i>LIVE</div>${LOGO}</div>
 <div id="rp" class="glass" hidden><div class="tag"><i></i>INSTANT REPLAY</div><div class="n"><span id="rpV">—</span><small>fpm</small></div><div class="sep"></div><div class="n"><span id="rpG">—</span><small>G</small></div><span class="cam" id="rpC"></span></div>
-<div id="spot" class="glass" hidden><small>全民靠窗座</small><b><span id="spotS"></span><em id="spotN"></em></b></div>
+<div id="spot" class="glass" hidden><small>WINDOW SEAT</small><b><span id="spotS"></span><em id="spotN"></em></b></div>
 <div id="map" class="off"></div>
 <div id="lt" hidden><div class="bar"></div><div class="in glass"><small>Polaris Airways</small><b id="ltT"></b><span id="ltS"></span></div></div>
 <div id="data" class="glass" hidden></div>

@@ -18,8 +18,10 @@
    slate, token, by, at, ver } and the track flown for the overlay's map (a point every 20 s, for the plan loaded).
    Not kept: OBS's pictures (the last of each scene, in memory only), its numbers, the last 100 events (in memory).
    Cabin Window Seats (cabin.js, Dec 2026) asks the desk two things, from inside the Worker only:
-     GET  https://desk/cabin               -> { on, pilot, fl: { alt, gs, ph } | null, flAt }   whose cameras the window
-                                              seats show (the streaming pilot, Option A), and its numbers (the state's fl)
+     GET  https://desk/cabin               -> { on, pilot, fl: { alt, gs, ph, lat, lon, hdg } | null, flAt, rt: { dep:
+                                              { icao, lat, lon }, arr, eta } | null }   whose cameras the window seats show
+                                              (the streaming pilot, Option A), its numbers and where it is, and the plan's
+                                              route (the state's fl, for the seatback Flight Map)
      POST https://desk/spot { spot: { seat, name, side } | null }   the seat the director put on the overlay
                                               ("WINDOW SEAT" over "23A · <nickname>"), or none; kept in storage (spot) so the
                                               overlay still shows it after the desk was away from memory
@@ -301,7 +303,16 @@ export class LiveDesk {
     const url = new URL(req.url), p = url.pathname, cfg = await this.conf();
     if (p === '/on') return json({ on: cfg.on && !!cfg.pilot && cfg.pilot === String(url.searchParams.get('u') || '').toUpperCase() });
     /* Cabin Window Seats (cabin.js): whose cameras, and the strip under the window */
-    if (p === '/cabin') { const f = this.pc && this.pc.fl; return json({ on: cfg.on, pilot: cfg.pilot, fl: f ? { alt: f.alt, gs: f.gs, ph: this.pc.ph || '' } : null, flAt: (this.pc && this.pc.flAt) || 0 }); }
+    if (p === '/cabin') {
+      /* (Dec 2026, the seatback Flight Map) where the aircraft is and where it points (true: the track once moving, as
+         the overlay's map has it), and the plan's two airports and its arrival */
+      const f = this.pc && this.pc.fl, P = this.plan, t = f ? (f.k != null && f.gs > 40 ? f.k : f.h) : null;
+      if (cfg.on) this.refreshFlight();
+      const ap = (a) => (a && a.la != null && a.lo != null ? { icao: a.icao, lat: a.la, lon: a.lo } : null);
+      return json({ on: cfg.on, pilot: cfg.pilot,
+        fl: f ? { alt: f.alt, gs: f.gs, ph: this.pc.ph || '', lat: f.la, lon: f.lo, hdg: t == null ? null : (((t + (f.mv || 0)) % 360) + 360) % 360 } : null,
+        flAt: (this.pc && this.pc.flAt) || 0, rt: P && ap(P.dep) && ap(P.arr) ? { dep: ap(P.dep), arr: ap(P.arr), eta: P.inn || 0 } : null });
+    }
     if (p === '/spot' && req.method === 'POST') {
       const b = await req.json().catch(() => null), s = spotIn(b && b.spot);
       this.spot = s; await this.ctx.storage.put('spot', s);

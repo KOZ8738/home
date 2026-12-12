@@ -13,7 +13,8 @@
      GET  /live/cabin/<code>              the boarding pass and window page (mobile first; no sign-in: the code)
      GET  /live/cabin/<code>/state        -> { on, flight, from, to, ac, layout, rows, letters, win, cabin, seats: { "23A":
                                              { name, at } }, count, maxSeats, spotlight: { seat, name } | null, active
-                                             (boarding open: on, and a seat left), fl: { alt, gs, ph } | null, mine }
+                                             (boarding open: on, and a seat left), fl: { alt, gs, ph, and when known lat,
+                                             lon, hdg, eta, depLat, depLon, arrLat, arrLon } | null (flOut), mine }
                                              mine: the viewer's own seat (by the boarding pass in X-Cabin-Pass, or the
                                              cabin cookie) { seat, name, side, row, zone, cls, panX, panY, zoom, vignette,
                                              pass (a fresh one) }, or null. Seen: keeps the seat
@@ -175,6 +176,28 @@ function seatsIn(o, cfg) {
 const chanOk = (k) => k === 'cam' || /^pilot:[A-Z0-9]{2,16}$/.test(k);
 const srcIn = (o) => ({ chan: o && chanOk(o.chan) ? o.chan : '', gen: o && Number.isInteger(o.gen) && o.gen >= 0 ? o.gen % 1e6 : 0 });
 const chansIn = (o) => { const out = {}; if (o && typeof o === 'object') for (const [k, t] of Object.entries(o)) if (chanOk(k) && +t > 0) out[k] = +t; return out; };
+/* the flight as the seatback Flight Map draws it (the state's fl, Dec 2026): the desk's live numbers, a minute old at
+   most (f): alt, gs and ph as before, and lat, lon and hdg (true) only when the simulator sends them; the streaming
+   pilot's plan (rt): depLat, depLon, arrLat, arrLon, and eta (its arrival, ms) only when it is in two days of now, the
+   plan's airports only when they are this cabin's (a 4-letter from or to the director named that differs: not this
+   flight's plan). Each only when known (a page reads { alt, gs, ph } as before); without live numbers the route alone
+   (alt and gs null, ph ''); null with neither */
+const coord = (v, m) => { if (v == null || v === '') return null; const x = Number(v); return Number.isFinite(x) && Math.abs(x) <= m ? Math.round(x * 1e4) / 1e4 : null; };
+export function flOut(f, rt, cfg, now = Date.now()) {
+  const o = {}, c = cfg || {};
+  if (f) {
+    o.alt = Number.isFinite(+f.alt) ? Math.round(+f.alt) : null; o.gs = Number.isFinite(+f.gs) ? Math.round(+f.gs) : null; o.ph = line(f.ph, 12);
+    const la = coord(f.lat, 90), lo = coord(f.lon, 180), h = f.hdg == null || f.hdg === '' ? NaN : Number(f.hdg);
+    if (la != null && lo != null) { o.lat = la; o.lon = lo; if (Number.isFinite(h)) o.hdg = ((Math.round(h) % 360) + 360) % 360; }
+  }
+  const ap = (a, want) => { if (!a || typeof a !== 'object') return null; const la = coord(a.lat, 90), lo = coord(a.lon, 180), k = icao(a.icao);
+    return la == null || lo == null || (want && want.length === 4 && k !== want) ? null : [la, lo]; };
+  const A = rt && typeof rt === 'object' ? ap(rt.dep, c.from) : null, B = A ? ap(rt.arr, c.to) : null;
+  if (!f && !B) return null;
+  if (!f) { o.alt = null; o.gs = null; o.ph = ''; }
+  if (B) { o.depLat = A[0]; o.depLon = A[1]; o.arrLat = B[0]; o.arrLon = B[1]; const e = Number(rt.eta); if (Number.isFinite(e) && Math.abs(e - now) < 2 * 86400_000) o.eta = Math.round(e); }
+  return o;
+}
 /* where the window seats' pictures come from, as Broadcast shows them (Option A): Broadcast's own channel while a PC is
    on it (its link), else the streaming pilot's own; with neither, Broadcast's own (the windows wait for a PC) */
 export function chanOf(masterOn, pilot) { const p = normPilot(pilot); return masterOn || !p ? 'cam' : 'pilot:' + p; }
@@ -288,8 +311,11 @@ function isoTake(ip, now = Date.now()) {
 }
 const cookieOf = (req) => { const m = /(?:^|;\s*)pcab=([A-Za-z0-9_-]{16,40})(?:;|$)/.exec(req.headers.get('Cookie') || ''); return m ? m[1] : ''; };
 const setCookie = (cid) => 'pcab=' + cid + '; Path=/live/cabin/; Max-Age=172800; HttpOnly; Secure; SameSite=Lax';
+/* the page's lock (CSP): its own origin, the two font hosts, and (Dec 2026, the seatback Audio tab) the Polaris website
+   for the Polaris Sound playlist only: its tracks.json (connect-src) and its tracks (media-src) */
+export const MUSIC_ORIGIN = 'https://koz8738.com';
 const PAGE_HEAD = (host, http) => ({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Robots-Tag': 'noindex', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
-  'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' " + (http ? 'ws://' : 'wss://') + host + "; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://koz8738.com https://www.koz8738.com" });
+  'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' " + (http ? 'ws://' : 'wss://') + host + ' ' + MUSIC_ORIGIN + '; media-src ' + MUSIC_ORIGIN + "; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://koz8738.com https://www.koz8738.com" });
 const notFound = (url) => new Response(GONE_HTML, { status: 404, headers: PAGE_HEAD(url.host, url.protocol === 'http:') });
 export async function cabinPublic(req, url, env) {
   const m = url.pathname.match(CABIN_ROUTE); if (!m) return notFound(url);
@@ -471,12 +497,11 @@ export class Cabin {
   stateBase(now) {
     const c = this.cfg, W = winOf(c.layout), seats = {};
     for (const k of seatsOf(c.layout)) { const s = this.seats[k]; if (s) seats[k] = { name: s.name, at: s.at }; }
-    const n = Object.keys(seats).length, d = this.dk.v, f = c.on && d && d.fl && now - (+d.flAt || 0) < FL_OLD ? d.fl : null;
+    const n = Object.keys(seats).length, d = this.dk.v, f = c.on && d && d.fl && now - (+d.flAt || 0) < FL_OLD ? d.fl : null, fl = c.on && d ? flOut(f, d.rt, c, now) : null;
     /* letters: the Economy seats', for a page loaded before the seat maps (Dec 2026) until it is loaded again */
     return { on: c.on, flight: c.flight, from: c.from, to: c.to, ac: c.ac, layout: c.layout, rows: rowCount(c.layout), letters: classesOf(c.layout).at(-1).groups.join(''), win: W,
       cabin: cabinOut(c.layout), seats, count: n, maxSeats: c.maxSeats,
-      spotlight: c.spot && this.seats[c.spot] ? { seat: c.spot, name: c.spotName } : null, active: c.on && n < c.maxSeats, src: this.src.gen,
-      fl: f ? { alt: Number.isFinite(+f.alt) ? Math.round(+f.alt) : null, gs: Number.isFinite(+f.gs) ? Math.round(+f.gs) : null, ph: line(f.ph, 12) } : null };
+      spotlight: c.spot && this.seats[c.spot] ? { seat: c.spot, name: c.spotName } : null, active: c.on && n < c.maxSeats, src: this.src.gen, fl };
   }
   async stateOut(mine, now) {
     if (this.cfg.on) await this.deskInfo(now);
@@ -644,6 +669,53 @@ const HEAD_CSS = '.defs{position:absolute;width:0;height:0;overflow:hidden}\n' +
   '.top .in{display:flex;align-items:center;gap:12px;max-width:1120px;height:56px;margin:0 auto;padding:0 16px}\n' +
   '.top .star{display:block;flex:none;width:26px;height:26px;fill:var(--star)}\n' +
   '.pt{padding-left:12px;border-left:1px solid var(--line);font:600 13px/22px var(--f);letter-spacing:.16em;color:var(--ink);white-space:nowrap}';
+/* the seatback Flight Map's world (Dec 2026): each land's coast in a few points, "lon,lat lon,lat …" (Chukotka past
+   180 east), one land after another ('|'); then the two seas inside a land (the Black Sea, the Caspian), drawn back
+   as water. Near enough for a moving map: the route, the aircraft and the airports are what it is for */
+export const MAP_LAND = [
+  /* North America */ '-168,65.6 -163.7,66.6 -166.8,68.3 -163,69.8 -156.8,71.3 -151,70.4 -141,69.7 -134,69.5 -128,70.2 -121,69.5 -115,68.5 -108,68 -100,67.8 -96,68.5 -94,70 -90,68.5 -85,69.5 -82,66.5 -87,64.2 -90.7,63.3 -94.2,58.8 -92.4,57 -87,55.9 -82.3,55.1 -80,51.3 -79,54 -77,55.5 -78,58.5 -77.6,60.5 -78.2,62.3 -73.5,62.2 -69.6,59 -68,58.5 -64.4,60.4 -61.5,56.5 -56,52.3 -59.5,50.2 -66.4,50.2 -64.5,48.8 -64.8,47.1 -61,45.6 -60,45.9 -63.5,44.6 -65.8,43.6 -67,44.6 -70.2,43.6 -70.6,42 -73.8,40.6 -74.1,39.5 -75,38.8 -76,37 -75.6,35.2 -77.9,33.9 -79.9,32.7 -81.4,30.4 -80,26.8 -80.4,25.2 -81.1,25.2 -81.8,26.4 -82.8,27.9 -82.7,28.9 -83.7,29.9 -84.5,30 -86.5,30.4 -89,30.3 -89.4,29.1 -90.5,29.2 -94,29.6 -97.2,27.6 -97.7,24.5 -97.8,22.3 -96.1,19.2 -94.5,18.2 -92,18.6 -90.5,19.6 -90.4,21 -87,21.5 -87.5,19.5 -88.3,18.4 -88.3,16 -86,15.9 -84,15.4 -83.3,14 -83.7,11 -81.8,8.9 -79.5,9.5 -77.4,8.6 -77.9,7.2 -79.5,8 -80.5,7.3 -82,8.2 -83.7,8.6 -85.7,9.9 -85.7,11.1 -87.6,13.1 -91.4,13.9 -93.5,15.6 -96.5,15.7 -99.7,16.7 -102,17.9 -105.4,20.5 -105.6,22.5 -107.5,24.5 -109.4,26 -110.9,27.9 -112.7,29.9 -114.8,31.8 -114.2,30.2 -112.8,28 -111.5,26 -110.3,24.2 -109.9,22.9 -111.7,24.4 -112.2,25.8 -114,27 -115,27.8 -114.3,28.6 -115.7,30.2 -116.6,31.8 -117.1,32.5 -118.5,34 -120.6,34.6 -121.9,36.6 -122.5,37.8 -123.7,39 -124.3,40.4 -124.2,42.4 -124,46.2 -124.7,48.4 -123.1,49 -125,50 -127.5,50.8 -130.1,54.3 -132,55.5 -134.9,58.2 -137.5,58.6 -139.8,59.6 -144,60 -146.7,60.9 -149,60.2 -151.7,59.2 -154,57.2 -157.5,56.8 -162,55.1 -164.8,54.4 -162.5,55.8 -159,57.8 -157,58.7 -162,58.6 -164.8,60.4 -165.4,62.6 -164,63.3 -161,64.5 -165.4,64.5 -168,65.6',
+  /* Greenland, Baffin, Ellesmere, Victoria, Newfoundland, Vancouver Island */
+  '-73,78 -60,82 -35,83.5 -20,82 -18,77 -20,72 -23,70 -32,68 -40,65 -43,60 -48,61 -52,64.5 -54,67 -56,71 -60,75.5 -67,77 -73,78',
+  '-62,66.5 -64,63.3 -68,62.5 -74,64.5 -78,64.5 -73,68 -80,70 -90,72 -82,73.5 -76,72.7 -70,71.5 -62,66.5',
+  '-90,76.5 -78,76 -74,79 -64,82 -80,83 -95,81 -90,76.5', '-118,72.5 -102,73 -100,69.5 -108,68.5 -118,69.5 -118,72.5',
+  '-59.4,47.6 -56,49.6 -55.4,51.6 -53.5,49.3 -52.7,47.6 -53.6,46.6 -55.9,47.1 -59.4,47.6', '-123.3,48.4 -124.8,48.6 -128.4,50.8 -127,50.6 -125,50.1 -123.3,48.4',
+  /* the Caribbean */ '-84.9,21.9 -81.5,23.1 -78,22.3 -75.6,21.1 -74.2,20.2 -77.7,19.9 -80,21.8 -82.5,22.2 -84.9,21.9', '-74.4,18.4 -72.8,19.9 -69.6,19.6 -68.4,18.6 -71.4,17.6 -74.4,18.4', '-78.3,18.4 -76.3,18.2 -76.8,17.9 -78.3,18.4',
+  /* South America */ '-77.3,8.7 -75.5,10.6 -72.5,11.8 -70,12 -68,10.5 -64,10.6 -61.5,10.5 -60,8.4 -57,6 -53,5.5 -51,4 -50,1 -48.5,-1 -44,-2.5 -40,-2.8 -37,-4.8 -35,-5.5 -35,-9 -37,-12 -39,-14 -39.2,-17.5 -40.5,-20.5 -42,-23 -45,-23.8 -48.5,-26 -48.7,-28.5 -50.5,-31 -53,-33.7 -55,-35 -57.5,-35 -56.7,-36.4 -57.7,-38.2 -62,-39 -62.3,-40.8 -65,-41 -64,-42.5 -65.5,-45 -67.5,-46.4 -65.8,-47.8 -68.5,-50.3 -69,-52 -68.5,-53 -67,-54.8 -70,-55 -73,-53 -75,-50 -74.5,-45 -73.5,-42 -73.7,-37 -71.5,-32 -71.4,-28 -70.5,-24 -70.2,-19 -72,-17 -76,-14 -78,-11 -79.5,-8 -81,-6 -81.2,-4.5 -80,-3 -80.5,-1 -80,0.8 -78.8,1.6 -77.5,4 -77.4,6.5 -77.3,8.7',
+  /* Europe and Asia, from Gibraltar north, east along the Arctic, down the Pacific, round India and Arabia, back along
+     the Mediterranean */
+  '-5.6,36 -6.4,36.8 -7.4,37.2 -8.9,37 -8.8,38.5 -9.5,38.8 -8.9,40.2 -8.8,42 -9.3,43 -8,43.7 -5.8,43.6 -3.5,43.5 -1.8,43.4 -1.2,44.7 -1.2,46 -2.2,47.1 -4.4,47.9 -4.7,48.6 -3,48.8 -1.4,48.7 -1.9,49.7 -1.2,49.4 0.2,49.5 1.4,50.1 1.6,50.9 2.5,51.1 3.6,51.5 4.7,52.9 5.4,53.4 7,53.6 8,53.6 8.9,54 8.6,55.4 8.1,56.6 8.6,57.1 10.6,57.7 10.5,57.2 10.2,56.5 10.9,56.4 10,55.4 9.6,55 10,54.6 11,54 12.3,54.3 13.6,54.3 14.2,53.9 15.4,54.2 16.9,54.6 18.5,54.8 19.6,54.4 20.5,54.9 21.2,55.7 21,56.6 21.6,57.4 22.6,57.8 24.1,57 24.4,58.3 23.5,58.9 23.6,59.3 25,59.5 28,59.5 30.2,59.9 29.2,60.2 28.5,60.6 27,60.5 25.5,60.3 23.5,59.9 22.4,60.3 21.4,60.9 21.5,61.7 21.3,62.8 22.5,63.6 24.5,64.7 25.4,65.1 25.3,65.6 24,65.8 22.3,65.9 21.2,65.2 21.3,64.5 20,63.6 18.5,63 17.5,62.2 17.3,61 17.2,60.6 18.5,60 18.7,59.4 17.8,58.9 16.7,58.2 16.5,57 16,56.2 14.6,56.1 13,55.4 12.6,56.2 12.4,56.7 11.8,57.6 11.2,58.4 11,59.1 10.6,59.9 10.3,59.1 9.5,58.7 8.2,58.1 7,58 5.6,58.7 5.3,59.6 5,60.5 5.1,61.4 5.3,62.2 6.4,62.7 7.9,63.3 9.5,63.9 10.5,64.5 12.4,65.9 13.4,67.2 14.9,68 16,68.6 18.2,69.6 20.2,70 23,70.6 25.8,71.1 28.5,70.9 31,70.3 33.1,69.4 36,69 39.5,68.2 41.1,67.2 43.5,68.6 46,67.8 49,67.9 53.6,68.8 55.4,68.4 58.9,69 60.7,69.8 64.7,69.3 68.2,68.2 67,70.5 69,72.9 72.5,72.8 72.8,71 72,68.5 74,68 76,71.5 78.5,72.4 80.5,73.6 86,73.8 87,75 92,75.8 98,76.2 101,76.6 104.3,77.7 107,76.9 111,76.7 113.5,75.7 113.5,73.6 118,73.5 123.5,73.7 128,73 129.5,71.5 131.5,70.9 135,71.6 139.5,72.4 141,72.6 146,72.3 150,71.5 152.5,70.9 158,71 160,69.9 164,69.7 168,69.9 170.5,70.1 176,69.8 180,69 184,67.8 188,67 190.3,66.1 188.5,65 187.2,64.4 184,65.3 182.5,64.7 179,62.3 177,62.5 174.5,61.8 170,60 166,60.3 164,59.9 163,58 163.3,56.2 162,54.8 160,53.2 158.6,52.9 156.7,51 156.4,52.5 156,55.5 156.8,57.5 158.3,58 160,59.4 162,60.3 163.5,62.3 161,61.8 158,61.8 155,59.2 152,59 150.8,59.6 148,59.3 145,59.4 142.2,59 140.5,58.3 138,56.5 137,54.6 138.8,53.9 140.5,53.3 141.4,52.9 141.2,51.8 140.6,50.3 140.4,48.4 138.6,46.8 137,45.4 135.2,43.8 133.1,42.7 131.9,43.1 130.7,42.4 129.7,41 129.2,40.7 128.3,39.9 127.6,39.8 127.4,39.2 128.4,38.6 129.4,36.5 129.4,35.5 129,35.1 128,34.8 126.5,34.4 126.4,34.8 126.5,35.9 126.1,36.7 126.6,37.4 125.6,37.7 125.1,38.1 125.4,38.7 124.7,39.6 124.4,40 122.8,39.5 121.6,38.9 121.2,39.5 122.2,40.5 121,40.8 119.6,39.9 118.5,39 117.7,38.9 118.1,38.1 118.9,37.4 119.6,37.2 120.3,37.6 121.4,37.5 122.6,37.4 121.6,36.8 120.4,36.1 119.3,34.8 120.3,34 120.8,32.6 121.9,31.7 121.9,30.9 121,30.3 121.9,29.9 121.5,28.5 120.7,27.6 120.2,26.7 119.6,26 119,25.2 118.2,24.5 117.2,23.6 116.5,22.9 115.3,22.7 114.3,22.3 113.5,22.2 112.7,21.8 111.6,21.5 110.4,20.9 110.5,20.3 109.9,20.3 109.7,21.4 108.6,21.6 107.9,21.5 106.8,20.7 106,19.6 105.7,18.7 106.5,17.6 107.6,16.3 108.3,15.5 108.9,15.2 109.2,13.7 109.3,12.2 109,11.3 108,10.7 106.8,10.3 106.2,9.5 105.1,8.6 104.8,10.3 104.5,10.4 103.5,10.6 102.9,11.8 102.3,12.4 101.3,12.7 100.9,13.5 100,13.2 99.9,12 99.2,10.4 99.8,9.3 100.3,8.3 100.6,7.2 101.3,6.9 102.1,6.2 103.1,5.4 103.4,4.5 103.4,3.6 103.8,2.6 104.2,1.4 103.5,1.3 102.6,2 101.4,2.8 100.8,3.8 100.4,5.3 100.1,6.4 99,7.5 98.3,8.3 98.5,9.8 98.6,11.5 98.6,13.2 97.7,15.2 97.6,16.5 96.8,16.7 95.4,15.7 94.3,16 94.6,17.6 94.2,18.8 93,19.9 92.3,20.8 92,22 91.8,22.4 90.6,22 89.1,21.7 87.8,21.6 86.9,20.8 86.3,19.9 85,19.3 83.3,17.6 82.3,16.6 81.3,15.9 80.3,15.5 80.1,13.5 80.2,13.1 79.8,11.5 79.9,10.3 79.3,10.3 78.3,9 77.5,8.1 76.6,8.9 76.1,10.2 75.7,11.6 74.8,12.9 74.3,14.6 73.8,15.8 73.4,16.9 72.8,18.9 72.8,20.5 72.6,21.4 72.4,22.3 70.4,20.8 69,22.3 68.4,23.6 67.1,24.8 66.2,25.4 64.5,25.2 61.6,25.2 58.9,25.5 57.3,25.9 56.8,27.1 55.5,26.7 54.7,26.5 53.5,26.9 52.4,27.6 51.4,27.9 50.8,29 50.2,30 49,30.3 48.6,30 48,29.9 47.9,29.4 48.5,28.4 49.5,27.1 50.1,26.2 50.8,24.8 51.6,24.2 52.6,24.2 54.4,24.3 55.3,25.3 56.1,26.1 56.4,26.4 56.3,25 56.6,24.4 57.9,23.7 58.6,23.6 59.8,22.5 59,21 58.5,20.4 57.8,19 56.8,18.6 55.5,17.6 54.1,17 52.2,15.9 50,15 48.7,14 45,12.8 43.5,12.7 43.2,13.3 42.8,15 42.7,16.4 41.7,17.8 40.8,19.5 39.6,20.6 39.1,21.5 38.5,23.5 37.5,24.8 36.6,25.9 35.4,27.8 34.8,28.3 35,29.5 34.5,28.6 34.3,27.9 33.6,28.6 32.6,29.9 32.3,31.2 33.5,31.1 34.2,31.3 34.8,32.1 35,33 35.5,33.9 35.9,35 35.8,35.9 36.2,36.6 35.5,36.6 34.6,36.8 33.6,36.2 32.5,36.1 31,36.8 29.6,36.2 28.2,36.7 27.4,37 27.3,37.9 26.4,38.4 26.8,39 26.1,39.5 26.2,40.1 26,40.7 25,40.9 24,40.8 23.6,40.2 22.9,40.6 22.6,40 23,39.3 23.2,38.6 24,38.2 23,37.9 23.2,37.3 22.7,36.5 22.1,36.9 21.7,36.8 21.6,37.6 21.1,38.3 20.7,38.9 20.1,39.6 19.4,40.3 19.4,41.4 19.4,41.9 18.5,42.4 17.6,43 16.4,43.5 15.2,44.3 14.4,45.1 13.7,45.7 12.4,45.4 12.3,44.6 13.6,43.5 14.4,42.4 15.6,41.9 16,41.5 17.2,40.9 18.5,40.1 17.2,40.5 16.6,39.6 17.1,39 16.5,38.4 15.6,38 15.8,38.8 16.1,39.5 15.7,40 14.9,40.3 14.2,40.8 13,41.2 12.2,41.8 11,42.5 10.5,43 10.3,43.6 10.1,44 8.9,44.4 8,43.9 7.3,43.7 6,43.1 5,43.4 4,43.5 3.1,43.1 3.2,42.3 3.2,41.9 2.2,41.4 1,41 0.2,40.2 -0.3,39.5 0.2,38.8 -0.5,38.3 -0.8,37.6 -1.6,37.2 -2.1,36.7 -3.3,36.7 -4.4,36.7 -5.3,36.1 -5.6,36',
+  /* Britain, Ireland, Iceland, Novaya Zemlya, the Mediterranean's islands */
+  '-5.7,50 -3,50.6 1.4,51.2 1.7,52.7 0.2,53.5 -0.5,54.5 -1.6,55.6 -2.2,56.8 -1.8,57.6 -3.5,58.6 -5,58.6 -6.2,57.5 -5.6,56 -4.9,55 -3,54.9 -3.2,54 -3,53.3 -4.6,53.2 -4.1,52.3 -5.2,51.7 -3,51.4 -5.7,50',
+  '-6,52 -6.2,53.8 -5.5,54.5 -7.3,55.3 -8.5,54.4 -10,54.2 -9.5,53 -10.3,51.8 -8.5,51.6 -6,52', '-24,65.5 -22,66.4 -16,66.5 -14,65.5 -14.5,64.4 -18,63.4 -22.5,63.8 -24,65.5',
+  '51.5,71.5 56,73 60,76 68,76.8 64,75 58,72.5 56,70.6 51.5,71.5', '12.4,37.8 15.6,38.3 15.1,36.7 12.4,37.8', '8.2,40.9 9.8,41.2 9.6,39.1 8.6,38.9 8.2,40.9', '8.6,41.9 9.4,43 9.5,42 9.2,41.4 8.6,41.9',
+  '23.5,35.3 26.3,35.3 26,35 24,35.1 23.5,35.3', '32.3,35.1 34.6,35.7 33.9,34.9 32.5,34.7 32.3,35.1',
+  /* Africa, Madagascar, Sri Lanka */
+  '-5.9,35.8 -5.3,35.9 -2.9,35.3 -2,35.1 -0.6,35.8 1,36.5 3,36.8 5,36.8 6.5,37 8.6,36.9 10.2,37.2 11.1,36.9 10.5,36.3 10.8,35.6 11.1,35.2 10.4,34.4 10.1,34.2 11.1,33.3 12.3,32.9 13.2,32.9 15.2,32.3 15.7,31.4 17.5,30.9 18.9,30.4 19.9,30.9 20.1,32.1 20.6,32.6 22,32.9 23.2,32.3 24.9,31.9 25.2,31.6 27.5,31.2 29.9,31.2 31,31.5 32.3,31.3 32.6,29.9 32.7,29.5 33.2,28.4 33.9,27.3 34.6,26 35.5,24 36.8,22 37.3,21 37.2,19.6 38.5,18 39.3,15.9 40,15.3 41.2,14.3 42.3,13 43.3,12.5 43.1,11.6 44.6,10.4 45.8,10.8 47.4,11.2 48.9,11.3 51.3,11.8 51,10.4 50.7,9 49.7,7 48.6,5.3 47.6,4.1 46,2.2 44,0.7 42,-1 41,-2 40.1,-3.3 39.6,-4.5 39.2,-5.2 39.4,-6.8 39.5,-8 39.8,-9.6 40.4,-10.7 40.6,-12.5 40.6,-15 39.6,-16.3 37,-17.5 35.2,-19.6 35.4,-21.3 35.5,-23 35.4,-24.2 33,-25.6 32.9,-26.5 32.5,-28.6 31.3,-29.6 30.2,-31 28.2,-32.7 26.5,-33.8 25.6,-34 23.6,-33.9 22.1,-34.2 20,-34.8 18.8,-34.3 18.4,-34 18.3,-32.5 17.3,-30.5 16.5,-28.6 15.2,-27.1 14.5,-23 14.4,-22 13.4,-20.8 12,-18 11.8,-17.2 12.2,-14.5 13.6,-12.4 13.8,-11 13.3,-9.5 12.9,-8.3 12.3,-6.1 12.2,-5 11.1,-3.8 9.6,-2.3 9,-0.7 9.3,0.5 9.6,2.5 9.6,3.8 8.6,4.6 7.1,4.4 6,4.3 5,5.5 4.3,6.4 2.7,6.4 1.2,6.1 -0.5,5.5 -2,4.8 -3.8,5.2 -5,5.1 -7.5,4.4 -9,5 -10.5,6.2 -11.5,6.9 -12.6,7.7 -13.2,8.9 -13.7,9.6 -15,10.8 -15.7,11.6 -16.7,12.5 -17.5,14.7 -16.5,16.2 -16,18 -16.3,19.5 -17,21 -16.5,22.5 -15.9,23.7 -14.8,24.9 -14.4,26.2 -13.2,27.6 -12,28.1 -10.2,29.2 -9.8,30.6 -9.8,31.5 -8.7,33.1 -7.6,33.6 -6.8,34.1 -6.3,35 -5.9,35.8',
+  '49.3,-12 50.5,-15.5 49.5,-17.5 48.5,-20.5 47.1,-24.9 45,-25.4 43.6,-23.5 43.3,-21.8 44.4,-19.8 44,-17.2 46.2,-15.7 48,-13.6 49.3,-12', '79.9,9.8 81.4,8.5 81.8,7 80.6,5.9 79.9,6.8 79.9,9.8',
+  /* Taiwan, Hainan, Japan (Hokkaido, Honshu, Shikoku, Kyushu), Sakhalin */
+  '121.4,25.2 121.6,25.3 122,25 121.9,24.6 121.6,24 121.4,23.1 121,22.6 120.85,21.9 120.7,22.3 120.3,22.5 120.1,23 120.15,23.7 120.4,24.2 120.7,24.6 121,25 121.4,25.2',
+  '108.6,19.2 110,20.1 111,19.6 110.4,18.4 109.5,18.2 108.6,19.2', '140,41.4 141.2,41.8 143.2,42 145.5,43.2 145.3,44.3 143,44.5 141.7,45.4 141.6,43.8 140.3,43.3 139.8,42.2 140,41.4',
+  '140.6,41.2 141.5,41.4 141.5,40.5 142,39.6 141.6,38.3 141,38.2 141,37 140.6,36.3 140.9,35.7 140.4,35.1 139.9,34.9 139.8,35.3 139.2,35.2 138.8,34.6 138.2,34.6 137.3,34.6 136.9,34.3 136.8,33.5 135.8,33.4 135.1,34.3 134.2,34.6 133,34.4 132,33.9 131,34 131,34.4 132.4,35.4 133.3,35.6 134.5,35.6 135.8,35.6 136.1,36.2 136.8,37.1 137.3,37.5 137.3,36.8 138.6,37.4 139.4,38.2 139.9,39.1 140,40.2 140.3,41 140.6,41.2',
+  '132.6,33.2 133.5,33.4 134.7,33.8 134.6,34.2 133.6,34.4 132.9,34.1 132.6,33.2', '130.9,33.9 131.9,33.1 131.4,31.4 130.7,31 130.2,31.3 130.1,32.5 129.6,33.2 130.4,33.6 130.9,33.9',
+  '142,46 143.5,46.6 142.8,49 144,49.5 143.2,51.5 143.2,53.5 142.5,54.3 142,52.5 141.7,50 142,46',
+  /* the Philippines, Borneo, Sumatra, Java, Sulawesi, New Guinea */
+  '120.6,18.5 122.3,18.4 122.2,16.8 121.6,15.8 121.7,14.2 124.1,12.8 123.3,13 122.6,13.9 121,13.8 120.6,14.4 120.1,15 119.8,16.3 120.4,16.6 120.6,18.5', '122,10.8 123.2,11 124.6,12.5 125.6,11.2 125,10 124,9.6 123,9 122,10 122,10.8',
+  '122,7 123.5,7.8 124.2,8.6 125.4,9.7 126.3,8.2 126.2,6.3 125.4,5.6 124,6.4 122,7', '117.2,8.4 119.6,11.4 119.3,10.4 117.8,8.6 117.2,8.4',
+  '109.6,1.9 111,1.5 113,3.2 115.5,5.3 117,7 119.2,5.3 118,4.3 117.6,3 119,1 117.5,-0.5 116.5,-2.5 116,-3.9 114.5,-3.5 111,-3 110.2,-2 109,0 109.6,1.9',
+  '95.3,5.6 97.5,5.2 100.4,2.3 103.8,0 104.5,-1.8 106,-3.2 105.8,-5.8 104.5,-5.9 102.3,-4 100.4,-1 98.6,1.7 95.3,5.6', '105.2,-6.8 106,-5.9 108.3,-6.2 110.4,-6.9 112.6,-6.9 114.6,-7.7 114.4,-8.7 111,-8.2 108,-7.8 106.4,-7.4 105.2,-6.8',
+  '119.4,-5.5 119.5,-3.5 118.8,-2.7 119.8,0 120.8,1.3 124.9,1.5 123,0.5 120.5,0.5 121.6,-1 123.4,-0.9 121.3,-1.9 122.4,-4.8 121,-4.4 120.4,-5.6 119.4,-5.5',
+  '131,-1.3 134,-0.9 135.5,-3.4 138,-1.6 141,-2.6 145,-4.3 146.1,-6 148,-8.1 150.2,-10.4 147.5,-10.1 146,-8.1 144,-7.7 143,-9 141,-9.1 139,-8.1 137.7,-5.2 135,-4.4 132.7,-4 131.9,-2.8 131,-1.3',
+  /* Australia, Tasmania, New Zealand, Hawaii, Antarctica */
+  '113.4,-22 114.2,-22.3 116.7,-20.6 121,-19.5 122.3,-17 125,-15 127,-13.8 128.2,-14.9 129.7,-14.8 130.3,-12.6 132.6,-11.5 134,-12 136,-12 136.9,-12.3 135.5,-14.7 137.7,-16.2 139.3,-17.4 140.8,-17.4 141.6,-15 141.6,-12.6 142.5,-10.7 143.5,-12.9 145.3,-14.9 146,-18 148.8,-20.3 150.7,-22.5 153.1,-25 153.6,-28.6 152.9,-31.4 151.3,-33.9 150.1,-37 148,-37.8 146.3,-39 144.8,-38.1 142,-38.4 140,-37.6 139.6,-36 138,-35.6 138.4,-34.4 137.8,-32.6 135.9,-34.8 134.2,-32.7 131.2,-31.5 126,-32.2 123.6,-33.9 120,-34 117.9,-35.1 115,-34.3 115.7,-31.6 114.9,-29 113.4,-26.2 113.4,-22',
+  '144.6,-40.7 148.3,-40.9 148,-43.2 146.7,-43.6 145.2,-42.3 144.6,-40.7', '172.7,-34.4 174.5,-35.8 175.8,-36.7 176,-37.6 178.5,-37.7 177.9,-39.2 176.9,-39.6 175.2,-41.6 174.6,-41.3 175.2,-40 173.8,-39.2 174.6,-38 174.1,-36.4 172.7,-34.4',
+  '172.7,-40.5 174.3,-41.4 173.5,-42.9 172.7,-43.8 171.2,-44.5 170.6,-45.9 169.1,-46.6 166.5,-46 166.8,-45.2 168.3,-44 170.6,-42.9 172.1,-41 172.7,-40.5',
+  '-155.9,19.1 -155.1,19.4 -155,19.7 -155.9,20.2 -156,19.6 -155.9,19.1', '-156.7,20.9 -156,20.8 -156.4,20.6 -156.7,20.9', '-158.3,21.6 -157.7,21.3 -157.9,21.7 -158.3,21.6',
+  '-180,-78 -150,-76 -120,-73 -90,-72 -75,-71 -62,-64 -57,-63.2 -60,-68 -62,-74 -40,-78 -20,-73 0,-70 30,-69 60,-67 90,-66 120,-66 150,-68 165,-71 170,-72 180,-78 180,-90 -180,-90 -180,-78',
+].join('|');
+export const MAP_WATER = [
+  '28,41.2 29,41.2 31.2,41.1 33.5,42 35.2,42 38,40.9 41.5,41.5 41.6,42.6 40,43.4 38,44.5 36.5,45.2 35,45 33.5,44.5 32.5,45.4 33.6,46 31.5,46.6 30.7,46.5 29.7,45.3 28.7,44 27.9,42.7 28,41.2',
+  '47,44.5 48.5,41.8 49.5,40.3 49,38.5 49,37.5 51,36.7 53.9,36.9 54,38 53,39.5 53,41 52.5,41.8 53,42.2 52.5,42.8 51.3,43.2 51,44.5 53,45.3 53.2,46.6 51,47 49.2,46.4 47.5,45.6 47,44.5',
+].join('|');
 const GONE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">${META}<title>Window Seats · Polaris Airways</title>${FONTS}
 <style>${TOKENS}
 *{box-sizing:border-box}html{background:var(--bg)}body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:400 15px/1.6 var(--f);-webkit-font-smoothing:antialiased}
@@ -738,6 +810,102 @@ main{max-width:1120px;margin:0 auto;padding:0 16px calc(24px + env(safe-area-ins
 /* the full view: the whole picture, uncropped, edge to edge (the browser's full screen where it has one) */
 .stage.full{position:fixed;inset:0;z-index:60;margin:0;border-radius:0;aspect-ratio:auto}
 .full .hud,.full .fs{bottom:calc(12px + env(safe-area-inset-bottom))}
+/* the seatback screen (Dec 2026): five tabs over the window, a hairline bar in the page's own colours (it scrolls
+   sideways on a small phone, without a scrollbar), and each tab drawn on the obsidian stage (#0E1113): Window View
+   (the camera, as before), Flight Map, Audio, Dining, Games. On a phone a tab other than the window grows as tall as
+   it needs; on a computer it keeps the 16:9 and scrolls inside it */
+.ift{display:flex;margin:0 -16px;padding:0 6px;border-bottom:1px solid var(--line);background:var(--panel);overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain}
+.ift::-webkit-scrollbar{display:none}
+.ift button{flex:none;height:44px;padding:0 12px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--label);font:500 13px/1 var(--f);white-space:nowrap;transition:color .15s,border-color .15s}
+.ift button:hover{color:var(--ink)}
+.ift button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--link)}
+@media(prefers-color-scheme:dark){.ift button[aria-selected="true"]{border-bottom-color:var(--ink)}}
+.ift button:focus-visible{outline-offset:-2px}
+.aon{font:600 11px/1 var(--fm);letter-spacing:.06em;color:var(--bronze)}
+.stage.alt{background:#0E1113}
+.stage.alt>canvas,.stage.alt .ph,.stage.alt .hud,.stage.alt .fs{visibility:hidden}
+.ifp{position:absolute;inset:0;z-index:4;overflow:auto;background:#0E1113;color:#E3E8E9;font:400 13px/1.5 var(--f);font-variant-numeric:tabular-nums;scrollbar-width:thin;scrollbar-color:#2A3236 #0E1113}
+.ifw{padding:20px 24px}
+.ifh{margin:0;font:600 11px/1.3 var(--fm);letter-spacing:.16em;text-transform:uppercase;color:#A78970}
+.ifn{margin:4px 0 0;font:500 18px/1.3 var(--f);color:#F2F5F5}
+.ifs{margin:0;font-size:12.5px;line-height:1.5;color:#8A9599}
+.ifb{min-height:36px;padding:0 14px;border:1px solid #2E373B;border-radius:4px;background:#161B1E;color:#E3E8E9;font:500 13px/1 var(--f);white-space:nowrap;transition:border-color .15s,background-color .15s}
+.ifb:not(:disabled):hover{border-color:#5F7276}
+.ifb.pr{border-color:#1A6772;background:#1A6772;color:#FFFFFF}.ifb.pr:not(:disabled):hover{border-color:#22808D;background:#22808D}
+.ifb.prep,.ifb.done{cursor:default}.ifb.prep:disabled,.ifb.done:disabled{opacity:1}
+.ifb.prep{border-color:#4A3F35;color:#C9B39E}.ifb.done{border-color:#2B4434;background:#14201A;color:#8FCFA6}
+.pills{display:flex;flex-wrap:wrap;gap:6px}
+.pill{min-height:32px;padding:0 14px;border:1px solid #2E373B;border-radius:999px;background:none;color:#B7BEC2;font:500 12.5px/1 var(--f);white-space:nowrap;transition:border-color .15s}
+.pill:hover{border-color:#5F7276}
+.pill[aria-pressed="true"]{border-color:#1A6772;background:#1A6772;color:#FFFFFF}
+/* Flight Map: the map (a canvas), the route and the time to go on it, the numbers in a strip under it */
+.ifm{display:flex;flex-direction:column;overflow:hidden}
+.mpw{position:relative;flex:1 1 auto;min-height:0;background:#0C1012}
+.stage .mpw canvas{opacity:1;transition:none}
+.mtag{position:absolute;left:12px;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px;pointer-events:none}
+.mtag span{padding:5px 8px;border:1px solid #232B2F;border-radius:3px;background:#0C1012;font:500 10.5px/1.2 var(--fm);letter-spacing:.08em;color:#B7BEC2;white-space:nowrap}
+.mwait{position:absolute;left:50%;top:50%;margin:0;padding:6px 12px;border:1px solid #232B2F;border-radius:3px;background:#0C1012;transform:translate(-50%,-50%);font:500 11px/1.4 var(--fm);letter-spacing:.14em;color:#8A9599;white-space:nowrap}
+.mwait.lo{top:auto;bottom:12px;transform:translateX(-50%)}
+.tel{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));flex:none;border-top:1px solid #232B2F;background:#0E1113}
+.tel>div{min-width:0;padding:10px 16px;border-left:1px solid #1C2326}.tel>div:first-child{border-left:0}
+.tel span{display:block;font:500 10px/1.2 var(--fm);letter-spacing:.12em;color:#7C8387;white-space:nowrap}
+.tel b{display:block;margin-top:4px;font:500 15px/1.2 var(--fm);color:#F2F5F5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Audio: the cabin's own sound beside the Polaris Sound playlist */
+.aud{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.apn{display:flex;flex-direction:column;gap:12px;min-width:0;padding:18px;border:1px solid #232B2F;border-radius:6px;background:#121719}
+.arow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
+.vol{display:flex;align-items:center;gap:10px;flex:1 1 150px;min-width:0;font:500 10px/1 var(--fm);letter-spacing:.12em;color:#7C8387}
+.vol input{flex:1 1 auto;min-width:0;height:24px;margin:0;accent-color:#1A6772}
+.spec{display:grid;gap:4px;margin:0;padding-top:10px;border-top:1px solid #1C2326;font:500 10.5px/1.4 var(--fm);letter-spacing:.08em;color:#7C8387}
+.spec b{font-weight:500;color:#B7BEC2}
+.pll{display:flex;flex-direction:column;max-height:184px;overflow:auto;border-top:1px solid #1C2326}
+.pll p{padding:12px 0 0}
+.pll button{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;gap:2px 10px;width:100%;padding:8px 2px;border:0;border-bottom:1px solid #1C2326;background:none;color:#E3E8E9;text-align:left}
+.pll button i{grid-row:span 2;font:500 11px/1.4 var(--fm);font-style:normal;color:#7C8387}
+.pll button span,.pll button em{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pll button span{font:500 13px/1.3 var(--f)}.pll button em{font:400 11.5px/1.3 var(--f);font-style:normal;color:#8A9599}
+.pll button.on span{color:#7CC2C9}
+/* Dining: the menu by course, an Order button on each */
+.dh{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:16px}
+.dg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.dish{display:flex;flex-direction:column;gap:6px;min-width:0;padding:16px;border:1px solid #232B2F;border-radius:6px;background:#121719}
+.dish h4{margin:0;font:500 15px/1.3 var(--f);color:#F2F5F5}
+.dish p{margin:0 0 6px;font-size:12.5px;line-height:1.5;color:#8A9599}
+.dmeta{font:500 10px/1.2 var(--fm);letter-spacing:.12em;text-transform:uppercase;color:#A78970}
+.dish .ifb{align-self:flex-start;max-width:100%;margin-top:auto;overflow:hidden;text-overflow:ellipsis}
+/* Games: 2048 (charcoal, slate, teal, bronze) and Aviation Trivia */
+.gh{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:16px}
+.g2{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:20px;align-items:start}
+.g2b{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(4,minmax(0,1fr));gap:6px;aspect-ratio:1;padding:6px;border:1px solid #232B2F;border-radius:6px;background:#121719;touch-action:none;user-select:none;-webkit-user-select:none}
+.g2b i{display:grid;place-items:center;min-width:0;border-radius:4px;background:#171D20;font:600 24px/1 var(--fm);font-style:normal;color:#E3E8E9}
+.g2b .v2{background:#20272A}.g2b .v4{background:#283034}.g2b .v8{background:#303B40}.g2b .v16{background:#36454B}.g2b .v32{background:#3B5057}.g2b .v64{background:#3F5B62}
+.g2b .v128{background:#1A6772}.g2b .v256{background:#1D717D}.g2b .v512{background:#207B88}.g2b .v1024{background:#8C7560}.g2b .v2048{background:#A78970;color:#161819}.g2b .vbig{background:#B49A82;color:#161819}
+.g2b .d4{font-size:18px}.g2b .d5{font-size:14px}
+.g2s{display:flex;flex-direction:column;gap:12px;min-width:0}
+.scs{display:flex;gap:8px}
+.sc{min-width:92px;padding:8px 12px;border:1px solid #232B2F;border-radius:4px;background:#121719}
+.sc span{display:block;font:500 10px/1.2 var(--fm);letter-spacing:.12em;color:#7C8387}.sc b{display:block;margin-top:4px;font:500 18px/1.2 var(--fm);color:#F2F5F5}
+.pad{display:grid;grid-template-columns:repeat(3,44px);gap:6px}
+.pad .ifb{min-height:40px;padding:0;font-size:16px}.pad .up{grid-column:2;grid-row:1}.pad .ifb:not(.up){grid-row:2}
+.g2m{min-height:19px;color:#C9B39E}
+.tvh{display:flex;justify-content:space-between;gap:12px}
+.tvq{margin:10px 0 14px;font:500 17px/1.4 var(--f);color:#F2F5F5}
+.tva{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.tva button{display:flex;align-items:baseline;gap:10px;min-height:48px;padding:10px 14px;border:1px solid #2E373B;border-radius:4px;background:#121719;color:#E3E8E9;text-align:left;font:400 13.5px/1.35 var(--f);transition:border-color .15s}
+.tva button b{flex:none;font:600 11px/1.35 var(--fm);color:#7C8387}
+.tva button:not(:disabled):hover{border-color:#5F7276}.tva button:disabled{opacity:1;cursor:default}
+.tva .ok{border-color:#2C7A4B;background:#14201A;color:#8FCFA6}.tva .no{border-color:#8A3232;background:#241617;color:#F2A3A3}
+.tvx{margin-top:12px;padding:12px 14px;border:1px solid #232B2F;border-left:2px solid #2C7A4B;border-radius:4px;background:#121719}
+.tvx.no{border-left-color:#B44A4A}.tvx b{display:block;margin-bottom:4px;font:600 11px/1.3 var(--fm);letter-spacing:.12em;color:#F2F5F5}
+.tvn{margin-top:12px}
+@media(max-width:859px){.g2{grid-template-columns:minmax(0,280px) minmax(0,1fr)}}
+@media(max-width:639px){.stage.alt{aspect-ratio:auto;min-height:56.25vw}.stage.alt .ifp{position:relative;inset:auto;overflow:visible}
+ .ifw{padding:16px}.stage.alt .mpw{flex:none;height:62vw}
+ .tel{grid-template-columns:repeat(2,minmax(0,1fr))}.tel>div:nth-child(3){border-left:0}.tel>div:nth-child(n+3){border-top:1px solid #1C2326}
+ .aud,.dg,.tva{grid-template-columns:minmax(0,1fr)}
+ .g2{grid-template-columns:minmax(0,1fr)}.g2b{width:100%;max-width:360px}.g2s{flex-direction:row;flex-wrap:wrap;align-items:flex-start;justify-content:space-between}}
+@media(max-width:399px){.ift{padding:0 2px}.ift button{padding:0 9px}}
+@media(min-width:760px){.ift{margin:0 0 12px;padding:0;background:none}}
 /* the boarding pass: an ATB thermal-print ticket, obsidian on a light or a dark device alike. A phone: vertical, like a
    wallet pass (the coupon, a dashed tear line, the stub with the QR code); .dk parts only on a computer, .mb on a phone */
 .atb{max-width:440px;margin:0 auto;overflow:hidden;border:1px solid #2B2F31;border-radius:10px;background:#161819;color:#ECEFEF;font:500 13.5px/1.25 var(--fm);font-variant-numeric:tabular-nums}
@@ -826,7 +994,34 @@ main{max-width:1120px;margin:0 auto;padding:0 16px calc(24px + env(safe-area-ins
   <button type="button" class="pri" id="claim" disabled>Claim seat</button><button type="button" class="lnk" id="rand">Pick random window</button></div>
 </section>
 <section id="seated" hidden><div class="view">
- <div class="stage" id="cab"><canvas id="cv"></canvas><p class="ph" id="ph">Connecting…</p><div class="hud"><span class="lv" id="live" hidden><i></i>LIVE</span><span id="hudS"></span></div><button type="button" class="fs" id="fsB" aria-pressed="false" aria-label="Full screen" title="Full screen"><svg class="x1" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg><svg class="x2" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg></button></div>
+ <nav class="ift" id="ifT" role="tablist" aria-label="Seatback entertainment"><button type="button" role="tab" id="tWin" data-tab="win" aria-controls="cab" aria-selected="true">Window View</button><button type="button" role="tab" id="tMap" data-tab="map" aria-controls="pMap" aria-selected="false">Flight Map</button><button type="button" role="tab" id="tAud" data-tab="aud" aria-controls="pAud" aria-selected="false">Audio<span class="aon" id="audOn" hidden> · ON</span></button><button type="button" role="tab" id="tDin" data-tab="din" aria-controls="pDin" aria-selected="false">Dining</button><button type="button" role="tab" id="tGame" data-tab="game" aria-controls="pGame" aria-selected="false">Games</button></nav>
+ <div class="stage" id="cab"><canvas id="cv"></canvas><p class="ph" id="ph">Connecting…</p><div class="hud"><span class="lv" id="live" hidden><i></i>LIVE</span><span id="hudS"></span></div><button type="button" class="fs" id="fsB" aria-pressed="false" aria-label="Full screen" title="Full screen"><svg class="x1" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg><svg class="x2" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg></button>
+  <div class="ifp ifm" id="pMap" role="tabpanel" aria-labelledby="tMap" hidden><div class="mpw"><canvas id="mapC" role="img" aria-label="Moving map of this flight"></canvas><div class="mtag" id="mTag"></div><p class="mwait" id="mWait">WAITING FOR LIVE TELEMETRY</p></div>
+   <div class="tel"><div><span>ALTITUDE</span><b id="mAlt">—</b></div><div><span>GROUND SPEED</span><b id="mGs">—</b></div><div><span>HEADING</span><b id="mHdg">—</b></div><div><span>PHASE</span><b id="mPh">—</b></div></div></div>
+  <div class="ifp" id="pAud" role="tabpanel" aria-labelledby="tAud" hidden><div class="ifw aud">
+   <section class="apn"><div><h3 class="ifh">Cabin Ambience</h3><p class="ifn">The sound of 35,000 feet</p></div>
+    <p class="ifs">A soft hush of cabin air over the steady hum of the engines, made live on this device: nothing to download.</p>
+    <div class="arow"><button type="button" class="ifb pr" id="ambB" aria-pressed="false">Play</button><label class="vol">VOLUME<input type="range" id="ambV" min="0" max="100" value="60" aria-label="Cabin Ambience volume"></label></div>
+    <p class="spec"><span>AIRFLOW <b>BROWN NOISE · LOW-PASS 420 HZ</b></span><span>ENGINES <b>TURBOFAN HUM · 62 / 124 HZ</b></span><span>STATUS <b id="ambS">PAUSED</b></span></p></section>
+   <section class="apn"><div><h3 class="ifh">Polaris Sound</h3><p class="ifn">Boarding playlist</p></div>
+    <div class="pll" id="plL"><p class="ifs">Loading the playlist…</p></div>
+    <div class="arow" id="plC" hidden><button type="button" class="ifb" id="plPv" aria-label="Previous track">Prev</button><button type="button" class="ifb pr" id="plP" aria-pressed="false">Play</button><button type="button" class="ifb" id="plNx" aria-label="Next track">Next</button><label class="vol">VOLUME<input type="range" id="plV" min="0" max="100" value="80" aria-label="Playlist volume"></label></div>
+    <p class="ifs" id="plNow"></p></section>
+  </div></div>
+  <div class="ifp" id="pDin" role="tabpanel" aria-labelledby="tDin" hidden><div class="ifw">
+   <div class="dh"><div><h3 class="ifh">Polaris Dining</h3><p class="ifn">Tonight’s menu</p><p class="ifs" id="dinS"></p></div><div class="pills" role="group" aria-label="Course"><button type="button" class="pill" id="dpM" data-pill="m" aria-pressed="true">Mains</button><button type="button" class="pill" id="dpB" data-pill="b" aria-pressed="false">Beverages</button><button type="button" class="pill" id="dpL" data-pill="l" aria-pressed="false">Light Bites</button></div></div>
+   <div class="dg" id="dinG"></div></div></div>
+  <div class="ifp" id="pGame" role="tabpanel" aria-labelledby="tGame" hidden><div class="ifw">
+   <div class="gh"><div><h3 class="ifh">In-Flight Games</h3><p class="ifn" id="gmN">2048</p></div><div class="pills" role="group" aria-label="Game"><button type="button" class="pill" id="gtA" data-game="g2" aria-pressed="true">2048</button><button type="button" class="pill" id="gtB" data-game="tv" aria-pressed="false">Aviation Trivia</button></div></div>
+   <div class="g2" id="g2W"><div class="g2b" id="g2b" role="img" aria-label="2048 board"></div>
+    <div class="g2s"><div class="scs"><div class="sc"><span>SCORE</span><b id="g2S">0</b></div><div class="sc"><span>BEST</span><b id="g2B">0</b></div></div>
+     <div class="pad" role="group" aria-label="Move the tiles"><button type="button" class="ifb up" data-g2="0" aria-label="Up">↑</button><button type="button" class="ifb" data-g2="3" aria-label="Left">←</button><button type="button" class="ifb" data-g2="2" aria-label="Down">↓</button><button type="button" class="ifb" data-g2="1" aria-label="Right">→</button></div>
+     <div class="arow"><button type="button" class="ifb pr" id="g2N">New game</button><button type="button" class="ifb" id="g2K" hidden>Keep going</button></div>
+     <p class="ifs g2m" id="g2M" aria-live="polite"></p><p class="ifs">Arrow keys, a swipe on the board, or the arrows above: equal tiles join. Reach 2048.</p></div></div>
+   <div id="tvW" hidden><div class="tvh"><span class="ifh" id="tvN"></span><span class="ifh" id="tvS"></span></div><p class="tvq" id="tvQ" aria-live="polite"></p><div class="tva" id="tvA" role="group" aria-label="Answers"></div>
+    <div class="tvx" id="tvX" hidden><b id="tvR"></b><p class="ifs" id="tvXt"></p></div><div class="arow tvn"><button type="button" class="ifb pr" id="tvGo" hidden>Next question</button></div></div>
+  </div></div>
+ </div>
  <article class="atb" id="bp" aria-label="Boarding pass"><div class="ab-bar"></div>
   <div class="ab-main">
    <div class="ab-head"><svg class="ab-logo" viewBox="0 0 15092.484 3905.46" role="img" aria-label="Polaris Airways"><use href="#plr"/></svg><div class="ab-cls"><b>CABIN WINDOW</b><span>WINDOW VIEW SEAT</span></div></div>
@@ -887,8 +1082,8 @@ function render(){if(!S)return;var on=!!S.on;
  $("#frt").textContent=S.from&&S.to?S.from+" → "+S.to:"";$("#fac").textContent=S.ac||"";
  $("#cnt").textContent=on?(S.active?S.count+"/"+S.maxSeats+" SEATED":"FULL "+S.count+"/"+S.maxSeats):"BOARDING CLOSED";
  $("#air").hidden=!on;$("#closed").hidden=on;$("#board").hidden=!on||!!ME;$("#seated").hidden=!on||!ME;
- if(!on){vClose();dwClose();return}
- if(ME){seated();if(!V.retry)vOpen()}else{if(SEL&&S.seats[SEL])SEL="";$("#map").innerHTML=mapHtml(SEL,"");selUi()}
+ if(!on){vClose();dwClose();ifeOff();return}
+ if(ME){seated();if(!V.retry)vOpen();if(TAB==="map")mapDraw()}else{ifeOff();if(SEL&&S.seats[SEL])SEL="";$("#map").innerHTML=mapHtml(SEL,"");selUi()}
  if(!$("#drawer").hidden)dwUi()}
 /* the seat map, the aircraft's (the state's cabin): nose up, each class with its letters, the window seats are buttons,
    the seats between only drawn, the row numbers in the aisles */
@@ -953,10 +1148,11 @@ document.addEventListener("click",function(e){var t=e.target.closest&&e.target.c
  var id=t.getAttribute("data-seat");
  if(id){if(t.getAttribute("aria-disabled")==="true"){peek(id,!!t.closest("#map2"));return}if(t.closest("#map")){SEL=SEL===id?"":id;$("#map").innerHTML=mapHtml(SEL,"");selUi();return}
   if(t.closest("#map2")&&ME&&id!==ME.seat){MV=MV===id?"":id;dwUi()}return}
+ if(ifeClick(t))return;
  if(t.id==="claim"){claim(SEL||"random");return}if(t.id==="rand"){claim("random");return}if(t.id==="fsB"){full(!FULL);return}if(t.id==="copy"){copy(t);return}
  if(t.id==="leave"){leave();return}if(t.id==="mapB"){$("#drawer").hidden=false;dwUi();var me=$("#map2 .me");if(me&&me.scrollIntoView)me.scrollIntoView({block:"center"});return}if(t.id==="dwX"){dwClose();return}if(t.id==="mvGo"){claim(MV);return}});
 $("#drawer").addEventListener("click",function(e){if(e.target===$("#drawer"))dwClose()});
-document.addEventListener("keydown",function(e){if(e.key!=="Escape")return;if(FULL){full(false);return}if(!$("#drawer").hidden)dwClose()});
+document.addEventListener("keydown",function(e){if(e.key!=="Escape"){g2Key(e);return}if(FULL){full(false);return}if(!$("#drawer").hidden)dwClose()});
 function dwClose(){$("#drawer").hidden=true;MV=""}
 function dwUi(){if(!S)return;$("#dwN").textContent=S.count+"/"+S.maxSeats+" seated";if(MV&&S.seats[MV])MV="";$("#map2").innerHTML=mapHtml(MV,ME?ME.seat:"");
  $("#dwMsg").innerHTML=MV?'<button type="button" class="pri" id="mvGo">Move to '+esc(MV)+"</button>":'<p class="hint">Tap a free window seat to move there.</p>'}
@@ -1027,7 +1223,7 @@ function vErr(){vDecStop();V.needKey=true;V.keyAt=0;V.errN++;if(V.errN>1)V.retry
 function vOut(dec,f){if(V.dec!==dec){f.close();return}V.errN=0;V.retryAt=0;if(V.frame)try{V.frame.close()}catch(e){}V.frame=f;if(!V.raf)V.raf=requestAnimationFrame(function(){V.raf=0;var x=V.frame;V.frame=null;if(!x)return;try{paint(x,x.displayWidth||V.w,x.displayHeight||V.h)}catch(e){}x.close()})}
 /* the window: the picture cropped to it ("cover"), zoomed and moved as this row's window has it, and drifting a little;
    in the full view, the whole picture ("contain") */
-function paint(src,w,h){if(!ME||!w||!h)return;var r=cv.getBoundingClientRect(),dp=Math.min(2,window.devicePixelRatio||1),W=Math.max(1,Math.round(r.width*dp)),H=Math.max(1,Math.round(r.height*dp));
+function paint(src,w,h){if(!ME||!w||!h||TAB!=="win")return;var r=cv.getBoundingClientRect(),dp=Math.min(2,window.devicePixelRatio||1),W=Math.max(1,Math.round(r.width*dp)),H=Math.max(1,Math.round(r.height*dp));
  if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}
  if(FULL){var q=Math.min(W/w,H/h),dw=Math.round(w*q),dh=Math.round(h*q);g2.clearRect(0,0,W,H);g2.drawImage(src,0,0,w,h,Math.round((W-dw)/2),Math.round((H-dh)/2),dw,dh)}
  else{var k=Math.max(W/w,H/h)*(ME.zoom||1),vw=W/k,vh=H/k,t=performance.now()/1000,px=Math.max(-1,Math.min(1,(ME.panX||0)+Math.sin(t/4.3)*0.03)),py=Math.max(-1,Math.min(1,(ME.panY||0)+Math.sin(t/3.1)*0.03));
@@ -1038,5 +1234,217 @@ setInterval(function(){if(V.ws&&V.ws.readyState===1&&!V.live&&V.offAt&&Date.now(
  if(V.shown&&Date.now()-V.lastAt>6000){ph("Feed paused…");$("#live").hidden=true}else if(V.shown&&$("#ph").textContent&&Date.now()-V.lastAt<2000){ph("");$("#live").hidden=false}},1000);
 /* hidden for a minute: the window closes (Polaris Cam sends nothing for it) and the seat is no longer kept; back: at once */
 document.addEventListener("visibilitychange",function(){clearTimeout(hidT);if(document.hidden){hidT=setTimeout(function(){if(document.hidden)vClose()},60000);clearTimeout(pollT);pollT=0}else{poll().then(function(){if(ME)vOpen()})}});
+/* ---- the seatback screen (Dec 2026): Window View (the camera, as before), Flight Map, Audio, Dining, Games. A tab is
+   drawn as it opens; meanwhile the window keeps its socket (its picture is not drawn), and the sound plays on whichever
+   tab shows (· ON on the Audio tab). The seat gone or the cabin closed: back to the window, the sound stopped ---- */
+var TAB="win",TB={win:["#tWin",""],map:["#tMap","#pMap"],aud:["#tAud","#pAud"],din:["#tDin","#pDin"],game:["#tGame","#pGame"]};
+var own=function(o,k){return Object.prototype.hasOwnProperty.call(o,k)};
+function tabSet(t){var k;TAB=t;for(k in TB){$(TB[k][0]).setAttribute("aria-selected",k===t?"true":"false");if(TB[k][1])$(TB[k][1]).hidden=k!==t}
+ if(t==="win")$("#cab").classList.remove("alt");else $("#cab").classList.add("alt")}
+function tab(t){if(!own(TB,t)||!ME)return;if(FULL)full(false);tabSet(t);
+ if(t==="map")mapDraw();else if(t==="aud"){plLoad();audUi()}else if(t==="din")dinUi();else if(t==="game")gmUi()}
+function ifeOff(){var k;if(TAB!=="win")tabSet("win");if(AMB.ctx||AMB.on||PL.on)audOff();for(k in ORDT)clearTimeout(ORDT[k]);ORDT={};ORD={}}
+/* the seatback's buttons, by their data- (or id): true when it was one */
+function ifeClick(t){var a=function(k){return t.getAttribute(k)},v,id=t.id;
+ if((v=a("data-tab"))!=null){tab(v);return true}
+ if((v=a("data-pill"))!=null){if(own(PILLS,v)){DC=v;dinUi()}return true}
+ if((v=a("data-dish"))!=null){order(+v);return true}
+ if((v=a("data-game"))!=null){if(v==="g2"||v==="tv"){GM=v;gmUi()}return true}
+ if((v=a("data-g2"))!=null){g2Move(+v);return true}
+ if((v=a("data-ans"))!=null){tvAns(+v);return true}
+ if((v=a("data-trk"))!=null){plPlay(+v);return true}
+ if(id==="ambB"){ambToggle();return true}if(id==="plP"){if(PL.on)plPause();else plPlay(null);return true}if(id==="plPv"){plPlay(PL.i-1);return true}if(id==="plNx"){plPlay(PL.i+1);return true}
+ if(id==="g2N"){g2New();return true}if(id==="g2K"){G2.keep=true;g2Ui();return true}if(id==="tvGo"){tvGo();return true}
+ return false}
+/* ---- Flight Map: the land (each coast a few points), a graticule, the great circle between the plan's two airports
+   (flown teal, to go dashed), the aircraft where it is, pointing where it goes; the numbers in the strip under it. No
+   map tiles: all drawn here ---- */
+var LAND="${MAP_LAND}",WATER="${MAP_WATER}",LP=null,D2R=Math.PI/180;
+var PLANE=[0,-10,1.7,-3.5,9,1,9,3.2,1.7,1.6,1.3,6.4,3.8,8.4,3.8,10,0,9,-3.8,10,-3.8,8.4,-1.3,6.4,-1.7,1.6,-9,3.2,-9,1,-1.7,-3.5];
+function polys(s){return s.split("|").map(function(p){var o=[],a=p.split(" "),i,q;o.b=[999,-999];for(i=0;i<a.length;i++){q=a[i].split(",");q=[+q[0],+q[1]];o.push(q);o.b[0]=Math.min(o.b[0],q[0]);o.b[1]=Math.max(o.b[1],q[0])}return o})}
+function grp(n){var s=String(Math.abs(Math.round(n))),o="";while(s.length>3){o=","+s.slice(-3)+o;s=s.slice(0,-3)}return (n<0?"-":"")+s+o}
+function hhmm(ms){var d=new Date(ms);return ("0"+d.getUTCHours()).slice(-2)+":"+("0"+d.getUTCMinutes()).slice(-2)}
+function gcNm(a,b){var p1=a[0]*D2R,p2=b[0]*D2R,s1=Math.sin((p2-p1)/2),s2=Math.sin((b[1]-a[1])*D2R/2);return 2*Math.asin(Math.min(1,Math.sqrt(s1*s1+Math.cos(p1)*Math.cos(p2)*s2*s2)))*3440.065}
+/* the great circle from a to b ([lat, lon]): a point a degree of arc, its longitudes running on past 180, not jumping */
+function gc(a,b){var v=function(p){var la=p[0]*D2R,lo=p[1]*D2R;return [Math.cos(la)*Math.cos(lo),Math.cos(la)*Math.sin(lo),Math.sin(la)]},A=v(a),B=v(b),
+ d=Math.acos(Math.max(-1,Math.min(1,A[0]*B[0]+A[1]*B[1]+A[2]*B[2]))),n=Math.max(8,Math.min(96,Math.ceil(d/D2R))),out=[],i,t,s1,s2,x,y,z,lo,pv=a[1];
+ for(i=0;i<=n;i++){t=i/n;if(Math.sin(d)<1e-6){s1=1-t;s2=t}else{s1=Math.sin((1-t)*d)/Math.sin(d);s2=Math.sin(t*d)/Math.sin(d)}
+  x=s1*A[0]+s2*B[0];y=s1*A[1]+s2*B[1];z=s1*A[2]+s2*B[2];lo=Math.atan2(y,x)/D2R;while(lo-pv>180)lo-=360;while(lo-pv<-180)lo+=360;pv=lo;
+  out.push([Math.atan2(z,Math.sqrt(x*x+y*y))/D2R,lo])}
+ return out}
+/* the strip and the tags: whatever the state has (no live position yet: WAITING FOR LIVE TELEMETRY); the time of arrival
+   from the distance to go and the ground speed, else the plan's */
+function mapNums(f){var ac=f.lat!=null&&f.lon!=null,rt=f.depLat!=null&&f.arrLat!=null,gs=+f.gs||0,nm=ac&&rt?gcNm([f.lat,f.lon],[f.arrLat,f.arrLon]):-1,eta=0,t=[],h="",i,w=$("#mWait");
+ T("#mAlt",f.alt!=null?grp(f.alt)+" FT":"—");T("#mGs",f.gs!=null?grp(f.gs)+" KT":"—");T("#mHdg",f.hdg!=null?("00"+f.hdg).slice(-3)+"°":"—");T("#mPh",f.ph?String(f.ph).toUpperCase():"—");
+ if(nm>=0&&gs>60)eta=Date.now()+nm/gs*3600000;else if(f.eta)eta=f.eta;
+ if(S.from&&S.to)t.push(S.from+" → "+S.to);if(nm>=0)t.push(grp(nm)+" NM TO GO");if(eta)t.push("ETA "+hhmm(eta)+"Z");
+ for(i=0;i<t.length;i++)h+="<span>"+esc(t[i])+"</span>";if($("#mTag").innerHTML!==h)$("#mTag").innerHTML=h;
+ w.hidden=ac;w.className=rt?"mwait lo":"mwait"}
+function mapDraw(){if(TAB!=="map"||!S)return;var f=S.fl||{};mapNums(f);
+ var c=$("#mapC"),r=c.getBoundingClientRect(),dp=Math.min(2,window.devicePixelRatio||1),W=Math.round(r.width*dp),H=Math.round(r.height*dp),g=c.getContext?c.getContext("2d"):null;
+ if(!g||W<2||H<2)return;if(c.width!==W||c.height!==H){c.width=W;c.height=H}
+ if(!LP)LP=[polys(LAND),polys(WATER)];
+ var dep=f.depLat!=null&&f.arrLat!=null?[f.depLat,f.depLon]:null,arr=dep?[f.arrLat,f.arrLon]:null,ac=f.lat!=null&&f.lon!=null?[f.lat,f.lon]:null,A=null,B=null,P,i,k,d,x,y;
+ if(dep){if(ac){A=gc(dep,ac);B=gc(ac,arr);d=Math.round((A[A.length-1][1]-B[0][1])/360)*360;for(i=0;i<B.length;i++)B[i][1]+=d}else B=gc(dep,arr)}
+ P=(A||[]).concat(B||[]);if(!P.length&&ac)P=[ac];
+ /* the view: the route (or the aircraft) with room around it, below the tags at the top (56 px down to 14 px from the
+    bottom, so a phone's labels clear them); with neither, the Polaris network's part of the world */
+ var lo0=P.length?P[0][1]:60,lo1=P.length?lo0:180,la0=P.length?P[0][0]:-10,la1=P.length?la0:55;
+ for(i=1;i<P.length;i++){lo0=Math.min(lo0,P[i][1]);lo1=Math.max(lo1,P[i][1]);la0=Math.min(la0,P[i][0]);la1=Math.max(la1,P[i][0])}
+ var mn=P.length>1?5:P.length?16:0,cy=(la0+la1)/2,cx=(lo0+lo1)/2,kx=Math.cos(Math.max(-70,Math.min(70,cy))*D2R),
+  sc=Math.min(W*0.78/Math.max((lo1-lo0)*kx,mn),Math.min(H*0.66,H-70*dp)/Math.max(la1-la0,mn)),oy=21*dp,vx=W/2/(kx*sc),vy=H/2/sc,
+  X=function(lo){return W/2+(lo-cx)*kx*sc},Y=function(la){return H/2+oy-(la-cy)*sc};
+ g.setTransform(1,0,0,1,0,0);g.fillStyle="#0C1012";g.fillRect(0,0,W,H);
+ var st=vy>45?30:vy>20?15:vy>8?10:5;g.strokeStyle="#141A1D";g.lineWidth=dp;g.beginPath();
+ for(x=Math.ceil((cx-vx)/st)*st;x<=cx+vx;x+=st){k=Math.round(X(x))+0.5;g.moveTo(k,0);g.lineTo(k,H)}
+ for(y=Math.ceil(Math.max(-85,cy-vy-oy/sc)/st)*st;y<=Math.min(85,cy+vy+oy/sc);y+=st){k=Math.round(Y(y))+0.5;g.moveTo(0,k);g.lineTo(W,k)}
+ g.stroke();
+ var land=function(L,fs){var j,o,q,m;g.fillStyle=fs;g.strokeStyle="#1F292E";g.lineWidth=dp;
+  for(j=0;j<L.length;j++)for(o=-360;o<=360;o+=360){q=L[j];if(q.b[1]+o<cx-vx||q.b[0]+o>cx+vx)continue;g.beginPath();
+   for(m=0;m<q.length;m++){x=X(q[m][0]+o);y=Y(q[m][1]);if(m)g.lineTo(x,y);else g.moveTo(x,y)}g.closePath();g.fill();g.stroke()}};
+ land(LP[0],"#182024");land(LP[1],"#0C1012");
+ var line=function(L){var m;g.beginPath();for(m=0;m<L.length;m++){x=X(L[m][1]);y=Y(L[m][0]);if(m)g.lineTo(x,y);else g.moveTo(x,y)}};
+ g.lineJoin="round";g.lineCap="round";
+ if(B){g.strokeStyle="#3D464B";g.lineWidth=2*dp;if(g.setLineDash)g.setLineDash([6*dp,6*dp]);line(B);g.stroke();if(g.setLineDash)g.setLineDash([])}
+ if(A){g.strokeStyle="#1A6772";g.lineWidth=2.5*dp;line(A);g.stroke()}
+ var apt=function(p,code){var px=X(p[1]),py=Y(p[0]),rt=px>W*0.7;g.beginPath();g.arc(px,py,3.5*dp,0,Math.PI*2);g.fillStyle="#0C1012";g.fill();g.lineWidth=1.5*dp;g.strokeStyle="#B7BEC2";g.stroke();
+  if(code){g.font="500 "+Math.round(11*dp)+"px 'IBM Plex Mono',ui-monospace,monospace";g.fillStyle="#D5DADC";g.textBaseline="middle";g.textAlign=rt?"right":"left";g.fillText(code,px+(rt?-9:9)*dp,py-9*dp)}};
+ if(B){apt((A||B)[0],S.from);apt(B[B.length-1],S.to)}
+ if(ac){var q=A?A[A.length-1]:ac,s=1.35*dp,hd=f.hdg!=null?f.hdg*D2R:B&&B.length>1?Math.atan2(X(B[1][1])-X(B[0][1]),Y(B[0][0])-Y(B[1][0])):0;
+  g.save();g.translate(X(q[1]),Y(q[0]));g.rotate(hd);g.beginPath();for(i=0;i<PLANE.length;i+=2){if(i)g.lineTo(PLANE[i]*s,PLANE[i+1]*s);else g.moveTo(PLANE[i]*s,PLANE[i+1]*s)}g.closePath();
+  g.fillStyle="#C3A487";g.fill();g.lineWidth=dp;g.strokeStyle="#0C1012";g.stroke();g.restore()}}
+/* ---- Audio: Cabin Ambience made here with Web Audio (brown noise through low-pass filters for the airflow, 62 and
+   124 Hz for the engines' hum: nothing downloaded), and the Polaris Sound playlist (the Polaris website's
+   music/tracks.json, as the EFB has it; its tracks from that site only, as the page's lock allows). Both play on
+   whichever tab shows; the page going away stops them ---- */
+var AMB={ctx:null,m:null,on:false,vol:0.6,err:""},PL={list:null,bad:false,busy:false,at:0,i:0,a:null,on:false,vol:0.8};
+var MUSIC="https://koz8738.com/efb/music/tracks.json",MBASE="https://koz8738.com/efb/";
+function ambBuild(c){var sr=c.sampleRate||44100,n=Math.floor(sr*6),buf=c.createBuffer(2,n,sr),ch,d,i,w,last,k;
+ /* six seconds of brown noise a channel, looped: its end brought back to its start, so the loop has no click */
+ for(ch=0;ch<2;ch++){d=buf.getChannelData(ch);last=0;for(i=0;i<n;i++){w=Math.random()*2-1;last=(last+0.02*w)/1.02;d[i]=last*3.5}k=d[n-1]-d[0];for(i=0;i<n;i++)d[i]-=k*i/(n-1)}
+ var src=c.createBufferSource(),lp=c.createBiquadFilter(),ls=c.createBiquadFilter(),ng=c.createGain(),sw=c.createOscillator(),swg=c.createGain(),
+  o1=c.createOscillator(),o2=c.createOscillator(),g1=c.createGain(),g2=c.createGain(),wb=c.createOscillator(),wbg=c.createGain(),hf=c.createBiquadFilter(),m=c.createGain();
+ src.buffer=buf;src.loop=true;lp.type="lowpass";lp.frequency.value=420;lp.Q.value=0.5;ls.type="lowshelf";ls.frequency.value=140;ls.gain.value=5;ng.gain.value=0.85;
+ sw.frequency.value=0.06;swg.gain.value=0.08;
+ o1.type="sine";o1.frequency.value=62;o2.type="sine";o2.frequency.value=124;g1.gain.value=0.05;g2.gain.value=0.02;
+ wb.frequency.value=0.11;wbg.gain.value=0.35;hf.type="lowpass";hf.frequency.value=320;hf.Q.value=0.7;m.gain.value=0;
+ /* the airflow, swelling a little and slowly; the engines' hum, wandering a fraction of a hertz */
+ src.connect(lp);lp.connect(ls);ls.connect(ng);ng.connect(m);sw.connect(swg);swg.connect(ng.gain);
+ o1.connect(g1);o2.connect(g2);g1.connect(hf);g2.connect(hf);wb.connect(wbg);wbg.connect(o1.frequency);wbg.connect(o2.frequency);hf.connect(m);m.connect(c.destination);
+ src.start();sw.start();o1.start();o2.start();wb.start();AMB.ctx=c;AMB.m=m}
+function ambGain(tc){var c=AMB.ctx,g=AMB.m&&AMB.m.gain,v=AMB.on?AMB.vol*AMB.vol*0.9:0,t;if(!c||!g)return;t=c.currentTime||0;
+ try{g.cancelScheduledValues(t);g.setValueAtTime(g.value,t);g.setTargetAtTime(v,t,tc)}catch(e){g.value=v}}
+function ambToggle(){var AC=window.AudioContext||window.webkitAudioContext,c,p;
+ if(AMB.on){AMB.on=false;ambGain(0.12);c=AMB.ctx;setTimeout(function(){if(AMB.on||AMB.ctx!==c||!c||!c.suspend)return;try{p=c.suspend();if(p&&p.catch)p.catch(function(){})}catch(e){}},800);audUi();return}
+ if(typeof AC!=="function"){AMB.err="NOT IN THIS BROWSER";audUi();return}
+ try{if(!AMB.ctx)ambBuild(new AC());c=AMB.ctx;if(c.state!=="running"&&c.resume){p=c.resume();if(p&&p.catch)p.catch(function(){})}AMB.on=true;AMB.err="";ambGain(0.6)}catch(e){AMB.on=false;AMB.err="COULD NOT START"}
+ audUi()}
+function audOff(){var c=AMB.ctx,p;AMB.on=false;AMB.ctx=null;AMB.m=null;if(c&&c.close)try{p=c.close();if(p&&p.catch)p.catch(function(){})}catch(e){}
+ if(PL.a)try{PL.a.pause()}catch(e){}PL.on=false;audUi()}
+function audUi(){$("#audOn").hidden=!(AMB.on||PL.on);
+ T("#ambB",AMB.on?"Pause":"Play");$("#ambB").setAttribute("aria-pressed",AMB.on?"true":"false");T("#ambS",AMB.on?"PLAYING":AMB.err||"PAUSED");
+ T("#plP",PL.on?"Pause":"Play");$("#plP").setAttribute("aria-pressed",PL.on?"true":"false")}
+/* the playlist: asked for once (again a minute after it could not be had), each track's title and artist shown as text */
+function plLoad(){if(PL.busy||(PL.list&&!(PL.bad&&Date.now()-PL.at>60000)))return;PL.busy=true;PL.at=Date.now();
+ var done=function(L,bad){PL.busy=false;PL.list=L;PL.bad=bad;if(PL.i>=L.length)PL.i=0;plUi()};
+ try{fetch(MUSIC,{cache:"no-store",credentials:"omit"}).then(function(r){return r.ok?r.json():null}).then(function(j){done(plIn(j),!j)},function(){done([],true)})}catch(e){done([],true)}}
+function plIn(j){var a=j&&(Array.isArray(j)?j:j.tracks),out=[],i,t,u;if(!Array.isArray(a))return out;
+ for(i=0;i<a.length&&out.length<50;i++){t=a[i];if(!t||typeof t.src!=="string")continue;u=plUrl(t.src);if(!u)continue;
+  out.push({t:String(t.title||"").trim().slice(0,80)||plName(t.src),a:String(t.artist||"").trim().slice(0,60)||"Polaris Airways",u:u})}
+ return out}
+/* a track's address, from the website only (relative ones as the EFB reads them, next to it) */
+function plUrl(s){try{var u=new URL(s,MBASE);return u.protocol==="https:"&&u.host==="koz8738.com"?u.href:""}catch(e){return ""}}
+function plName(s){return String(s).split("/").pop().split("?")[0].replace(/[.][A-Za-z0-9]{2,4}$/,"").replace(/_/g," ").slice(0,80)||"Untitled"}
+function plUi(){var L=PL.list,h="",i;
+ if(!L)h='<p class="ifs">Loading the playlist…</p>';
+ else if(!L.length)h='<p class="ifs">No boarding tracks published yet. Cabin Ambience is ready above.</p>';
+ else for(i=0;i<L.length;i++)h+='<button type="button" data-trk="'+i+'"'+(i===PL.i?' class="on" aria-current="true"':"")+"><i>"+("0"+(i+1)).slice(-2)+"</i><span>"+esc(L[i].t)+"</span><em>"+esc(L[i].a)+"</em></button>";
+ $("#plL").innerHTML=h;$("#plC").hidden=!(L&&L.length);T("#plNow",L&&L.length?(PL.on?"Now playing: ":"Up next: ")+L[PL.i].t+" · "+L[PL.i].a:"")}
+function plPlay(i){var L=PL.list,a,u,p;if(!L||!L.length)return;if(i!=null&&i===i)PL.i=((i%L.length)+L.length)%L.length;
+ a=PL.a;if(!a){if(typeof Audio!=="function")return;a=PL.a=new Audio();a.preload="none";
+  a.addEventListener("ended",function(){plPlay(PL.i+1)});a.addEventListener("play",function(){PL.on=true;audUi();plUi()});a.addEventListener("pause",function(){PL.on=false;audUi();plUi()});
+  a.addEventListener("error",function(){PL.on=false;audUi();plUi();T("#plNow","This track could not be played.")})}
+ u=L[PL.i].u;if(a.getAttribute("src")!==u)a.src=u;a.volume=PL.vol;PL.on=true;
+ try{p=a.play();if(p&&p.catch)p.catch(function(){PL.on=false;audUi();plUi()})}catch(e){PL.on=false}
+ audUi();plUi()}
+function plPause(){if(PL.a)try{PL.a.pause()}catch(e){}PL.on=false;audUi();plUi()}
+$("#ambV").addEventListener("input",function(e){AMB.vol=Math.max(0,Math.min(1,(+e.target.value||0)/100));ambGain(0.05)});
+$("#plV").addEventListener("input",function(e){PL.vol=Math.max(0,Math.min(1,(+e.target.value||0)/100));if(PL.a)PL.a.volume=PL.vol});
+/* ---- Dining: the Polaris menu by course; Order: being prepared, then served to this seat (on this page only: nothing
+   is sent anywhere) ---- */
+var MENU=[
+ {c:"m",k:"Mains · Seafood",n:"Seared Hokkaido Scallop",d:"Yuzu beurre blanc, charred leek, sea herbs and a crisp potato galette."},
+ {c:"m",k:"Mains · Signature",n:"Braised Wagyu Short Rib",d:"Braised for twelve hours in red wine, with celeriac purée and glazed shallots."},
+ {c:"m",k:"Mains · Seafood",n:"Pan-Roasted Black Cod",d:"White miso glaze, baby bok choy and steamed jasmine rice."},
+ {c:"m",k:"Mains · From Taipei",n:"Polaris Signature Beef Noodle",d:"Slow-braised beef shank in a rich, gently spiced broth, with hand-pulled noodles and pickled mustard greens."},
+ {c:"b",k:"Beverages · Champagne",n:"Champagne Brut Reserve",d:"Chilled, and poured at your seat into a crystal flute."},
+ {c:"b",k:"Beverages · Tea",n:"Formosa Oolong Cold Brew",d:"High-mountain oolong from Alishan, steeped cold for twelve hours: floral, honeyed, clean."},
+ {c:"b",k:"Beverages · Coffee",n:"Single-Origin Espresso",d:"Ethiopian Yirgacheffe, pulled to order: bright, with a citrus finish."},
+ {c:"b",k:"Beverages · Alcohol-free",n:"Yuzu & Elderflower Spritz",d:"Yuzu, elderflower and soda over ice, with a twist of lime."},
+ {c:"l",k:"Light Bites · Cheese",n:"Artisanal Cheese & Fig Plate",d:"Aged Comté, Roquefort and a soft goat cheese, with fig compote and walnut crisps."},
+ {c:"l",k:"Light Bites · Taiwan",n:"Pineapple Cake & Jasmine Tea",d:"A buttery Taiwanese pineapple cake, with a pot of jasmine tea."},
+ {c:"l",k:"Light Bites · Classic",n:"Warm Mixed Nuts",d:"Warmed and served in a porcelain ramekin, the classic of the front cabin."}];
+var DC="m",ORD={},ORDT={},PILLS={m:"#dpM",b:"#dpB",l:"#dpL"};
+function dinUi(){var s=ME?ME.seat:"",h="",i,o,st,k;for(k in PILLS)$(PILLS[k]).setAttribute("aria-pressed",k===DC?"true":"false");
+ T("#dinS",s?"Served to seat "+s+", with the compliments of the crew.":"");
+ for(i=0;i<MENU.length;i++){o=MENU[i];if(o.c!==DC)continue;st=ORD[i]||"";
+  h+='<article class="dish"><span class="dmeta">'+esc(o.k)+"</span><h4>"+esc(o.n)+"</h4><p>"+esc(o.d)+'</p><button type="button" class="ifb '+(st==="p"?"prep":st==="s"?"done":"pr")+'" data-dish="'+i+'"'+(st?" disabled":"")+">"+esc(st==="p"?"Preparing for "+s+"…":st==="s"?"Served to "+s:"Order")+"</button></article>"}
+ $("#dinG").innerHTML=h}
+function order(i){if(!MENU[i]||ORD[i]||!ME)return;ORD[i]="p";dinUi();ORDT[i]=setTimeout(function(){delete ORDT[i];if(ORD[i]!=="p")return;ORD[i]="s";if(TAB==="din")dinUi()},3500)}
+/* ---- Games: 2048 (the arrow keys while this tab shows and nothing is being typed in, a swipe on the board, or its
+   arrows; the best score kept on this device) and Aviation Trivia (15 questions, each explained) ---- */
+var GM="g2",G2={b:null,sc:0,best:0,over:false,won:false,keep:false},TV={q:null,n:0,sc:0,pick:-1},g2P=null,G2K={ArrowUp:0,ArrowRight:1,ArrowDown:2,ArrowLeft:3};
+try{G2.best=Math.max(0,parseInt(localStorage.getItem("pcab:2048"),10)||0)}catch(e){}
+function gmUi(){var g=GM==="g2";$("#gtA").setAttribute("aria-pressed",g?"true":"false");$("#gtB").setAttribute("aria-pressed",g?"false":"true");T("#gmN",g?"2048":"Aviation Trivia");
+ $("#g2W").hidden=!g;$("#tvW").hidden=g;if(g){if(G2.b)g2Ui();else g2New()}else if(TV.q)tvUi();else tvNew()}
+function g2New(){var i;G2.b=[];for(i=0;i<16;i++)G2.b.push(0);G2.sc=0;G2.over=false;G2.won=false;G2.keep=false;g2Add();g2Add();g2Ui()}
+function g2Add(){var e=[],i;for(i=0;i<16;i++)if(!G2.b[i])e.push(i);if(e.length)G2.b[e[Math.floor(Math.random()*e.length)]]=Math.random()<0.9?2:4}
+/* d: 0 up, 1 right, 2 down, 3 left; each line slides to that side, two equal tiles joining once. -> moved */
+function g2Move(d){if(!G2.b||G2.over||(G2.won&&!G2.keep)||!(d>=0&&d<=3))return false;var b=G2.b,mv=false,r,k,ix,L,o,i,v;
+ for(r=0;r<4;r++){ix=[];for(k=0;k<4;k++)ix.push(d===0?k*4+r:d===2?(3-k)*4+r:d===3?r*4+k:r*4+3-k);
+  L=[];for(k=0;k<4;k++)if(b[ix[k]])L.push(b[ix[k]]);
+  o=[];for(i=0;i<L.length;i++){if(i+1<L.length&&L[i]===L[i+1]){v=L[i]*2;o.push(v);G2.sc+=v;if(v===2048&&!G2.keep)G2.won=true;i++}else o.push(L[i])}
+  while(o.length<4)o.push(0);for(k=0;k<4;k++){if(b[ix[k]]!==o[k])mv=true;b[ix[k]]=o[k]}}
+ if(!mv)return false;g2Add();if(G2.sc>G2.best){G2.best=G2.sc;try{localStorage.setItem("pcab:2048",String(G2.best))}catch(e){}}
+ if(!g2Can())G2.over=true;g2Ui();return true}
+function g2Can(){var b=G2.b,i;for(i=0;i<16;i++)if(!b[i]||(i%4<3&&b[i]===b[i+1])||(i<12&&b[i]===b[i+4]))return true;return false}
+function g2Ui(){var h="",i,v,c;for(i=0;i<16;i++){v=G2.b[i];c=v?(v>2048?"vbig":"v"+v)+(v>=10000?" d5":v>=1000?" d4":""):"";h+="<i"+(c?' class="'+c+'"':"")+">"+(v||"")+"</i>"}
+ $("#g2b").innerHTML=h;$("#g2b").setAttribute("aria-label","2048 board, score "+G2.sc);T("#g2S",grp(G2.sc));T("#g2B",grp(G2.best));
+ T("#g2M",G2.over?"No more moves: final score "+grp(G2.sc)+".":G2.won&&!G2.keep?"2048! Keep going, or start a new game.":"");$("#g2K").hidden=!(G2.won&&!G2.keep&&!G2.over)}
+function g2Key(e){if(TAB!=="game"||GM!=="g2"||!ME||!e||!own(G2K,e.key)||e.altKey||e.ctrlKey||e.metaKey)return;var t=e.target||{},n=String(t.tagName||"").toUpperCase();
+ if(n==="INPUT"||n==="TEXTAREA"||n==="SELECT"||t.isContentEditable||!$("#drawer").hidden)return;if(e.preventDefault)e.preventDefault();g2Move(G2K[e.key])}
+(function(){var b=$("#g2b");
+ b.addEventListener("pointerdown",function(e){g2P=[e.clientX,e.clientY];try{b.setPointerCapture(e.pointerId)}catch(x){}});
+ b.addEventListener("pointerup",function(e){var p=g2P,dx,dy;g2P=null;if(!p||TAB!=="game")return;dx=e.clientX-p[0];dy=e.clientY-p[1];if(Math.max(Math.abs(dx),Math.abs(dy))<24)return;g2Move(Math.abs(dx)>Math.abs(dy)?(dx>0?1:3):(dy>0?2:0))});
+ b.addEventListener("pointercancel",function(){g2P=null})})();
+var QS=[
+ {q:"What is the ICAO code of Taiwan Taoyuan International Airport?",a:["RCTP","RCSS","TPE","RCKH"],c:0,x:"RCTP is Taoyuan’s four-letter ICAO code; TPE is its three-letter IATA code. RCSS is Taipei Songshan, RCKH Kaohsiung."},
+ {q:"In a METAR, what does BKN mean?",a:["Few: 1 to 2 eighths of the sky","Scattered: 3 to 4 eighths","Broken: 5 to 7 eighths","Overcast: the whole sky"],c:2,x:"BKN is broken: 5 to 7 oktas (eighths) of the sky covered. The lowest broken or overcast layer is the ceiling."},
+ {q:"A METAR reports the wind as 05012KT. What is it?",a:["From 050° at 12 knots","Towards 050° at 12 knots","From 120° at 5 knots","From 050° at 12 m/s"],c:0,x:"A METAR gives the direction the wind blows from, in degrees true, then its speed: 05012KT is from 050° at 12 knots."},
+ {q:"In a METAR, what is Q1016?",a:["The temperature","The QNH: 1016 hPa","The QFE: 1016 hPa","The visibility: 1,016 m"],c:1,x:"Q is the QNH in hectopascals: set on the altimeter, it reads the altitude above sea level. US METARs give it in inches of mercury instead, like A3001."},
+ {q:"A METAR ends with CAVOK. What does it promise?",a:["Ceiling and visibility OK","Cloud above, visibility 0 km","Caution: visibility obscured","Calm air, visibility OK"],c:0,x:"CAVOK: visibility 10 km or more, no cloud below 5,000 ft (or the highest minimum sector altitude) and no cumulonimbus or significant weather."},
+ {q:"An airliner cruises at FL350. What does that mean?",a:["35,000 ft on the standard pressure setting","3,500 ft above the airport","35,000 ft above the ground","350 m on the local QNH"],c:0,x:"A flight level is the altitude in hundreds of feet with the altimeter on the standard 1013.25 hPa (29.92 inHg), so every aircraft up there shares one reference."},
+ {q:"Which transponder code tells air traffic control there is an emergency?",a:["7500","7600","7700","2000"],c:2,x:"7700 is an emergency. 7600 is a radio failure, and 7500 unlawful interference."},
+ {q:"What does neo stand for in Airbus A320neo?",a:["New Engine Option","New Economy Operations","Next Evolution Order","Noise Emission Optimised"],c:0,x:"The neo is the A320 family with new, more efficient engines: the CFM LEAP-1A or the Pratt & Whitney PW1100G."},
+ {q:"Most of the Airbus A350’s structure is made of…",a:["Aluminium alloy","Carbon-fibre composites","Titanium","Steel"],c:1,x:"About 53% of the A350 XWB’s structure is composite, its fuselage and wings included, which saves weight and fuel."},
+ {q:"What is inside the Boeing 747’s famous hump?",a:["The upper deck, behind the cockpit","An extra fuel tank","The auxiliary power unit","The weather radar"],c:0,x:"The cockpit was raised so that freighters could load through a nose door; the space behind it became the upper deck."},
+ {q:"You are on the 090 radial of a VOR. Where are you?",a:["East of the station","West of the station","North of the station","Flying towards it, heading 090"],c:0,x:"A radial is a magnetic bearing from the station: on the 090 radial you are east of the VOR, whichever way you fly."},
+ {q:"What does ILS stand for?",a:["Integrated Landing Sequence","Instrument Landing System","Inertial Locating System","Instrument Lighting Standard"],c:1,x:"An Instrument Landing System guides an approach with a localizer (left and right) and a glideslope (up and down), usually 3°."},
+ {q:"How long is one nautical mile?",a:["1,000 m","1,609 m","1,852 m","2,000 m"],c:2,x:"A nautical mile is 1,852 m, about one minute of latitude. A knot is one nautical mile an hour."},
+ {q:"What is V1 on a takeoff?",a:["The rotation speed","The decision speed","The best climb speed","The stall speed"],c:1,x:"V1 is the takeoff decision speed: past it, the takeoff goes on even if an engine fails. VR is when the pilot rotates."},
+ {q:"An airport’s ICAO code begins with RJ. Where is it?",a:["South Korea","Japan","Taiwan","The Philippines"],c:1,x:"The first letters name the region: RJ is Japan (RJAA Narita, RJTT Haneda), RK South Korea, RC Taiwan, RP the Philippines."}];
+function tvNew(){var o=[],i,j,t;for(i=0;i<QS.length;i++)o.push(i);for(i=o.length-1;i>0;i--){j=Math.floor(Math.random()*(i+1));t=o[i];o[i]=o[j];o[j]=t}TV.q=o;TV.n=0;TV.sc=0;TV.pick=-1;tvUi()}
+function tvUi(){var N=TV.q.length,Q=TV.n<N?QS[TV.q[TV.n]]:null,h="",i,c,ok;
+ T("#tvN",Q?"Question "+(TV.n+1)+" of "+N:"Finished");T("#tvS","Score "+TV.sc+" / "+N);
+ if(!Q){T("#tvQ","You scored "+TV.sc+" out of "+N+". "+(TV.sc>=13?"Captain material.":TV.sc>=9?"A fine first officer.":"Plenty to learn on the next flight."));$("#tvA").innerHTML="";$("#tvX").hidden=true;T("#tvGo","Play again");$("#tvGo").hidden=false;return}
+ T("#tvQ",Q.q);
+ for(i=0;i<4;i++){c=TV.pick<0?"":i===Q.c?"ok":i===TV.pick?"no":"";h+='<button type="button" data-ans="'+i+'"'+(c?' class="'+c+'"':"")+(TV.pick<0?"":" disabled")+"><b>"+"ABCD".charAt(i)+"</b>"+esc(Q.a[i])+"</button>"}
+ $("#tvA").innerHTML=h;
+ if(TV.pick<0){$("#tvX").hidden=true;$("#tvGo").hidden=true;return}
+ ok=TV.pick===Q.c;$("#tvX").hidden=false;$("#tvX").className=ok?"tvx":"tvx no";T("#tvR",ok?"CORRECT":"NOT QUITE");T("#tvXt",Q.x);T("#tvGo",TV.n+1<N?"Next question":"See your score");$("#tvGo").hidden=false}
+function tvAns(i){if(!TV.q||TV.n>=TV.q.length||TV.pick>=0||!(i>=0&&i<4))return;TV.pick=i;if(i===QS[TV.q[TV.n]].c)TV.sc++;tvUi()}
+function tvGo(){if(!TV.q)return;if(TV.n>=TV.q.length){tvNew();return}if(TV.pick<0)return;TV.n++;TV.pick=-1;tvUi()}
+if(window.addEventListener){window.addEventListener("resize",function(){if(TAB==="map")mapDraw()});window.addEventListener("pagehide",audOff)}
+try{if(document.fonts&&document.fonts.ready)document.fonts.ready.then(function(){if(TAB==="map")mapDraw()})}catch(e){}
 poll()})();
 </script></body></html>`;

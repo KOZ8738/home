@@ -1598,7 +1598,7 @@ int run_relay_tests() {
       CHECK(wait_until(5000, [&] { return stream.state() == State::not_paired; }));
       const auto unpaired = stream.status_text(now_ms());
       std::printf("  status: %ls\n", unpaired.c_str());
-      CHECK(unpaired == L"遠端：未配對 Polaris Navdata（請於 EFB 配對，或貼上手動連結）");
+      CHECK(unpaired == L"遠端：未配對 Polaris Navdata，請到 EFB 配對");
       sleep_ms(1000);
       CHECK(stream.state() == State::not_paired && relay.count("TICKET") == 0);
       char server[64];
@@ -1678,7 +1678,7 @@ int run_relay_tests() {
       CHECK(wait_until(10000, [&] { return stream.state() == State::expired; }));
       const auto expired = stream.status_text(now_ms());
       std::printf("  status: %ls\n", expired.c_str());
-      CHECK(expired == L"遠端：Navdata 配對已失效，請重新配對（或貼上手動連結）");
+      CHECK(expired == L"遠端：Navdata 配對已失效，請到 EFB 重新配對");
       sleep_ms(2000);  // several looks at cloud.json
       CHECK(stream.state() == State::expired && relay.count("TICKET401 revoked1") == 1);
       CHECK(write_text(cloud, cloud_json(make_key("paw0007", "flaky1"), true, server)));

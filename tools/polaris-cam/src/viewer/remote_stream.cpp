@@ -1905,7 +1905,7 @@ std::wstring RemoteStream::status_text(std::uint64_t now) {
     case State::no_url:
       return L"遠端：請貼上後台連結";
     case State::not_paired:
-      return L"遠端：未配對 Polaris Navdata（請於 EFB 配對，或貼上手動連結）";
+      return L"遠端：未配對 Polaris Navdata，請到 EFB 配對";
     case State::invalid_url:
       return L"遠端：連線碼格式不正確";
     case State::connecting:
@@ -1913,7 +1913,7 @@ std::wstring RemoteStream::status_text(std::uint64_t now) {
     case State::retrying:
       return automatic ? L"遠端：連線中斷，稍後自動重試…（" + who + L"）" : L"遠端：連線中斷，稍後自動重試…";
     case State::expired:
-      return automatic ? L"遠端：Navdata 配對已失效，請重新配對（或貼上手動連結）" : L"遠端：連線碼已失效，請從後台重新複製";
+      return automatic ? L"遠端：Navdata 配對已失效，請到 EFB 重新配對" : L"遠端：連線碼已失效，請從後台重新複製";
     case State::replaced:
       return automatic ? L"遠端：已有另一個 Polaris Cam 連線（" + who + L"）" : L"遠端：已有另一個 Polaris Cam 連線";
     case State::connected:

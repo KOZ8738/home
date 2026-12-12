@@ -1,4 +1,4 @@
-/* Cabin Window Seats 全民靠窗座 (src/cabin.js), the relay's 'guest' role (src/cam.js), the admin's route (src/mail.js), the
+/* Cabin Window Seats (src/cabin.js), the relay's 'guest' role (src/cam.js), the admin's route (src/mail.js), the
    overlay's seat in the spotlight (src/desk.js) and Broadcast's card (src/admin.js): plain Node 22, no npm packages.
      node workers/polaris-efb-api/test/cabin.test.mjs
    As in cam.test.mjs the Workers runtime is stood in for: WebSocketPair, a Response that takes status 101, each Durable
@@ -252,7 +252,9 @@ await test('closed (the default): the page shows, the state says off, a claim is
 await test('a wrong code: the page is a 404 page of its own, state, claim, leave and qr.svg 404, the window closed 4004', async () => {
   const W = mkWorld(); await open(W); const v = viewer(), bad = 'zzzzzz2345';
   const pg = await call(W, v, '', { code: bad }); assert.equal(pg.status, 404); assert.match(pg.headers.get('Content-Type'), /text\/html/);
-  const body = await pg.text(); assert.match(body, /登機連結無效/); assert.equal(body.includes('<script'), false);
+  const body = await pg.text(); assert.match(body, /This boarding link is not valid/); assert.equal(body.includes('<script'), false);
+  assert.match(body, /^<!doctype html><html lang="en">/); assert.equal(/[\u4e00-\u9fff]/.test(body), false, 'no Chinese on the 404 page');
+  assert.match(body, /<path id="plr" d="M1833\.036 371\.165 /); assert.match(body, /<svg class="star" viewBox="0 0 3804 3906" role="img" aria-label="Polaris Airways"><use href="#plr"\/><\/svg>/);
   assert.equal((await call(W, v, 'state', { code: bad })).status, 404);
   assert.equal((await call(W, v, 'claim', { code: bad, method: 'POST', body: { seat: '1A' } })).status, 404);
   assert.equal((await call(W, v, 'leave', { code: bad, method: 'POST', body: {} })).status, 404);
@@ -739,7 +741,7 @@ await test('the page itself: seated, its window plays the pilot\'s camera; Broad
   const v = viewer(), P = await page(W, v);
   await P.run(0); assert.equal(P.el('#board').hidden, false); assert.equal(P.el('#seated').hidden, true);
   P.el('#nick').value = 'Mango'; P.seat('23A'); P.click('claim'); await P.run(0);
-  assert.equal(P.el('#seated').hidden, false); assert.match(P.el('#msg').textContent, /已入座 23A/);
+  assert.equal(P.el('#seated').hidden, false); assert.match(P.el('#msg').textContent, /Seated in 23A\. Welcome aboard\./);
   const s1 = P.ws(); assert.equal(s1.readyState, 1); assert.equal(s1.chan, 'pilot:PAW0006'); assert.equal(P.sockets.length, 1);
   await W.relay('pilot:PAW0006').webSocketMessage(pp, frame({ cam: 2, seq: 1 })); await P.run(50);
   assert.ok(P.drawn >= 1, 'the picture is painted'); assert.equal(P.el('#live').hidden, false);
@@ -767,7 +769,7 @@ await test('the page itself: its camera off for 30 s, the window asks again wher
   const s1 = P.ws(); assert.equal(s1.readyState, 1); assert.equal(s1.chan, 'cam');
   await P.run(25_000); assert.equal(P.ws(), s1, 'not yet');
   await P.run(6000); const s2 = P.ws(); assert.notEqual(s2, s1); assert.equal(s1.readyState, 3); assert.equal(s2.readyState, 1);
-  assert.match(P.el('#ph').textContent, /等待窗景畫面/);
+  assert.match(P.el('#ph').textContent, /^Waiting for live cabin camera…$/);
   /* a refusal for too many requests: the page waits, then connects */
   const take = W.cabin.take; W.cabin.take = (kind, iph, now) => (kind === 'gate' ? false : take.call(W.cabin, kind, iph, now));
   s2.srv.close(4012, GUEST_MOVED); await P.run(400);
@@ -824,14 +826,87 @@ await test('the window page on small phones: a widebody\'s middle seats and aisl
   /* (measured in a browser at 390, 360 and 320 px, both layouts: the page's scrollWidth is the screen's) */
 });
 
-await test('the window page\'s look: flat (no gradients, glows, blurs or pulsing), one typeface, Chinese only, the logo once, the real QR code', () => {
+await test('the window page\'s look: English only, flat (no gradients, blurs, shadows or keyframes), its three typefaces, the Polaris star in the header and the Asset-31 mark once on the pass', () => {
   const css = CABIN_HTML.match(/<style>([\s\S]*?)<\/style>/)[1];
-  for (const x of ['gradient', 'backdrop-filter', 'box-shadow', 'body::before', 'body::after', '@keyframes', 'Marcellus', 'IBM Plex Mono']) assert.equal(CABIN_HTML.includes(x), false, x);
-  assert.equal(/shadow[^;}]*\b0 0 \d+px/.test(css), false, 'no outer glow');
-  assert.match(CABIN_HTML, /family=Jost:wght@400;500;600&display=swap/);
-  assert.equal(CABIN_HTML.match(/<svg class="logo"/g).length, 1);
-  for (const x of ['Welcome', 'Boarding', 'Seat ', 'Window', 'Claim', 'Depart', 'Arrive', 'Passenger', 'Standby', 'Connecting']) assert.equal(CABIN_HTML.includes(x), false, x);
-  assert.ok(PAGE_JS.includes('/qr.svg" alt="分享靠窗座 QR Code" width="88" height="88"'));
+  assert.match(CABIN_HTML, /^<!doctype html><html lang="en">/);
+  assert.equal(/[\u4e00-\u9fff]/.test(CABIN_HTML), false, 'no Chinese anywhere on the page');
+  for (const x of ['linear-gradient', 'radial-gradient', 'conic-gradient', 'gradient', 'backdrop-filter', 'box-shadow', '@keyframes', 'body::before', 'body::after', 'Jost', 'Marcellus']) assert.equal(CABIN_HTML.includes(x), false, x);
+  assert.equal(/shadow/.test(css), false, 'no shadows of any kind');
+  let depth = 0; for (const c of css) { if (c === '{') depth++; if (c === '}') { depth--; assert.ok(depth >= 0, 'a } without its {'); } } assert.equal(depth, 0, 'the CSS braces balance');
+  assert.ok(CABIN_HTML.includes('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap'));
+  assert.match(css, /--f:"IBM Plex Sans",/); assert.match(css, /--fm:"IBM Plex Mono",/); assert.match(css, /--fb:"Barlow Condensed",/);
+  /* the Polaris Airways mark (Asset-31: one path): defined once, the star alone in the header, the whole mark once on the pass */
+  const d = CABIN_HTML.match(/<path id="plr" d="([^"]+)"\/>/);
+  assert.ok(d, 'the mark is defined'); assert.equal(CABIN_HTML.match(/<path id="plr" /g).length, 1);
+  assert.equal(d[1].length, 14670); assert.ok(d[1].startsWith('M1833.036 371.165 L1904.48 0 L1978.611 371.075 ')); assert.ok(d[1].endsWith('C1596.898 3343.162 1407.888 3286.146 1239.198 3196.064 Z'));
+  assert.equal(CABIN_HTML.match(/viewBox="0 0 15092\.484 3905\.46"/g).length, 1, 'the whole mark once (on the pass)');
+  assert.ok(CABIN_HTML.includes('<svg class="ab-logo" viewBox="0 0 15092.484 3905.46" role="img" aria-label="Polaris Airways"><use href="#plr"/></svg>'));
+  assert.equal(CABIN_HTML.match(/<use href="#plr"\/>/g).length, 2, 'the header star and the pass, nothing else (no watermark)');
+  assert.match(css, /\.ab-logo\{[^}]*fill:#F0F2F2\}/);
+  /* the copy */
+  for (const x of ['<title>Window Seats · Polaris Airways</title>', '<span class="pt">WINDOW SEATS</span>', '<i></i>LIVE</span>', 'SELECT A WINDOW SEAT', '<i class="sw"></i>Available', '<i class="sw tk"></i>Taken', '<i class="sw sel"></i>Selected', '<i class="sw sp"></i>On air',
+    '<label for="nick">Nickname</label>', 'placeholder="Optional, max 12 chars"', '>Claim seat</button>', '>Pick random window</button>', '>Copy link</button>', '>Change seat</button>', '>Leave seat</button>',
+    '<h2>Boarding is closed</h2>', 'aria-label="Full screen"', '"Waiting for live cabin camera…"', 'ZN={fwd:"Forward",wing:"Over wing",aft:"Aft"}', '<span class="ex">EXIT</span>', '" SEATED"', '"BOARDING CLOSED"'])
+    assert.ok(CABIN_HTML.includes(x), x);
+});
+
+await test('the boarding pass: obsidian ATB colours (bronze only for the cabin tag and ON AIR), Barlow Condensed for the airports and the seat, IBM Plex Mono for the fields; horizontal 2.5:1 from 760 px, vertical below; the real QR code', () => {
+  const css = CABIN_HTML.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /\.atb\{[^}]*border:1px solid #2B2F31;[^}]*background:#161819;[^}]*font:500 13\.5px\/1\.25 var\(--fm\)/);
+  assert.match(css, /\.ab-bar\{height:3px;background:#1A6772\}/);
+  assert.match(css, /\.ab-stub\{[^}]*border-top:1px dashed #2E3336;background:#121415\}/);
+  assert.match(css, /\.iata\{display:block;font:600 40px\/1 var\(--fb\)/); assert.match(css, /\.seat\{display:block;font:600 42px\/1 var\(--fb\)/);
+  assert.match(css, /\.lbl\{[^}]*var\(--fm\)/);
+  assert.deepEqual(css.match(/[^{}]*\{[^}]*#C3A487[^}]*\}/g).map((r) => r.trim().split('{')[0]), ['.ab-cls b', '.fd.on'], 'bronze: the cabin tag and ON AIR, nothing else');
+  const wide = css.indexOf('@media(min-width:760px)'); assert.ok(wide > 0);
+  const dk = css.slice(wide);
+  assert.match(dk, /\.atb\{display:grid;grid-template-columns:minmax\(0,1fr\) 236px;[^}]*aspect-ratio:5\/2;/);
+  assert.match(dk, /\.ab-stub\{[^}]*border-top:0;border-left:1px dashed #2E3336\}/);
+  assert.match(dk, /\.view\{max-width:980px;margin:0 auto\}/);
+  assert.match(css, /@media\(max-width:759px\)\{\.fl\.sm\{display:none\}\.dk\{display:none!important\}\n \.ab-foot\{display:grid;/); assert.match(dk, /\.mb\{display:none!important\}/);
+  assert.match(css, /\.stage\{[^}]*aspect-ratio:16\/9;margin:0 -16px 16px;[^}]*background:#000;/);
+  /* the pass's fields: its own ids, set as text; the QR code is the page's own, its code escaped */
+  assert.ok(PAGE_JS.includes('$("#bpQr").innerHTML=\'<img src="/live/cabin/\'+esc(encodeURIComponent(CODE))+\'/qr.svg" alt="QR code to share this window seat" width="84" height="84">\''));
+  for (const id of ['bpDep', 'bpArr', 'bpFl', 'bpFlM', 'bpDt', 'bpDtM', 'bpNm', 'bpNmM', 'bpWin', 'bpWinM', 'bpCab', 'bpCabM', 'bpSt', 'bpAc', 'bpSeat', 'bpSeatM', 'bpSeq', 'bpSeqF', 'bpRt', 'bpFl2', 'bpFt']) {
+    assert.match(CABIN_HTML, new RegExp('<b class="[^"]*" id="' + id + '">|<b id="' + id + '">|<span (?:class="[^"]*" )?id="' + id + '">'), id);
+    assert.ok(PAGE_JS.includes('T("#' + id + '",'), id + ' is set as text');
+  }
+  assert.equal(/innerHTML=[^;]*\b(m|ME)\.name/.test(PAGE_JS), false, 'the nickname never as markup');
+});
+
+await test('the boarding pass on the page: every field from the state, the date in UTC, "—" for what the cabin does not name, ON AIR with the spotlight, the QR code put in once', async () => {
+  const M = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' '), x = new Date(), dd = String(x.getUTCDate()).padStart(2, '0'), date = dd + ' ' + M[x.getUTCMonth()] + ' ' + x.getUTCFullYear();
+  /* closed: the page says so */
+  const W0 = mkWorld(); await director(W0); const P0 = await page(W0, viewer()); await P0.run(0);
+  assert.equal(P0.el('#closed').hidden, false); assert.equal(P0.el('#cnt').textContent, 'BOARDING CLOSED'); assert.equal(P0.el('#board').hidden, true);
+  const W = mkWorld(); await open(W); const a = viewer(), v = viewer();
+  await claim(W, a, '2A', 'First'); NOW += 1000; const P = await page(W, v);
+  await P.run(0); assert.equal(P.el('#cnt').textContent, '1/50 SEATED');
+  P.el('#nick').value = 'Mango'; P.seat('4F'); assert.match(P.el('#selT').innerHTML, /^<b>4F<\/b><span>Right forward<\/span>$/);
+  P.click('claim'); await P.run(0);
+  assert.equal(P.el('#seated').hidden, false); assert.equal(P.el('#cnt').textContent, '2/50 SEATED');
+  const t = (id) => P.el('#' + id).textContent;
+  assert.deepEqual([t('bpDep'), t('bpArr'), t('bpFl'), t('bpFlM'), t('bpRt'), t('bpFl2')], ['RCTP', 'RJAA', 'PAW123', 'PAW123', 'RCTP → RJAA', 'PAW123']);
+  assert.deepEqual([t('bpNm'), t('bpNmM'), t('bpWin'), t('bpWinM'), t('bpSeat'), t('bpSeatM')], ['Mango', 'Mango', 'Right forward', 'Right forward', '4F', '4F']);
+  assert.deepEqual([t('bpSeq'), t('bpSeqF'), t('bpCab'), t('bpCabM'), t('bpSt'), P.el('#bpSt').className, t('bpAc')], ['002', '002', '2/50', '2/50', 'SEATED', 'fd', 'A321 · NARROWBODY']);
+  assert.deepEqual([t('bpDt'), t('bpDtM'), t('bpFt')], [date, date, 'PAW123 · ' + dd + M[x.getUTCMonth()] + ' · 4F']);
+  assert.equal(t('hudS'), 'RIGHT FORWARD · 4F');
+  assert.equal(P.el('#bpQr').innerHTML, '<img src="/live/cabin/' + W.code + '/qr.svg" alt="QR code to share this window seat" width="84" height="84">');
+  /* the director puts the seat on air: within a poll the pass says so (in bronze); the QR code is not put in again */
+  P.el('#bpQr').innerHTML = 'kept';
+  await director(W, { op: 'spotlight', seat: '4F' }); await P.run(5000);
+  assert.deepEqual([t('bpSt'), P.el('#bpSt').className], ['ON AIR', 'fd on']); assert.equal(P.el('#bpQr').innerHTML, 'kept');
+  /* the first passenger leaves: one seated, this one now first */
+  await leaveSeat(W, a); await P.run(5000);
+  assert.deepEqual([t('bpSeq'), t('bpCab'), P.el('#cnt').textContent], ['001', '1/50', '1/50 SEATED']);
+  assert.deepEqual(P.errors, []);
+  /* a widebody with no flight, airports or aircraft named: "—", never "undefined" or a made-up number */
+  const W2 = mkWorld(); await open(W2, { flight: '', from: '', to: '', ac: '', layout: 'wb' }); const P2 = await page(W2, viewer());
+  await P2.run(0); P2.seat('12K'); P2.click('claim'); await P2.run(0);
+  const t2 = (id) => P2.el('#' + id).textContent;
+  assert.deepEqual([t2('bpDep'), t2('bpArr'), t2('bpFl'), t2('bpRt'), t2('bpAc'), t2('bpNm'), t2('bpWin'), t2('bpSeat'), t2('bpSeq')], ['—', '—', '—', '— → —', '— · WIDEBODY', 'Guest', 'Right over wing', '12K', '001']);
+  assert.equal(t2('bpFt'), '— · ' + dd + M[x.getUTCMonth()] + ' · 12K'); assert.equal(P2.el('#fno').textContent, 'POLARIS'); assert.equal(t2('hudS'), 'RIGHT OVER WING · 12K');
+  assert.deepEqual(P2.errors, []);
 });
 
 /* ---- 8. the relay's guest: one camera, nothing else ---- */
@@ -988,12 +1063,12 @@ await test('admin POST /admin/api/cabin: "direct the live broadcast" and Broadca
 const scriptsOf = (html) => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
 const idsOf = (html) => new Set([...html.matchAll(/\bid=(?:"|\\")([A-Za-z][\w-]*)/g)].map((x) => x[1]).concat([...html.matchAll(/\bid=\\?'?([A-Za-z][\w-]*)/g)].map((x) => x[1])));
 await test('the window page: well formed, its one script parses, every element it looks for is there, nothing the template string would change', () => {
-  assert.match(CABIN_HTML, /^<!doctype html><html lang="zh-Hant">/); assert.ok(CABIN_HTML.trimEnd().endsWith('</html>'));
-  assert.match(CABIN_HTML, /<svg class="logo" aria-label="Polaris Airways"/);
+  assert.match(CABIN_HTML, /^<!doctype html><html lang="en">/); assert.ok(CABIN_HTML.trimEnd().endsWith('</html>'));
+  assert.match(CABIN_HTML, /<svg class="star" viewBox="0 0 3804 3906" role="img" aria-label="Polaris Airways"><use href="#plr"\/><\/svg>/);
   assert.equal(CABIN_HTML.includes('${'), false); assert.equal(CABIN_HTML.includes('undefined'), false);
   const L = scriptsOf(CABIN_HTML); assert.equal(L.length, 1);
   assert.doesNotThrow(() => new vm.Script(L[0], { filename: 'cabin-inline.js' }));
-  const ids = idsOf(CABIN_HTML), want = [...L[0].matchAll(/\$\("#([\w-]+)/g)].map((x) => x[1]);
+  const ids = idsOf(CABIN_HTML), want = [...L[0].matchAll(/(?:\$|\bT)\("#([\w-]+)/g)].map((x) => x[1]);
   assert.ok(want.length >= 20);
   for (const id of new Set(want)) assert.ok(ids.has(id), '#' + id + ' is not on the page');
   for (const x of ['/state', '/claim', '/leave', '/ws?pass=', '"ack"', '"key"', '4001', '4004', '4012', '4029', 'VideoDecoder', 'createImageBitmap', 'visibilitychange'])
@@ -1003,7 +1078,7 @@ await test('the window page: well formed, its one script parses, every element i
 
 await test('the overlay (OBS): the window seat\'s badge, and its script parses; the Broadcast card on the admin page: its fields, and every script parses', async () => {
   const u = new URL(ORIGIN + '/live/o/' + 'a'.repeat(24)), ov = await (await deskPublic(new Request(u), u, {})).text();
-  assert.match(ov, /<div id="spot" class="glass" hidden>/); assert.match(ov, /id="spotS"/); assert.match(ov, /id="spotN"/); assert.match(ov, /<small>全民靠窗座<\/small>/);
+  assert.match(ov, /<div id="spot" class="glass" hidden>/); assert.match(ov, /id="spotS"/); assert.match(ov, /id="spotN"/); assert.match(ov, /<small>WINDOW SEAT<\/small>/);
   const OL = scriptsOf(ov); assert.ok(OL.length >= 1 && OL.some((s) => s.includes('SPOT')));
   for (const s of OL) assert.doesNotThrow(() => new vm.Script(s, { filename: 'overlay-inline.js' }));
   for (const id of ['bcCab', 'cbOn', 'cbFlight', 'cbFrom', 'cbTo', 'cbAc', 'cbLay', 'cbL', 'cbR', 'cbMax', 'cbSave', 'cbReset', 'cbUrl', 'cbCopy', 'cbQrB', 'cbNew', 'cbQr', 'cbSpot', 'cbPax'])

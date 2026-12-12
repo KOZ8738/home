@@ -5447,33 +5447,33 @@ function wiPrefill(){const x=O(),W=wxFor(x),dep=W.find(a=>a[1]==="DEP"),dst=W.fi
 function wiColdCalc(){const el=N(WI.elev),t=N(WI.tad);const ok=el!=null&&t!=null;let isa="Enter the aerodrome elevation and temperature.";if(ok){const dev=t-(15-1.98*el/1000);isa=`ISA ${dev>=0?"+":"−"}${Math.abs(dev).toFixed(0)} °C`+(t>0?" · no correction above 0 °C":"")}
   const rows={};WI_ROWS.forEach(([k])=>{const a=N((WI.alt||{})[k]);let out="—",add="";if(ok&&a!=null&&a>el){const cr=Math.ceil(wiCorr(a,el,t)/10)*10;out=fmt(a+cr);add=cr?`+${fmt(cr)}`:"0"}else if(ok&&a!=null)out="below AD";rows[k]=[add,out]});return{isa,rows}}
 function wiColdOut(){const c=wiColdCalc();
-  const rows=WI_ROWS.map(([k,l])=>{const a=N((WI.alt||{})[k]);return `<tr><td>${l}</td><td><input class="wi-in" type="number" inputmode="numeric" data-wi="alt.${k}" value="${a??""}" placeholder="ft" aria-label="${l} published altitude"></td><td class="num" id="wiA_${k}">${c.rows[k][0]}</td><td class="num"><b id="wiF_${k}">${c.rows[k][1]}</b></td></tr>`}).join("");
-  return `<div class="wi-isa" id="wiIsa">${c.isa}</div>
-   <table class="tbl wi-tbl"><thead><tr><th>Fix</th><th>Published</th><th class="num">Corr.</th><th class="num">Fly</th></tr></thead><tbody>${rows}</tbody></table>`}
-function wiHotOut(){const r=hotLook(),t=HOT[WI.fl||"t1a"];if(r.msg)return `<div class="wi-res"><span>${r.msg}</span></div>`;
+  const rows=WI_ROWS.map(([k,l])=>{const a=N((WI.alt||{})[k]);return `<tr><td>${l}</td><td><input class="wo-in" type="number" inputmode="numeric" data-wi="alt.${k}" value="${a??""}" placeholder="ft" aria-label="${l} published altitude"></td><td class="num" id="wiA_${k}">${c.rows[k][0]}</td><td class="num"><b id="wiF_${k}">${c.rows[k][1]}</b></td></tr>`}).join("");
+  return `<div class="wo-isa" id="wiIsa">${c.isa}</div>
+   <table class="tbl wo-tbl"><thead><tr><th>Fix</th><th>Published</th><th class="num">Corr.</th><th class="num">Fly</th></tr></thead><tbody>${rows}</tbody></table>`}
+function wiHotOut(){const r=hotLook(),t=HOT[WI.fl||"t1a"];if(r.msg)return `<div class="wo-res"><span>${r.msg}</span></div>`;
   const st=WI.hotStart?new Date(WI.hotStart):null,now=Date.now();
   let timer="";if(st&&r.v){const el=Math.floor((now-WI.hotStart)/60000),lo=new Date(WI.hotStart+r.v[0]*60000),hi=new Date(WI.hotStart+r.v[1]*60000);
-    timer=`<div class="wi-timer${el>=r.v[1]?" over":el>=r.v[0]?" warn":""}"><span>Started ${pad(st.getUTCHours())}${pad(st.getUTCMinutes())}Z · ${el} min ago</span><b>Window ${pad(lo.getUTCHours())}${pad(lo.getUTCMinutes())}–${pad(hi.getUTCHours())}${pad(hi.getUTCMinutes())}Z</b></div>`}
-  return `<div class="wi-res${r.none?" none":""}"><small>${esc(t.name)}${r.conc?" · "+r.conc:""} · ${esc(r.band[1])}</small>
+    timer=`<div class="wo-timer${el>=r.v[1]?" over":el>=r.v[0]?" warn":""}"><span>Started ${pad(st.getUTCHours())}${pad(st.getUTCMinutes())}Z · ${el} min ago</span><b>Window ${pad(lo.getUTCHours())}${pad(lo.getUTCMinutes())}–${pad(hi.getUTCHours())}${pad(hi.getUTCMinutes())}Z</b></div>`}
+  return `<div class="wo-res${r.none?" none":""}"><small>${esc(t.name)}${r.conc?" · "+r.conc:""} · ${esc(r.band[1])}</small>
     ${r.none?`<b>No holdover time</b><span>${esc(r.why)}</span>`:`<b class="mono">${wiHM(r.v[0])} – ${wiHM(r.v[1])}</b><span>Holdover time, from the start of the final (anti-icing) fluid application.</span>`}</div>
-   ${r.v?`<div class="ms-btns wi-tb"><button type="button" data-wi-act="start">${st?"Restart":"Start"} timer</button>${st?`<button type="button" data-wi-act="stop">Clear</button>`:""}</div>${timer}`:""}
-   ${(r.notes||[]).map(n=>`<p class="wi-note">${esc(n)}</p>`).join("")}`}
+   ${r.v?`<div class="ms-btns wo-tb"><button type="button" data-wi-act="start">${st?"Restart":"Start"} timer</button>${st?`<button type="button" data-wi-act="stop">Clear</button>`:""}</div>${timer}`:""}
+   ${(r.notes||[]).map(n=>`<p class="wo-note">${esc(n)}</p>`).join("")}`}
 V.winter=()=>{wiPrefill();const tabs=`<div class="chips" role="group" aria-label="Winter Ops">${[["cold","Cold temperature"],["hot","Holdover time"]].map(t=>`<button data-wi-tab="${t[0]}" aria-pressed="${wiTab===t[0]}">${t[1]}</button>`).join("")}</div>`;
-  if(wiTab==="cold")return `<section class="card">${cardH("Winter Ops","Cold temperature correction")}<div class="card-b wi">${tabs}
-    <div class="wi-row"><label class="f">Aerodrome<input type="text" data-wi="ad" value="${esc(WI.ad||"")}" maxlength="4" placeholder="ICAO" autocapitalize="characters"></label>
+  if(wiTab==="cold")return `<section class="card">${cardH("Winter Ops","Cold temperature correction")}<div class="card-b wo">${tabs}
+    <div class="wo-row"><label class="f">Aerodrome<input type="text" data-wi="ad" value="${esc(WI.ad||"")}" maxlength="4" placeholder="ICAO" autocapitalize="characters"></label>
      <label class="f">Elev ft<input type="number" inputmode="numeric" data-wi="elev" value="${WI.elev??""}"></label>
      <label class="f">Temp °C<input type="number" inputmode="numeric" data-wi="tad" value="${WI.tad??""}"></label>
      <button class="btn" type="button" data-wi-act="fetch">Use METAR</button></div>
     <div id="wiOut">${wiColdOut()}</div>
-    <p class="wi-note">ICAO Doc 8168 formula (matches the published cold temperature table), rounded up to the next 10 ft. Correct all published altitudes and heights on the approach (DA/MDA included) when the aerodrome temperature is below ISA and at or below 0 °C, or as your procedure requires. Tell ATC before flying corrected altitudes; don’t correct altitudes ATC assigns while vectoring without their agreement.</p></div></section>`;
+    <p class="wo-note">ICAO Doc 8168 formula (matches the published cold temperature table), rounded up to the next 10 ft. Correct all published altitudes and heights on the approach (DA/MDA included) when the aerodrome temperature is below ISA and at or below 0 °C, or as your procedure requires. Tell ATC before flying corrected altitudes; don’t correct altitudes ATC assigns while vectoring without their agreement.</p></div></section>`;
   const t=HOT[WI.fl||"t1a"];
-  return `<section class="card">${cardH("Winter Ops","Holdover time")}<div class="card-b wi">${tabs}
-   <div class="wi-sub">Fluid</div><div class="chips" role="group">${Object.keys(HOT).map(k=>`<button data-wi-set="fl:${k}" aria-pressed="${(WI.fl||"t1a")===k}">${esc(HOT[k].name)}</button>`).join("")}</div>
-   ${t.conc?`<div class="wi-sub">Concentration (fluid/water)</div><div class="chips" role="group">${t.conc.map(c=>`<button data-wi-set="conc:${c}" aria-pressed="${(WI.conc||"100/0")===c}">${c}</button>`).join("")}</div>`:""}
-   <div class="wi-row one"><label class="f">Outside air temp °C<input type="number" inputmode="numeric" data-wi="oat" value="${WI.oat??""}"></label></div>
-   <div class="wi-sub">Weather</div><div class="chips wi-cond" role="group">${HOT_COND.map(c=>`<button data-wi-set="cond:${c[0]}" aria-pressed="${(WI.cond||"sl")===c[0]}">${esc(c[1])}</button>`).join("")}</div>
+  return `<section class="card">${cardH("Winter Ops","Holdover time")}<div class="card-b wo">${tabs}
+   <div class="wo-sub">Fluid</div><div class="chips" role="group">${Object.keys(HOT).map(k=>`<button data-wi-set="fl:${k}" aria-pressed="${(WI.fl||"t1a")===k}">${esc(HOT[k].name)}</button>`).join("")}</div>
+   ${t.conc?`<div class="wo-sub">Concentration (fluid/water)</div><div class="chips" role="group">${t.conc.map(c=>`<button data-wi-set="conc:${c}" aria-pressed="${(WI.conc||"100/0")===c}">${c}</button>`).join("")}</div>`:""}
+   <div class="wo-row one"><label class="f">Outside air temp °C<input type="number" inputmode="numeric" data-wi="oat" value="${WI.oat??""}"></label></div>
+   <div class="wo-sub">Weather</div><div class="chips wo-cond" role="group">${HOT_COND.map(c=>`<button data-wi-set="cond:${c[0]}" aria-pressed="${(WI.cond||"sl")===c[0]}">${esc(c[1])}</button>`).join("")}</div>
    <div id="wiOut">${wiHotOut()}</div>
-   <p class="wi-note">FAA Holdover Time Guidelines, Winter 2026–2027 (${t.tbl}, generic values). For simulation only. Times shrink in heavy precipitation, high wind or jet blast, and when the wing is colder than the air; a pre-takeoff check is still needed.</p></div></section>`};
+   <p class="wo-note">FAA Holdover Time Guidelines, Winter 2026–2027 (${t.tbl}, generic values). For simulation only. Times shrink in heavy precipitation, high wind or jet blast, and when the wing is colder than the air; a pre-takeoff check is still needed.</p></div></section>`};
 function wiRefresh(){if(wiTab==="cold"){const c=wiColdCalc(),i=$("#wiIsa");if(i)i.textContent=c.isa;Object.keys(c.rows).forEach(k=>{const a=$("#wiA_"+k),f=$("#wiF_"+k);if(a)a.textContent=c.rows[k][0];if(f)f.textContent=c.rows[k][1]});return}const o=$("#wiOut");if(o)o.innerHTML=wiHotOut()}
 document.addEventListener("input",e=>{const k=e.target.dataset&&e.target.dataset.wi;if(!k)return;const v=e.target.value;
   if(k.startsWith("alt.")){WI.alt=WI.alt||{};WI.alt[k.slice(4)]=v===""?null:+v}else if(k==="ad")WI.ad=v.toUpperCase();else WI[k]=v===""?null:+v;wiSave();wiRefresh()});
@@ -5515,7 +5515,7 @@ function ucTables(){const t=UCT[ucT]||UCT.alt;
   return `<section class="card uct">${cardH("Reference","Imperial · metric tables")}<div class="card-b" style="display:grid;gap:12px">
    <div class="chips" role="group" aria-label="Table">${Object.keys(UCT).map(k=>`<button data-uct="${k}" aria-pressed="${ucT===k}">${UCT[k].name}</button>`).join("")}</div>
    <div class="uct-w"><table class="uct-t"><thead><tr>${t.head.map(h=>`<th>${h}</th>`).join("")}</tr></thead><tbody>${t.rows().map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
-   <p class="wi-note">${t.note}</p></div></section>`}
+   <p class="wo-note">${t.note}</p></div></section>`}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-uct]");if(!b)return;ucT=b.dataset.uct;store.set("ucT",ucT);render()});
 
 /* ===== Music (Polaris Sound) =====
@@ -7136,7 +7136,7 @@ html.x-in[data-xapp="mail"] body,html.x-in[data-xapp="mail"] body::before,html.x
    the first few kilobytes of the page are read, then the download is cancelled. Checked 20 s after start, every 10 min,
    and when the EFB comes back to the front. A newer build lights a badge on Settings and General; Update reloads it. */
 const UPD={build:null,at:0,busy:false,err:null,alerted:null};
-const UPD_LOG=[["Dec 8, 2026",["Photos, a new app in the App Store: share screenshots from your simulator with every Polaris pilot, and see theirs, newest first. Upload up to 10 at a time from any device (each is made ready on the device, so where it was taken and the camera never leave it), add a caption, open any photo full screen, download it, and delete your own. Photos show as soon as they are uploaded; Polaris staff can take one down."]],["Dec 7, 2026",["Map: in the United States (lower 48, Alaska, Hawaii, Puerto Rico) the Satellite base map turns into NAIP aerial photos (USDA, from USGS The National Map) as you zoom in close, up to four times sharper than Sentinel-2; everywhere else it stays Sentinel-2."]],["Nov 30, 2026",["GSX: once boarding is complete, the passengers actually boarded set the final weights (Download › Fuel & weights, the Overview load sheet, the final loadsheet message, the V speeds and the Backup PFD bugs), with the plan’s figures beside them and any limit exceeded flagged.","Notifications about your check-in, briefings and the dispatch release open Flight › Download, also when the EFB was closed.","Clock: alarms set on another device are merged with this one’s, and ring in the time zone they were set in."]],["Nov 28, 2026",["Dynamic Island: with Polaris Sound connected, the name, the UTC clock and Paused no longer run into each other on a phone; the island is a little wider for them."]],["Nov 27, 2026",["Ground › Simulator PC › Broadcast (OBS), for a flight that is streamed: with Polaris Navdata 1.7, OBS Studio on the simulator PC links to the Operations broadcast desk, where the director switches OBS’s scenes and sees what it shows. OBS’s password stays on that PC, and the desk can start or end the stream only if you allow it here.","Map: the Draw, Measure and other tool panels have a plain heading (it was spaced out like a banner and squeezed its hint), and on a phone the duty calculator’s EASA / FAA 117 switch and Weather’s Refresh are easier to tap."]],["Nov 26, 2026",["Home Screen: while arranging, drag the corner of a widget to make it small, medium or large, as on iOS. Every widget has all three sizes (the clock shows the UTC and local times from medium, the checklist more items). A long press on a widget no longer starts the system's own link drag, and a dragged widget makes room by where the widget itself is.","No more pop-up notes that only repeat a setting you just changed (Airplane Mode, push notifications, Hoppie ACARS, a small PFD on the Map, automatic block times, the cabin's chime, views and text size, the chart beside the Map, the checklist type, what a finger does on the Scratch Pad, stars, repeat, inverted bank or pitch). Notes that something failed or was not allowed stay.","Settings: on a phone the list no longer shows the last section you opened in blue, or the last row you tapped in grey.","Download: after the first tap on Clear plan, “Tap again to clear” shows in white on the red button (the words were red on red).","Charts: a chart no longer zooms out smaller than the window; Fit size is the smallest, zooming in is as before.","Map: on a phone the pinned charts strip lies on the tab bar, the full width, instead of floating above it (on an iPhone home-screen app too, where the strip and the map's buttons kept a 20 px gap).","Charts: when an airport has no charts, the note now names every State whose AIP the EFB reads, and Settings › About › Data sources lists all of their eAIPs.","Charts: AIP charts from the States' eAIPs hold up better when a site is slow or briefly down, and charts from a list opened before an amendment still open after it.","Map › ⋯ › Taxi route: type the taxi clearance (“A, B2, hold short 05L”) and the route is drawn on the airport layout, with the hold-short point and every runway crossing.","Logbook: Duty and rest, the maximum flight duty period and the rest after it under EASA ORO.FTL or FAA Part 117, with your flight time against the 28-day and yearly limits.","Logbook: Recency, your take-offs and landings in the last 90 days, at night and for each type, and when each lapses.","Map › Weather › Model weather: Convection, where thunderstorms can grow (GFS surface CAPE, less where capped by CIN)."]],["Nov 25, 2026",["Map › Profile › Wx: tap the profile for the weather at that point and altitude: wind and head- or tailwind, temperature and ISA deviation, turbulence, icing, cloud, the ground and any SIGMET.","Map › Profile: Wx lays the weather along the route over the profile: SIGMET areas from base to top, cloud, icing and turbulence (GFS model guidance), and the head- or tailwind at each level.","Calendar: VATSIM events show as one entry a day; it lists that day's events by time and region, and opens each to its airports.","Calendar: VATSIM Events, a calendar of VATSIM's own events beside Polaris's; an event's airports open on the Map.","Charts from AIP Malaysia, Sweden, Finland, the Netherlands and Denmark (with the Faroe Islands and Greenland), for signed-in pilots: every chart listed by the country's own eAIP, sorted into departures, arrivals, approaches and the rest."]],["Nov 24, 2026",["Offline pack (Flight plan › Briefing): save the EFB with this flight's charts, procedures, airport data, OFP and the map along the route, so it opens and works without internet.","Icing and Turbulence on the map (Weather › Model weather), at FL100 to FL390: icing from the temperature and cloud water, turbulence from the Ellrod index, both worked out from the GFS model as guidance.","Flight plan › Briefing has a Cruise level card: the levels around the plan's, each with its average wind, temperature and the cruise time and rough fuel compared with the plan, from the nav log's winds (or the GFS model), and the best one for the winds.","Share my flight (Map › ⋯): a link anyone can open to follow your flight on a map, with the route, the track so far, altitude and speed. It ends when you stop it or a few hours after landing.","Set departure, arrival or approach suggests the runway (from the ATIS, else the wind) and the procedure that joins your route, with a button to use it.","Draw on the map (Map › ⋯): lines, pins and text in five colours, kept with your account on all your devices.","On iPhone the strips above an app (the status bar and the row with the UTC clock) take the app’s own colour, and Operations follows the EFB’s day or night. Easier to tap: Weather’s Refresh, Convert’s units, links in text, and the days in a narrow Calendar month (a tap opens the day). Old links to Performance and Loadsheet now say where their numbers went. Music’s buttons stay grey until it has tracks.","Staff: once an administrator adds your pilot ID to you in Operations › Settings › People, Calendar shows your open tasks with a due time (a Staff tasks calendar), and Open in Operations takes you to the task.","Calendar on a wide phone: the search field has its own row again (it was squeezed beside Calendars).","Flight has its own Settings: More › Settings (and the gear in Download) opens the SimBrief account, the base map, the map layers and the ruler inside Flight, with the tab bar, instead of the EFB’s Settings app. All EFB settings is at the foot.","Swiping back from the left edge of an iPhone goes back one page inside an app, as in iOS: from a Settings section to the Settings list, in the App Store from an app’s page to the list it came from and from Partners or Apps to Today, from a mail to the mailbox, from a PIREP to the list, from a Scratch Pad page to the pages, from an ACARS message to the messages and from a chart to the list. From an app’s first page it still goes to the Home Screen.","Map: the VATSIM callsigns no longer flicker when zoomed in among busy traffic (a name keeps its place from one moment to the next), and they keep clear of the Polaris traffic names.","Map: Profile is in the tool column on the left, under Weather. The layers and weather panels are shorter: a line under a switch now only says what is happening (loading, a problem, a live count, or what to do first), and the rows no longer run into each other.","App Store: Polaris Navdata’s Download button works when the EFB opens straight on the App Store (it pointed nowhere and did nothing).","Simulator PC with FSUIPC’s WebSocket Server running but FSUIPC not connected to the simulator (MSFS 2024, say): the EFB now reads the simulator through Polaris Navdata instead of waiting for FSUIPC, so the Backup PFD, GSX and the block times work; FSUIPC still comes first once it reads the simulator.","Map and Backup PFD sounds can be turned off: Alert sounds, in Flight › Settings and Settings › Navigation (the banners still show)."]],["Nov 23, 2026",["Polaris Navdata 1.6. On your iPad, Set departure, Set arrival and the approaches now work for any airport: when the EFB server doesn’t have it yet, your simulator PC reads it from the simulator and sends it, usually within a minute (with Send to my devices on there, and the simulator running). Started with Windows, it no longer opens any window, not even for a moment; and a newer Polaris Navdata you open replaces an older one that is running. GSX’s values now come even when GSX starts after Polaris Navdata (MSFS), and X-Plane 12’s procedures read right at more airports (runways named by true heading, circling approaches, runways the data has no threshold for). Also fixed: your chart pen marks, and the procedures read on the simulator PC, now reach your other devices (the server had been refusing them).","Polaris Navdata 1.5 can send by itself: on your simulator PC, in Ground › Simulator PC, turn on Start Polaris Navdata with Windows and then Send to my devices without the EFB open here. Your iPad then has the Backup PFD, the landing rate, GSX, the block times and your flight’s SIDs, STARs and approaches with no browser open on the PC. It reads the simulator only for a plan you loaded in the last 24 hours (and stamps OUT only near its departure airport), or while a device watches the PFD. The PCs you paired are listed there, on any of your devices, each with Remove.","Polaris Navdata 1.4: choose how it runs on your simulator PC, in Ground › Simulator PC. Off (as before): the EFB starts it and it closes 10 minutes after the EFB. On, Start Polaris Navdata with Windows: it starts when you sign in to Windows, without a window, and keeps running in the background, ready for the EFB (about 0.01 W while it waits). It also looks for the simulator less often while none is running.","MSFS without FSUIPC: with Polaris Navdata 1.3 the Backup PFD, its landing rate, GSX Pro (Ground) and the block times come straight from MSFS 2020 or 2024, as they do from X-Plane 12. If you use FSUIPC, the EFB still reads it first. Polaris Navdata now runs only while the EFB does: open it once, and from then on the EFB on the simulator PC starts it when you tap in it (or with Start, in Ground, Download and Set departure); it closes by itself 10 minutes after the EFB, and reads the simulator only for what the EFB shows. On the iPad, the PFD says when the EFB on the simulator PC isn’t open.","App Store: Polaris Navdata, the program for your simulator PC, is now there to download (Today and Apps › For your simulator PC), always the newest build, with what it does for MSFS and X-Plane 12. When it is open on that PC, the App Store says whether it is up to date.","X-Plane 12: open Polaris Navdata 1.2 on the simulator PC and turn on This PC runs the simulator (Ground), and X-Plane 12.1.1 or later gives the EFB what MSFS does: the Backup PFD with the landing rate at touchdown (on your iPad too), the block times (OUT at the first movement, OFF and ON from X-Plane, IN once parked with the engines off) and, on the Map, the SIDs, STARs and approaches from X-Plane’s own navigation data (Navigraph’s in Custom Data first). Nothing to install in X-Plane, and no FSUIPC.","iPad home-screen app: the tab bar runs to the bottom of the screen. The strip iOS leaves below the page now takes the tab bar’s colour on every screen, the Map included (it was the map’s sea colour, or a grey band), and the EFB’s own home-indicator row under the bar is gone: iOS shows its own there, and the floating button still goes Home","Charts lined up by hand carry over to the next AIRAC cycle only while they are the same drawing: each alignment made by hand (yours, and those shared by Polaris pilots) keeps a print of the page it was made on, and when the cycle changes the new chart is compared with it. A chart that has been redrawn sets the old alignment aside (the EFB says so) and uses its automatic line-up if it has one; a chart that is only amended, or moved a little on the page, keeps the alignment, moved with it"]],["Nov 22, 2026",["Charts line themselves up with the runways too: an aerodrome or ground chart is matched to the runways it draws, whichever way it is turned (runway-up, magnetic north up), and goes on the Map marked “Lined up automatically with the runways” — the aerodrome charts of Hong Kong, Singapore, Heathrow, Gatwick, Oslo and Taoyuan, and most of Shanghai Pudong’s and Beijing’s ground charts. An approach chart also counts the runway it draws as one of its points, so more of them line up (most of Heathrow’s approaches, more of Bergen’s). Japan’s charts and charts that show only part of the airport are lined up by hand as before","Charts line themselves up: a chart that prints latitudes and longitudes along its frame, or enough named fixes and navaids, goes on the Map and shows your aircraft on it without Line up (marked “Lined up automatically”; you can still adjust it). That covers most of AIP ROC’s approach, departure and arrival charts, Hong Kong’s approach charts, Norway’s RNAV departures and arrivals and some UK arrivals. Charts marked NOT TO SCALE, and ones where nothing agrees, are lined up by hand as before","Charts: the official charts of Hong Kong (and Macau), Singapore, the United Kingdom and Norway, from each one’s eAIP, once signed in with vAMSYS: in Charts, the airport sheet, the pin bar and on the Map (Line up to place them), with the source and its effective date under the list","Map: a tap on a chart in the pin bar opens it in Charts (the map button beside it lays it on the Map when it is lined up)","Map: a chart that is not lined up is no longer laid on the Map at a guessed place: it opens in Charts instead","Map: with a chart laid on the Map, the map shows no names of its own under it (places, airports, airways, airspace) and its roads and lines are faded; your own aircraft no longer trails a VATSIM line; Airports: no grabber at the top of the side panel","Documents: the reader has Find (every match marked, ‹ › to step through them), Rotate, a Pen with colours, a highlighter and an eraser, and PDF ↗ to open the file itself","Charts: an FAA chart with a second sheet (CONT.1) shows both sheets together, side by side or one under the other","Documents, OFP and charts: zoom stops at the whole page one way and a close look the other; − and + and a pinch keep the same spot of the same page in view; a pinch on the OFP is smooth; the room around the page stays black in day and night colours","OFP: Find marks the word itself (the mark sat a few letters to the right)","Messages: every message is shown in the same typeface, whether dispatch wrote it or it was sent automatically","Flight: the left column is the same width in Download, Airports, Charts, Documents, Messages and Scratch Pad; the tab bar is a light grey by day; Download no longer shows a red 1 when no plan is loaded","Charts: the categories are named, ordered and coloured as in the airport sheet (STAR, APP, TAXI, SID, REF)","Documents: the OFP’s cover is its own first page, and every Polaris document shows its first page","Map: with a chart laid over in See-through, the Map’s red runway tags are hidden so the chart’s own runway numbers read clearly","Documents › OFP: Rotate turns the document a quarter at a time; every page sits in the middle of the window; the Text button is gone (the text view only comes up if the PDF can’t be loaded)","Map: a chart laid over the Map is always shown whole (Plan view is gone)","Operations messages: the pop-up shows the first two lines, with … when there is more; tap the text to read it all in Messages","Documents › OFP: the OFP is SimBrief’s own PDF, page for page as printed; − and +, a pinch or Ctrl + wheel zoom the whole page, and Find and the pens work on it (Text shows the plan as text)","Charts: an FAA chart printed on two sheets (a STAR’s “CONT.1”) shows once in the list and opens with both pages, in Charts, the full-screen viewer and on the Map","China charts: AIP China’s own charts (CAAC eAIP) for the Chinese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, as Japan’s and the ROC’s; the next AIRAC’s take over at 00:00 Beijing on its date","Charts: Rotate turns the chart a quarter at a time, and each chart remembers how it was turned","Map: the pinned charts sit in the middle of the bottom edge of the Map on an iPad, and slide over when a panel opens on the left","Fixed: going back to the Map while editing the route showed an empty bar beside the tools instead of the Edit route panel","Operations messages (the pink pop-up) fit the screen: smaller on an iPad, and a long line wraps instead of being cut off","Download: switching between Overview, Briefing, Fuel, Route and the rest no longer reloads the page; Route shows the departure and destination at the ends of the route again, airways in bronze and the SID and STAR in teal","Map › Radar: a timeline across the bottom of the Map, with two hours of frames to play, step through or drag along, the colour scale and the frame’s time","Scratch Pad looks like the rest of Flight: the same panels, title bar and teal selection","The staff app is now called Operations","Japan charts: AIP Japan’s own charts (JCAB) for Japanese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, with what the ROC’s have: this flight’s charts pinned, Chart buttons in Set departure, arrival and approach, Line up, Draw and Split. Charts with a later AIP date take over on that date","AIP airspace on the Map (Layers › AIP airspace) for China and Japan: restricted, danger and training areas, approach control areas, control zones and the ADIZ from their AIPs, in place of openAIP’s there, with the AIRAC in use under the layer","IFR High and IFR Low cover China and Japan for signed-in pilots: airways (RNAV ones dashed), fixes and navaids from the official AIP data","The airport sheet for Chinese airports adds runways with their declared distances, the ILS and frequencies from AIP China"]],["Nov 21, 2026",["Three-letter airport codes (HKG, NRT…) now work offline too, from the codes kept on this device; and a “Get …” card left on screen closes when you open another app.","FIR boundaries on the Map are now the official ICAO FIRs (Beijing, Shanghai, Guangzhou, Taipei…), labelled with their code and name, instead of VATSIM’s control sectors.","Faster Map: it opens with about half the work it took before and stays smoother while you pan and zoom (it redraws only what changed); the EFB itself starts quicker after the first launch, and airport diagrams are prepared ahead without downloading them.","ROC charts: all 19 airports in AIP ROC, from the CAA eAIP amendment in force (now AMDT 05/26), in the Charts app, the airport sheet, the pin bar and on the Map, with everything the US charts have: this flight’s charts pinned by themselves, Chart buttons in Set departure, arrival and approach, Line up on two fixes, your aircraft on the chart, the pen and Split. The next amendment is picked up on its effective date","Charts for your flight, after Navigraph and ForeFlight: the origin's taxi diagram and SID, the STAR, the approach and the destination's taxi diagram are pinned by themselves at the front of the pin bar, on the Map and in the chart viewer, and follow the plan as you change it. Tap the flight number for its settings","A route strip along the top of the Map: origin and runway, SID, route, STAR, approach with its minimums, destination. Tap a part to change it","Set departure, arrival and approach list what joins your route first; the airport sheet and the Charts app put this flight's charts first and mark them","Minimums with the approach, in Set approach and the Flight panel: the same value as the Backup PFD's, and written beside the final approach segment on the Map","Line up a chart on two fixes: in the chart viewer tap Line up, tap a fix you can read on the chart and pick its name, then a second one; or Two fixes from Adjust on the Map. It is shared with Polaris pilots, and any lined-up chart now shows your aircraft in the full-screen viewer too","Charts that follow the flight: the approach chart is offered on descent, and after landing the destination's taxi diagram comes up by itself","Draw on charts: Draw in the chart viewer (an Apple Pencil draws any time), with colours, a highlighter, an eraser and Undo. Your marks are kept on the EFB server for your other devices, and show on the Map wherever the chart is laid over it","Split: on an iPad held sideways the chart sits beside the Map","Set departure, Set arrival and Set approach in the Map, after the charts apps (approaches with their transitions and the missed approach): the procedures for your runway first, then the others, each with its transition and runway, its legs and limits, and Add to route; every one drawn on the map in its own colour with its name. They come from your own simulator through Polaris Navdata on the simulator PC, and reach your iPad through the EFB server","Backup PFD, checked on a whole flight: the track and the flight path marker no longer lean off by the magnetic variation, the pitch ladder stays clear of the HSI, a new target altitude clears the old alert, no ALT DEVIATION chime descending on the approach, the ground on synthetic vision reaches the bottom of the screen at the gate","Cabin, checked on a whole flight: right after touchdown it shows the arrival (not the departure runway), a long hold short of the runway stays taxiing, the descent holds through level-offs, the timeline gives the departure and arrival times, the globe is only turned off when the globe itself is slow, and the destination\u2019s name stays readable over the flat map"]],["Nov 20, 2026",["Backup PFD on the simulator PC: steady data from FSUIPC with the aircraft standing still (no more NO DATA at the gate), and it asks again by itself if data stops","Polaris Sound over Bluetooth (from the website), in the Dynamic Island: the Bluetooth button in Cabin pairs, then the island becomes the player for the Music app\u2019s tracks","Cabin, redrawn after airlines\u2019 own screens: the destination over the curve of the earth, the route on a globe with one card of numbers (compass, landing time, more under its handle), a quiet journey line along the bottom, a view switcher, stars; the control-tower view on the ground with VATSIM traffic, a welcome at boarding, the Polaris network turning on the globe, three text sizes","Cabin, redesigned after airlines\u2019 seatback maps: the earth from space (NASA Blue Marble, city lights at night), the journey timeline along the bottom, window and cockpit views, Now over, a world clock and the destination\u2019s time and weather; the views follow the flight","Backup PFD › synthetic vision: the ground ahead behind the attitude, from the terrain tiles (red at or above you, yellow within 1,000 ft below), a flight path marker, and runways with their numbers on the approach (PFD settings to turn it off)","Map › 3D: the ground in relief with the flight plan as a curtain up to its planned altitudes, your aircraft live from the simulator (Me: chase view), VATSIM traffic at altitude, and Preview to fly along the plan","Logbook › a PIREP › 3D: the flight over the ground in relief, as a curtain up to the altitude flown, with the aircraft on top; Follow becomes a chase view (⤢ for a larger map)","Flight Plan › Overview › VATSIM: what goes in the flight plan, File on VATSIM (myVATSIM’s form filled in from the plan) and copy buttons for the route and the ICAO flight plan","Flight Plan › Briefing: the whole route on one page: airport weather, SIGMETs along the route (and whether they touch the cruise level), winds and temperatures at cruise, important NOTAMs, the highest ground near the route, and fuel","Logbook › Statistics: the last 90 days and recency (3 landings), totals, hours per month, landing rates, and the aircraft, routes and airports you fly most","Checklists › Read aloud: the EFB reads each challenge and waits: tap Checked, or answer by voice (where the browser can listen)","Map: VATSIM traffic shows a trail of the last 5 minutes; with the simulator connected, a heavier aircraft close ahead on your track gives a wake turbulence caution (PFD settings to turn it off)","Map › layers › Terrain hazard: ground at or above your altitude in red, within 1,000 ft below in yellow (your aircraft’s altitude from the simulator, or one you set)","Map › Profile: the ground along your route against the plan’s altitudes, with your aircraft and where its vertical speed takes it; “Ahead” shows the next 80 NM","Terrain alerts: “Terrain ahead” and “Terrain, pull up” from the next minute of your flight path against the ground, on the Map and the Backup PFD (a backup to the aircraft’s own EGPWS; quiet near runways)","Map: with the simulator connected (Ground on the simulator PC), your aircraft moves on the Map, the airport diagrams and a chart laid over the Map 15 times a second, with a speed vector and, zoomed in, at its real size; ME follows it","Runway callouts on the Map and the Backup PFD: “Approaching runway 05L” before you enter or cross one, “On runway 05L, 9,000 feet remaining” when lined up, and “Approaching runway” on final; a runway closed by a NOTAM is said so","Nearest airports: NRST on the Map and the Backup PFD lists the nearest airports for your type with distance, bearing, time, longest runway and weather; Direct sets a diversion that the Map draws and the PFD steers to","NOTAMs: Flight Plan › NOTAMs shows the plan’s NOTAMs by airport and kind, important ones first (runway closed, ILS out of service), with their validity; closed runways are crossed out on the Map, and a NOTAM with a place can be shown on the Map","Logbook: play a flight back from its PIREP: the aircraft moves along the track with a cursor on the profile, the time, altitude, ground speed and distance, at 10× to 240×","Runway numbers on the airport diagrams are shown with two digits (05L)"]],["Nov 19, 2026",["Backup PFD: an HSI with your flight plan’s course and cross-track (next waypoint, distance, time, distance to destination), VATSIM traffic around you with relative altitude, wind with head and cross components and OAT","Backup PFD: V1, VR, V2 and VLS, VAPP from Performance on the speed tape, an overspeed band (VMO / MMO by type), a target altitude with 1,000 ft-to-go and deviation alerts, minimums (baro or radio) with spoken callouts","Backup PFD: night colours after sunset at the aircraft, a small PFD on the Map (PFD button), and the touchdown rate and G of each landing (also filled in when you save Block times to the logbook)","Backup PFD: a new app in the App Store shows a standby primary flight display live from the simulator (attitude with bank scale and slip, flight path marker, speed and altitude tapes, vertical speed, heading and track, baro and radio altitude) on your iPad, phone or the simulator PC, with the delay shown and a red cross when data stops","Ground: refuelling shows the fuel on board against the plan’s block fuel; boarding, deboarding and refuelling show the time left and when they’ll be done, with a warning when boarding will run past STD","Ground: a Turnaround timeline of when each GSX service was called, started and finished, against STD and OUT; it is kept with the flight and shows in the Logbook with the PIREP","Ground: cargo in kg (or lb) as well as per cent, and a note when the simulator PC has another flight plan loaded","Loadsheet: when GSX finishes boarding, the passengers it boarded go into the Loadsheet (with a Use GSX button if you changed them)","Ground on the Home Screen and in the Dynamic Island while GSX is at work: boarding count, fuel per cent and the time each will be done","Home Screen: apps from the App Store that had no place (Ground, Fenix EFB) now appear on it","Ground: a new app shows GSX Pro’s boarding, refuelling, catering, pushback, de-icing and deboarding live, on your iPad as well as on the simulator PC (with FSUIPC7 and its WebSocket Server), with a notification when boarding, refuelling, catering or deboarding is done","Block times: with Ground set up on the simulator PC, OUT, OFF, ON and IN are stamped for you (GSX pushback, takeoff, touchdown, GSX deboarding) and show on all your devices for the same flight plan"]],["Nov 18, 2026",["Calculator: Convert is now a calculator with conversion built in (weight, fuel by density, length, speed, vertical speed, pressure, temperature, volume), with history and the reference tables","Mail: the Crew Mobile welcome when you land in another country now arrives in Mail, and the Messages app is gone (earlier texts moved to Mail)","Map: zoomed in to an airport, VATSIM aircraft are drawn to their real size from the filed type","Map: much smoother pans and pinches, above all on the IFR and VFR charts: labels fade in and out instead of being placed again at every frame, FIR boundaries are drawn by the map engine, and the IFR, VFR, airport and model-weather layers load new areas once the map stops moving","Map: VATSIM traffic stays smooth zoomed out to the whole world","Admin: for Polaris staff, the staff admin (Mail, Live, Inbox, Pilots) is now an app in the App Store, with its own staff sign-in","Weather: your saved airports and units follow you to every device you sign in on","Notifications: once you check in, you get a notice when the weather at your destination or the plan’s alternate gets worse (IFR or LIFR, thunderstorms, freezing precipitation, heavy snow, hail, squalls) and when it is back to VFR or MVFR","Calendar: a Polaris Events calendar shows the airline’s group events from vAMSYS, with their routes, airports, aircraft and points","Fenix EFB: a new app in the App Store opens the Fenix A320’s EFB from your simulator PC","Map: a newly loaded flight plan’s airport diagrams are prepared straight away","The 海岸航空 theme and partner page have been taken out for now","Map: airport diagrams of Polaris’s network (now including CYYZ, VHHH, RJTT, RCTP, ZBAA, ZSPD, WSSS, EGLL, LSZH and ENGM), your flight plan and your saved Weather airports are prepared ahead, so they open without the long first wait","Weather: the Moon’s lit side reaches the terminator as it should (a gibbous Moon no longer looks like a half Moon), and it sits clear of the Map button","Fixed: cloud layer labels close together no longer overlap; they move along the line and sit on a dark backing","Weather: the Moon tile shows the whole Moon, larger, with its night side faintly lit by the Earth, as on the iPhone","Fixed: the weather widget’s sky no longer jumps about while the Home Screen is being edited","Map: VATSIM aircraft on the ground are shown in tan, as in ForeFlight; airborne traffic stays blue and Polaris flights amber","Weather: smoother 3D clouds, without the fine grain over a cloudy sky","Weather: changing airport cross-fades the sky: the old sky (its stars, Moon and clouds) fades out as the new one fades in, whether you swipe, tap a dot or pick from the list","Weather: turning to the next airport follows your finger, with the next page coming in beside it and the sky cross-fading; let go past a third, or flick, to turn","Weather: while you fly a Polaris flight, the list starts with the weather at the airport nearest your aircraft, with its distance, and follows you as you fly; add airports by name or city too (e.g. “Narita”, “Tokyo”), not only by code","Weather: the airport cards in the list show each airport’s moving sky; add any airport by its ICAO or IATA code from the field under the list; the “…” menu has Edit List (remove and reorder your airports), °C or °F, and Units for wind, pressure, visibility and cloud height (the Home Screen widget follows °C or °F)","Weather fixes: a swipe from the very edge of the screen turns to the next or previous airport instead of leaving for the Home Screen; the page gives a small bounce at the first and last airport; arrow keys switch airports on a keyboard; the map’s Weather button moves up clear of the radar bar; weather layers the map button turned on go back off when you leave the map","Weather on iPhone: swipe left or right to go to the next airport, drag the airport list down to close it, and a slimmer bottom bar","Weather: a map button opens the Map on the airport shown with radar, METARs and SIGMETs on, and a Weather button there leads back; on the iPhone the bottom bar has the map button, a dot for each airport and a list button for all airports","Home Screen: the weather widget shows the Weather app’s sky for its airport: colours that follow the conditions and the Sun (night, dawn, dusk, day), with twinkling stars, tonight’s Moon, the Sun’s glow, clouds as the METAR reports them, rain, snow, fog and lightning"]],["Nov 17, 2026",["Weather: the sky follows the Sun at the airport: night, dawn and dusk with a warm horizon, sunrise and sunset, golden hour and day; stars fade out at first light and clouds catch the colour of the low Sun","Weather: the clouds drawn follow the METAR (few, scattered, broken, overcast), so a partly cloudy night has clouds and a clear day has none; thin cloud near the Moon glows with its light","Weather: new Sun and Moon tiles: sunrise and sunset with the Sun’s path through the day, first and last light, and tonight’s Moon with its phase, illumination, moonrise, moonset and the next full moon","Weather: clearer words: “Mostly clear”, “Partly cloudy”, “Mostly cloudy”, “Overcast”, and “light rain showers” or “thunderstorm with rain”; the ceiling tile names the lowest layer and its height","Weather: the METAR card says when the report was made and how old it is, and a report older than 75 minutes is flagged at the top; today’s high and low take in the temperature now, with a dot for it on today’s bar","Weather: the METAR decoder reads reports that start with METAR or SPECI, shows the station, uses the runway you enter, and draws the sky of the decoded report","Fixed in Weather: calm wind no longer shows a 000° direction; flight category, runway and note text are easier to read on every sky; the hourly list’s Now matches the METAR","Weather: the Moon is NASA’s real lunar surface, in tonight’s phase and turned the way it stands in the sky at the airport shown; it sets below the horizon too","Weather: 3D sky on devices with WebGL: volumetric clouds lit by the Sun or Moon and drifting with the wind, rain and snow in depth, rolling fog, lightning inside the clouds; older devices keep the 2D sky","Weather: the sky moves now, as on iOS: stars and tonight’s Moon, the Sun, drifting clouds, rain that follows the METAR intensity and wind, lightning, snow and fog","Mail: writing to other pilots’ online flights has been removed; messages go to Polaris staff only, and older conversations between pilots can be read but not answered","Calendar: a new app with Day, Week, Month and Year views of your bookings, the flight plan and your own events, all in UTC","Messages: a welcome text from your crew phone plan when you land in another country","App Store: Today has featured stories, and a new Partners tab shows our partner airline and the services the EFB works with","Fixed: a load exactly at MTOW or MLW no longer shows as over the limit (Overload of 0 kg) in the Loadsheet and Performance","Flight: a chart laid over the map from Flight shows a Back to Flight button","Weather: with no flight loaded, the Polaris base shows its live METAR again, and retries soon when the weather service is slow","Weather in the iOS 18 style: a sky that follows the conditions, airports as sky cards, a large temperature, and tiles for wind with the runway rose, visibility, ceiling, pressure and more; the hourly table, 7-day list, cloud layers, METAR and TAF are all still there","Fixed: the METAR decoder’s result no longer disappears when a forecast finishes loading","Flight types: a coloured tag next to the flight number shows what kind of Polaris flight it is (international or domestic, flagship, training, delivery, extra callsign), with SFRA for Washington National; in the Roster, the calendar widget, Dispatch, Flight Plan and Flight","Charts: pick a category first (APT, SID, STAR, APP or REF), then the charts in it show as larger cards in the category’s colour; a search still looks through every category","Flight: a new app for the preflight, step by step: Import Plan, OFP, Loadsheet, Takeoff, Descent and Charts. A step bar under each app moves back and forth, the plan moves on to the OFP when it loads, and Flight picks up where you left off","App Store: new pilots start with Roster, Mail, Map, Flight, Dispatch and Clock and add the rest from the App Store; your apps follow you to every device. Apps you already use stay where they are","Dispatch: the paste or upload card now stays hidden until fetching from SimBrief fails, or you tap “Paste or upload a plan instead”"]],["Nov 16, 2026",["Map: SIGMET, AIRMET and CWA areas no longer slow the map down when many are active","Kneeboard: swipe a page left to delete it or right to star it; starred pages stay at the top","Fixed: the EFB server now accepts the EFB’s sends, so Kneeboard sync, Mail messages, push sign-up and alarms reach it","Kneeboard moves: the New Page sheet springs up (swipe it down to close), pages slide in and out, filled boxes light up, strokes fade when undone or erased, night paper fades in, and the holding picture turns to the new course","Kneeboard: lined and grid paper and forms for a clearance (CRAFT), ATIS, takeoff and landing, holding, fuel and position log and PIREP; type or write with the OFP pens, on day or night paper; forms fill from the flight plan, the ATIS and Performance; pages sync to all your devices and only you can read them","Display: the brightness slider now goes brighter to the right, like the iPad’s","iPhone: swiping back in a Settings section returns to the Settings list","Home Screen: drag widgets, and remove apps or widgets with the minus badge (bring them back in Settings › Home Screen)","The floating Home button slides out of the way of cards, buttons and text","Map: pinch-zoom holds the spot under your fingers still and no longer slides or jumps when the fingers lift","Two-finger ruler on the map: hold two fingers still to measure distance and magnetic course each way (nm or km in Settings › Map)","Clock in the iOS 18 style: pick your own world clocks (with a day and night map on iPad), Alarms that also arrive as push notifications, an analog stopwatch, timer recents and labels","Mail search keeps the keyboard up when new mail arrives","Holding a widget no longer opens the browser’s link menu","Arrange the Home Screen: touch and hold an app, then drag it, including into and out of the Dock","Passcode keys respond the moment you touch them, so fast typing no longer drops digits","Mail in the iOS 18 style: Search, blue unread dots, sender circles and a bottom toolbar","Do Not Disturb now also holds push notifications, by hand or while your flight is airborne; flight briefings still come through"]],["Nov 15, 2026",["Roster with check-in and flight briefings, push notifications, and the flown track in the Logbook","Mail: write to Polaris staff or to a Polaris flight that is online (up to 20 messages a day); messages between pilots are private","Sign in with vAMSYS, iPad-style lock screen, and Settings in the iOS 18 style","Polaris Mail: notices from Polaris staff, with alerts in the Dynamic Island","VATSIM traffic on the map","Airport diagram labels no longer cover taxiway letters","Settings redesigned, with software update, notifications, connection and VATSIM status"]],
+const UPD_LOG=[["Dec 13, 2026",["Map › 3D: your aircraft, and the one the Preview flies, is now a 3D Polaris A350-900 or A321neo in the Teal Ribbon livery, on the terrain at its height, turned, pitched and banked as in the simulator, its gear, flaps, slats and spoilers moving as they do (with Polaris Navdata, worked out from the flight). Pixel shows the 3D map and the aircraft in a pixel style."]],["Dec 8, 2026",["Photos, a new app in the App Store: share screenshots from your simulator with every Polaris pilot, and see theirs, newest first. Upload up to 10 at a time from any device (each is made ready on the device, so where it was taken and the camera never leave it), add a caption, open any photo full screen, download it, and delete your own. Photos show as soon as they are uploaded; Polaris staff can take one down."]],["Dec 7, 2026",["Map: in the United States (lower 48, Alaska, Hawaii, Puerto Rico) the Satellite base map turns into NAIP aerial photos (USDA, from USGS The National Map) as you zoom in close, up to four times sharper than Sentinel-2; everywhere else it stays Sentinel-2."]],["Nov 30, 2026",["GSX: once boarding is complete, the passengers actually boarded set the final weights (Download › Fuel & weights, the Overview load sheet, the final loadsheet message, the V speeds and the Backup PFD bugs), with the plan’s figures beside them and any limit exceeded flagged.","Notifications about your check-in, briefings and the dispatch release open Flight › Download, also when the EFB was closed.","Clock: alarms set on another device are merged with this one’s, and ring in the time zone they were set in."]],["Nov 28, 2026",["Dynamic Island: with Polaris Sound connected, the name, the UTC clock and Paused no longer run into each other on a phone; the island is a little wider for them."]],["Nov 27, 2026",["Ground › Simulator PC › Broadcast (OBS), for a flight that is streamed: with Polaris Navdata 1.7, OBS Studio on the simulator PC links to the Operations broadcast desk, where the director switches OBS’s scenes and sees what it shows. OBS’s password stays on that PC, and the desk can start or end the stream only if you allow it here.","Map: the Draw, Measure and other tool panels have a plain heading (it was spaced out like a banner and squeezed its hint), and on a phone the duty calculator’s EASA / FAA 117 switch and Weather’s Refresh are easier to tap."]],["Nov 26, 2026",["Home Screen: while arranging, drag the corner of a widget to make it small, medium or large, as on iOS. Every widget has all three sizes (the clock shows the UTC and local times from medium, the checklist more items). A long press on a widget no longer starts the system's own link drag, and a dragged widget makes room by where the widget itself is.","No more pop-up notes that only repeat a setting you just changed (Airplane Mode, push notifications, Hoppie ACARS, a small PFD on the Map, automatic block times, the cabin's chime, views and text size, the chart beside the Map, the checklist type, what a finger does on the Scratch Pad, stars, repeat, inverted bank or pitch). Notes that something failed or was not allowed stay.","Settings: on a phone the list no longer shows the last section you opened in blue, or the last row you tapped in grey.","Download: after the first tap on Clear plan, “Tap again to clear” shows in white on the red button (the words were red on red).","Charts: a chart no longer zooms out smaller than the window; Fit size is the smallest, zooming in is as before.","Map: on a phone the pinned charts strip lies on the tab bar, the full width, instead of floating above it (on an iPhone home-screen app too, where the strip and the map's buttons kept a 20 px gap).","Charts: when an airport has no charts, the note now names every State whose AIP the EFB reads, and Settings › About › Data sources lists all of their eAIPs.","Charts: AIP charts from the States' eAIPs hold up better when a site is slow or briefly down, and charts from a list opened before an amendment still open after it.","Map › ⋯ › Taxi route: type the taxi clearance (“A, B2, hold short 05L”) and the route is drawn on the airport layout, with the hold-short point and every runway crossing.","Logbook: Duty and rest, the maximum flight duty period and the rest after it under EASA ORO.FTL or FAA Part 117, with your flight time against the 28-day and yearly limits.","Logbook: Recency, your take-offs and landings in the last 90 days, at night and for each type, and when each lapses.","Map › Weather › Model weather: Convection, where thunderstorms can grow (GFS surface CAPE, less where capped by CIN)."]],["Nov 25, 2026",["Map › Profile › Wx: tap the profile for the weather at that point and altitude: wind and head- or tailwind, temperature and ISA deviation, turbulence, icing, cloud, the ground and any SIGMET.","Map › Profile: Wx lays the weather along the route over the profile: SIGMET areas from base to top, cloud, icing and turbulence (GFS model guidance), and the head- or tailwind at each level.","Calendar: VATSIM events show as one entry a day; it lists that day's events by time and region, and opens each to its airports.","Calendar: VATSIM Events, a calendar of VATSIM's own events beside Polaris's; an event's airports open on the Map.","Charts from AIP Malaysia, Sweden, Finland, the Netherlands and Denmark (with the Faroe Islands and Greenland), for signed-in pilots: every chart listed by the country's own eAIP, sorted into departures, arrivals, approaches and the rest."]],["Nov 24, 2026",["Offline pack (Flight plan › Briefing): save the EFB with this flight's charts, procedures, airport data, OFP and the map along the route, so it opens and works without internet.","Icing and Turbulence on the map (Weather › Model weather), at FL100 to FL390: icing from the temperature and cloud water, turbulence from the Ellrod index, both worked out from the GFS model as guidance.","Flight plan › Briefing has a Cruise level card: the levels around the plan's, each with its average wind, temperature and the cruise time and rough fuel compared with the plan, from the nav log's winds (or the GFS model), and the best one for the winds.","Share my flight (Map › ⋯): a link anyone can open to follow your flight on a map, with the route, the track so far, altitude and speed. It ends when you stop it or a few hours after landing.","Set departure, arrival or approach suggests the runway (from the ATIS, else the wind) and the procedure that joins your route, with a button to use it.","Draw on the map (Map › ⋯): lines, pins and text in five colours, kept with your account on all your devices.","On iPhone the strips above an app (the status bar and the row with the UTC clock) take the app’s own colour, and Operations follows the EFB’s day or night. Easier to tap: Weather’s Refresh, Convert’s units, links in text, and the days in a narrow Calendar month (a tap opens the day). Old links to Performance and Loadsheet now say where their numbers went. Music’s buttons stay grey until it has tracks.","Staff: once an administrator adds your pilot ID to you in Operations › Settings › People, Calendar shows your open tasks with a due time (a Staff tasks calendar), and Open in Operations takes you to the task.","Calendar on a wide phone: the search field has its own row again (it was squeezed beside Calendars).","Flight has its own Settings: More › Settings (and the gear in Download) opens the SimBrief account, the base map, the map layers and the ruler inside Flight, with the tab bar, instead of the EFB’s Settings app. All EFB settings is at the foot.","Swiping back from the left edge of an iPhone goes back one page inside an app, as in iOS: from a Settings section to the Settings list, in the App Store from an app’s page to the list it came from and from Partners or Apps to Today, from a mail to the mailbox, from a PIREP to the list, from a Scratch Pad page to the pages, from an ACARS message to the messages and from a chart to the list. From an app’s first page it still goes to the Home Screen.","Map: the VATSIM callsigns no longer flicker when zoomed in among busy traffic (a name keeps its place from one moment to the next), and they keep clear of the Polaris traffic names.","Map: Profile is in the tool column on the left, under Weather. The layers and weather panels are shorter: a line under a switch now only says what is happening (loading, a problem, a live count, or what to do first), and the rows no longer run into each other.","App Store: Polaris Navdata’s Download button works when the EFB opens straight on the App Store (it pointed nowhere and did nothing).","Simulator PC with FSUIPC’s WebSocket Server running but FSUIPC not connected to the simulator (MSFS 2024, say): the EFB now reads the simulator through Polaris Navdata instead of waiting for FSUIPC, so the Backup PFD, GSX and the block times work; FSUIPC still comes first once it reads the simulator.","Map and Backup PFD sounds can be turned off: Alert sounds, in Flight › Settings and Settings › Navigation (the banners still show)."]],["Nov 23, 2026",["Polaris Navdata 1.6. On your iPad, Set departure, Set arrival and the approaches now work for any airport: when the EFB server doesn’t have it yet, your simulator PC reads it from the simulator and sends it, usually within a minute (with Send to my devices on there, and the simulator running). Started with Windows, it no longer opens any window, not even for a moment; and a newer Polaris Navdata you open replaces an older one that is running. GSX’s values now come even when GSX starts after Polaris Navdata (MSFS), and X-Plane 12’s procedures read right at more airports (runways named by true heading, circling approaches, runways the data has no threshold for). Also fixed: your chart pen marks, and the procedures read on the simulator PC, now reach your other devices (the server had been refusing them).","Polaris Navdata 1.5 can send by itself: on your simulator PC, in Ground › Simulator PC, turn on Start Polaris Navdata with Windows and then Send to my devices without the EFB open here. Your iPad then has the Backup PFD, the landing rate, GSX, the block times and your flight’s SIDs, STARs and approaches with no browser open on the PC. It reads the simulator only for a plan you loaded in the last 24 hours (and stamps OUT only near its departure airport), or while a device watches the PFD. The PCs you paired are listed there, on any of your devices, each with Remove.","Polaris Navdata 1.4: choose how it runs on your simulator PC, in Ground › Simulator PC. Off (as before): the EFB starts it and it closes 10 minutes after the EFB. On, Start Polaris Navdata with Windows: it starts when you sign in to Windows, without a window, and keeps running in the background, ready for the EFB (about 0.01 W while it waits). It also looks for the simulator less often while none is running.","MSFS without FSUIPC: with Polaris Navdata 1.3 the Backup PFD, its landing rate, GSX Pro (Ground) and the block times come straight from MSFS 2020 or 2024, as they do from X-Plane 12. If you use FSUIPC, the EFB still reads it first. Polaris Navdata now runs only while the EFB does: open it once, and from then on the EFB on the simulator PC starts it when you tap in it (or with Start, in Ground, Download and Set departure); it closes by itself 10 minutes after the EFB, and reads the simulator only for what the EFB shows. On the iPad, the PFD says when the EFB on the simulator PC isn’t open.","App Store: Polaris Navdata, the program for your simulator PC, is now there to download (Today and Apps › For your simulator PC), always the newest build, with what it does for MSFS and X-Plane 12. When it is open on that PC, the App Store says whether it is up to date.","X-Plane 12: open Polaris Navdata 1.2 on the simulator PC and turn on This PC runs the simulator (Ground), and X-Plane 12.1.1 or later gives the EFB what MSFS does: the Backup PFD with the landing rate at touchdown (on your iPad too), the block times (OUT at the first movement, OFF and ON from X-Plane, IN once parked with the engines off) and, on the Map, the SIDs, STARs and approaches from X-Plane’s own navigation data (Navigraph’s in Custom Data first). Nothing to install in X-Plane, and no FSUIPC.","iPad home-screen app: the tab bar runs to the bottom of the screen. The strip iOS leaves below the page now takes the tab bar’s colour on every screen, the Map included (it was the map’s sea colour, or a grey band), and the EFB’s own home-indicator row under the bar is gone: iOS shows its own there, and the floating button still goes Home","Charts lined up by hand carry over to the next AIRAC cycle only while they are the same drawing: each alignment made by hand (yours, and those shared by Polaris pilots) keeps a print of the page it was made on, and when the cycle changes the new chart is compared with it. A chart that has been redrawn sets the old alignment aside (the EFB says so) and uses its automatic line-up if it has one; a chart that is only amended, or moved a little on the page, keeps the alignment, moved with it"]],["Nov 22, 2026",["Charts line themselves up with the runways too: an aerodrome or ground chart is matched to the runways it draws, whichever way it is turned (runway-up, magnetic north up), and goes on the Map marked “Lined up automatically with the runways” — the aerodrome charts of Hong Kong, Singapore, Heathrow, Gatwick, Oslo and Taoyuan, and most of Shanghai Pudong’s and Beijing’s ground charts. An approach chart also counts the runway it draws as one of its points, so more of them line up (most of Heathrow’s approaches, more of Bergen’s). Japan’s charts and charts that show only part of the airport are lined up by hand as before","Charts line themselves up: a chart that prints latitudes and longitudes along its frame, or enough named fixes and navaids, goes on the Map and shows your aircraft on it without Line up (marked “Lined up automatically”; you can still adjust it). That covers most of AIP ROC’s approach, departure and arrival charts, Hong Kong’s approach charts, Norway’s RNAV departures and arrivals and some UK arrivals. Charts marked NOT TO SCALE, and ones where nothing agrees, are lined up by hand as before","Charts: the official charts of Hong Kong (and Macau), Singapore, the United Kingdom and Norway, from each one’s eAIP, once signed in with vAMSYS: in Charts, the airport sheet, the pin bar and on the Map (Line up to place them), with the source and its effective date under the list","Map: a tap on a chart in the pin bar opens it in Charts (the map button beside it lays it on the Map when it is lined up)","Map: a chart that is not lined up is no longer laid on the Map at a guessed place: it opens in Charts instead","Map: with a chart laid on the Map, the map shows no names of its own under it (places, airports, airways, airspace) and its roads and lines are faded; your own aircraft no longer trails a VATSIM line; Airports: no grabber at the top of the side panel","Documents: the reader has Find (every match marked, ‹ › to step through them), Rotate, a Pen with colours, a highlighter and an eraser, and PDF ↗ to open the file itself","Charts: an FAA chart with a second sheet (CONT.1) shows both sheets together, side by side or one under the other","Documents, OFP and charts: zoom stops at the whole page one way and a close look the other; − and + and a pinch keep the same spot of the same page in view; a pinch on the OFP is smooth; the room around the page stays black in day and night colours","OFP: Find marks the word itself (the mark sat a few letters to the right)","Messages: every message is shown in the same typeface, whether dispatch wrote it or it was sent automatically","Flight: the left column is the same width in Download, Airports, Charts, Documents, Messages and Scratch Pad; the tab bar is a light grey by day; Download no longer shows a red 1 when no plan is loaded","Charts: the categories are named, ordered and coloured as in the airport sheet (STAR, APP, TAXI, SID, REF)","Documents: the OFP’s cover is its own first page, and every Polaris document shows its first page","Map: with a chart laid over in See-through, the Map’s red runway tags are hidden so the chart’s own runway numbers read clearly","Documents › OFP: Rotate turns the document a quarter at a time; every page sits in the middle of the window; the Text button is gone (the text view only comes up if the PDF can’t be loaded)","Map: a chart laid over the Map is always shown whole (Plan view is gone)","Operations messages: the pop-up shows the first two lines, with … when there is more; tap the text to read it all in Messages","Documents › OFP: the OFP is SimBrief’s own PDF, page for page as printed; − and +, a pinch or Ctrl + wheel zoom the whole page, and Find and the pens work on it (Text shows the plan as text)","Charts: an FAA chart printed on two sheets (a STAR’s “CONT.1”) shows once in the list and opens with both pages, in Charts, the full-screen viewer and on the Map","China charts: AIP China’s own charts (CAAC eAIP) for the Chinese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, as Japan’s and the ROC’s; the next AIRAC’s take over at 00:00 Beijing on its date","Charts: Rotate turns the chart a quarter at a time, and each chart remembers how it was turned","Map: the pinned charts sit in the middle of the bottom edge of the Map on an iPad, and slide over when a panel opens on the left","Fixed: going back to the Map while editing the route showed an empty bar beside the tools instead of the Edit route panel","Operations messages (the pink pop-up) fit the screen: smaller on an iPad, and a long line wraps instead of being cut off","Download: switching between Overview, Briefing, Fuel, Route and the rest no longer reloads the page; Route shows the departure and destination at the ends of the route again, airways in bronze and the SID and STAR in teal","Map › Radar: a timeline across the bottom of the Map, with two hours of frames to play, step through or drag along, the colour scale and the frame’s time","Scratch Pad looks like the rest of Flight: the same panels, title bar and teal selection","The staff app is now called Operations","Japan charts: AIP Japan’s own charts (JCAB) for Japanese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, with what the ROC’s have: this flight’s charts pinned, Chart buttons in Set departure, arrival and approach, Line up, Draw and Split. Charts with a later AIP date take over on that date","AIP airspace on the Map (Layers › AIP airspace) for China and Japan: restricted, danger and training areas, approach control areas, control zones and the ADIZ from their AIPs, in place of openAIP’s there, with the AIRAC in use under the layer","IFR High and IFR Low cover China and Japan for signed-in pilots: airways (RNAV ones dashed), fixes and navaids from the official AIP data","The airport sheet for Chinese airports adds runways with their declared distances, the ILS and frequencies from AIP China"]],["Nov 21, 2026",["Three-letter airport codes (HKG, NRT…) now work offline too, from the codes kept on this device; and a “Get …” card left on screen closes when you open another app.","FIR boundaries on the Map are now the official ICAO FIRs (Beijing, Shanghai, Guangzhou, Taipei…), labelled with their code and name, instead of VATSIM’s control sectors.","Faster Map: it opens with about half the work it took before and stays smoother while you pan and zoom (it redraws only what changed); the EFB itself starts quicker after the first launch, and airport diagrams are prepared ahead without downloading them.","ROC charts: all 19 airports in AIP ROC, from the CAA eAIP amendment in force (now AMDT 05/26), in the Charts app, the airport sheet, the pin bar and on the Map, with everything the US charts have: this flight’s charts pinned by themselves, Chart buttons in Set departure, arrival and approach, Line up on two fixes, your aircraft on the chart, the pen and Split. The next amendment is picked up on its effective date","Charts for your flight, after Navigraph and ForeFlight: the origin's taxi diagram and SID, the STAR, the approach and the destination's taxi diagram are pinned by themselves at the front of the pin bar, on the Map and in the chart viewer, and follow the plan as you change it. Tap the flight number for its settings","A route strip along the top of the Map: origin and runway, SID, route, STAR, approach with its minimums, destination. Tap a part to change it","Set departure, arrival and approach list what joins your route first; the airport sheet and the Charts app put this flight's charts first and mark them","Minimums with the approach, in Set approach and the Flight panel: the same value as the Backup PFD's, and written beside the final approach segment on the Map","Line up a chart on two fixes: in the chart viewer tap Line up, tap a fix you can read on the chart and pick its name, then a second one; or Two fixes from Adjust on the Map. It is shared with Polaris pilots, and any lined-up chart now shows your aircraft in the full-screen viewer too","Charts that follow the flight: the approach chart is offered on descent, and after landing the destination's taxi diagram comes up by itself","Draw on charts: Draw in the chart viewer (an Apple Pencil draws any time), with colours, a highlighter, an eraser and Undo. Your marks are kept on the EFB server for your other devices, and show on the Map wherever the chart is laid over it","Split: on an iPad held sideways the chart sits beside the Map","Set departure, Set arrival and Set approach in the Map, after the charts apps (approaches with their transitions and the missed approach): the procedures for your runway first, then the others, each with its transition and runway, its legs and limits, and Add to route; every one drawn on the map in its own colour with its name. They come from your own simulator through Polaris Navdata on the simulator PC, and reach your iPad through the EFB server","Backup PFD, checked on a whole flight: the track and the flight path marker no longer lean off by the magnetic variation, the pitch ladder stays clear of the HSI, a new target altitude clears the old alert, no ALT DEVIATION chime descending on the approach, the ground on synthetic vision reaches the bottom of the screen at the gate","Cabin, checked on a whole flight: right after touchdown it shows the arrival (not the departure runway), a long hold short of the runway stays taxiing, the descent holds through level-offs, the timeline gives the departure and arrival times, the globe is only turned off when the globe itself is slow, and the destination\u2019s name stays readable over the flat map"]],["Nov 20, 2026",["Backup PFD on the simulator PC: steady data from FSUIPC with the aircraft standing still (no more NO DATA at the gate), and it asks again by itself if data stops","Polaris Sound over Bluetooth (from the website), in the Dynamic Island: the Bluetooth button in Cabin pairs, then the island becomes the player for the Music app\u2019s tracks","Cabin, redrawn after airlines\u2019 own screens: the destination over the curve of the earth, the route on a globe with one card of numbers (compass, landing time, more under its handle), a quiet journey line along the bottom, a view switcher, stars; the control-tower view on the ground with VATSIM traffic, a welcome at boarding, the Polaris network turning on the globe, three text sizes","Cabin, redesigned after airlines\u2019 seatback maps: the earth from space (NASA Blue Marble, city lights at night), the journey timeline along the bottom, window and cockpit views, Now over, a world clock and the destination\u2019s time and weather; the views follow the flight","Backup PFD › synthetic vision: the ground ahead behind the attitude, from the terrain tiles (red at or above you, yellow within 1,000 ft below), a flight path marker, and runways with their numbers on the approach (PFD settings to turn it off)","Map › 3D: the ground in relief with the flight plan as a curtain up to its planned altitudes, your aircraft live from the simulator (Me: chase view), VATSIM traffic at altitude, and Preview to fly along the plan","Logbook › a PIREP › 3D: the flight over the ground in relief, as a curtain up to the altitude flown, with the aircraft on top; Follow becomes a chase view (⤢ for a larger map)","Flight Plan › Overview › VATSIM: what goes in the flight plan, File on VATSIM (myVATSIM’s form filled in from the plan) and copy buttons for the route and the ICAO flight plan","Flight Plan › Briefing: the whole route on one page: airport weather, SIGMETs along the route (and whether they touch the cruise level), winds and temperatures at cruise, important NOTAMs, the highest ground near the route, and fuel","Logbook › Statistics: the last 90 days and recency (3 landings), totals, hours per month, landing rates, and the aircraft, routes and airports you fly most","Checklists › Read aloud: the EFB reads each challenge and waits: tap Checked, or answer by voice (where the browser can listen)","Map: VATSIM traffic shows a trail of the last 5 minutes; with the simulator connected, a heavier aircraft close ahead on your track gives a wake turbulence caution (PFD settings to turn it off)","Map › layers › Terrain hazard: ground at or above your altitude in red, within 1,000 ft below in yellow (your aircraft’s altitude from the simulator, or one you set)","Map › Profile: the ground along your route against the plan’s altitudes, with your aircraft and where its vertical speed takes it; “Ahead” shows the next 80 NM","Terrain alerts: “Terrain ahead” and “Terrain, pull up” from the next minute of your flight path against the ground, on the Map and the Backup PFD (a backup to the aircraft’s own EGPWS; quiet near runways)","Map: with the simulator connected (Ground on the simulator PC), your aircraft moves on the Map, the airport diagrams and a chart laid over the Map 15 times a second, with a speed vector and, zoomed in, at its real size; ME follows it","Runway callouts on the Map and the Backup PFD: “Approaching runway 05L” before you enter or cross one, “On runway 05L, 9,000 feet remaining” when lined up, and “Approaching runway” on final; a runway closed by a NOTAM is said so","Nearest airports: NRST on the Map and the Backup PFD lists the nearest airports for your type with distance, bearing, time, longest runway and weather; Direct sets a diversion that the Map draws and the PFD steers to","NOTAMs: Flight Plan › NOTAMs shows the plan’s NOTAMs by airport and kind, important ones first (runway closed, ILS out of service), with their validity; closed runways are crossed out on the Map, and a NOTAM with a place can be shown on the Map","Logbook: play a flight back from its PIREP: the aircraft moves along the track with a cursor on the profile, the time, altitude, ground speed and distance, at 10× to 240×","Runway numbers on the airport diagrams are shown with two digits (05L)"]],["Nov 19, 2026",["Backup PFD: an HSI with your flight plan’s course and cross-track (next waypoint, distance, time, distance to destination), VATSIM traffic around you with relative altitude, wind with head and cross components and OAT","Backup PFD: V1, VR, V2 and VLS, VAPP from Performance on the speed tape, an overspeed band (VMO / MMO by type), a target altitude with 1,000 ft-to-go and deviation alerts, minimums (baro or radio) with spoken callouts","Backup PFD: night colours after sunset at the aircraft, a small PFD on the Map (PFD button), and the touchdown rate and G of each landing (also filled in when you save Block times to the logbook)","Backup PFD: a new app in the App Store shows a standby primary flight display live from the simulator (attitude with bank scale and slip, flight path marker, speed and altitude tapes, vertical speed, heading and track, baro and radio altitude) on your iPad, phone or the simulator PC, with the delay shown and a red cross when data stops","Ground: refuelling shows the fuel on board against the plan’s block fuel; boarding, deboarding and refuelling show the time left and when they’ll be done, with a warning when boarding will run past STD","Ground: a Turnaround timeline of when each GSX service was called, started and finished, against STD and OUT; it is kept with the flight and shows in the Logbook with the PIREP","Ground: cargo in kg (or lb) as well as per cent, and a note when the simulator PC has another flight plan loaded","Loadsheet: when GSX finishes boarding, the passengers it boarded go into the Loadsheet (with a Use GSX button if you changed them)","Ground on the Home Screen and in the Dynamic Island while GSX is at work: boarding count, fuel per cent and the time each will be done","Home Screen: apps from the App Store that had no place (Ground, Fenix EFB) now appear on it","Ground: a new app shows GSX Pro’s boarding, refuelling, catering, pushback, de-icing and deboarding live, on your iPad as well as on the simulator PC (with FSUIPC7 and its WebSocket Server), with a notification when boarding, refuelling, catering or deboarding is done","Block times: with Ground set up on the simulator PC, OUT, OFF, ON and IN are stamped for you (GSX pushback, takeoff, touchdown, GSX deboarding) and show on all your devices for the same flight plan"]],["Nov 18, 2026",["Calculator: Convert is now a calculator with conversion built in (weight, fuel by density, length, speed, vertical speed, pressure, temperature, volume), with history and the reference tables","Mail: the Crew Mobile welcome when you land in another country now arrives in Mail, and the Messages app is gone (earlier texts moved to Mail)","Map: zoomed in to an airport, VATSIM aircraft are drawn to their real size from the filed type","Map: much smoother pans and pinches, above all on the IFR and VFR charts: labels fade in and out instead of being placed again at every frame, FIR boundaries are drawn by the map engine, and the IFR, VFR, airport and model-weather layers load new areas once the map stops moving","Map: VATSIM traffic stays smooth zoomed out to the whole world","Admin: for Polaris staff, the staff admin (Mail, Live, Inbox, Pilots) is now an app in the App Store, with its own staff sign-in","Weather: your saved airports and units follow you to every device you sign in on","Notifications: once you check in, you get a notice when the weather at your destination or the plan’s alternate gets worse (IFR or LIFR, thunderstorms, freezing precipitation, heavy snow, hail, squalls) and when it is back to VFR or MVFR","Calendar: a Polaris Events calendar shows the airline’s group events from vAMSYS, with their routes, airports, aircraft and points","Fenix EFB: a new app in the App Store opens the Fenix A320’s EFB from your simulator PC","Map: a newly loaded flight plan’s airport diagrams are prepared straight away","The 海岸航空 theme and partner page have been taken out for now","Map: airport diagrams of Polaris’s network (now including CYYZ, VHHH, RJTT, RCTP, ZBAA, ZSPD, WSSS, EGLL, LSZH and ENGM), your flight plan and your saved Weather airports are prepared ahead, so they open without the long first wait","Weather: the Moon’s lit side reaches the terminator as it should (a gibbous Moon no longer looks like a half Moon), and it sits clear of the Map button","Fixed: cloud layer labels close together no longer overlap; they move along the line and sit on a dark backing","Weather: the Moon tile shows the whole Moon, larger, with its night side faintly lit by the Earth, as on the iPhone","Fixed: the weather widget’s sky no longer jumps about while the Home Screen is being edited","Map: VATSIM aircraft on the ground are shown in tan, as in ForeFlight; airborne traffic stays blue and Polaris flights amber","Weather: smoother 3D clouds, without the fine grain over a cloudy sky","Weather: changing airport cross-fades the sky: the old sky (its stars, Moon and clouds) fades out as the new one fades in, whether you swipe, tap a dot or pick from the list","Weather: turning to the next airport follows your finger, with the next page coming in beside it and the sky cross-fading; let go past a third, or flick, to turn","Weather: while you fly a Polaris flight, the list starts with the weather at the airport nearest your aircraft, with its distance, and follows you as you fly; add airports by name or city too (e.g. “Narita”, “Tokyo”), not only by code","Weather: the airport cards in the list show each airport’s moving sky; add any airport by its ICAO or IATA code from the field under the list; the “…” menu has Edit List (remove and reorder your airports), °C or °F, and Units for wind, pressure, visibility and cloud height (the Home Screen widget follows °C or °F)","Weather fixes: a swipe from the very edge of the screen turns to the next or previous airport instead of leaving for the Home Screen; the page gives a small bounce at the first and last airport; arrow keys switch airports on a keyboard; the map’s Weather button moves up clear of the radar bar; weather layers the map button turned on go back off when you leave the map","Weather on iPhone: swipe left or right to go to the next airport, drag the airport list down to close it, and a slimmer bottom bar","Weather: a map button opens the Map on the airport shown with radar, METARs and SIGMETs on, and a Weather button there leads back; on the iPhone the bottom bar has the map button, a dot for each airport and a list button for all airports","Home Screen: the weather widget shows the Weather app’s sky for its airport: colours that follow the conditions and the Sun (night, dawn, dusk, day), with twinkling stars, tonight’s Moon, the Sun’s glow, clouds as the METAR reports them, rain, snow, fog and lightning"]],["Nov 17, 2026",["Weather: the sky follows the Sun at the airport: night, dawn and dusk with a warm horizon, sunrise and sunset, golden hour and day; stars fade out at first light and clouds catch the colour of the low Sun","Weather: the clouds drawn follow the METAR (few, scattered, broken, overcast), so a partly cloudy night has clouds and a clear day has none; thin cloud near the Moon glows with its light","Weather: new Sun and Moon tiles: sunrise and sunset with the Sun’s path through the day, first and last light, and tonight’s Moon with its phase, illumination, moonrise, moonset and the next full moon","Weather: clearer words: “Mostly clear”, “Partly cloudy”, “Mostly cloudy”, “Overcast”, and “light rain showers” or “thunderstorm with rain”; the ceiling tile names the lowest layer and its height","Weather: the METAR card says when the report was made and how old it is, and a report older than 75 minutes is flagged at the top; today’s high and low take in the temperature now, with a dot for it on today’s bar","Weather: the METAR decoder reads reports that start with METAR or SPECI, shows the station, uses the runway you enter, and draws the sky of the decoded report","Fixed in Weather: calm wind no longer shows a 000° direction; flight category, runway and note text are easier to read on every sky; the hourly list’s Now matches the METAR","Weather: the Moon is NASA’s real lunar surface, in tonight’s phase and turned the way it stands in the sky at the airport shown; it sets below the horizon too","Weather: 3D sky on devices with WebGL: volumetric clouds lit by the Sun or Moon and drifting with the wind, rain and snow in depth, rolling fog, lightning inside the clouds; older devices keep the 2D sky","Weather: the sky moves now, as on iOS: stars and tonight’s Moon, the Sun, drifting clouds, rain that follows the METAR intensity and wind, lightning, snow and fog","Mail: writing to other pilots’ online flights has been removed; messages go to Polaris staff only, and older conversations between pilots can be read but not answered","Calendar: a new app with Day, Week, Month and Year views of your bookings, the flight plan and your own events, all in UTC","Messages: a welcome text from your crew phone plan when you land in another country","App Store: Today has featured stories, and a new Partners tab shows our partner airline and the services the EFB works with","Fixed: a load exactly at MTOW or MLW no longer shows as over the limit (Overload of 0 kg) in the Loadsheet and Performance","Flight: a chart laid over the map from Flight shows a Back to Flight button","Weather: with no flight loaded, the Polaris base shows its live METAR again, and retries soon when the weather service is slow","Weather in the iOS 18 style: a sky that follows the conditions, airports as sky cards, a large temperature, and tiles for wind with the runway rose, visibility, ceiling, pressure and more; the hourly table, 7-day list, cloud layers, METAR and TAF are all still there","Fixed: the METAR decoder’s result no longer disappears when a forecast finishes loading","Flight types: a coloured tag next to the flight number shows what kind of Polaris flight it is (international or domestic, flagship, training, delivery, extra callsign), with SFRA for Washington National; in the Roster, the calendar widget, Dispatch, Flight Plan and Flight","Charts: pick a category first (APT, SID, STAR, APP or REF), then the charts in it show as larger cards in the category’s colour; a search still looks through every category","Flight: a new app for the preflight, step by step: Import Plan, OFP, Loadsheet, Takeoff, Descent and Charts. A step bar under each app moves back and forth, the plan moves on to the OFP when it loads, and Flight picks up where you left off","App Store: new pilots start with Roster, Mail, Map, Flight, Dispatch and Clock and add the rest from the App Store; your apps follow you to every device. Apps you already use stay where they are","Dispatch: the paste or upload card now stays hidden until fetching from SimBrief fails, or you tap “Paste or upload a plan instead”"]],["Nov 16, 2026",["Map: SIGMET, AIRMET and CWA areas no longer slow the map down when many are active","Kneeboard: swipe a page left to delete it or right to star it; starred pages stay at the top","Fixed: the EFB server now accepts the EFB’s sends, so Kneeboard sync, Mail messages, push sign-up and alarms reach it","Kneeboard moves: the New Page sheet springs up (swipe it down to close), pages slide in and out, filled boxes light up, strokes fade when undone or erased, night paper fades in, and the holding picture turns to the new course","Kneeboard: lined and grid paper and forms for a clearance (CRAFT), ATIS, takeoff and landing, holding, fuel and position log and PIREP; type or write with the OFP pens, on day or night paper; forms fill from the flight plan, the ATIS and Performance; pages sync to all your devices and only you can read them","Display: the brightness slider now goes brighter to the right, like the iPad’s","iPhone: swiping back in a Settings section returns to the Settings list","Home Screen: drag widgets, and remove apps or widgets with the minus badge (bring them back in Settings › Home Screen)","The floating Home button slides out of the way of cards, buttons and text","Map: pinch-zoom holds the spot under your fingers still and no longer slides or jumps when the fingers lift","Two-finger ruler on the map: hold two fingers still to measure distance and magnetic course each way (nm or km in Settings › Map)","Clock in the iOS 18 style: pick your own world clocks (with a day and night map on iPad), Alarms that also arrive as push notifications, an analog stopwatch, timer recents and labels","Mail search keeps the keyboard up when new mail arrives","Holding a widget no longer opens the browser’s link menu","Arrange the Home Screen: touch and hold an app, then drag it, including into and out of the Dock","Passcode keys respond the moment you touch them, so fast typing no longer drops digits","Mail in the iOS 18 style: Search, blue unread dots, sender circles and a bottom toolbar","Do Not Disturb now also holds push notifications, by hand or while your flight is airborne; flight briefings still come through"]],["Nov 15, 2026",["Roster with check-in and flight briefings, push notifications, and the flown track in the Logbook","Mail: write to Polaris staff or to a Polaris flight that is online (up to 20 messages a day); messages between pilots are private","Sign in with vAMSYS, iPad-style lock screen, and Settings in the iOS 18 style","Polaris Mail: notices from Polaris staff, with alerts in the Dynamic Island","VATSIM traffic on the map","Airport diagram labels no longer cover taxiway letters","Settings redesigned, with software update, notifications, connection and VATSIM status"]],
   ["Nov 14, 2026",["Map fixes: steadier selection, follow mode, international airport codes, automatic retries","海岸航空 theme"]]];
 const updNewer=(a,b)=>!!a&&!!b&&a!==b&&(a>b||(b.slice(0,2)==="12"&&a.slice(0,2)==="01"));
 async function updCheck(force){if(UPD.busy||!EFB_BUILD||!/^https?:/.test(location.protocol))return;if(!force&&Date.now()-UPD.at<600000)return;UPD.busy=true;if(cur==="prefs")render();
@@ -7503,8 +7503,14 @@ function authStart(){const srv=authSrv();if(!srv){AUTH.msg="Set the EFB server b
   if(!standalone){location.href=srv+"/auth/start?return="+ret;return}
   const id=[...crypto.getRandomValues(new Uint8Array(24))].map(b=>b.toString(36).padStart(2,"0")).join("");
   const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%1000000).padStart(6,"0");
-  AUTH.pair={id,code,t:Date.now()};AUTH.msg="";authShow();
-  window.open(srv+"/auth/start?return="+ret+"&pair="+id+"&pc="+authSha(id+":"+code),"_blank");
+  const url=srv+"/auth/start?return="+ret+"&pair="+id+"&pc="+authSha(id+":"+code);
+  AUTH.pair={id,code,url,srv,opened:false,polling:false,t:Date.now()};AUTH.msg="";authShow()}
+function authPairGo(){const pr=AUTH.pair;if(!pr)return;
+  try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(pr.code).catch(()=>{})}catch(e){}
+  window.open(pr.url,"_blank");
+  pr.opened=true;pr.t=Date.now();authShow();
+  if(pr.polling)return;pr.polling=true;
+  const {id,srv}=pr;
   const poll=()=>{if(!AUTH.pair||AUTH.pair.id!==id)return;if(Date.now()-AUTH.pair.t>300000){AUTH.pair=null;AUTH.msg="Sign-in timed out. Please try again.";authShow();return}
     fetch(srv+"/auth/pair?id="+id,{cache:"no-store"}).then(r=>r.status===200?r.json():null).then(j=>{
       if(j&&j.token){const p=authParse(j.token);AUTH.pair=null;if(p){AUTH.tok=p;store.set("auth",p);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);if(cur==="prefs")render()}else{AUTH.msg="That sign-in didn’t work. Please try again.";authShow()}}
@@ -7532,7 +7538,7 @@ function authPanel(){const pilot=AUTH.tok;
       <div class="au-star" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1.5l1.6 8.9L22.5 12l-8.9 1.6L12 22.5l-1.6-8.9L1.5 12l8.9-1.6z"/></svg></div>
       <h1 id="auT">Polaris EFB</h1><p class="au-sub">Electronic flight bag for Polaris Airways pilots</p>
       ${AUTH.msg?`<p class="au-msg" role="status">${esc(AUTH.msg)}</p>`:""}
-      ${AUTH.pair?`<p class="au-msg" role="status"><span class="au-spin"></span>Finish signing in on vAMSYS. When it asks for the code from your EFB, enter:</p><p class="au-code" style="font:700 34px/1.2 var(--f-mono,monospace);letter-spacing:.14em;text-align:center;margin:6px 0 14px" aria-label="Code ${esc(String(AUTH.pair.code||"").split("").join(" "))}">${esc(String(AUTH.pair.code||"").replace(/^(\d{3})(\d{3})$/,"$1 $2"))}</p><button class="au-go" data-auth="cancel">Cancel</button>`:""}
+      ${AUTH.pair?`<p class="au-msg" role="status">${AUTH.pair.opened?'<span class="au-spin"></span>Finish signing in on vAMSYS and paste or type this code:':'Copy or note this 6-digit code first — vAMSYS will open over this screen and ask for it:'}</p><p class="au-code" style="font:700 34px/1.2 var(--f-mono,monospace);letter-spacing:.14em;text-align:center;margin:6px 0 14px;user-select:all;-webkit-user-select:all" aria-label="Code ${esc(String(AUTH.pair.code||"").split("").join(" "))}">${esc(String(AUTH.pair.code||"").replace(/^(\d{3})(\d{3})$/,"$1 $2"))}</p><button class="au-go" data-auth="go" style="margin-bottom:10px">${AUTH.pair.opened?"Copy code &amp; open vAMSYS again":"Copy code &amp; open vAMSYS"}</button><button class="au-go" data-auth="cancel">Cancel</button>`:""}
       <button class="au-go" data-auth="start"${srv?"":" disabled"}${AUTH.pair?" hidden":""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4"/></svg>Continue with vAMSYS</button>
       <p class="au-note">You’ll sign in on vAMSYS and come straight back. The EFB never sees your vAMSYS password.</p>
       ${srv?`<a class="au-link" href="${esc(srv)}/privacy" target="_blank" rel="noopener">Privacy policy</a>`:`<label class="au-srv">EFB server<input type="url" id="auSrv" placeholder="https://efb-api.example.com"><button data-auth="srv">Save</button></label>`}
@@ -7596,6 +7602,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("#auth [data-auth
   if(a==="open"){authStage("pad");return}
   if(a==="cover"){AUTH.entry="";lockDots();authStage("cover");return}
   if(a==="start")authStart();
+  else if(a==="go")authPairGo();
   else if(a==="cancel"){AUTH.pair=null;authShow()}
   else if(a==="forgot"){{const srv=authSrv();if(srv&&authOn())fetch(srv+"/auth/logout",{method:"POST"}).catch(()=>{})}store.set("lock",{...lockGet(),h:"",len:0});AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
   else if(a==="srv"){const v=($("#auSrv").value||"").trim();if(!/^https:\/\//i.test(v)){toast("Enter the server address starting with https://");return}vam.url=v.replace(/\/+$/,"");store.set("vam",vam);AUTH.msg="";authShow()}});
@@ -14456,10 +14463,12 @@ document.head.insertAdjacentHTML("beforeend",`<style>
    The V speeds come from the performance sums, the course from the loaded flight plan, the traffic from VATSIM. */
 /* the Backup PFD's colours, for its alerts in the Dynamic Island (the PFD is a view of Flight since Nov 2026) */
 const BP_BG="linear-gradient(180deg,#3B8FEA 0%,#2468C4 50%,#8A5427 50%,#5E3714 100%)";
-/* [name, offset, type, bytes] (FSUIPC standard offsets); trk (0x6040) is the GPS ground track, magnetic, in radians */
+/* [name, offset, type, bytes] (FSUIPC standard offsets); trk (0x6040) is the GPS ground track, magnetic, in radians;
+   gc, fh, fp, sp: the gear lever, the flap lever, the flaps (left) and the spoilers (left), 0–16383, for the 3D map's model */
 const BP_O=[["p",0x0578,"int",4],["b",0x057C,"int",4],["h",0x0580,"uint",4],["mv",0x02A0,"int",2],["ias",0x02BC,"int",4],["tas",0x02B8,"int",4],["gs",0x02B4,"int",4],
   ["vs",0x02C8,"int",4],["alt",0x3324,"int",4],["baro",0x0330,"uint",2],["ra",0x31E4,"int",4],["ball",0x036E,"int",1],["mach",0x11C6,"int",2],["gnd",0x0366,"uint",2],["trk",0x6040,"float",8],
-  ["la",0x0560,"int",8],["lo",0x0568,"int",8],["gla",0x6010,"float",8],["glo",0x6018,"float",8],["oat",0x0E8C,"int",2],["wsp",0x0E90,"uint",2],["wd",0x0E92,"uint",2],["tdv",0x030C,"int",4],["gf",0x11BA,"int",2]];
+  ["la",0x0560,"int",8],["lo",0x0568,"int",8],["gla",0x6010,"float",8],["glo",0x6018,"float",8],["oat",0x0E8C,"int",2],["wsp",0x0E90,"uint",2],["wd",0x0E92,"uint",2],["tdv",0x030C,"int",4],["gf",0x11BA,"int",2],
+  ["gc",0x0BE8,"int",4],["fh",0x0BDC,"int",4],["fp",0x0BE0,"int",4],["sp",0x0BD4,"int",4]];
 const BP={buf:[],src:"",rx:[],lastRx:0,pub:null,pubBusy:0,pubRtt:null,subs:0,sub:null,subBusy:0,subClose:0,rtt:null,pubThere:null,reading:0,nm:"",seq:0,raf:0,raw:null,
   cal:{bs:store.get("bpBankSign",1),ps:store.get("bpPitchSign",1)},calPrev:null,calN:0,calAcc:0,trend:{ias:0,lastT:0,lastIas:null},
   set:Object.assign({night:"auto",voice:true,tcas:10,inset:false},store.get("bpSet",{})),nav:null,leg:null,tfc:[],tfcAt:0,lprev:null,liftAt:0,landAt:0,landPend:null,ldOut:null,ldShow:null,al:{},ann:[],pfC:null,onFrame:[]};
@@ -14485,7 +14494,10 @@ function bpDecode(r){const A=360/4294967296,mv=(Number(r.mv)||0)*360/65536,th=bp
     gs:Math.round((Number(r.gs)||0)/65536*1.943844),vs:Math.round((Number(r.vs)||0)/256*196.8504),alt:Math.round(Number(r.alt)||0),qnh:+((Number(r.baro)||0)/16).toFixed(1),
     ra:Math.round((Number(r.ra)||0)/65536*3.28084),ball:+Math.max(-1,Math.min(1,(Number(r.ball)||0)/127)).toFixed(2),m:+((Number(r.mach)||0)/20480).toFixed(3),g:Number(r.gnd)?1:0,
     la:pos?+la.toFixed(5):null,lo:pos?+lo.toFixed(5):null,mv:+mv.toFixed(1),oat:+((Number(r.oat)||0)/256).toFixed(1),wsp:Math.round(Number(r.wsp)||0),wd:Math.round(bpWrap((Number(r.wd)||0)*360/65536)),
-    tdv:Math.round((Number(r.tdv)||0)/256*196.8504),gf:+((Number(r.gf)||625)/625).toFixed(2)}}
+    tdv:Math.round((Number(r.tdv)||0)/256*196.8504),gf:+((Number(r.gf)||625)/625).toFixed(2),
+    gc:bpFr(r.gc)==null?undefined:bpFr(r.gc)>.5?1:0,fh:bpFr(r.fh),fp:bpFr(r.fp),sp:bpFr(r.sp)}}
+/* 0–16383 as 0–1 (undefined when not read, so that it is left out of the frame) */
+function bpFr(v){const n=Number(v);return v==null||!Number.isFinite(n)?undefined:+Math.max(0,Math.min(1,n/16383)).toFixed(3)}
 /* read 15 times a second only while someone looks (a PFD on this PC's screen, or a device of the pilot's) */
 const bpNeed=()=>bpLocal()&&(bpWant()||BP.subs>0);
 function bpReadSync(){const need=bpNeed()&&GX.st==="on";if(need===!!BP.reading)return;
@@ -15861,7 +15873,7 @@ document.head.insertAdjacentHTML("beforeend",`<style>
      waypoint, the planned altitude and the ground below.
    Two fingers (or right-drag) turn and tilt. Reference only: not for navigation. */
 const M3={open:false,map:null,el:null,ex:1.5,R:null,tv:-1,wallAt:0,pv:{on:false,d:0,spd:120,last:0,raf:0},me:false,brg:null,tk:0,z:-1};
-const M3_SPD=[30,120,480];
+const M3_SPD=[30,120,480],M3_E={type:"FeatureCollection",features:[]};
 /* the plan: origin, nav log fixes, destination; longitudes made continuous; altitudes (ft) and distances (NM) */
 function m3Route(){const x=O();if(!bpPlan())return null;if(M3.R&&M3.R.id===x.id)return M3.R;const P=[];let prev=null;
   const un=lo=>{if(prev!=null){while(lo-prev>180)lo-=360;while(lo-prev<-180)lo+=360}prev=lo;return lo};
@@ -15893,13 +15905,13 @@ function m3Plane(m,la,lo,h,altFt,px,props){const k=m3Mpp(m,la)*(px||36)/18,r=h*M
   const b=Math.max(0,(altFt/3.28084-m3Gnd(la,lo,9))*M3.ex);return{type:"Feature",properties:Object.assign({b,t:b+Math.max(20,k*1.3)},props||{}),geometry:{type:"Polygon",coordinates:[ring]}}}
 function m3Stalk(m,la,lo,top){const k=m3Mpp(m,la)*1.2,ring=[m3Off(la,lo,-k,-k),m3Off(la,lo,k,-k),m3Off(la,lo,k,k),m3Off(la,lo,-k,k)];ring.push(ring[0]);return{type:"Feature",properties:{t:top},geometry:{type:"Polygon",coordinates:[ring]}}}
 /* the view */
-function m3Html(){return `<div class="m3d" id="m3d"><div class="m3-map" id="m3Map"></div>
-  <div class="m3-top"><button class="m3-b" data-m3="close" aria-label="Back to the 2D map">2D</button><button class="m3-b" data-m3="pv" aria-pressed="false">▶ Preview</button><button class="m3-b m3-spd" data-m3="spd">${M3.pv.spd}×</button><button class="m3-b" data-m3="me" aria-pressed="${M3.me}">Me</button></div>
+function m3Html(){return `<div class="m3d${M3A.px?" m3-px":""}" id="m3d"><div class="m3-map" id="m3Map"></div>
+  <div class="m3-top"><button class="m3-b" data-m3="close" aria-label="Back to the 2D map">2D</button><button class="m3-b" data-m3="pv" aria-pressed="false">▶ Preview</button><button class="m3-b m3-spd" data-m3="spd">${M3.pv.spd}×</button><button class="m3-b" data-m3="me" aria-pressed="${M3.me}">Me</button><button class="m3-b" data-m3="px" aria-pressed="${M3A.px}">Pixel</button></div>
   <div class="m3-info" id="m3Info" hidden></div><div class="m3-note">3D · heights ×1.5 · not for navigation · Terrain: Mapzen / AWS</div></div>`}
 function m3Open(){const w=$("#view .mapwrap");if(!w||M3.open)return;M3.open=true;w.insertAdjacentHTML("beforeend",m3Html());M3.el=$("#m3d");m3Btn();
   vecLib().then(lib=>{if(!M3.open||!M3.el)return;const el=M3.el.querySelector("#m3Map"),c=MAP.c||{lat:25,lon:121};
     const m=new lib.Map({container:el,style:vecStyle0(isDark()),center:[c.lon,c.lat],zoom:Math.max(2,(MAP.z||6)-1),pitch:60,maxPitch:80,attributionControl:false});M3.map=m;
-    m.on("load",()=>{if(M3.map!==m)return;m3Layers(m);m3Data(true);m3Fly()})}).catch(e=>{toast("3D needs the map engine, which couldn’t load");m3Close()})}
+    m.on("load",()=>{if(M3.map!==m)return;m3Layers(m);m3Data(true);m3Fly();m3aAdd(m)})}).catch(e=>{toast("3D needs the map engine, which couldn’t load");m3Close()})}
 function m3Layers(m){const DEM={type:"raster-dem",tiles:["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],encoding:"terrarium",tileSize:256,maxzoom:15};
   m.addSource("dem",DEM);m.addSource("hs",Object.assign({},DEM));const L=m.getStyle().layers,firstSym=(L.find(l=>l.type==="symbol")||{}).id,d=isDark();
   try{m.addLayer({id:"m3-hs",type:"hillshade",source:"hs",paint:{"hillshade-exaggeration":.5,"hillshade-shadow-color":d?"#000":"#4F5F6C","hillshade-highlight-color":d?"#26323C":"#FFFFFF"}},firstSym)}catch(e){}
@@ -15927,22 +15939,24 @@ function m3Fly(){const m=M3.map,R=m3Route();if(!m)return;const f=typeof bpFresh=
 /* live: your aircraft and traffic, ~10 times a second; the preview */
 function m3Tick(){if(!M3.open)return;const m=M3.map;if(!m||!m.getSource("m3own")||document.hidden)return;const now=performance.now();
   const f=typeof bpFresh==="function"&&bpFresh()?bpState(now):null;
-  if(f&&f.la!=null){const h=bpWrap((f.k!=null?f.k:f.h)+(f.mv||0));const pl=m3Plane(m,f.la,f.lo,h,f.alt||0,38);m.getSource("m3own").setData(pl);m.getSource("m3stalk").setData(m3Stalk(m,f.la,f.lo,pl.properties.b));
+  if(f&&f.la!=null){const h=bpWrap((f.k!=null?f.k:f.h)+(f.mv||0)),dt=M3A.ot?(now-M3A.ot)/1000:0;M3A.ot=now;
+    if(m3aOwn(f,bpWrap(f.h+(f.mv||0)),dt)){m.getSource("m3own").setData(M3_E);m.getSource("m3stalk").setData(m3Stalk(m,f.la,f.lo,M3A.own.agl*M3.ex));m.triggerRepaint()}
+    else{const pl=m3Plane(m,f.la,f.lo,h,f.alt||0,38);m.getSource("m3own").setData(pl);m.getSource("m3stalk").setData(m3Stalk(m,f.la,f.lo,pl.properties.b))}
     if(M3.me&&!M3.pv.on){const b=M3.brg==null?h:M3.brg+(((h-M3.brg)+540)%360-180)*.06;M3.brg=b;m.jumpTo({center:[f.lo,f.la],bearing:b})}}
-  else{m.getSource("m3own").setData({type:"FeatureCollection",features:[]});m.getSource("m3stalk").setData({type:"FeatureCollection",features:[]})}
+  else{M3A.ot=0;if(M3A.own&&M3A.own.vis){M3A.own.vis=false;m.triggerRepaint()}m.getSource("m3own").setData(M3_E);m.getSource("m3stalk").setData(M3_E)}
   if(now-M3.tk>1500){M3.tk=now;const F=[];if(typeof VS!=="undefined"&&VS.list&&typeof ML!=="undefined"&&ML.vatsim){const c=m.getCenter(),el=Math.min(120,Math.max(0,(Date.now()-(VS.t0||Date.now()))/1000));
       for(const p of VS.list){if(Math.abs(p.la-c.lat)>4||Math.abs(bpDA(c.lng,p.lo))>5||p.g<40)continue;const d=p.g*el/3600/60,la=p.la+d*Math.cos(p.h*BP_R),lo=p.lo+d*Math.sin(p.h*BP_R)/Math.max(.05,Math.cos(p.la*BP_R));F.push(m3Plane(m,la,lo,p.h,p.a||0,26,{pol:!!p.pol}))}}
     m.getSource("m3vs").setData({type:"FeatureCollection",features:F})}}
 setInterval(m3Tick,100);
 function m3PvTick(t){const P=M3.pv;if(!P.on||!M3.open){P.raf=0;return}P.raf=requestAnimationFrame(m3PvTick);const m=M3.map,R=m3Route();if(!m||!R||!m.getSource("m3pv"))return;
   const dt=P.last?Math.min(200,t-P.last):0;P.last=t;P.d+=dt/3600000*450*P.spd;if(P.d>=R.len){P.d=R.len;P.on=false;m3Btn()}
-  const a=m3At(R,P.d),ah=m3At(R,Math.min(R.len,P.d+4));m.getSource("m3pv").setData(m3Plane(m,a.la,a.lo,ah.h,a.alt,40));
+  const a=m3At(R,P.d),ah=m3At(R,Math.min(R.len,P.d+4));m.getSource("m3pv").setData(m3aPv(R,a,ah.h,dt/1000)?M3_E:m3Plane(m,a.la,a.lo,ah.h,a.alt,40));
   const b=M3.brg==null?ah.h:M3.brg+(((ah.h-M3.brg)+540)%360-180)*.05;M3.brg=b;m.jumpTo({center:[a.lo,a.la],bearing:b});
   if(!P.it||t-P.it>250){P.it=t;const g=typeof trElev==="function"?trElev(a.la,a.lo,9,false):null,inf=$("#m3Info");
     if(inf){inf.hidden=false;inf.innerHTML=`<span><small>Next</small><b>${esc(a.next)}</b> ${a.dn.toFixed(0)} NM</span><span><small>Planned</small><b>${a.alt>=18000?"FL"+Math.round(a.alt/100):fmt(Math.round(a.alt/100)*100)+" ft"}</b></span><span><small>Ground</small><b>${g==null?"…":fmt(Math.round(Math.max(0,g)/100)*100)+" ft"}</b></span><span><small>Flown</small><b>${Math.round(a.d)} / ${Math.round(R.len)} NM</b></span>`}}}
-function m3Btn(){const p=document.querySelector('[data-m3="pv"]');if(p){p.setAttribute("aria-pressed",String(M3.pv.on));p.textContent=M3.pv.on?"❚❚ Preview":"▶ Preview"}const me=document.querySelector('[data-m3="me"]');if(me)me.setAttribute("aria-pressed",String(M3.me));
+function m3Btn(){const p=document.querySelector('[data-m3="pv"]');if(p){p.setAttribute("aria-pressed",String(M3.pv.on));p.textContent=M3.pv.on?"❚❚ Preview":"▶ Preview"}const me=document.querySelector('[data-m3="me"]');if(me)me.setAttribute("aria-pressed",String(M3.me));const px=document.querySelector('[data-m3="px"]');if(px)px.setAttribute("aria-pressed",String(M3A.px));
   const s=document.querySelector('[data-m3="spd"]');if(s)s.textContent=M3.pv.spd+"×";const b=$("#m3Btn");if(b)b.setAttribute("aria-pressed",String(M3.open))}
-function m3Close(){M3.open=false;M3.pv.on=false;if(M3.map){try{M3.map.remove()}catch(e){}M3.map=null}if(M3.el){M3.el.remove();M3.el=null}M3.brg=null;m3Btn()}
+function m3Close(){M3.open=false;M3.pv.on=false;M3A.ot=0;m3aDrop();if(M3.map){try{M3.map.remove()}catch(e){}M3.map=null}if(M3.el){M3.el.remove();M3.el=null}M3.brg=null;m3Btn()}
 /* the button on the Map; the 3D view kept across the Map's redraws, closed when leaving the Map */
 function m3Place(){if(cur!=="map"){if(M3.open)m3Close();return}const w=$("#view .mapwrap");if(!w)return;const ctl=w.querySelector(".mapctl");
   if(ctl&&!ctl.querySelector("#m3Btn")){const b=document.createElement("button");b.className="btn";b.id="m3Btn";b.dataset.m3="open";b.setAttribute("aria-label","3D view");b.textContent="3D";ctl.insertBefore(b,ctl.querySelector("#nrBtn")||ctl.querySelector("#bpBtn")||ctl.querySelector("#mapIn"))}
@@ -15952,8 +15966,9 @@ window.addEventListener("resize",()=>{if(M3.map)try{M3.map.resize()}catch(e){}})
 document.addEventListener("click",e=>{const t=e.target.closest("[data-m3]");if(!t)return;const k=t.dataset.m3;
   if(k==="open"){if(M3.open)m3Close();else m3Open();return}
   if(k==="close"){m3Close();return}
-  if(k==="pv"){const R=m3Route();if(!R){toast("Load a flight plan to preview it");return}const P=M3.pv;P.on=!P.on;P.last=0;if(P.on){M3.me=false;if(P.d>=R.len)P.d=0;if(M3.map)M3.map.easeTo({zoom:Math.max(9,Math.min(10.5,M3.map.getZoom())),pitch:70,duration:600});setTimeout(()=>{if(P.on&&!P.raf)P.raf=requestAnimationFrame(m3PvTick)},620)}M3.brg=null;m3Btn()}
+  if(k==="pv"){const R=m3Route();if(!R){toast("Load a flight plan to preview it");return}const P=M3.pv;P.on=!P.on;P.last=0;if(P.on){M3.me=false;if(P.d>=R.len){P.d=0;if(M3A.pv)M3A.pv.set=false}if(M3.map)M3.map.easeTo({zoom:Math.max(9,Math.min(10.5,M3.map.getZoom())),pitch:70,duration:600});setTimeout(()=>{if(P.on&&!P.raf)P.raf=requestAnimationFrame(m3PvTick)},620)}M3.brg=null;m3Btn()}
   if(k==="spd"){M3.pv.spd=M3_SPD[(M3_SPD.indexOf(M3.pv.spd)+1)%M3_SPD.length];m3Btn()}
+  if(k==="px"){m3aPx(!M3A.px);m3Btn()}
   if(k==="me"){if(!(typeof bpFresh==="function"&&bpFresh())){toast("Your aircraft shows here while the simulator is connected");return}M3.me=!M3.me;M3.pv.on=false;M3.brg=null;if(M3.me&&M3.map)M3.map.easeTo({zoom:Math.max(9.5,M3.map.getZoom()),pitch:66,duration:600});m3Btn()}});
 document.head.insertAdjacentHTML("beforeend",`<style>
 .m3d{position:absolute;inset:0;z-index:30;background:var(--map-sea,#CFE6EE)}.m3-map{position:absolute;inset:0}
@@ -15963,7 +15978,875 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .m3-info span{display:flex;flex-direction:column;font:500 12px var(--f-mono)}.m3-info small{font:600 9.5px var(--f-os);letter-spacing:.06em;text-transform:uppercase;opacity:.7}.m3-info b{font:700 14px var(--f-mono)}
 .m3-note{position:absolute;left:8px;bottom:calc(var(--mb,20px) + 4px);z-index:2;font:600 10px var(--f-os);color:#fff;background:rgba(0,0,0,.45);padding:3px 7px;border-radius:6px;pointer-events:none}
 @media (max-width:560px){.m3-info{gap:10px;padding:7px 10px}.m3-info b{font-size:12.5px}}
+.m3d.m3-px canvas{image-rendering:pixelated}
 </style>`);
+
+/* ===== Map › 3D: the aircraft as a model =====
+   In 3D your aircraft, and the one the Preview flies, is a Polaris A350-900 or A321neo (the plan's type; with no plan,
+   the simulator's). The models are made in code (their shape from Airbus's airport planning documents, the Teal Ribbon
+   livery) by three.js, which loads from cdnjs the first time 3D opens. They are drawn in the map's own WebGL as a custom
+   layer: on the terrain at their height above it (×1.5, as the curtain is), turned to the heading, pitched and banked.
+   - Never smaller than about 46 px: zoomed out, the model grows (from its wheels), as the outline did.
+   - Gear, flaps, slats and spoilers as in the simulator (FSUIPC 0x0BE8 gear lever, 0x0BDC flap lever, 0x0BE0 flaps,
+     0x0BD4 spoilers); the gear doors open and close around the gear as on the aircraft. Polaris Navdata does not send
+     these: then they follow the flight (taxi, lift-off, climb, approach, landing), an estimate.
+   - Pixel: the map at a third of its resolution, unsmoothed, and the low-poly models.
+   - Without three.js (offline, blocked) or WebGL 2, the flat outlines stay. */
+const M3A={L:null,lib:null,F:{},own:null,pv:null,ly:null,px:!!store.get("m3px",false),fail:0,warn:0};
+const M3A_URL="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.170.0/three.module.min.js";
+function m3aLib(){if(M3A.L)return Promise.resolve(M3A.L);if(M3A.lib)return M3A.lib;
+  M3A.lib=import(M3A_URL).then(T=>(M3A.L=ac3dLib(T))).catch(e=>{M3A.lib=null;M3A.fail=Date.now();throw e});return M3A.lib}
+const m3aOk=()=>!!(M3A.ly&&M3A.ly.ok&&M3A.L);
+/* the type: the plan's aircraft, else the simulator's title */
+function m3aType(){let t="";try{if(bpPlan())t=String(acType()||"")}catch(e){}if(!t&&typeof GX!=="undefined")t=String(GX.ac||"");return /A35|350/i.test(t)?"A359":"A21N"}
+function m3aKit(ty){const L=M3A.L;return M3A.F[ty]||(M3A.F[ty]=ty==="A359"?ac3dA350(L):ac3dA321(L))}
+/* one aircraft: the model (ground under its wheels at the group's origin), its moving parts, where it is */
+function m3aNew(ty){const T3=M3A.L.THREE,K=m3aKit(ty),AC=K.build(M3A.px),hold=new T3.Group(),base=new T3.Group();
+  base.position.y=-K.GROUND;base.add(AC.root);hold.add(base);hold.matrixAutoUpdate=false;AC.root.traverse(o=>{o.frustumCulled=false});
+  const sh=new T3.Mesh(m3aShGeo(T3),new T3.MeshBasicMaterial({map:m3aShTex(T3),color:"#000",transparent:true,opacity:.32,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}));
+  sh.scale.set(K.LEN,1,K.SPAN);sh.position.set((K.XN+K.XT)/2,.05,0);sh.frustumCulled=false;hold.add(sh);
+  if(M3A.ly&&M3A.ly.sc)M3A.ly.sc.add(hold);
+  return{ty,px:M3A.px,K,AC,hold,sh,A:{slat:{p:0,v:0},flap:{p:0,v:0},gear:{p:1,v:0},door:{p:0,v:0},gsp:{p:0,v:0},trim:{p:0,v:0}},q:{},vis:false,set:false,la:0,lo:0,agl:0,h:0,p:0,b:0,px0:56}}
+/* freed: the aircraft's own shapes and materials. The textures (livery, lights' glow, shadow) and the shadow's shape are
+   shared by every aircraft of the type and stay, as the type's kit does; the map's WebGL goes when 3D closes. */
+function m3aFree(I){if(!I)return;I.hold.removeFromParent();
+  I.hold.traverse(o=>{if(o.geometry&&o.geometry!==M3A.shg)o.geometry.dispose();for(const m of o.material?[].concat(o.material):[])m.dispose()})}
+/* a soft shadow on the ground under it (an aircraft seen from above, blurred), so that it does not seem to float */
+function m3aShGeo(T3){return M3A.shg||(M3A.shg=new T3.PlaneGeometry(1,1).rotateX(-Math.PI/2))}
+function m3aShTex(T3){if(M3A.sht)return M3A.sht;const c=document.createElement("canvas");c.width=c.height=128;const g=c.getContext("2d");g.filter="blur(5px)";g.fillStyle="#fff";
+  g.beginPath();g.ellipse(64,64,58,7,0,0,Math.PI*2);g.fill();g.beginPath();g.moveTo(70,64);g.lineTo(40,6);g.lineTo(30,6);g.lineTo(52,64);g.lineTo(30,122);g.lineTo(40,122);g.closePath();g.fill();
+  g.beginPath();g.moveTo(14,64);g.lineTo(4,40);g.lineTo(0,40);g.lineTo(6,64);g.lineTo(0,88);g.lineTo(4,88);g.closePath();g.fill();
+  const t=new T3.CanvasTexture(c);t.colorSpace=T3.SRGBColorSpace;return M3A.sht=t}
+/* gear, flaps and the rest toward what is commanded: the doors open, the gear travels, the doors close (the A350's
+   bogie tilts for landing once the gear is nearly down) */
+function m3aRun(I,c,dt){const K=I.K,R=K.RATE,A=I.A,act=M3A.L.act,cf=K.CONF[c.conf]||K.CONF[0],fl=c.flap!=null?c.flap:cf[1];
+  if(!I.set){I.set=true;A.slat.p=cf[0];A.flap.p=fl;A.gear.p=c.gc;A.door.p=0;A.gsp.p=c.sp;A.trim.p=K.TRIM&&c.gc?K.TRIM.angle:0;for(const k in A)A[k].v=0;return}
+  dt=Math.min(.5,Math.max(0,dt));act(A.slat,cf[0],R.slat,3,dt);act(A.flap,fl,c.flap!=null?Math.max(6,R.flap*4):R.flap,c.flap!=null?12:3,dt);
+  const g=A.gear;if(g.p!==c.gc||g.v!==0){act(A.door,1,R.doorOpen,2,dt);if(A.door.p===1)act(g,c.gc,c.gc?R.gearDown:R.gearUp,.35,dt)}else act(A.door,0,R.doorClose,2,dt);
+  if(K.TRIM)act(A.trim,c.gc&&g.p>K.TRIM.from?K.TRIM.angle:0,K.TRIM.rate,K.TRIM.acc,dt);
+  act(A.gsp,c.sp,1.25,6,dt)}
+/* from the simulator: the levers and the flaps when it sends them, else worked out from the flight */
+function m3aCmd(f,I){const K=I.K,c=m3aGuess(f,I.q);
+  if(f.gc!=null)c.gc=f.g?1:f.gc;if(f.fh!=null)c.conf=Math.max(0,Math.min(4,Math.round(f.fh*4)));if(f.fp!=null)c.flap=f.fp*K.CONF[4][1];if(f.sp!=null)c.sp=f.sp;return c}
+/* worked out from the flight: on the ground 1+F once taxiing out, FULL and ground spoilers just after landing, then up
+   until parked (stopped 5 min), after which the next taxi out sets 1+F again;
+   in the air the gear down for 8 s after lift-off and on the approach, up on a positive climb or above 2,500 ft radio;
+   flaps by speed */
+function m3aGuess(f,q){const now=Date.now(),ra=f.ra>0&&f.ra<2500?f.ra:null,ias=f.ias||0,lift=BP.liftAt||0,td=BP.tdAt||0;
+  if(f.g){q.gc=1;if(f.gs<1){q.st=q.st||now;if(now-q.st>300000){q.pk=1;q.conf=0}}else q.st=0;
+    if(td&&td>lift&&!q.pk){q.conf=now-td<20000||(q.conf===4&&f.gs>25)?4:0;return{gc:1,conf:q.conf,sp:now-td<30000&&f.gs>40?1:0}}
+    if(f.gs>=3)q.conf="1F";else if(q.conf==null)q.conf=0;return{gc:1,conf:q.conf,sp:0}}
+  q.pk=0;q.st=0;const up=lift?now-lift:Infinity,appr=ra!=null&&ra<1800&&f.vs<-300;
+  if(q.gc==null)q.gc=appr?1:0;
+  if(up<8000)q.gc=1;else if(q.gc&&(f.vs>400||ra==null))q.gc=0;if(!q.gc&&appr)q.gc=1;
+  let conf=0;if(up<300000&&td<lift&&f.vs>-300)conf=ias<205?"1F":ias<225?1:0;
+  else if(f.vs<-200||ra!=null)conf=ias<165&&ra!=null&&ra<2000?4:ias<180?3:ias<195?2:ias<220&&f.alt<12000?1:0;
+  return{gc:q.gc,conf,sp:0}}
+/* the Preview: gear and flaps by the distance flown and still to fly */
+function m3aPvCmd(R,d){const a=R.len-d;return{gc:d<1.5||a<9?1:0,conf:a<4?4:a<6?3:a<9?2:a<14?1:d<2?"1F":d<6?1:0,sp:0}}
+/* the custom layer: one three.js renderer on the map's WebGL 2 context. Each aircraft is drawn in a frame of metres
+   centred on it (x east, y south, z down, so that the matrices stay small), from where the map's camera is. */
+function m3aEnv(r){const T3=M3A.L.THREE,s=new T3.Scene(),g=new T3.SphereGeometry(10,32,16),p=g.attributes.position,c=[],sky=new T3.Color("#9CC3E6"),hz=new T3.Color("#E9F1F6"),gr=new T3.Color("#7D847E"),k=new T3.Color();
+  for(let i=0;i<p.count;i++){const u=-p.getZ(i)/10;k.copy(u>0?hz:gr).lerp(u>0?sky:gr,Math.min(1,Math.abs(u)*1.6));c.push(k.r,k.g,k.b)}
+  g.setAttribute("color",new T3.Float32BufferAttribute(c,3));s.add(new T3.Mesh(g,new T3.MeshBasicMaterial({vertexColors:true,side:T3.BackSide})));
+  const pm=new T3.PMREMGenerator(r),t=pm.fromScene(s,.04);pm.dispose();g.dispose();s.children[0].material.dispose();return t}
+function m3aLayer(){return{id:"m3-ac",type:"custom",renderingMode:"3d",ok:false,
+  onAdd(m,gl){this.m=m;if(!(typeof WebGL2RenderingContext!=="undefined"&&gl instanceof WebGL2RenderingContext))return;const T3=M3A.L.THREE;
+    try{const r=new T3.WebGLRenderer({canvas:m.getCanvas(),context:gl,antialias:true});r.autoClear=false;r.toneMapping=T3.ACESFilmicToneMapping;r.toneMappingExposure=.86;this.r=r}catch(e){return}
+    const sc=new T3.Scene(),hemi=new T3.HemisphereLight("#DCEBF5","#6E7A72",1.1),sun=new T3.DirectionalLight("#FFF4E0",2.6);
+    hemi.position.set(0,0,-1);sun.position.set(.45,.55,-.75);sc.add(hemi,sun,sun.target);
+    Object.assign(this,{sc,hemi,sun,cam:new T3.Camera(),M:new T3.Matrix4(),N:new T3.Matrix4(),B:new T3.Matrix4(),v4:new T3.Vector4(),F:new T3.Vector3(),U:new T3.Vector3(0,0,-1),R:new T3.Vector3(),S:new T3.Vector3(),ok:true});
+    this.cam.matrixAutoUpdate=false;for(const I of [M3A.own,M3A.pv])if(I)sc.add(I.hold)},
+  render(gl,mx){if(!this.ok)return;const list=[M3A.own,M3A.pv].filter(I=>I&&I.vis);if(!list.length)return;
+    try{const m=this.m,L=M3A.L,T3=L.THREE,r=this.r,ML=window.maplibregl,dk=isDark(),t=performance.now()/1000,cam=this.cam;
+      if(!this.env){this.env=1;try{this.envT=m3aEnv(r);this.sc.environment=this.envT.texture}catch(e){}}
+      this.hemi.color.set(dk?"#2A3A55":"#DCEBF5");this.hemi.groundColor.set(dk?"#0A0E13":"#6E7A72");this.hemi.intensity=dk?.8:1.1;this.sun.color.set(dk?"#9DB4E0":"#FFF4E0");this.sun.intensity=dk?1.5:2.6;this.sc.environmentIntensity=dk?.45:.75;
+      const ph=t%1.2,strobe=ph<.05||(ph>.16&&ph<.21),bc=Math.max(0,1-((t+.3)%1)/.18),kk=dk?1:.5;
+      for(const I of [M3A.own,M3A.pv])if(I)I.hold.visible=false;
+      for(const I of list){const K=I.K,mc=ML.MercatorCoordinate.fromLngLat([I.lo,I.la],0),u=mc.meterInMercatorCoordinateUnits();
+        const gz=m.getTerrain&&m.getTerrain()&&m.queryTerrainElevation?(m.queryTerrainElevation([I.lo,I.la])||0):0,s=Math.max(1,m3Mpp(m,I.la)*I.px0/K.LEN),up=gz,hs=I.agl*M3.ex/s;
+        const M=this.M.fromArray(mx).multiply(this.B.makeTranslation(mc.x,mc.y,mc.z)).multiply(this.N.makeScale(u,u,-u));
+        const c=this.v4.set(0,0,1,0).applyMatrix4(this.N.copy(M).invert());c.divideScalar(c.w||1e-9);
+        cam.projectionMatrix.copy(M).multiply(this.B.makeTranslation(c.x,c.y,c.z));cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();cam.matrix.makeTranslation(c.x,c.y,c.z);cam.matrixWorldNeedsUpdate=true;
+        const h=I.h*Math.PI/180;this.F.set(Math.sin(h),-Math.cos(h),0);this.R.set(Math.cos(h),Math.sin(h),0);
+        I.hold.matrix.makeBasis(this.F,this.U,this.R).scale(this.S.set(s,s,s)).setPosition(0,0,-up);I.hold.matrixWorldNeedsUpdate=true;I.hold.visible=true;
+        const A=I.A;I.sh.material.opacity=.32*Math.max(0,1-hs/40);I.sh.visible=I.sh.material.opacity>.01;K.pose(I.AC,{alt:hs,th:I.p*Math.PI/180,bank:I.b*Math.PI/180,g:A.gear.p,door:A.door.p,flap:A.flap.p,slat:A.slat.p,gsp:A.gsp.p,trim:K.TRIM?A.trim.p:undefined});
+        const Lg=I.AC.L;for(const x of Lg.nav)x.scale.setScalar(x.userData.s*kk);for(const x of Lg.strobe){x.visible=strobe&&I.agl>3;x.scale.setScalar(x.userData.s*kk)}
+        for(const x of Lg.beacon){x.scale.setScalar(x.userData.s*kk*bc);x.visible=bc>.02}for(const x of Lg.logo)x.intensity=0;I.AC.mats.fuse.emissiveIntensity=dk?.6:0;
+        r.resetState();r.setViewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight);r.render(this.sc,cam);I.hold.visible=false}}
+    catch(e){m3aFail(e)}},
+  onRemove(){this.ok=false;try{if(this.envT){this.envT.dispose();this.envT=null;this.sc.environment=null}this.r&&this.r.dispose()}catch(e){}this.r=null}}}
+/* added once the map and three.js are both there; taken away with the map */
+function m3aAdd(m){m3aLib().then(()=>{if(M3.map!==m||m.getLayer("m3-ac"))return;const ly=m3aLayer();M3A.ly=ly;m.addLayer(ly,m.getLayer("m3-pts")?"m3-pts":undefined);if(M3A.px)m3aPx(true);m.triggerRepaint()})
+  .catch(()=>{})}
+function m3aDrop(){m3aFree(M3A.own);m3aFree(M3A.pv);M3A.own=M3A.pv=null;if(M3A.ly){try{M3A.ly.onRemove()}catch(e){}M3A.ly=null}}
+/* Pixel: the map's resolution and the models' detail */
+function m3aPx(on){const m=M3.map;M3A.px=on;store.set("m3px",on);if(M3.el)M3.el.classList.toggle("m3-px",on);
+  if(m)try{m.setPixelRatio(on?.34:(window.devicePixelRatio||1))}catch(e){}
+  for(const k of ["own","pv"]){const I=M3A[k];if(I&&I.px!==on){m3aFree(I);M3A[k]=null}}if(m)m.triggerRepaint()}
+/* the ground (m) as the map draws it (its terrain, so that the aircraft and the ground agree), else terrain.js's */
+function m3aGnd(la,lo){const m=M3.map;try{if(m&&m.getTerrain()){const q=m.queryTerrainElevation([lo,la]),e=m.transform&&m.transform.elevation;if(q!=null&&Number.isFinite(e))return Math.max(0,(q+e)/M3.ex)}}catch(e){}return m3Gnd(la,lo,9)}
+/* each aircraft's place and state, from the 3D view's ticks */
+function m3aOwn(f,h,dt){if(!m3aOk())return false;try{const ty=m3aType();let I=M3A.own;if(I&&I.ty!==ty){m3aFree(I);I=M3A.own=null}
+  if(!I)I=M3A.own=m3aNew(ty);const ra=f.ra>0&&f.ra<2500?f.ra:null;
+  I.agl=f.g?0:Math.max(0,ra!=null?ra/3.28084:(f.alt||0)/3.28084-m3aGnd(f.la,f.lo));
+  Object.assign(I,{la:f.la,lo:f.lo,h,p:f.p||0,b:f.b||0,vis:true});m3aRun(I,m3aCmd(f,I),dt);return true}catch(e){m3aFail(e);return false}}
+function m3aPv(R,a,hd,dt){if(!m3aOk())return false;try{const ty=m3aType();let I=M3A.pv;if(I&&I.ty!==ty){m3aFree(I);I=M3A.pv=null}
+  if(!I){I=M3A.pv=m3aNew(ty);I.px0=50;I.h=hd}
+  const b=m3At(R,Math.min(R.len,a.d+2)),gnd=m3aGnd(a.la,a.lo),agl=Math.max(0,a.alt/3.28084-gnd),dh=bpDA(I.h,hd);
+  I.h=bpWrap(I.h+dh*Math.min(1,dt*2.5));I.b+=(Math.max(-25,Math.min(25,dh*1.2))-I.b)*Math.min(1,dt*2);
+  I.p=agl<1?0:Math.max(-3,Math.min(12,2.5+Math.atan2(b.alt-a.alt,2*6076)*180/Math.PI));
+  Object.assign(I,{la:a.la,lo:a.lo,agl,vis:true});m3aRun(I,m3aPvCmd(R,a.d),dt);return true}catch(e){m3aFail(e);return false}}
+function m3aFail(e){if(M3A.ly)M3A.ly.ok=false;if(!M3A.warn++)console.warn("3D aircraft:",e)}
+/* the models: shared parts (shapes, livery textures, moving surfaces), the A321neo, the A350-900 */
+/* ───────── Polaris 3D aircraft: shared library (geometry helpers, wing kit, livery textures) ─────────
+   Coordinates in metres: x forward, y up, z right wing. Everything is generated here; no model files. */
+function ac3dLib(THREE){
+const D2R=Math.PI/180,clamp01=t=>Math.min(1,Math.max(0,t)),smooth=(a,b,x)=>{const t=clamp01((x-a)/(b-a));return t*t*(3-2*t)};
+/* Polaris Airways brand palette: teal 1A6772, dark bronze 8C6C55, light grey E3E9E9, bronze A78970.
+   Everything on the livery is one of these four, or a shade/tint of the teal for depth inside the ribbon. */
+const P4={teal:'#1A6772',bronzeD:'#8C6C55',grey:'#E3E9E9',bronze:'#A78970'};
+const mix=(a,b,t)=>'#'+new THREE.Color(a).lerp(new THREE.Color(b),t).getHexString();
+const C={teal:P4.teal,white:P4.grey,wing:'#D2D8DA',dark:'#151B1D',
+  rib:P4.teal,ribDeep:mix(P4.teal,'#000000',0.28),ribMid:mix(P4.teal,P4.grey,0.28),aqua:P4.bronze,pale:P4.grey,
+  line:P4.bronze,cowlLine:P4.teal,fin:P4.teal,finLine:mix(P4.teal,P4.grey,0.3),tailcone:P4.bronze,
+  logoA:P4.bronzeD,logoB:P4.teal,ring:P4.bronze,ringInner:P4.grey};
+const canvas=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
+
+/* monotone cubic through points (no overshoot); s0/s1 force the end slopes */
+function mono(P,s0=null,s1=null){const n=P.length,X=P.map(p=>p[0]),Y=P.map(p=>p[1]),d=[],m=[];
+  for(let i=0;i<n-1;i++)d.push((Y[i+1]-Y[i])/(X[i+1]-X[i]));
+  m[0]=s0??d[0];m[n-1]=s1??d[n-2];for(let i=1;i<n-1;i++)m[i]=d[i-1]*d[i]<=0?0:(d[i-1]+d[i])/2;
+  for(let i=0;i<n-1;i++){if(!d[i]){m[i]=m[i+1]=0;continue}const a=m[i]/d[i],b=m[i+1]/d[i],s=a*a+b*b;if(s>9){const t=3/Math.sqrt(s);m[i]=t*a*d[i];m[i+1]=t*b*d[i]}}
+  return x=>{if(x<=X[0])return Y[0];if(x>=X[n-1])return Y[n-1];let i=0;while(x>X[i+1])i++;const h=X[i+1]-X[i],t=(x-X[i])/h,t2=t*t,t3=t2*t;
+    return(2*t3-3*t2+1)*Y[i]+(t3-2*t2+t)*h*m[i]+(-2*t3+3*t2)*Y[i+1]+(t3-t2)*h*m[i+1]}}
+/* fuselage: elliptical rings from prof(x) = {ry, rz, cy}; u along the length, v round the section */
+function fuselageGeo(prof,XN,XT,n,xs){
+  const pos=[],uv=[],idx=[],W=n+1;
+  xs.forEach(x=>{const{ry,rz,cy}=prof(x);for(let k=0;k<=n;k++){const f=k/n*Math.PI*2;pos.push(x,cy+ry*Math.cos(f),rz*Math.sin(f));uv.push((x-XT)/(XN-XT),k/n)}});
+  for(let i=0;i<xs.length-1;i++)for(let k=0;k<n;k++){const a=i*W+k,b=a+1,c=a+W,d=c+1;idx.push(a,b,c,b,d,c)}
+  const ci=pos.length/3,p0=prof(XT);pos.push(XT-0.05,p0.cy,0);uv.push(0,0.5);
+  for(let k=0;k<n;k++)idx.push(ci,k,k+1);
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(idx);g.computeVertexNormals();
+  const N=g.attributes.normal;for(let i=0;i<xs.length;i++){const a=i*W,b=a+n,v=new THREE.Vector3(N.getX(a)+N.getX(b),N.getY(a)+N.getY(b),N.getZ(a)+N.getZ(b)).normalize();N.setXYZ(a,v.x,v.y,v.z);N.setXYZ(b,v.x,v.y,v.z)}
+  return g}
+/* a streamlined body of elliptical rings (belly fairing, flap-track fairings) */
+function pod(x0,x1,fy,fry,frz,seg,nx){const pos=[],idx=[],W=seg+1;
+  for(let i=0;i<=nx;i++){const t=i/nx,x=x0+(x1-x0)*t,cy=fy(t),ry=fry(t),rz=frz(t);for(let k=0;k<=seg;k++){const a=k/seg*Math.PI*2;pos.push(x,cy+ry*Math.cos(a),rz*Math.sin(a))}}
+  for(let i=0;i<nx;i++)for(let k=0;k<seg;k++){const a=i*W+k,b=a+1,c=a+W,d=c+1;idx.push(a,b,c,b,d,c)}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setIndex(idx);g.computeVertexNormals();return g}
+/* lofted lifting surfaces from NACA-style sections */
+const yt=t=>5*(0.2969*Math.sqrt(t)-0.126*t-0.3516*t*t+0.2843*t*t*t-0.1036*t*t*t*t);
+function airfoil(n,th,cam,lk){const P=[];
+  for(let k=n;k>=0;k--){const t=(1-Math.cos(Math.PI*k/n))/2;P.push([t,yt(t)*th+cam*4*t*(1-t)])}
+  for(let k=1;k<n;k++){const t=(1-Math.cos(Math.PI*k/n))/2;P.push([t,-yt(t)*th*lk+cam*4*t*(1-t)])}
+  return P}
+function loft(S,n,uvFn){
+  const pos=[],idx=[];let M=0;
+  for(const s of S){const P=airfoil(n,s.th,s.cam||0,s.lk??0.8);M=P.length;const cd=s.cd||[-1,0,0],td=s.td;
+    for(const[t,y]of P)pos.push(s.le[0]+(cd[0]*t+td[0]*y)*s.c,s.le[1]+(cd[1]*t+td[1]*y)*s.c,s.le[2]+(cd[2]*t+td[2]*y)*s.c)}
+  for(let i=0;i<S.length-1;i++)for(let j=0;j<M;j++){const a=i*M+j,b=i*M+(j+1)%M;idx.push(a,b,a+M,b,b+M,a+M)}
+  for(const i of[0,S.length-1]){const base=i*M,start=pos.length/3;let cx=0,cy=0,cz=0;
+    for(let j=0;j<M;j++){const p=(base+j)*3;pos.push(pos[p],pos[p+1],pos[p+2]);cx+=pos[p];cy+=pos[p+1];cz+=pos[p+2]}
+    pos.push(cx/M,cy/M,cz/M);const ci=start+M;for(let j=0;j<M;j++)idx.push(ci,start+j,start+(j+1)%M)}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setIndex(idx);
+  if(uvFn){const uv=[];for(let i=0;i<pos.length;i+=3)uv.push(...uvFn(pos[i],pos[i+1],pos[i+2]));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2))}
+  g.computeVertexNormals();return g}
+function mirrorZ(g){const m=g.clone();m.scale(1,1,-1);m.computeVertexNormals();return m}
+/* loft through planar rings of equal length; end caps are triangulated so concave rings close properly */
+function ringLoft(R){const M=R[0].length,pos=[],idx=[];
+  for(const r of R)for(const p of r)pos.push(p[0],p[1],p[2]);
+  for(let i=0;i<R.length-1;i++)for(let j=0;j<M;j++){const a=i*M+j,b=i*M+(j+1)%M;idx.push(a,b,a+M,b,b+M,a+M)}
+  for(const r of[R[0],R[R.length-1]]){const st=pos.length/3;for(const p of r)pos.push(p[0],p[1],p[2]);
+    for(const f of THREE.ShapeUtils.triangulateShape(r.map(p=>new THREE.Vector2(p[0],p[1])),[]))idx.push(st+f[0],st+f[1],st+f[2])}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setIndex(idx);g.computeVertexNormals();return g}
+/* a grid patch laid over a surface (doors, bay openings) */
+function patch(nu,nv,f,uvf){const pos=[],uv=[],idx=[];
+  for(let i=0;i<=nu;i++)for(let k=0;k<=nv;k++){const p=f(i/nu,k/nv);pos.push(p[0],p[1],p[2]);if(uvf)uv.push(...uvf(p))}
+  for(let i=0;i<nu;i++)for(let k=0;k<nv;k++){const a=i*(nv+1)+k,b=a+1,c=a+nv+1,d=c+1;idx.push(a,b,c,b,d,c)}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));if(uvf)g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(idx);g.computeVertexNormals();return g}
+/* two-link stay from a to b: the knee on the upper side */
+function knee2(ax,ay,bx,by,l1,l2){const dx=bx-ax,dy=by-ay,d=Math.max(1e-6,Math.hypot(dx,dy)),dd=Math.min(d,l1+l2-1e-6),a=(l1*l1-l2*l2+dd*dd)/(2*dd),
+  h=Math.sqrt(Math.max(0,l1*l1-a*a)),ux=dx/d,uy=dy/d,px=ax+ux*a,py=ay+uy*a,k1=[px-uy*h,py+ux*h],k2=[px+uy*h,py-ux*h];return k1[1]>=k2[1]?k1:k2}
+/* a mover: a pivot on a hinge line a→b (inside a parent whose own pivot sits at base); its angle turns the part about that line */
+function mover(par,a,b,addFn,base=[0,0,0]){const piv=new THREE.Group();piv.position.set(a[0]-base[0],a[1]-base[1],a[2]-base[2]);par.add(piv);
+  const ax=new THREE.Vector3(b[0]-a[0],b[1]-a[1],b[2]-a[2]).normalize();
+  return{piv,ax,a,b,set(r){piv.quaternion.setFromAxisAngle(ax,r)},put(geo,mat){geo.translate(-a[0],-a[1],-a[2]);return addFn(geo,mat,piv)}}}
+
+/* ───────── wing kit: a wing planform cut for flaps, ailerons, spoilers and slats ─────────
+   o.plan(z) → {le (x), c, y, th}; o.cf(z,kind) → flap/aileron chord; o.SLT slat chord fractions (upper, lower);
+   o.K spoiler/lip fractions of the flap chord; o.H Fowler hinge (fractions of the flap chord: aft of the nose, below the skin) */
+function wingKit(o){
+  const SLT=o.SLT,K=o.K,H=o.H,cm4=t=>0.08*t*(1-t);
+  const wsec=z=>{const p=o.plan(z),c=p.c;return{z,c,p,X:t=>p.le-t*c,U:t=>p.y+(yt(t)*p.th+cm4(t))*c,L:t=>p.y+(-yt(t)*p.th*0.8+cm4(t))*c}};
+  const cut=(s,kind)=>{const cf=o.cf(s.z,kind),k=cf/s.c,tf=1-k;
+    return kind==='a'?{cf,tf,ts1:tf-0.004,ts2:tf,tl:tf+0.015,ail:true}:{cf,tf,ts1:tf-K.s1*k,ts2:tf+K.s2*k,tl:tf+K.l*k}};
+  const sth=(k,t)=>0.09-0.075*clamp01((t-k.ts1)/(k.ts2-k.ts1));      // spoiler thickness, hinge → trailing edge
+  const nrm=(s,t,up)=>{const h=1e-4,t0=Math.max(1e-7,t-h),t1=t0+2*h,f=up?s.U:s.L,d=(f(t1)-f(t0))/(t1-t0),l=Math.hypot(d,s.c);return up?[d/l,s.c/l]:[-d/l,-s.c/l]};
+  const thS=(s,t,up)=>s.c*(up?0.004+0.022*Math.pow(Math.max(0,1-t/SLT.tu),1.5):0.008+0.018*Math.max(0,1-t/SLT.tl));
+  /* the nose from the slat's upper edge round to its lower edge; inner=true gives the recessed fixed nose */
+  const leCurve=(s,N,inner)=>{const P=[];
+    for(let k=-N;k<=N;k++){const up=k<=0,t=up?SLT.tu*(1-Math.cos(Math.PI/2*(-k/N))):SLT.tl*(1-Math.cos(Math.PI/2*(k/N)));
+      let x=s.X(t),y=up?s.U(t):s.L(t);if(inner){const n=nrm(s,t,up),d=thS(s,t,up);x-=n[0]*d;y-=n[1]*d}P.push([x,y])}
+    return P};
+  /* fixed wing section: le = slat recess, te = kind of trailing-edge cut (0, flap kinds, 'a' aileron) */
+  function wingRing(z,le,te,n){const s=wsec(z),P=[],k=te?cut(s,te):null,tu=k?k.ts1:1,tl=k?k.tl:1;
+    if(le){for(let i=0;i<=n;i++){const t=tu-(tu-SLT.tu)*i/n;P.push([s.X(t),s.U(t)])}
+      P.push(...leCurve(s,Math.max(2,n>>1),true));
+      for(let i=0;i<=n;i++){const t=SLT.tl+(tl-SLT.tl)*i/n;P.push([s.X(t),s.L(t)])}}
+    else{for(let i=0;i<=n;i++){const t=tu*(1-Math.cos(Math.PI/2*(1-i/n)));P.push([s.X(t),s.U(t)])}
+      for(let i=1;i<=n;i++){const t=tl*(1-Math.cos(Math.PI/2*i/n));P.push([s.X(t),s.L(t)])}}
+    /* cove: lower lip, its inner face forward to the rear spar, up the spar to under the spoiler hinge */
+    if(k&&k.ail)P.push([s.X(k.ts1),s.L(k.ts1)+0.004],[s.X(k.ts1),s.U(k.ts1)-0.004]);
+    else if(k)P.push([s.X(k.tl),s.L(k.tl)+0.035],[s.X(k.ts1),s.L(k.ts1)+0.035],[s.X(k.ts1),s.U(k.ts1)-0.09]);
+    return P.map(([x,y])=>[x,y,z])}
+  /* a section of the wing's own aerofoil from t0 to t1 between yu and yl, round-nosed at t0 (closed flat at t1 < 1) */
+  function secRing(s,t0,t1,yu,yl,n){const P=[];
+    const r0=(yu(t0)-yl(t0))/2,tn=t0+r0/s.c,r=(yu(tn)-yl(tn))/2,mid=(yu(tn)+yl(tn))/2,xc=s.X(tn);
+    for(let i=0;i<=n;i++){const t=t1-(t1-tn)*i/n;P.push([s.X(t),yu(t)])}
+    for(const a of[60,30,0,-30,-60])P.push([xc+r*Math.cos(a*D2R),mid+r*Math.sin(a*D2R)]);
+    for(let i=0;i<=n;i++){const t=tn+(t1-tn)*i/n;P.push([s.X(t),yl(t)])}
+    return P}
+  /* flap section, tucked under the spoiler and the lower lip; part: 0 whole, 1 main element, 2 aft element (double slotted) */
+  function flapRing(z,kind,n,part=0,split=0.6){const s=wsec(z),k=cut(s,kind);
+    if(k.ail)return secRing(s,k.tf+0.006,1,s.U,s.L,n).map(([x,y])=>[x,y,z]);
+    const tuck=t=>(sth(k,Math.min(t,k.ts2))+0.012)*(1-smooth(k.ts2,k.ts2+0.03,t)),lip=t=>0.04*(1-smooth(k.tl,k.tl+0.025,t));
+    const yu=t=>s.U(t)-tuck(t),yl=t=>s.L(t)+lip(t),ta=k.tf+split*(1-k.tf);
+    const P=part===2?secRing(s,ta,1,t=>s.U(t)-0.004,yl,n):secRing(s,k.tf,part===1?ta-0.003:1,yu,yl,n);
+    return P.map(([x,y])=>[x,y,z])}
+  function spoilerRing(z,kind,m){const s=wsec(z),k=cut(s,kind),P=[];
+    for(let i=0;i<=m;i++){const t=k.ts2-(k.ts2-k.ts1)*i/m;P.push([s.X(t),s.U(t)+0.004])}
+    for(let i=0;i<=m;i++){const t=k.ts1+(k.ts2-k.ts1)*i/m;P.push([s.X(t),s.U(t)-sth(k,t)])}
+    return P.map(([x,y])=>[x,y,z])}
+  const slatRing=(z,N)=>{const s=wsec(z);return leCurve(s,N,false).concat(leCurve(s,N,true).reverse()).map(([x,y])=>[x,y,z])};
+  /* hinge lines: flaps turn about a point below the wing (a dropped hinge, or the virtual pivot of a Fowler track);
+     the aft element of a double-slotted flap about a point under its own nose; ailerons about their nose; spoilers at
+     their front edge; slats about a centre 13 % chord aft of and 20 % below the leading edge (forward and down);
+     droop noses about their upper rear edge */
+  const flapHinge=(z,kind)=>{const s=wsec(z),k=cut(s,kind);if(k.ail){const t=k.tf+0.006,r=(s.U(t)-s.L(t))/2;return[s.X(t+r/s.c),(s.U(t)+s.L(t))/2,z]}
+    return[s.X(k.tf)-H.x*k.cf,s.L(k.tf)-H.y*k.cf,z]};
+  const aftHinge=(z,kind,split=0.6)=>{const s=wsec(z),k=cut(s,kind),ta=k.tf+split*(1-k.tf);return[s.X(ta)+0.05*k.cf,s.L(ta)-0.16*k.cf,z]};
+  const spoilerHinge=(z,kind)=>{const s=wsec(z),k=cut(s,kind);return[s.X(k.ts1),s.U(k.ts1)-0.045,z]};
+  const slatCentre=z=>{const s=wsec(z);return[s.p.le-0.13*s.c,s.p.y-0.2*s.c,z]};
+  const droopHinge=z=>{const s=wsec(z);return[s.X(SLT.tu),s.U(SLT.tu)-0.5*thS(s,SLT.tu,true),z]};
+  return{wsec,cut,wingRing,flapRing,spoilerRing,slatRing,flapHinge,aftHinge,spoilerHinge,slatCentre,droopHinge}}
+
+/* ───────── textures ───────── */
+function rrect(g,x,y,w,h,r){g.beginPath();if(g.roundRect)g.roundRect(x,y,w,h,r);else g.rect(x,y,w,h)}
+/* the Polaris Airways compass rose, as in the brand mark: four long points and four short ones behind them,
+   every point split along its axis (counter-clockwise half o.a, clockwise half o.b), a ring through the long
+   points with a thin inner circle, and an orbit line swept across it */
+function rose(g,cx,cy,L,o){
+  const P=(a,r)=>[cx+Math.cos(a)*r,cy+Math.sin(a)*r];
+  if(o.ring){g.strokeStyle=o.ring;g.lineWidth=L*0.048;g.beginPath();g.arc(cx,cy,L*0.83,0,Math.PI*2);g.stroke()}
+  if(o.inner){g.strokeStyle=o.inner;g.lineWidth=L*0.02;g.beginPath();g.arc(cx,cy,L*0.72,0,Math.PI*2);g.stroke()}
+  const pt=(a,len,ri)=>{const tip=P(a,len),l=P(a-Math.PI/4,ri),r=P(a+Math.PI/4,ri);
+    g.fillStyle=o.a;g.beginPath();g.moveTo(cx,cy);g.lineTo(...tip);g.lineTo(...l);g.closePath();g.fill();
+    g.fillStyle=o.b;g.beginPath();g.moveTo(cx,cy);g.lineTo(...tip);g.lineTo(...r);g.closePath();g.fill()};
+  for(let i=0;i<4;i++)pt(-Math.PI/4+i*Math.PI/2,L*0.62,L*0.15);
+  for(let i=0;i<4;i++)pt(-Math.PI/2+i*Math.PI/2,L,L*0.21);
+  if(o.orbit){g.save();g.translate(cx-L*0.2,cy+L*0.03);g.rotate(-0.68);g.strokeStyle=o.orbit;g.lineWidth=L*0.02;g.beginPath();g.ellipse(0,0,L*1.27,L*0.26,0,0.02*Math.PI,1.62*Math.PI);g.stroke();g.restore()}}
+const tex=(c,flip)=>{const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;if(flip===false)t.flipY=false;t.anisotropy=8;return t};
+
+/* fuselage colour map and its night emissive map (lit windows), u along the length, v round the section.
+   o: prof, XN, XT, SA (sheet → x landmarks), thick (ribbon thickening), doors [{d,w,top,bot}], win {d0,d1,pitch,y,h,w,skip},
+   exits [{d,w,top,bot}] (with a window), cargo [{d,w,top,bot}] (right side), radome (d), cockpit(poly), reg, title,
+   apu (length of the dark exhaust band, default 0.2 m), doorR (door corner radius px, default 12), doorGlow (false: door windows stay dark at night) */
+function fuselageTex(o){
+  const W=o.W||4096,H=o.H||1024,XN=o.XN,XT=o.XT,prof=o.prof;
+  const c=canvas(W,H),g=c.getContext('2d'),e=canvas(W,H),ge=e.getContext('2d');
+  const phiAt=(x,y)=>{const p=prof(x);return Math.acos(Math.max(-1,Math.min(1,(y-p.cy)/p.ry)))/D2R};
+  const X=x=>(x-XT)/(XN-XT)*W,Y=p=>p/360*H,pxm=W/(XN-XT);
+  /* canvas row for a point at height y on one side (side 1 = right) */
+  const PH=(x,y,side)=>{const p=phiAt(x,y);return Y(side>0?p:360-p)};
+  g.fillStyle=C.white;g.fillRect(0,0,W,H);ge.fillStyle='#000';ge.fillRect(0,0,W,H);
+  /* ── "Teal Ribbon" livery, laid out like the side-view design sheet. Shapes are given in sheet units:
+     s = position along the sheet's A320 (door 1 at 177, door 2 at 356, rear door at 808, tail at 972) and
+     n = height across the local fuselage section (−1 belly, 0 axis, +1 crown); s is mapped onto the aircraft
+     through the same landmarks (door 1, wing root, rear door, tail), n through the section at that station ── */
+  const SA=o.SA;
+  const SX=s=>{for(let i=0;i<SA.length-1;i++){const[a,xa]=SA[i],[b,xb]=SA[i+1];if(s<=b||i===SA.length-2)return xa+(xb-xa)*(s-a)/(b-a)}};
+  const row=(n,side)=>{const p=Math.acos(Math.max(-1,Math.min(1,n)))/D2R;return Y(side>0?p:360-p)};
+  const at=(s,n,side)=>[X(SX(s)),row(n,side)];
+  const ss=(a,b,st=1.2)=>{const r=[];for(let s=a;s<b;s+=st)r.push(s);r.push(b);return r};
+  const band=(side,S,lo,hi,col)=>{g.fillStyle=col;g.beginPath();S.forEach((s,i)=>g[i?'lineTo':'moveTo'](...at(s,hi(s),side)));for(let i=S.length-1;i>=0;i--)g.lineTo(...at(S[i],lo(S[i]),side));g.closePath();g.fill()};
+  const thin=(side,S,f,w,col)=>band(side,S,s=>f(s)-w/prof(SX(s)).ry,s=>f(s)+w/prof(SX(s)).ry,col);
+  const quad=(p0,p1,p2)=>t=>{const u=1-t;return[u*u*p0[0]+2*u*t*p1[0]+t*t*p2[0],u*u*p0[1]+2*u*t*p1[1]+t*t*p2[1]]};
+  const qline=(side,q,w,col,n=40)=>{const L=[],R=[];for(let i=0;i<=n;i++){const[s,v]=q(i/n),hw=w/prof(SX(s)).ry;L.push(at(s,v+hw,side));R.push(at(s,v-hw,side))}
+    g.fillStyle=col;g.beginPath();L.forEach((p,i)=>g[i?'lineTo':'moveTo'](...p));for(let i=R.length-1;i>=0;i--)g.lineTo(...R[i]);g.closePath();g.fill()};
+  const RT0=mono([[260,-1],[290,-0.93],[311,-0.76],[340,-0.34],[354,-0.1],[369,0.1],[397,0.47],[426,0.7],[449,0.79],[477,0.85],[506,0.79],[534,0.61],[563,0.37],[586,0.12],[603,0.08],[620,0.13],[649,0.34],[663,0.61],[677,0.88],[691,1],[760,1]]);
+  const RB0=mono([[260,-1],[283,-0.97],[311,-0.91],[340,-0.7],[369,-0.34],[397,-0.13],[426,0.02],[454,0.06],[483,0.05],[506,-0.05],[540,-0.12],[570,-0.25],[595,-0.37],[620,-0.43],[649,-0.4],[663,-0.28],[677,-0.04],[691,0.26],[706,0.55],[720,0.79],[734,0.91],[745,1],[760,1]]);
+  const tk=o.thick||1,RTh=s=>{const m=(RT0(s)+RB0(s))/2;return m+(RT0(s)-m)*tk},RBh=s=>{const m=(RT0(s)+RB0(s))/2;return m+(RB0(s)-m)*tk};
+  const RS=ss(260,760),fr=(a,b)=>s=>RBh(s)+(RTh(s)-RBh(s))*(typeof a==='function'?a(s):a),sw=(c,a,k,ph)=>s=>c+a*Math.sin(2*Math.PI*(k*(s-260)/500+ph));
+  const GT=mono([[640,-1],[700,-0.85],[760,-0.73],[790,-0.51],[818,-0.38],[850,0.1],[880,0.95],[890,1],[972,1]]);
+  const WS=mono([[660,-1],[700,-0.96],[750,-0.91],[800,-0.85],[850,-0.73],[900,-0.6],[950,-0.36],[972,-0.15]]);
+  const LEAD=mono([[128,-1],[140,-0.85],[168.6,-0.61],[197,-0.47],[225.7,-0.43],[254,-0.46],[283,-0.51],[311,-0.49],[340,-0.4],[362,-0.33]]);
+  for(const side of[1,-1]){
+    band(side,ss(640,972),()=>-1,GT,C.tailcone);
+    thin(side,ss(662,972),WS,0.09,C.white);
+    thin(side,ss(128,362,0.8),LEAD,0.065,C.rib);
+    band(side,RS,fr(0),fr(1),C.rib);
+    band(side,RS,fr(0),fr(0.1),C.ribDeep);
+    band(side,RS,fr(sw(0.34,0.1,1.3,0.1)),fr(s=>sw(0.34,0.1,1.3,0.1)(s)+0.17+0.05*Math.sin(2*Math.PI*(1.7*(s-260)/500+0.3))),C.ribMid);
+    band(side,RS,fr(s=>sw(0.64,0.15,1.1,0.55)(s)-0.035),fr(s=>sw(0.64,0.15,1.1,0.55)(s)+0.035),C.aqua);
+    band(side,RS,fr(s=>sw(0.75,0.13,0.9,0.8)(s)-0.014),fr(s=>sw(0.75,0.13,0.9,0.8)(s)+0.014),C.pale);
+    band(side,RS,fr(s=>sw(0.52,0.2,1.2,0.2)(s)-0.008),fr(s=>sw(0.52,0.2,1.2,0.2)(s)+0.008),P4.grey);
+    band(side,RS,fr(0.9),fr(1),C.ribDeep);
+    /* fine pinstripes: two leaf-shaped Vs above the windows and a fan running back towards the tail */
+    const lw=0.035*(o.line||1);
+    for(const[v,l,r]of[[[405.7,0.61],[352,1.02],[446,1.02]],[[405.7,0.61],[366,1.02],[434,1.02]],[[630,0.7],[606,1.02],[657,1.02]],[[630,0.7],[616,1.02],[648,1.02]]]){
+      qline(side,quad(l,[(l[0]+v[0])/2+4,(l[1]+v[1])/2-0.06],v),lw,C.line);qline(side,quad(v,[(r[0]+v[0])/2-4,(r[1]+v[1])/2-0.06],r),lw,C.line)}
+    const O=[671.4,-0.13];for(const E of[[800,-0.34],[765,-0.5],[732,-0.63],[706,-0.77]])qline(side,quad(O,[O[0]+0.55*(E[0]-O[0]),O[1]+0.15*(E[1]-O[1])],E),lw,C.line);
+    qline(side,quad([780,0.36],[835,0.55],[870,0.98]),lw,C.line)}
+  /* radome joint, and the APU exhaust at the end of the tail cone */
+  g.strokeStyle='#C2C9CB';g.lineWidth=2;g.beginPath();g.moveTo(X(XN-o.radome),0);g.lineTo(X(XN-o.radome),H);g.stroke();
+  g.fillStyle='#3A4044';g.fillRect(0,0,X(XT+(o.apu??0.2)),H);
+  const ww=o.win.w*pxm,dark='#24333A',glow='#FFD7A0';
+  for(const side of[1,-1]){
+    /* cabin windows */
+    for(let d=o.win.d0;d<o.win.d1;d+=o.win.pitch){if(o.win.skip.some(([a,h])=>Math.abs(d-a)<h))continue;const x=XN-d;
+      const a=PH(x,o.win.y+o.win.h/2,side),b=PH(x,o.win.y-o.win.h/2,side);
+      g.fillStyle=dark;rrect(g,X(x)-ww/2,Math.min(a,b),ww,Math.abs(b-a),6);g.fill();
+      ge.fillStyle=glow;rrect(ge,X(x)-ww/2,Math.min(a,b),ww,Math.abs(b-a),6);ge.fill()}
+    /* doors and over-wing exits, each with its window */
+    for(const D of o.doors.concat(o.exits||[])){const x=XN-D.d,w=D.w*pxm,a=PH(x,D.top,side),b=PH(x,D.bot,side);
+      g.strokeStyle='#A9B3B6';g.lineWidth=3;rrect(g,X(x)-w/2,Math.min(a,b),w,Math.abs(b-a),o.doorR||12);g.stroke();
+      const a2=PH(x,o.win.y+o.win.h*0.45,side),b2=PH(x,o.win.y-o.win.h*0.45,side);g.fillStyle=dark;rrect(g,X(x)-ww/2,Math.min(a2,b2),ww,Math.abs(b2-a2),6);g.fill();
+      if(o.doorGlow!==false){ge.fillStyle=glow;rrect(ge,X(x)-ww/2,Math.min(a2,b2),ww,Math.abs(b2-a2),6);ge.fill()}}
+    /* lower-deck cargo doors on the right */
+    if(side>0)for(const D of o.cargo){const x=XN-D.d,a=PH(x,D.top,1),b=PH(x,D.bot,1);
+      g.strokeStyle='#A9B3B6';g.lineWidth=3;rrect(g,X(x)-D.w*pxm/2,Math.min(a,b),D.w*pxm,Math.abs(b-a),10);g.stroke()}
+    /* POLARIS title between door 1 and the wing (sheet: x 200–336, cap height from n 0.40 to 0.78), read nose-first on the left */
+    { const T=o.title||{},x0=SX(200),x1=SX(335.7),tx=(x0+x1)/2,p0=Math.acos(0.78)/D2R,p1=Math.acos(0.40)/D2R,capPx=Y(p1)-Y(p0);
+      g.save();g.translate(X(tx),Y(side>0?(p0+p1)/2:360-(p0+p1)/2));if(side<0)g.rotate(Math.PI);
+      g.font='600 200px Cinzel, Georgia, serif';g.textAlign='left';g.textBaseline='alphabetic';try{g.letterSpacing='0px'}catch(_){}
+      const m=g.measureText('POLARIS'),cap=m.actualBoundingBoxAscent,wid=m.actualBoundingBoxRight+m.actualBoundingBoxLeft;
+      /* the title fills the sheet's span; T.ratio caps its width at ratio × its cap height (in metres) so a shorter
+         aircraft keeps the A350's proportions (6.2) instead of stretching the letters */
+      const kk=H/(2*Math.PI*prof(tx).ry),sy=capPx/cap,sx=Math.min((x0-x1)*pxm,T.ratio?capPx/kk*T.ratio*pxm:1e9)/wid;
+      g.scale(sx,sy);g.fillStyle=C.teal;g.fillText('POLARIS',-wid/2+m.actualBoundingBoxLeft,cap/2);g.restore()}
+    /* registration above the rear windows, and the small star-and-name mark under them */
+    const txt=(s,n,str,font,col,hm)=>{const x=SX(s);g.save();g.translate(X(x),row(n,side));if(side<0)g.rotate(Math.PI);const k=H/(2*Math.PI*prof(x).ry);g.scale(pxm/k,1);
+      g.font=font;g.fillStyle=col;g.textAlign='center';g.textBaseline='middle';const m=g.measureText(str),sc=hm*k/(m.actualBoundingBoxAscent+m.actualBoundingBoxDescent);g.scale(sc,sc);g.fillText(str,0,0);g.restore()};
+    txt(746,0.5,o.reg,'700 100px system-ui, Arial, sans-serif',P4.teal,0.46*(o.markK||1));
+    txt(752,-0.06,'Polaris','400 100px system-ui, Arial, sans-serif',P4.bronzeD,0.40*(o.markK||1));
+    { const x=SX(726),k=H/(2*Math.PI*prof(x).ry);g.save();g.translate(X(x),row(-0.06,side));g.scale(pxm/k,1);rose(g,0,0,0.36*k*(o.markK||1),{a:C.logoA,b:C.logoB,ring:C.ring});g.restore()}
+  }
+  /* the cockpit: polygons in (distance from the nose, height), drawn on both sides */
+  for(const side of[1,-1]){
+    const pt=([d,y],min=0)=>{const x=XN-d,p=Math.max(min,phiAt(x,y));return[X(x),Y(side>0?p:360-p)]};
+    const poly=(gg,P,fill,min)=>{gg.fillStyle=fill;gg.beginPath();P.forEach((q,i)=>gg[i?'lineTo':'moveTo'](...pt(q,min)));gg.closePath();gg.fill()};
+    o.cockpit(poly,g,ge)}
+  return{map:tex(c,false),emi:tex(e,false)}}
+
+/* fin: brand teal with a faceted line pattern; the rose is reversed out of the teal (bronze and light grey halves).
+   o.box {x0,x1,y0,y1} (planar mapping from the side), o.M(h,f) → point at height fraction h and chord fraction f, o.rose {x,y,L} */
+function finTexture(o){
+  const S=1024,c=canvas(S,S),g=c.getContext('2d'),B=o.box;
+  g.fillStyle=C.fin;g.fillRect(0,0,S,S);
+  const sx=S/(B.x1-B.x0),sy=S/(B.y1-B.y0);g.setTransform(sx,0,0,-sy,-B.x0*sx,B.y1*sy);
+  const M=o.M,ext=(a,b,k=0.06)=>[[a[0]-(b[0]-a[0])*k,a[1]-(b[1]-a[1])*k],[b[0]+(b[0]-a[0])*k,b[1]+(b[1]-a[1])*k]];
+  g.strokeStyle=C.finLine;g.globalAlpha=0.6;g.lineWidth=0.04*(o.lw||1);g.lineCap='round';
+  for(const[a,b]of[[M(0.06,0),M(0.52,1)],[M(0.5,0),M(0.12,1)],[M(-0.15,0.3),M(0.3,0)],[M(0.3,0),M(1,0.75)],[M(0.78,0),M(0.86,1)],[M(1,0.15),M(0.62,1)],[M(0.3,1),M(0.95,0)],[M(-0.15,0.8),M(0.25,1)],[M(0.12,1),M(0.2,0.45)]]){
+    const[p,q]=ext(a,b);g.beginPath();g.moveTo(...p);g.lineTo(...q);g.stroke()}
+  g.globalAlpha=1;
+  /* the canvas runs y-up here; flip back so the mark reads as drawn on the right-hand side */
+  g.save();g.translate(o.rose.x,o.rose.y);g.scale(1,-1);rose(g,0,0,o.rose.L,{a:P4.bronze,b:P4.grey,ring:P4.bronze,inner:mix(P4.teal,P4.grey,0.45),orbit:P4.grey});g.restore();
+  g.setTransform(1,0,0,1,0,0);
+  return tex(c)}
+/* engine cowls: white with three thin teal arcs sweeping up and back on each side (LatheGeometry uv: u round, v along the
+   profile). A = the profile's stations along the nacelle; arcs are given on the A350's 0–6 m scale and scaled by k */
+function cowlTexture(A,k){
+  const W=1024,H=512,c=canvas(W,H),g=c.getContext('2d');
+  g.fillStyle=P4.grey;g.fillRect(0,0,W,H);
+  const av=a=>{for(let j=0;j<A.length-1;j++)if(a<=A[j+1])return(j+(a-A[j])/(A[j+1]-A[j]))/(A.length-1);return 1};
+  g.strokeStyle=C.cowlLine;g.lineWidth=4;
+  for(const m of[1,-1])for(const[p0,p1,p2]of[0,1,2].map(i=>[[0.285,(4.3-0.55*i)*k],[0.47,(2.75-0.55*i)*k],[0.665,(1.25-0.5*i)*k]])){
+    let pu=0;g.beginPath();for(let i=0;i<=40;i++){const t=i/40,u=1-t,uu=u*u*p0[0]+2*u*t*p1[0]+t*t*p2[0],a=u*u*p0[1]+2*u*t*p1[1]+t*t*p2[1],U=((m>0?uu:0.5-uu)%1+1)%1;g[i&&Math.abs(U-pu)<0.5?'lineTo':'moveTo'](U*W,av(a)*H);pu=U}g.stroke()}
+  return tex(c,false)}
+/* fan face: n swept blades */
+function fanTexture(n){const N=512,c=canvas(N,N),g=c.getContext('2d'),R=N/2;
+  g.fillStyle='#16191B';g.fillRect(0,0,N,N);g.translate(R,R);
+  for(let i=0;i<n;i++){g.save();g.rotate(i/n*Math.PI*2);const gr=g.createLinearGradient(0,0,R,0);gr.addColorStop(0,'#4A5257');gr.addColorStop(1,'#7E878C');
+    g.fillStyle=gr;g.beginPath();g.moveTo(R*0.3,-R*0.035*22/n);g.quadraticCurveTo(R*0.66,-R*0.02*22/n,R,R*0.07*22/n);g.lineTo(R,R*0.17*22/n);g.quadraticCurveTo(R*0.64,R*0.1*22/n,R*0.3,R*0.05*22/n);g.closePath();g.fill();g.restore()}
+  g.fillStyle='#2A2F32';g.beginPath();g.arc(0,0,R*0.32,0,Math.PI*2);g.fill();
+  return tex(c)}
+const glowTex=(()=>{const c=canvas(64,64),g=c.getContext('2d'),gr=g.createRadialGradient(32,32,0,32,32,32);
+  gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(0.18,'rgba(255,255,255,.85)');gr.addColorStop(0.45,'rgba(255,255,255,.22)');gr.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=gr;g.fillRect(0,0,64,64);return new THREE.CanvasTexture(c)})();
+/* a sprite light (nav, strobe, beacon) */
+function spr(root,col,x,y,z,s){const m=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:col,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false}));m.position.set(x,y,z);m.userData.s=s;root.add(m);return m}
+/* the actuator model: constant rate with a soft start and stop, arriving exactly on the target */
+function act(o,tg,vmax,acc,dt){const d=tg-o.p,vt=Math.sign(d)*Math.min(vmax,Math.sqrt(2*acc*Math.abs(d)));
+  o.v+=Math.max(-acc*dt,Math.min(acc*dt,vt-o.v));const p=o.p+o.v*dt;
+  if(Math.abs(tg-p)<vmax*2e-3&&Math.abs(o.v)<acc*dt*2||(tg-o.p)*(tg-p)<0&&Math.abs(o.v)<acc*dt*3){o.p=tg;o.v=0}else o.p=p}
+const _v=new THREE.Vector3(),Y1=new THREE.Vector3(0,1,0);
+/* a unit-length rod (cylinder along y) stretched from a to b */
+const rod=(m,a,b)=>{_v.subVectors(b,a);const l=Math.max(1e-4,_v.length());m.position.copy(a).addScaledVector(_v,0.5);m.quaternion.setFromUnitVectors(Y1,_v.divideScalar(l));m.scale.set(1,l,1)};
+return{THREE,D2R,clamp01,smooth,P4,C,mix,mono,fuselageGeo,pod,yt,airfoil,loft,mirrorZ,ringLoft,patch,knee2,mover,wingKit,rose,rrect,fuselageTex,finTexture,cowlTexture,fanTexture,glowTex,spr,act,rod}}
+/* ───────── Polaris A321neo (ACF, CFM LEAP-1A) ─────────
+   Dimensions from Airbus "A321 Aircraft Characteristics – Airport and Maintenance Planning" (Mar 01/22), A321neo /
+   A321neo-ACF: length 44.51 m, span 35.80 m (sharklets), height ≈11.9 m, fuselage 3.95 m wide × 4.14 m tall,
+   wheelbase 16.906 m, track 7.590 m, main wheel spacing 0.927 m, nose 0.500 m; tyres 1 270×455R22 / 30×8.8R15;
+   doors (ACF) at 5.04 / 18.70 / 19.54 (over-wing exits) / 26.82 / 36.47 m; nacelle inlet 15.40 m from the nose,
+   5.75 m out, 0.46–0.58 m off the ground. The origin sits on the fuselage axis above the main gear axle. */
+function ac3dA321(L,opt={}){
+const {THREE,D2R,clamp01,smooth,P4,C,mono}=L;
+const LEN=44.51,XN=21.98,XT=XN-LEN,RY=2.07,RZ=1.975,GROUND=-3.98;
+const dX=d=>XN-d;                                  // distance from the nose → x
+/* nose (ACAP side and plan views), by s=√d so the tip closes as a rounded point: crown with the windscreen step, chin, half width */
+const ND=6.8,NS=Math.sqrt(ND);
+const NT=mono([[0,-0.62],[0.3,-0.31],[0.632,-0.02],[0.906,0.21],[1.179,0.49],[1.418,1.09],[1.64,1.45],[1.929,1.78],[2.182,1.95],[2.408,2.04],[NS,2.07]],null,0);
+const NB=mono([[0,-0.62],[0.3,-0.98],[0.632,-1.24],[1.063,-1.5],[1.473,-1.76],[1.792,-1.97],[1.876,-2.04],[2.059,-2.07],[NS,-2.07]],null,0);
+const NH=mono([[0,0],[0.539,0.56],[0.949,0.95],[1.367,1.3],[1.732,1.61],[2.14,1.89],[2.364,1.96],[NS,RZ]],null,0);
+/* tail cone: the belly sweeps up from 29 m to the APU exhaust (4.86 m above the ground), the crown drops from 40.6 m */
+const TT=mono([[ND,RY],[40.6,RY],[41.9,1.89],[43.1,1.68],[43.8,1.47],[LEN,1.29]]);
+const TB=mono([[ND,-RY],[29,-RY],[30.6,-2.04],[35.14,-1.7],[39.08,-0.8],[42.54,0.12],[43.74,0.48],[LEN,0.81]]);
+const TZ=d=>d<32?RZ:RZ-(RZ-0.25)*Math.pow((d-32)/(LEN-32),1.55);
+function prof(x){const d=XN-x;
+  if(d<ND){const q=Math.sqrt(Math.max(0,d)),t=NT(q),b=NB(q);return{ry:Math.max(0,(t-b)/2),rz:Math.max(0,NH(q)),cy:(t+b)/2}}
+  const t=TT(d),b=TB(d);return{ry:(t-b)/2,rz:TZ(d),cy:(t+b)/2}}
+function fuseXs(lp){const xs=[];
+  for(let d=LEN;d>29;d-=lp?2.6:0.45)xs.push(dX(d));
+  for(let d=29;d>ND;d-=lp?7.4:1.85)xs.push(dX(d));
+  const nn=lp?7:40;for(let i=0;i<=nn;i++){const q=NS*(1-i/nn);xs.push(XN-q*q)}
+  return xs}
+/* wing (right): 6.07 m chord at the fuselage side (17.2 → 23.3 m), leading edge 27.5°, straight trailing edge to the kink
+   at 6.35 m, then swept to the tip at 16.29 m (1.64 m chord); 5° dihedral; tip ≈4.2 m above the ground (ACAP W2) */
+const DIH=5*D2R,WY0=-1.273,WTIP=16.29,WSPAN=17.9,KINK=6.35;
+function wingPlan(z){const dle=16.173+0.52*z,dte=z<=KINK?23.3:23.3+(z-KINK)*0.3008;return{le:dX(dle),c:dte-dle,y:WY0+z*Math.tan(DIH),th:0.15-0.04*clamp01(z/WTIP)}}
+/* high lift, per wing: inner and outer double-slotted Fowler flaps on tracks, an aileron, five spoilers (one over the inner
+   flap, four over the outer), five slats (one inboard of the pylon, four outboard) */
+const flapCf=(z,kind)=>kind==='i'?1.35:kind==='a'?0.25*wingPlan(z).c:0.3*wingPlan(z).c;
+const WK=L.wingKit({plan:wingPlan,cf:flapCf,SLT:{tu:0.14,tl:0.05},K:{s1:0.22,s2:0.3,l:0.12},H:{x:0.05,y:0.9}});
+/* landing gear. Main: pivot in the wing 3.80 m out, leg 2.38 m to the axle on the ground (2.63 m in the air), twin wheels
+   on one axle, folds 79° inboard so the outer wheel lies almost flat, flush with the belly fairing. Nose: pivot 5.07 m behind the tip, folds 96° forward. */
+const MG={x:0,y:-1.0,z:3.8,Lg:2.38,La:2.63,r:0.635,fold:79*D2R},NG={x:dX(5.07),y:-1.62,phi:0,Lg:1.99,La:2.19,r:0.381,fold:96*D2R};
+const BR={y:-1.15,z:2.35,l1:0.75,at:1.05};BR.l2=Math.hypot(MG.y-BR.at-BR.y,MG.z-0.12-BR.z)-BR.l1;
+const NB2={x:NG.x+1.2,y:NG.y+0.08,l1:0.8,at:1.05};NB2.l2=Math.hypot(NB2.x-NG.x,NB2.y-(NG.y-NB2.at))-NB2.l1;
+/* lower surfaces of the belly fairing and the fuselage, so doors and bays sit flush on them */
+const BF={x0:dX(28.6),x1:dX(13.2),cy:-1.55,ry:0.7,rz:2.6};
+const BFy=(x,z)=>{const t=clamp01((x-BF.x0)/(BF.x1-BF.x0)),s=Math.sin(Math.PI*t),ry=BF.ry*Math.pow(s,0.6),rz=BF.rz*Math.pow(s,0.3);return BF.cy-ry*Math.sqrt(Math.max(0,1-(z/rz)**2))};
+const FUy=(x,z)=>{const p=prof(x);return p.cy-p.ry*Math.sqrt(Math.max(0,1-(z/p.rz)**2))};
+
+/* ───────── textures ───────── */
+const tq=opt.tex||1;
+const FT=L.fuselageTex({W:4096*tq,H:1024*tq,prof,XN,XT,
+  SA:[[60,XN],[177,dX(5.04)],[356,dX(15.2)],[430,dX(17.2)],[560,dX(23.3)],[808,dX(36.47)],[972,XT]],thick:1.08,radome:1.36,reg:opt.reg||'B-LPN',title:{ratio:6.2},
+  doors:[5.04,26.82,36.47].map(d=>({d,w:0.98,top:1.5,bot:-0.43})),exits:[18.7,19.54].map(d=>({d,w:0.56,top:0.98,bot:-0.04})),
+  win:{d0:6.05,d1:35.8,pitch:0.533,y:0.6,h:0.31,w:0.21,skip:[[18.7,0.34],[19.54,0.34],[26.82,0.68]]},
+  cargo:[{d:8.3,w:1.82,top:-0.72,bot:-1.86},{d:29.7,w:1.82,top:-0.72,bot:-1.86},{d:33.1,w:0.95,top:-1.0,bot:-1.86}],
+  /* A320-family cockpit: windscreen, two side windows each side, dark frames */
+  cockpit(poly,g,ge){const P=[[[1.39,0.49],[1.99,1.07],[2.22,0.96],[1.84,0.55]],[[1.86,0.54],[2.23,0.94],[2.66,0.97],[2.66,0.41],[2.44,0.39]],[[2.71,0.41],[2.71,0.97],[3.08,0.97],[3.2,0.86],[3.2,0.47],[3.08,0.4]]];
+    poly(g,[[1.33,0.43],[2.03,1.13],[3.12,1.04],[3.27,0.9],[3.27,0.42],[3.12,0.33],[2.44,0.33],[1.84,0.48]],'#5D676C',0);
+    P.forEach((q,i)=>poly(g,q,i?'#2C3A41':'#33434B',i?0:2.6));poly(ge,P[0],'#1E2A30',2.6)}});
+const FIN={x0:dX(44.0),x1:dX(35.0),y0:1.5,y1:8.0};
+const FINT=L.finTexture({box:FIN,M:(h,f)=>{const le=dX(37.83+4.12*h),c=4.83-3.08*h;return[le-f*c,3.27+4.65*h]},rose:{x:dX(41.15),y:4.95,L:1.5},lw:0.6});
+const NAC=[0,0.7,1.6,2.4,3.0,3.45,3.75],COWLT=L.cowlTexture(NAC,3.75/6),FANT=L.fanTexture(18);
+
+/* ───────── the aircraft ───────── */
+function build(lp){
+  const seg=lp?10:40,an=lp?4:14,flat=lp;
+  const M=(o)=>new THREE.MeshStandardMaterial(Object.assign({flatShading:flat,side:THREE.DoubleSide,roughness:0.42,metalness:0.08},o));
+  const mats={
+    fuse:M({map:FT.map,emissiveMap:FT.emi,emissive:0xffffff,emissiveIntensity:0,roughness:0.32}),
+    wing:M({color:C.wing,roughness:0.5,metalness:0.18}),
+    fin:M({map:FINT,roughness:0.34}),
+    belly:M({color:P4.grey,roughness:0.36}),
+    cowl:M({map:COWLT,roughness:0.3,metalness:0.12}),
+    shark:M({vertexColors:true,roughness:0.45,metalness:0.18}),
+    lip:M({color:'#C9CED0',roughness:0.22,metalness:0.85}),
+    fan:M({color:'#262B2E',roughness:0.5,metalness:0.6}),
+    blades:M({map:FANT,roughness:0.38,metalness:0.7}),
+    core:M({color:'#5E6568',roughness:0.45,metalness:0.6}),
+    gear:M({color:'#C9CDCF',roughness:0.35,metalness:0.6}),
+    tyre:M({color:'#1D1F20',roughness:0.85,metalness:0}),
+    chrome:M({color:'#E4E8EA',roughness:0.12,metalness:0.95}),
+    bay:M({color:'#2B3135',roughness:0.85,metalness:0.1}),
+  };
+  const root=new THREE.Group(),add=(geo,mat,parent=root)=>{const m=new THREE.Mesh(geo,mat);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m};
+  const mv=(par,a,b,base)=>L.mover(par,a,b,add,base);
+  add(L.fuselageGeo(prof,XN,XT,seg,fuseXs(lp)),mats.fuse);
+  const wn=lp?4:12,fn=lp?3:9,sm=lp?2:4,sn=lp?2:6;
+  /* wing segments: [z stations, slat recess, trailing-edge cut] */
+  const SEGS=[[[0.5,2.05],0,0],[[2.05,2.3],0,'i'],[[2.3,5.05],1,'i'],[[5.05,6.25],0,'i'],[[6.25,6.3],1,'i'],[[6.3,6.4],1,0],[[6.4,12.05],1,'o'],
+    [[12.05,12.15],1,0],[[12.15,15.1],1,'a'],[[15.1,15.15],0,'a'],[[15.15,WTIP],0,0]];
+  const SIDES=[],P={flaps:[],tabs:[],ails:[],spoilers:[],slats:[],droops:[],mains:[],mdoors:[],ndoorsF:[],ndoorsA:[]};
+  for(const sd of[1,-1]){const W=new THREE.Group();W.scale.z=sd;root.add(W);SIDES.push(W);
+    for(const[zs,le,te]of SEGS)add(L.ringLoft(zs.map(z=>WK.wingRing(z,le,te,wn))),mats.wing,W)}
+  /* sharklets: from the tip they curve up to 2.6 m, sweeping back to 27.72 m from the nose; wing grey into the fin's teal */
+  { const tip=wingPlan(WTIP),P0=[WTIP,tip.y],P1=[17.62,tip.y+0.12],P2=[WSPAN,2.84],n=lp?3:9,S=[{le:[tip.le,tip.y,WTIP],c:tip.c,th:tip.th,cam:0.02,td:[0,1,0]}];
+    for(let i=1;i<=n;i++){const t=i/n,u=1-t,z=u*u*P0[0]+2*u*t*P1[0]+t*t*P2[0],y=u*u*P0[1]+2*u*t*P1[1]+t*t*P2[1];
+      const tz=2*u*(P1[0]-P0[0])+2*t*(P2[0]-P1[0]),ty=2*u*(P1[1]-P0[1])+2*t*(P2[1]-P1[1]),l=Math.hypot(tz,ty);
+      S.push({le:[tip.le-2.36*Math.pow(t,1.2),y,z],c:tip.c-(tip.c-0.72)*Math.pow(t,0.85),th:0.1-0.03*t,cam:0.012*(1-t),td:[0,tz/l,-ty/l]})}
+    const sg=L.loft(S,an),Pp=sg.attributes.position,col=[],y0=tip.y,y1=2.84,ca=new THREE.Color(C.wing),cb=new THREE.Color(C.fin),k=new THREE.Color();
+    for(let i=0;i<Pp.count;i++){k.lerpColors(ca,cb,smooth(0.12,0.85,(Pp.getY(i)-y0)/(y1-y0)));col.push(k.r,k.g,k.b)}
+    sg.setAttribute('color',new THREE.Float32BufferAttribute(col,3));add(sg,mats.shark);add(L.mirrorZ(sg),mats.shark)}
+  /* belly fairing: the wing-to-body fairing under the wing box, 1.73 m above the ground at its lowest (ACAP BF1) */
+  add(L.pod(BF.x0,BF.x1,()=>BF.cy,t=>BF.ry*Math.pow(Math.sin(Math.PI*t),0.6),t=>BF.rz*Math.pow(Math.sin(Math.PI*t),0.3),seg,lp?8:26),mats.belly);
+  /* horizontal tail: span 12.45 m, 32° leading edge, 1.24 m tip chord ending 43.74 m from the nose, tip 5.58 m above the ground */
+  const hg=L.loft([{le:[dX(38.75),0.85,0.3],c:3.95,th:0.1,lk:1,td:[0,1,0]},{le:[dX(42.5),1.6,6.225],c:1.24,th:0.085,lk:1,td:[0,1,0]}],an);add(hg,mats.wing);add(L.mirrorZ(hg),mats.wing);
+  /* fin: 5.87 m above the crown, 41° leading edge with a dorsal fillet, 1.75 m tip chord ending 43.70 m from the nose */
+  const vs=[[35.0,1.55,7.4,0.04],[35.75,2.07,6.67,0.05],[36.95,2.55,5.55,0.08],[37.83,3.27,4.83,0.11],[41.95,7.92,1.75,0.09]].map(([d,y,c,th])=>({le:[dX(d),y,0],c,th,lk:1,td:[0,0,1]}));
+  add(L.loft(vs,an,(x,y)=>[(x-FIN.x0)/(FIN.x1-FIN.x0),(y-FIN.y0)/(FIN.y1-FIN.y0)]),mats.fin);
+  /* engines: CFM LEAP-1A, 1.98 m fan, ≈2.66 m nacelle, inlet 15.40 m from the nose, 5.75 m out, 0.52 m off the ground;
+     the nacelle sits just ahead of the leading edge on a pylon whose aft fairing runs back under the wing */
+  const V=(a)=>a.map(([r,x])=>new THREE.Vector2(r,x)),ex=dX(19.15),ey=-2.13,ez=5.75;
+  for(const sd of[1,-1]){
+    const eg=new THREE.Group();eg.position.set(ex,ey,ez*sd);root.add(eg);
+    add(new THREE.LatheGeometry(V([[1.06,0],[1.2,0.7],[1.3,1.6],[1.33,2.4],[1.31,3.0],[1.25,3.45],[1.17,3.75]]),seg).rotateZ(-Math.PI/2),mats.cowl,eg);
+    add(new THREE.LatheGeometry(V([[1.17,3.75],[1.09,3.81],[1.02,3.79],[0.99,3.62],[0.985,3.3]]),seg).rotateZ(-Math.PI/2),mats.lip,eg);
+    add(new THREE.LatheGeometry(V([[0.985,3.3],[0.99,2.95],[0.98,2.78],[0.8,2.72]]),seg).rotateZ(-Math.PI/2),mats.fan,eg);
+    const fan=add(new THREE.CircleGeometry(0.99,seg).rotateY(Math.PI/2),mats.blades,eg);fan.position.x=2.75;
+    const sp=add(new THREE.ConeGeometry(0.3,0.62,seg).rotateZ(-Math.PI/2),mats.lip,eg);sp.position.x=3.06;
+    add(new THREE.LatheGeometry(V([[0.79,0.5],[0.76,0],[0.6,-0.9]]),seg).rotateZ(-Math.PI/2),mats.core,eg);
+    const ring=add(new THREE.RingGeometry(0.76,1.06,seg).rotateY(-Math.PI/2),mats.fan,eg);ring.position.x=0;
+    add(new THREE.LatheGeometry(V([[0.02,-1.6],[0.2,-1.38],[0.38,-1.05],[0.46,-0.92],[0.45,-0.86]]),seg).rotateZ(-Math.PI/2),mats.core,eg);
+    const s=WK.wsec(ez),wl=t=>s.L(t)+0.06,tx=d=>(s.p.le-dX(d))/s.c;
+    const sh=new THREE.Shape([[15.95,-0.86],[17.3,-0.79],[18.6,-0.77],[19.25,-0.86],[20.6,wl(tx(20.6))],[22.2,wl(tx(22.2))],[22.95,-1.1],[21.8,-1.43],[20.4,-1.47],[19.45,-1.4],[19.2,-0.99],[16.4,-0.93]].map(([d,y])=>new THREE.Vector2(dX(d),y)));
+    const pg=new THREE.ExtrudeGeometry(sh,{depth:0.26,bevelEnabled:true,bevelThickness:0.1,bevelSize:0.07,bevelSegments:lp?1:3,curveSegments:4});pg.translate(0,0,-0.13+ez*sd);add(pg,mats.wing)}
+
+  /* ── moving parts ── */
+  const rodGeo=r=>new THREE.CylinderGeometry(r,r,1,lp?5:10);
+  const wheel=(r,w,par,x,y,z)=>{const t=add(new THREE.CylinderGeometry(r,r,w,seg).rotateX(Math.PI/2),mats.tyre,par);t.position.set(x,y,z);const h=add(new THREE.CylinderGeometry(r*0.55,r*0.55,w+0.02,seg).rotateX(Math.PI/2),mats.gear,par);h.position.set(x,y,z)};
+  for(const W of SIDES){
+    /* flaps: main element and aft element; track fairings: the front half is fixed, the rear half rides on the flap */
+    for(const[z0,z1,kind,fz]of[[2.07,6.28,'i',[4.87]],[6.42,12.03,'o',[8.3,11.91]]]){
+      const f=mv(W,WK.flapHinge(z0,kind),WK.flapHinge(z1,kind));f.put(L.ringLoft([WK.flapRing(z0,kind,fn,1),WK.flapRing(z1,kind,fn,1)]),mats.wing);P.flaps.push(f);
+      const tb=mv(f.piv,WK.aftHinge(z0,kind),WK.aftHinge(z1,kind),f.a);tb.put(L.ringLoft([WK.flapRing(z0,kind,fn,2),WK.flapRing(z1,kind,fn,2)]),mats.wing);P.tabs.push(tb);
+      for(const z of fz){const s=WK.wsec(z),k=WK.cut(s,kind),top=s.L(k.tf)+0.06,bot=s.L(k.tf)-0.5,ry=(top-bot)/2,cy=(top+bot)/2,rz=0.19,sg=lp?6:12,nx=lp?5:12;
+        const nose=t=>Math.pow(Math.sin(Math.PI/2*Math.min(1,(1-t)/0.5)),0.6),rnd=(t,a)=>Math.sqrt(Math.max(0,Math.min(1,t/a))),tail=t=>Math.pow(Math.sin(Math.PI/2*Math.min(1,t/0.6)),0.8);
+        const fg=L.pod(s.X(k.tf)-0.35,s.X(k.tf)+1.35,t=>cy+(1-Math.min(1,(1-t)/0.5))*ry*0.6,t=>ry*rnd(t,0.08)*nose(t),t=>rz*rnd(t,0.08)*nose(t),sg,nx);fg.translate(0,0,z);add(fg,mats.wing,W);
+        const rg=L.pod(s.X(1)-0.95,s.X(k.tf)-0.2,t=>cy+(1-t)*0.18,t=>ry*tail(t)*rnd(1-t,0.08),t=>rz*tail(t)*rnd(1-t,0.08),sg,nx);rg.translate(0,0,z);f.put(rg,mats.wing)}}
+    /* aileron */
+    { const a=mv(W,WK.flapHinge(12.17,'a'),WK.flapHinge(15.13,'a'));a.put(L.ringLoft([WK.flapRing(12.17,'a',fn),WK.flapRing(15.13,'a',fn)]),mats.wing);P.ails.push(a)}
+    /* spoilers: the inner wing's upper skin ahead of the flap is fixed inboard of spoiler 1; spoilers 2–5 over the outer flap */
+    add(L.ringLoft([WK.spoilerRing(2.07,'i',sm),WK.spoilerRing(4.85,'i',sm)]),mats.wing,W);
+    const SP=[[4.87,6.28,'i']];for(let i=0;i<4;i++){const w=(12.03-6.42-0.12)/4,z0=6.42+i*(w+0.04);SP.push([z0,z0+w,'o'])}
+    for(const[z0,z1,kind]of SP){const m=mv(W,WK.spoilerHinge(z0,kind),WK.spoilerHinge(z1,kind));m.put(L.ringLoft([WK.spoilerRing(z0,kind,sm),WK.spoilerRing(z1,kind,sm)]),mats.wing);P.spoilers.push(m)}
+    /* slats: one inboard of the pylon, four outboard */
+    for(const[z0,z1]of[[2.32,5.03],[6.27,8.12],[8.16,10.38],[10.42,12.68],[12.72,15.08]]){const m=mv(W,WK.slatCentre(z0),WK.slatCentre(z1));m.put(L.ringLoft([WK.slatRing(z0,sn),WK.slatRing(z1,sn)]),mats.wing);P.slats.push(m)}
+
+    /* main gear: strut + trunnion, chromed slider, axle with twin wheels, torque links, leg door, side stay */
+    const mg=new THREE.Group();mg.position.set(MG.x,MG.y,MG.z);W.add(mg);
+    add(new THREE.CylinderGeometry(0.17,0.17,1.6,seg),mats.gear,mg).position.y=-0.8;
+    add(new THREE.CylinderGeometry(0.11,0.11,0.95,lp?6:14).rotateZ(Math.PI/2),mats.gear,mg);
+    const sl=new THREE.Group();mg.add(sl);add(new THREE.CylinderGeometry(0.125,0.125,1.15,seg),mats.chrome,sl).position.y=0.575;
+    add(new THREE.CylinderGeometry(0.075,0.075,1.15,8).rotateX(Math.PI/2),mats.gear,sl);
+    for(const dz of[-0.4635,0.4635])wheel(MG.r,0.455,sl,0,0,dz);
+    const t1=add(rodGeo(0.05),mats.gear,mg),t2=add(rodGeo(0.05),mats.gear,mg);
+    add(new THREE.BoxGeometry(0.74,1.62,0.035),mats.belly,mg).position.set(0,-0.86,0.235);
+    const b1=add(rodGeo(0.07),mats.gear,W),b2=add(rodGeo(0.07),mats.gear,W);
+    P.mains.push({mg,sl,t1,t2,b1,b2});
+    /* the wheel well in the belly fairing (the tyres stay visible, as on every A320), and the channel the leg folds into */
+    const wz=MG.z-MG.La*Math.sin(MG.fold),wt=wz+0.4635*Math.cos(MG.fold);
+    add(L.patch(6,16,(u,v)=>{const r=0.76*u,a=v*Math.PI*2,x=MG.x+r*Math.cos(a),z=wt+r*Math.sin(a);return[x,BFy(x,z)-0.006,z]}),mats.bay,W);
+    add(L.patch(4,8,(u,v)=>{const x=MG.x-0.4+0.8*u,z=2.55+(MG.z+0.15-2.55)*v,s=WK.wsec(z);return[x,s.L((s.p.le-x)/s.c)-0.008,z]}),mats.bay,W);
+    /* main gear door, hinged on the belly fairing beside the well: open while the gear moves, closed down or up */
+    { const x0=MG.x-0.62,x1=MG.x+0.62,za=wt+0.8,zb=wt+1.3,dp=(o)=>(u,v)=>{const x=x0+(x1-x0)*u,z=za+(zb-za)*v;return[x,BFy(x,z)-o,z]};
+      add(L.patch(6,4,dp(0.01)),mats.bay,W);
+      const md=mv(W,[x0,BFy(x0,za)-0.02,za],[x1,BFy(x1,za)-0.02,za]);md.put(L.patch(6,4,dp(0.02)),mats.belly);P.mdoors.push(md)}
+    /* nose gear bay: forward doors (sequenced, closed with the gear down) and aft doors (linked to the leg) */
+    const n0=dX(5.65),n1=dX(2.35),nm=dX(4.45),nh=0.42;
+    add(L.patch(10,3,(u,v)=>{const x=n0+(n1-n0)*u,z=nh*v;return[x,FUy(x,z)-0.008,z]}),mats.bay,W);
+    const sd=W.scale.z,fuv=p=>{const q=prof(p[0]);return[(p[0]-XT)/(XN-XT),(Math.atan2(sd*p[2]/q.rz,(p[1]-q.cy)/q.ry)/(2*Math.PI)+1)%1]};
+    for(const[x0,x1,arr]of[[nm+0.02,n1,P.ndoorsF],[n0,nm-0.02,P.ndoorsA]]){
+      const d=mv(W,[x0,FUy(x0,nh)-0.02,nh],[x1,FUy(x1,nh)-0.02,nh]);
+      d.put(L.patch(8,3,(u,v)=>{const x=x0+(x1-x0)*u,z=nh*(1-v)+0.006*v;return[x,FUy(x,z)-0.02,z]},fuv),mats.fuse);arr.push(d)}}
+  /* nose gear on the centre line: strut, slider, twin wheels, two-link drag brace ahead of the leg */
+  const ng=new THREE.Group();ng.position.set(NG.x,NG.y,0);root.add(ng);
+  add(new THREE.CylinderGeometry(0.12,0.12,1.3,seg),mats.gear,ng).position.y=-0.65;
+  const nsl=new THREE.Group();ng.add(nsl);add(new THREE.CylinderGeometry(0.09,0.09,1.1,seg),mats.chrome,nsl).position.y=0.55;
+  add(new THREE.CylinderGeometry(0.05,0.05,0.62,8).rotateX(Math.PI/2),mats.gear,nsl);
+  for(const dz of[-0.25,0.25])wheel(NG.r,0.224,nsl,0,0,dz);
+  P.nose={ng,nsl,n1:add(rodGeo(0.055),mats.gear),n2:add(rodGeo(0.055),mats.gear)};
+  /* lights: nav (red left, green right, white tail), white strobes, red beacons, logo lights on the tailplane */
+  const tp=wingPlan(WTIP),tipY=tp.y+0.1;
+  const Lg={nav:[L.spr(root,'#FF2A2A',tp.le-0.25,tipY,-WTIP-0.12,1.5),L.spr(root,'#22FF66',tp.le-0.25,tipY,WTIP+0.12,1.5),L.spr(root,'#FFFFFF',XT-0.1,prof(XT).cy,0,1.2)],
+    strobe:[L.spr(root,'#FFFFFF',tp.le-0.9,tipY+0.05,-WTIP-0.12,3.6),L.spr(root,'#FFFFFF',tp.le-0.9,tipY+0.05,WTIP+0.12,3.6),L.spr(root,'#FFFFFF',XT-0.18,prof(XT).cy+0.1,0,3.0)],
+    beacon:[L.spr(root,'#FF3030',dX(20.5),RY+0.06,0,2.2),L.spr(root,'#FF3030',dX(25),BF.cy-BF.ry-0.04,0,2.2)],logo:[]};
+  for(const sd of[1,-1]){const s=new THREE.SpotLight('#FFF1D6',0,40,0.75,0.95,1.4);s.position.set(dX(41.6),1.45,2.8*sd);s.target.position.set(dX(41.15),4.95,0);root.add(s,s.target);Lg.logo.push(s)}
+  return{root,mats,P,L:Lg}}
+
+/* ───────── pose: s = {alt, th (pitch, rad), bank (rad), g (gear 0 up … 1 down), door (0 … 1), flap, slat (deg), gsp (0 … 1)} ─────────
+   On the ground the oleos compress until the wheels rest on it (GROUND below the axis at alt 0). */
+const va=new THREE.Vector3(),vb=new THREE.Vector3(),vc=new THREE.Vector3();
+function pose(AC,s){
+  const r=AC.root,P=AC.P,th=s.th||0,alt=s.alt||0,sn=Math.sin(th),cs=Math.cos(th),g=s.g,down=g===1;
+  r.position.set(0,alt,0);r.rotation.order='YZX';r.rotation.z=th;r.rotation.x=s.bank||0;
+  /* main gear: the oleo is extended in the air and compresses on contact */
+  const ang=(1-g)*MG.fold;let Lm=MG.La;
+  if(down)Lm=Math.max(MG.Lg,Math.min(MG.La,(alt+MG.x*sn+MG.y*cs-GROUND-MG.r)/cs));
+  const by=MG.y-BR.at*Math.cos(ang)+0.12*Math.sin(ang),bz=MG.z-BR.at*Math.sin(ang)-0.12*Math.cos(ang),bk=L.knee2(BR.z,BR.y,bz,by,BR.l1,BR.l2);
+  const Ay=-1.35,By=-Lm+0.22,hk=Math.sqrt(Math.max(0,0.62*0.62-(Ay-By)*(Ay-By)/4));
+  for(const m of P.mains){m.mg.rotation.x=ang;m.sl.position.y=-Lm;
+    L.rod(m.t1,va.set(0.2,Ay,0),vb.set(0.2+hk,(Ay+By)/2,0));L.rod(m.t2,vb,vc.set(0.2,By,0));
+    L.rod(m.b1,va.set(MG.x,BR.y,BR.z),vb.set(MG.x,bk[1],bk[0]));L.rod(m.b2,vb,vc.set(MG.x,by,bz))}
+  /* nose gear */
+  const nang=NG.phi+(1-g)*(NG.fold-NG.phi);
+  const Ln=down?Math.max(NG.Lg,Math.min(NG.La,(alt+NG.x*sn+NG.y*cs-GROUND-NG.r)/Math.cos(NG.phi+th))):NG.La;
+  P.nose.ng.rotation.z=nang;P.nose.nsl.position.y=-Ln;
+  const dx=NG.x+NB2.at*Math.sin(nang),dy=NG.y-NB2.at*Math.cos(nang),nk=L.knee2(NB2.x,NB2.y,dx,dy,NB2.l1,NB2.l2);
+  L.rod(P.nose.n1,va.set(NB2.x,NB2.y,0),vb.set(nk[0],nk[1],0));L.rod(P.nose.n2,vb,vc.set(dx,dy,0));
+  /* doors: main doors and nose forward doors follow the sequence, nose aft doors are linked to the leg */
+  const dA=s.door||0;for(const d of P.mdoors)d.set(dA*80*D2R);
+  for(const d of P.ndoorsF)d.set(-dA*84*D2R);
+  for(const d of P.ndoorsA)d.set(-clamp01(g/0.15)*84*D2R);
+  /* high lift: double-slotted flaps (the aft element turns on further and opens the second slot), aileron droop 5° with
+     the flaps out, slats out and down on their tracks; spoilers lie flat in flight and stand up as ground spoilers */
+  const fa=(s.flap||0)*D2R,sa=(s.slat||0)*D2R,gs=s.gsp||0;
+  for(const f of P.flaps)f.set(fa*0.86);
+  for(const t of P.tabs)t.set(fa*0.45);
+  for(const a of P.ails)a.set(5*D2R*clamp01((s.flap||0)/10));
+  for(const m of P.spoilers)m.set(-gs*50*D2R);
+  for(const m of P.slats)m.set(-sa)}
+/* CONF → slats / flaps (A321: double-slotted flaps; 1+F on the ground) */
+const CONF={0:[0,0],1:[18,0],'1F':[18,10],2:[22,14],3:[22,21],4:[27,25]};
+return{name:'A321neo',type:'A321N',reg:opt.reg||'B-LPN',XN,XT,LEN,SPAN:2*WSPAN,GROUND,MG,NG,CONF,
+  RATE:{slat:1.4,flap:1.25,doorOpen:0.7,doorClose:0.5,gearUp:1/6,gearDown:1/7.5,rotate:7.5,climb:8},
+  VIEWS:{chase:[-44,13,23],side:[3,3,66],front:[42,6,27],top:[-2,84,0.01]},prof,build,pose}}
+/* ───────── Polaris A350-900 (Rolls-Royce Trent XWB) ─────────
+   Dimensions from Airbus "A350 Aircraft Characteristics – Airport and Maintenance Planning" (A350-900): fuselage 65.26 m,
+   overall 66.80 m (stabiliser tip), span 64.75 m, height ≈17.1 m, wheelbase 28.66 m, track 10.60 m; Type A doors at
+   6.82 / 18.86 / 37.93 / 52.55 m; cargo doors at 11.68 / 47.30 / 49.99 m. The origin sits on the fuselage axis 33 m
+   behind the nose, 0.30 m ahead of the main bogie pivot (MG.x = −0.295). */
+function ac3dA350(L,opt={}){
+const {THREE,D2R,clamp01,smooth,C,mono}=L;
+const LEN=66.8,XN=33,XT=33-65.26,RY=3.045,RZ=2.98,GROUND=-5.7;
+/* nose, traced from the ACAP side view, by distance d behind the tip: the tip sits 1.44 m below the axis,
+   the crown runs down 11 m to it, the chin is short and full; radome joint at d=1.34.
+   The splines run in s=√d, so the tip closes as a smooth rounded point instead of a cap */
+const ND=11.4,NOSE={top:mono([[0.000,-1.440],[0.671,-0.760],[1.131,0.070],[1.442,0.730],[1.849,1.530],[2.280,2.210],[2.698,2.660],[3.108,2.960],[3.376,3.045]],null,0),bot:mono([[0.000,-1.440],[0.671,-2.030],[1.158,-2.390],[1.549,-2.640],[1.849,-2.840],[2.214,-2.980],[2.550,-3.035],[3.376,-3.045]],null,0),half:mono([[0.000,0.000],[0.671,0.780],[1.140,1.420],[1.549,1.950],[1.849,2.300],[2.280,2.680],[2.698,2.890],[3.108,2.970],[3.376,2.980]],null,0)};
+/* fuselage profile: elliptical sections (ry up/down, rz sideways) about a centre line cy; the tail cone's belly
+   sweeps up to the APU exhaust 6.7 m above the ground */
+const TX0=-14.5,TL=TX0-XT;
+function prof(x){
+  const d=XN-x;
+  if(d<ND){const q=Math.sqrt(Math.max(0,d)),t=NOSE.top(q),b=NOSE.bot(q);return{ry:Math.max(0,(t-b)/2),rz:Math.max(0,NOSE.half(q)),cy:(t+b)/2}}
+  if(x>TX0)return{ry:RY,rz:RZ,cy:0};
+  const t=Math.min(1,(TX0-x)/TL),top=RY-1.645*Math.pow(t,1.8),bot=-RY+3.645*Math.pow(t,1.25);
+  return{ry:(top-bot)/2,rz:RZ*(1-0.85*Math.pow(t,1.5)),cy:(top+bot)/2}}
+function fuseXs(lp){const xs=[];
+  for(let x=XT;x<TX0;x+=lp?3.0:0.6)xs.push(x);
+  for(let x=TX0;x<XN-ND;x+=lp?9:2.5)xs.push(x);
+  const nn=lp?7:44,S0=Math.sqrt(ND);for(let i=0;i<=nn;i++){const q=S0*(1-i/nn);xs.push(XN-q*q)}
+  return xs}
+/* wing (right): 13.47 m chord at the fuselage side, leading edge ≈35.6° (quarter chord ≈32°), inboard trailing edge
+   almost straight to the kink at 10.5 m, 6° dihedral, planar to 29.5 m (≈7.0 m above the ground), then the
+   sharklet curls up to 32.375 m (span 64.75 m) and ≈9.45 m above the ground */
+const WY0=-1.78,DIH=6*D2R,WTIP=29.5,WSPAN=32.375,LE0=12.6,LSW=Math.tan(35.6*D2R);
+function wingPlan(z){const le=LE0-z*LSW,te=z<=10.5?-2.67-0.7*(z/10.5):-3.37+(-10.95+3.37)*(z-10.5)/(WTIP-10.5);
+  return{le,c:le-te,y:WY0+z*Math.tan(DIH),th:0.135-0.045*clamp01(z/WTIP)}}
+/* the sharklet: the tip section, then sections along a curve that sweeps up and back */
+function sharkSections(lp){
+  const tip=wingPlan(WTIP),S=[{le:[tip.le,tip.y,WTIP],c:tip.c,th:tip.th,cam:0.02,td:[0,1,0]}];
+  const P0=[WTIP,tip.y],P1=[31.55,tip.y+0.22],P2=[WSPAN,3.75],n=lp?3:9;
+  for(let i=1;i<=n;i++){const t=i/n,u=1-t,z=u*u*P0[0]+2*u*t*P1[0]+t*t*P2[0],y=u*u*P0[1]+2*u*t*P1[1]+t*t*P2[1];
+    const tz=2*u*(P1[0]-P0[0])+2*t*(P2[0]-P1[0]),ty=2*u*(P1[1]-P0[1])+2*t*(P2[1]-P1[1]),l=Math.hypot(tz,ty);
+    S.push({le:[tip.le-4.2*Math.pow(t,1.35),y,z],c:tip.c-(tip.c-1.0)*Math.pow(t,0.85),th:0.09-0.02*t,cam:0.012*(1-t),td:[0,tz/l,-ty/l]})}
+  return S}
+/* ───────── high-lift surfaces and the wing they are cut into ─────────
+   A350 XWB, per wing: an inner flap (root → engine) and an outer flap, both Adaptive Dropped Hinge Flaps that
+   swing about a hinge below the wing (aft and down, little Fowler travel); the spoilers ahead of them droop to
+   keep the slot; outboard of the engine six slats run forward and down on curved tracks, inboard two droop
+   noses rotate down. Flap chord: 2.2 m on the inner flap, 27 % of the local chord on the outer; flap hinge 12 % of
+   the flap chord behind its nose and 38 % below the lower skin. */
+const flapCf=(z,kind)=>kind==='i'?2.2:0.27*wingPlan(z).c;
+const WK=L.wingKit({plan:wingPlan,cf:flapCf,SLT:{tu:0.13,tl:0.045},K:{s1:0.08,s2:0.30,l:0.12},H:{x:0.12,y:0.38}});
+/* lower surfaces of the belly fairing and the forward fuselage, so doors sit flush on them */
+const BFy=(x,z)=>{const t=clamp01((x+9)/25),s=Math.sin(Math.PI*t),ry=1.55*Math.pow(s,0.6),rz=2.85*Math.pow(s,0.3);return-2.15-ry*Math.sqrt(Math.max(0,1-(z/rz)**2))};
+const FUy=(x,z)=>{const p=prof(x);return p.cy-p.ry*Math.sqrt(Math.max(0,1-(z/p.rz)**2))};
+/* landing gear geometry. Main: trunnion just behind the wing box 5.30 m out, 3.55 m leg on the ground (oleo 0.35 m
+   longer in the air), swings 95° inboard so the bogie lies flat in the belly; four-wheel bogie (wheel base 2.04 m,
+   r 0.70 m) pitched by a trimmer. Nose: pivot 5.2 m behind the tip, leg raked 9.5° forward so the axle sits 4.63 m
+   behind the tip (ACAP), swings 90° forward. Side brace and drag brace are two-link stays that fold as the leg moves. */
+const MG={x:XN-4.63-28.665,y:-1.45,z:5.3,Lg:3.55,La:3.9,r:0.7,bh:1.02,fold:95*D2R},NG={x:XN-5.2,y:-1.75,phi:Math.atan2(0.57,3.425),r:0.525,fold:Math.PI/2};
+NG.Lg=3.425/Math.cos(NG.phi);NG.La=NG.Lg+0.15;
+const BR={y:-1.25,z:2.95,l1:1.05};BR.l2=Math.hypot(MG.y-1.55-BR.y,MG.z-0.2-BR.z)-BR.l1;
+const NBR={x:NG.x+1.9,y:NG.y+0.1,l1:0.95};NBR.l2=Math.hypot(NBR.x-(NG.x+1.5*Math.sin(NG.phi)),NBR.y-(NG.y-1.5*Math.cos(NG.phi)))-NBR.l1;
+/* bogie pitch trimmer: tilts the bogie 12° for landing once the gear is nearly down, levels it for stowage */
+const TRIM={angle:-12,from:0.75,rate:8,acc:16};
+
+/* ───────── textures ───────── */
+const tq=opt.tex||1,reg=opt.reg||'B-LPA';
+/* the A350's black cockpit mask, drawn in (distance from the nose, height) as on the ACAP side view:
+   lower edge level at 0.3 m above the axis, rounded at the back 4.4 m from the tip, running over the crown in front;
+   inside it two windscreen panes and two side windows each side */
+const line=(dA,dB,y,n=12)=>{const r=[];for(let i=0;i<=n;i++)r.push([dA+(dB-dA)*i/n,y]);return r};
+const MASK=[...line(1.62,3.82,0.27),[4.0,0.42],[4.08,0.72],[4.03,1.02],[3.86,1.26],...line(3.6,1.62,1.36)];
+const PANES=[[...line(1.8,2.55,0.38,8),...line(2.55,1.8,1.25,8)],
+  [[2.66,0.37],[3.18,0.37],[3.18,1.2],[2.78,1.22]],
+  [...line(3.29,3.7,0.37,4),[3.86,0.52],[3.92,0.76],[3.87,1.0],[3.72,1.17],...line(3.55,3.29,1.18,4)]];
+const DOORS=[6.82,18.86,37.93,52.55];
+/* livery landmarks: the sheet's door 1 / door 2 / wing root / rear door / tail mapped onto doors 1/2/4, the wing root and
+   the tail; the A350 stretches the sheet's ribbon lengthwise, so it is thickened (1.2) about its centre line */
+const FT=L.fuselageTex({W:4096*tq,H:1024*tq,prof,XN,XT,
+  SA:[[60,XN],[177,XN-6.82],[356,XN-18.86],[430,10.7],[560,-2.9],[808,XN-52.55],[972,XT]],thick:1.2,radome:1.34,apu:0.25,reg,
+  doors:DOORS.map(d=>({d,w:1.26,top:1.76,bot:-0.40})),doorR:14,doorGlow:false,
+  win:{d0:8.1,d1:51.4,pitch:0.6,y:0.70,h:0.38,w:0.25,skip:DOORS.map(d=>[d,0.95])},
+  cargo:[[11.68,2.9,1.75],[47.30,2.85,1.75],[49.99,0.95,0.95]].map(([d,w,h])=>({d,w,top:-0.95,bot:-0.95-h})),
+  cockpit(poly,g,ge){poly(g,MASK,C.dark,0);PANES.forEach((P,i)=>poly(g,P,i?'#2C3A41':'#33434B',i?0:1.4));poly(ge,MASK,'#1E2A30',0)}});
+const FIN={x0:-33.8,x1:-16.5,y0:1.5,y1:11.6};
+const FINT=L.finTexture({box:FIN,M:(h,f)=>{const le=-23.19-7.38*h,c=8.84-5.8*h;return[le-f*c,3.3+8.2*h]},rose:{x:-29.6,y:6.9,L:2.95}});
+const COWLT=L.cowlTexture([0,1.0,2.4,3.8,5.0,5.7,6.0],1),FANT=L.fanTexture(22);   // Trent XWB fan face: 22 swept blades
+
+/* ───────── the aircraft ───────── */
+function build(lp){
+  const seg=lp?10:44,an=lp?4:16,flat=lp;
+  const M=(o)=>new THREE.MeshStandardMaterial(Object.assign({flatShading:flat,side:THREE.DoubleSide,roughness:0.42,metalness:0.08},o));
+  const mats={
+    fuse:M({map:FT.map,emissiveMap:FT.emi,emissive:0xffffff,emissiveIntensity:0,roughness:0.32}),
+    wing:M({color:C.wing,roughness:0.5,metalness:0.18}),
+    fin:M({map:FINT,roughness:0.34}),
+    belly:M({color:L.P4.grey,roughness:0.36}),
+    cowl:M({map:COWLT,roughness:0.3,metalness:0.12}),
+    shark:M({vertexColors:true,roughness:0.45,metalness:0.18}),
+    lip:M({color:'#C9CED0',roughness:0.22,metalness:0.85}),
+    fan:M({color:'#262B2E',roughness:0.5,metalness:0.6}),
+    blades:M({map:FANT,roughness:0.38,metalness:0.7}),
+    core:M({color:'#5E6568',roughness:0.45,metalness:0.6}),
+    gear:M({color:'#C9CDCF',roughness:0.35,metalness:0.6}),
+    tyre:M({color:'#1D1F20',roughness:0.85,metalness:0}),
+    chrome:M({color:'#E4E8EA',roughness:0.12,metalness:0.95}),
+    bay:M({color:'#2B3135',roughness:0.85,metalness:0.1}),
+  };
+  const root=new THREE.Group(),add=(geo,mat,parent=root)=>{const m=new THREE.Mesh(geo,mat);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m};
+  const mv=(par,a,b,base)=>L.mover(par,a,b,add,base);
+  add(L.fuselageGeo(prof,XN,XT,seg,fuseXs(lp)),mats.fuse);
+  const wn=lp?4:14;
+  /* each wing half is built once, right-handed, inside a group that is mirrored for the left side;
+     segments: root, inner flap (with droop noses ahead), engine gap, outer flap (with slats ahead), aileron, tip */
+  const SIDES=[];
+  for(const sd of[1,-1]){const W=new THREE.Group();W.scale.z=sd;root.add(W);SIDES.push(W);
+    for(const[zs,le,te]of[[[0.5,3.3],0,0],[[3.3,8.6],1,'i'],[[8.6,10.1],0,'i'],[[10.1,10.5,10.9],0,0],[[10.9,11.9],0,'o'],[[11.9,21],1,'o'],[[21,28.8],1,0],[[28.8,WTIP],0,0]])
+      add(L.ringLoft(zs.map(z=>WK.wingRing(z,le,te,wn))),mats.wing,W)}
+  /* sharklets fade from the wing grey into the fin's teal towards the tip */
+  { const SS=sharkSections(lp),sg=L.loft(SS,an),Pp=sg.attributes.position,col=[],y0=SS[0].le[1],y1=3.75,ca=new THREE.Color(C.wing),cb=new THREE.Color(C.fin),k=new THREE.Color();
+    for(let i=0;i<Pp.count;i++){k.lerpColors(ca,cb,smooth(0.12,0.85,(Pp.getY(i)-y0)/(y1-y0)));col.push(k.r,k.g,k.b)}
+    sg.setAttribute('color',new THREE.Float32BufferAttribute(col,3));add(sg,mats.shark);add(L.mirrorZ(sg),mats.shark)}
+  /* belly fairing: a long shallow canoe under the wing box, 1.96 m above the ground at its lowest (ACAP BF2) */
+  add(L.pod(-9,16,()=>-2.15,t=>1.55*Math.pow(Math.sin(Math.PI*t),0.6),t=>2.85*Math.pow(Math.sin(Math.PI*t),0.3),seg,lp?8:28),mats.belly);
+  /* horizontal tail: span 18.79 m, tip trailing edge is the aircraft's aft-most point (66.80 m), tip ≈7.7 m above the ground */
+  const hg=L.loft([{le:[-25.2,1.09,0.3],c:6.6,th:0.1,lk:1,td:[0,1,0]},{le:[-31.34,2.05,9.395],c:2.46,th:0.085,lk:1,td:[0,1,0]}],an);add(hg,mats.wing);add(L.mirrorZ(hg),mats.wing);
+  /* fin: 9.42 m tall, 42° leading edge, 3.04 m tip chord ending 66.61 m from the nose, with a dorsal fillet;
+     its logo is planar-mapped from the side */
+  const vs=[{le:[-16.8,1.6,0],c:14.8,th:0.05},{le:[-23.19,3.3,0],c:8.84,th:0.11},{le:[-30.57,11.5,0],c:3.04,th:0.09}].map(o=>Object.assign(o,{lk:1,td:[0,0,1]}));
+  add(L.loft(vs,an,(x,y)=>[(x-FIN.x0)/(FIN.x1-FIN.x0),(y-FIN.y0)/(FIN.y1-FIN.y0)]),mats.fin);
+  /* engines: Trent XWB, 3.0 m fan, ≈3.9 m nacelle, inlet 21.97 m from the nose, 10.50 m out, ≈0.8 m off the
+     ground; the nacelle sits ahead of the wing and hangs from a pylon that runs back under it */
+  const V=(a)=>a.map(([r,x])=>new THREE.Vector2(r,x));
+  for(const sd of[1,-1]){
+    const eg=new THREE.Group();eg.position.set(5.0,-2.95,10.5*sd);root.add(eg);
+    add(new THREE.LatheGeometry(V([[1.25,0],[1.55,1.0],[1.82,2.4],[1.95,3.8],[1.95,5.0],[1.88,5.7],[1.78,6.0]]),seg).rotateZ(-Math.PI/2),mats.cowl,eg);
+    add(new THREE.LatheGeometry(V([[1.78,6.0],[1.68,6.09],[1.58,6.07],[1.52,5.88],[1.5,5.3]]),seg).rotateZ(-Math.PI/2),mats.lip,eg);
+    add(new THREE.LatheGeometry(V([[1.5,5.3],[1.45,3.0],[1.2,0.4],[1.18,0.02]]),seg).rotateZ(-Math.PI/2),mats.fan,eg);
+    const fan=add(new THREE.CircleGeometry(1.5,seg).rotateY(Math.PI/2),mats.blades,eg);fan.position.x=5.3;
+    const sp=add(new THREE.ConeGeometry(0.52,1.0,seg).rotateZ(-Math.PI/2),mats.lip,eg);sp.position.x=5.8;
+    add(new THREE.LatheGeometry(V([[1.02,0.7],[0.98,0],[0.86,-0.85]]),seg).rotateZ(-Math.PI/2),mats.core,eg);
+    const ring=add(new THREE.RingGeometry(0.6,0.87,seg).rotateY(-Math.PI/2),mats.fan,eg);ring.position.x=-0.85;
+    add(new THREE.LatheGeometry(V([[0.02,-2.3],[0.3,-2.0],[0.55,-1.4],[0.62,-0.85],[0.6,-0.6]]),seg).rotateZ(-Math.PI/2),mats.core,eg);
+    const sh=new THREE.Shape([[9.4,-0.98],[7.4,-0.62],[5.6,-0.48],[0.5,-0.62],[-1.8,-0.82],[-0.6,-1.25],[2.6,-1.35],[5.6,-1.15],[9.4,-1.05]].map(([x,y])=>new THREE.Vector2(x,y)));
+    const pg=new THREE.ExtrudeGeometry(sh,{depth:0.3,bevelEnabled:true,bevelThickness:0.16,bevelSize:0.1,bevelSegments:lp?1:4,curveSegments:4});pg.translate(0,0,-0.15+10.5*sd);add(pg,mats.wing)}
+
+  /* ── moving parts. A mover is a pivot on a hinge line a→b; its angle turns the part about that line. ── */
+  const rodGeo=r=>new THREE.CylinderGeometry(r,r,1,lp?5:10);
+  const P={flaps:[],tabs:[],ails:[],spoilers:[],slats:[],droops:[],mains:[],mdoors:[],ndoorsF:[],ndoorsA:[]};
+  const fn=lp?3:10,sm=lp?2:4,sn=lp?2:6;
+  const wheel=(r,w,par,x,y,z)=>{const t=add(new THREE.CylinderGeometry(r,r,w,seg).rotateX(Math.PI/2),mats.tyre,par);t.position.set(x,y,z);const h=add(new THREE.CylinderGeometry(r*0.55,r*0.55,w+0.03,seg).rotateX(Math.PI/2),mats.gear,par);h.position.set(x,y,z)};
+  for(const W of SIDES){const sd=W.scale.z;
+    /* flaps, and their track fairings: the front half is fixed, the rear half rides on the flap */
+    for(const[z0,z1,kind,fz]of[[3.33,10.07,'i',[7.2]],[10.93,20.97,'o',[13.6,18.8]]]){
+      const f=mv(W,WK.flapHinge(z0,kind),WK.flapHinge(z1,kind));f.put(L.ringLoft([WK.flapRing(z0,kind,fn),WK.flapRing(z1,kind,fn)]),mats.wing);P.flaps.push(f);
+      for(const z of fz){const s=WK.wsec(z),k=WK.cut(s,kind),u=(z-z0)/(z1-z0),hx=f.a[0]+(f.b[0]-f.a[0])*u,hy=f.a[1]+(f.b[1]-f.a[1])*u;
+        const top=s.L(k.tf)+0.1,bot=hy-0.22,ry=(top-bot)/2,cy=(top+bot)/2,rz=0.3,sg=lp?6:14,nx=lp?5:14;
+        const nose=t=>Math.pow(Math.sin(Math.PI/2*Math.min(1,(1-t)/0.5)),0.6),rnd=(t,a)=>Math.sqrt(Math.max(0,Math.min(1,t/a))),tail=t=>Math.pow(Math.sin(Math.PI/2*Math.min(1,t/0.6)),0.8);
+        const fg=L.pod(hx-0.45,s.X(k.tf)+2.4,t=>cy+(1-Math.min(1,(1-t)/0.5))*ry*0.6,t=>ry*rnd(t,0.08)*nose(t),t=>rz*rnd(t,0.08)*nose(t),sg,nx);fg.translate(0,0,z);add(fg,mats.wing,W);
+        const rg=L.pod(s.X(1)-1.5,hx+0.5,t=>cy+(1-t)*0.3,t=>ry*tail(t)*rnd(1-t,0.08),t=>rz*tail(t)*rnd(1-t,0.08),sg,nx);rg.translate(0,0,z);f.put(rg,mats.wing)}}
+    /* spoilers: two over the inner flap, five over the outer */
+    const SP=[[3.35,6.68,'i'],[6.72,10.05,'i']];for(let i=0;i<5;i++){const w=(10-0.16)/5,z0=10.95+i*(w+0.04);SP.push([z0,z0+w,'o'])}
+    for(const[z0,z1,kind]of SP){const m=mv(W,WK.spoilerHinge(z0,kind),WK.spoilerHinge(z1,kind));m.put(L.ringLoft([WK.spoilerRing(z0,kind,sm),WK.spoilerRing(z1,kind,sm)]),mats.wing);P.spoilers.push(m)}
+    /* six slats outboard of the engine, two droop noses inboard (stopping short of the nacelle) */
+    for(let i=0;i<6;i++){const w=(16.8-0.25)/6,z0=11.95+i*(w+0.05),z1=z0+w,m=mv(W,WK.slatCentre(z0),WK.slatCentre(z1));m.put(L.ringLoft([WK.slatRing(z0,sn),WK.slatRing(z1,sn)]),mats.wing);P.slats.push(m)}
+    for(const[z0,z1]of[[3.35,5.92],[5.98,8.55]]){const m=mv(W,WK.droopHinge(z0),WK.droopHinge(z1));m.put(L.ringLoft([WK.slatRing(z0,sn),WK.slatRing(z1,sn)]),mats.wing);P.droops.push(m)}
+
+    /* main gear: main fitting + trunnion, chromed slider (oleo), bogie that pitches, torque links, leg door, side brace */
+    const mg=new THREE.Group();mg.position.set(MG.x,MG.y,MG.z);W.add(mg);
+    add(new THREE.CylinderGeometry(0.24,0.24,2.3,seg),mats.gear,mg).position.y=-1.15;
+    add(new THREE.CylinderGeometry(0.15,0.15,1.3,lp?6:16).rotateZ(Math.PI/2),mats.gear,mg);
+    const sl=new THREE.Group();mg.add(sl);add(new THREE.CylinderGeometry(0.17,0.17,1.75,seg),mats.chrome,sl).position.y=0.875;
+    const bg=new THREE.Group();sl.add(bg);add(new THREE.BoxGeometry(2.5,0.26,0.3),mats.gear,bg);
+    for(const dx of[-MG.bh,MG.bh]){add(new THREE.CylinderGeometry(0.1,0.1,1.95,8).rotateX(Math.PI/2),mats.gear,bg).position.x=dx;for(const dz of[-0.8675,0.8675])wheel(MG.r,0.53,bg,dx,0,dz)}
+    const t1=add(rodGeo(0.06),mats.gear,mg),t2=add(rodGeo(0.06),mats.gear,mg);
+    add(new THREE.BoxGeometry(0.9,2.75,0.04),mats.belly,mg).position.set(0,-1.075,0.29);
+    const b1=add(rodGeo(0.085),mats.gear,W),b2=add(rodGeo(0.085),mats.gear,W);
+    P.mains.push({mg,sl,bg,t1,t2,b1,b2});
+    /* main gear bay in the belly fairing, its door hinged near the keel, and the wing-root channel the leg folds into */
+    const xa=MG.x-1.95,xb=MG.x+1.95,bay=(o)=>(u,v)=>{const x=xa+(xb-xa)*u,z=0.32+2.3*v;return[x,BFy(x,z)-o,z]};
+    add(L.patch(8,6,bay(0.008)),mats.bay,W);
+    const md=mv(W,[xa,BFy(xa,0.32)-0.025,0.32],[xb,BFy(xb,0.32)-0.025,0.32]);md.put(L.patch(8,6,bay(0.025)),mats.belly);P.mdoors.push(md);
+    add(L.patch(4,8,(u,v)=>{const x=MG.x-0.42+0.84*u,z=2.75+2.9*v,s=WK.wsec(z);return[x,s.L((s.p.le-x)/s.c)-0.008,z]}),mats.bay,W);
+    /* nose gear bay: forward doors (sequenced, closed with the gear down) and aft doors (linked to the leg) */
+    const n0=27.35,n1=32.0,nm=29.55,nh=0.68;
+    add(L.patch(10,3,(u,v)=>{const x=n0+(n1-n0)*u,z=nh*v;return[x,FUy(x,z)-0.008,z]}),mats.bay,W);
+    const fuv=p=>{const q=prof(p[0]);return[(p[0]-XT)/(XN-XT),(Math.atan2(sd*p[2]/q.rz,(p[1]-q.cy)/q.ry)/(2*Math.PI)+1)%1]};
+    for(const[x0,x1,arr]of[[nm+0.02,n1,P.ndoorsF],[n0,nm-0.02,P.ndoorsA]]){
+      const d=mv(W,[x0,FUy(x0,nh)-0.025,nh],[x1,FUy(x1,nh)-0.025,nh]);
+      d.put(L.patch(8,3,(u,v)=>{const x=x0+(x1-x0)*u,z=nh*(1-v)+0.006*v;return[x,FUy(x,z)-0.025,z]},fuv),mats.fuse);arr.push(d)}}
+  /* nose gear on the centre line: strut, slider, twin wheels, two-link drag brace */
+  const ng=new THREE.Group();ng.position.set(NG.x,NG.y,0);root.add(ng);
+  add(new THREE.CylinderGeometry(0.16,0.16,2.1,seg),mats.gear,ng).position.y=-1.05;
+  const nsl=new THREE.Group();ng.add(nsl);add(new THREE.CylinderGeometry(0.12,0.12,1.6,seg),mats.chrome,nsl).position.y=0.8;
+  add(new THREE.CylinderGeometry(0.08,0.08,0.95,8).rotateX(Math.PI/2),mats.gear,nsl);
+  for(const dz of[-0.374,0.374])wheel(NG.r,0.395,nsl,0,0,dz);
+  P.nose={ng,nsl,n1:add(rodGeo(0.07),mats.gear),n2:add(rodGeo(0.07),mats.gear)};
+  /* lights: nav (red left, green right, white tail), white strobes, red beacons, logo lights (userData.i = night intensity) */
+  const tp=wingPlan(WTIP),tipY=tp.y+0.12;
+  const Lg={nav:[L.spr(root,'#FF2A2A',tp.le-0.3,tipY,-WTIP-0.2,2.2),L.spr(root,'#22FF66',tp.le-0.3,tipY,WTIP+0.2,2.2),L.spr(root,'#FFFFFF',XT-0.15,prof(XT).cy,0,1.8)],
+    strobe:[L.spr(root,'#FFFFFF',tp.le-1.8,tipY+0.05,-WTIP-0.2,5.5),L.spr(root,'#FFFFFF',tp.le-1.8,tipY+0.05,WTIP+0.2,5.5),L.spr(root,'#FFFFFF',XT-0.25,prof(XT).cy+0.15,0,4.5)],
+    beacon:[L.spr(root,'#FF3030',2,RY+0.08,0,3.2),L.spr(root,'#FF3030',-11,-RY-0.06,0,3.2)],logo:[]};
+  for(const sd of[1,-1]){const s=new THREE.SpotLight('#FFF1D6',0,60,0.75,0.95,1.4);s.userData.i=40;s.position.set(-26.5,2.3,4.8*sd);s.target.position.set(-29.6,6.9,0);root.add(s,s.target);Lg.logo.push(s)}
+  return{root,mats,P,L:Lg}}
+
+/* ───────── pose: s = {alt, th (pitch, rad), bank (rad), g (gear 0 up … 1 down), door (0 … 1), flap, slat (deg), gsp (0 … 1),
+   trim (bogie pitch, deg; optional)} ─────────
+   On the ground the low pair of wheels touches first, the bogie rotates level with the ground, then the oleo
+   compresses (GROUND below the axis at alt 0). Without s.trim the bogie tilts with the gear position alone: level
+   while the gear travels, tilted 12° from 75 % down (a host with the gear lever should drive TRIM like an actuator). */
+const va=new THREE.Vector3(),vb=new THREE.Vector3(),vc=new THREE.Vector3();
+function pose(AC,s){
+  const r=AC.root,P=AC.P,th=s.th||0,alt=s.alt||0,sn=Math.sin(th),cs=Math.cos(th),g=s.g??1,down=g===1;
+  r.position.set(0,alt,0);r.rotation.order='YZX';r.rotation.z=th;r.rotation.x=s.bank||0;
+  /* main gear: in the air the oleo is extended and the bogie hangs at the trim angle */
+  const ang=(1-g)*MG.fold;let Lm=MG.La,beta=(s.trim??TRIM.angle*smooth(TRIM.from,0.94,g))*D2R;
+  if(down){const hb=alt+MG.x*sn+(MG.y-MG.La)*cs-GROUND,ra=beta+th,q=v=>Math.asin(Math.max(-1,Math.min(1,v)));
+    const rho=ra<=0?Math.max(ra,Math.min(0,q((MG.r-hb)/MG.bh))):Math.min(ra,Math.max(0,q((hb-MG.r)/MG.bh)));
+    if(rho===0)Lm=Math.max(MG.Lg,Math.min(MG.La,(alt+MG.x*sn+MG.y*cs-GROUND-MG.r)/cs));beta=rho-th}
+  const by=MG.y-1.55*Math.cos(ang)+0.2*Math.sin(ang),bz=MG.z-1.55*Math.sin(ang)-0.2*Math.cos(ang),bk=L.knee2(BR.z,BR.y,bz,by,BR.l1,BR.l2);
+  const Ay=-2.2,By=-Lm+0.25,hk=Math.sqrt(Math.max(0,0.78*0.78-(Ay-By)*(Ay-By)/4));
+  for(const m of P.mains){m.mg.rotation.x=ang;m.sl.position.y=-Lm;m.bg.rotation.z=beta;
+    L.rod(m.t1,va.set(0.27,Ay,0),vb.set(0.27+hk,(Ay+By)/2,0));L.rod(m.t2,vb,vc.set(0.27,By,0));
+    L.rod(m.b1,va.set(MG.x,BR.y,BR.z),vb.set(MG.x,bk[1],bk[0]));L.rod(m.b2,vb,vc.set(MG.x,by,bz))}
+  /* nose gear */
+  const nang=NG.phi+(1-g)*(NG.fold-NG.phi);
+  const Ln=down?Math.max(NG.Lg,Math.min(NG.La,(alt+NG.x*sn+NG.y*cs-GROUND-NG.r)/Math.cos(NG.phi+th))):NG.La;
+  P.nose.ng.rotation.z=nang;P.nose.nsl.position.y=-Ln;
+  const dx=NG.x+1.5*Math.sin(nang),dy=NG.y-1.5*Math.cos(nang),nk=L.knee2(NBR.x,NBR.y,dx,dy,NBR.l1,NBR.l2);
+  L.rod(P.nose.n1,va.set(NBR.x,NBR.y,0),vb.set(nk[0],nk[1],0));L.rod(P.nose.n2,vb,vc.set(dx,dy,0));
+  /* doors: main and nose-forward doors follow the sequence, nose-aft doors are linked to the leg */
+  const dA=s.door||0;for(const d of P.mdoors)d.set(dA*88*D2R);
+  for(const d of P.ndoorsF)d.set(-dA*84*D2R);
+  for(const d of P.ndoorsA)d.set(-clamp01(g/0.15)*84*D2R);
+  /* high lift: flaps about their dropped hinges, spoilers droop with them (or stand up as ground spoilers) */
+  const fa=(s.flap||0)*D2R,sa=(s.slat||0)*D2R,gs=s.gsp||0;
+  for(const f of P.flaps)f.set(fa);
+  for(const m of P.spoilers)m.set((1-gs)*0.25*fa-gs*50*D2R);
+  for(const m of P.slats)m.set(-sa);
+  for(const m of P.droops)m.set(-0.85*sa)}
+/* CONF → slats / flaps in degrees. Approximate: the A350 FCOM has the exact values. */
+const CONF={0:[0,0],1:[20,0],'1F':[20,10],2:[23,16],3:[23,24],4:[24,37]};
+return{name:'A350-900',type:'A359',reg,XN,XT,LEN,SPAN:2*WSPAN,GROUND,MG,NG,CONF,TRIM,
+  RATE:{slat:1.6,flap:1.8,doorOpen:0.55,doorClose:0.45,gearUp:1/6,gearDown:1/8.5,rotate:8,climb:8},
+  VIEWS:{chase:[-64,19,34],side:[4,4,96],front:[62,8,40],top:[-2,120,0.01]},prof,build,pose}}
 
 /* ===== Backup PFD › synthetic vision =====
    Behind the attitude, the ground as it lies ahead: drawn from the terrain tiles terrain.js reads (Mapzen / AWS), from
@@ -16272,6 +17155,8 @@ function cbHeroLive(){const x=O(),tz=cbDtz(),m=cbDv()?null:decodeMetar(S(x.w&&x.
   return A.join("")}
 function cbHeroPaint(){const mid=$("#cbMid");if(!mid)return;if(CB.intro){if(mid._h!==""){mid._h="";mid.innerHTML=""}return}const key=O().id+"|"+cbHeroKick()+"|"+CB_PRE.includes(CB.ph)+"|"+S(cbDst().icao_code);let pg=mid.querySelector(".cb-hero");
   if(!pg||mid._wid!==key){mid._h=null;mid._wid=key;mid.innerHTML=cbHeroPage();pg=mid.querySelector(".cb-hero");cbHeroFit(pg);if(CB.typedK!==key){CB.typedK=key;cbType(pg.querySelector(".cb-ht"))}}
+  /* the name settles once the airport list arrives (on a first open it can come after the page): the plan's airport name, then the city */
+  const t=pg.querySelector("h1"),cn=cbCity(cbDst());if(t&&t.dataset.t!==cn){t.dataset.t=cn;t.textContent=cn;cbHeroFit(pg)}
   const g=pg.querySelector(".cb-hlive"),h=cbHeroLive();if(g&&g._h!==h){g._h=h;g.innerHTML=h}}
 /* the destination's name as large as fits: its longest word measured, the size brought down to the width */
 function cbHeroFit(pg){const h=pg&&pg.querySelector("h1"),mid=$("#cbMid");if(!h||!mid)return;
@@ -18434,7 +19319,7 @@ async function oflRun(){if(OFL.busy||!oflCan())return;if(!navigator.onLine){toas
     /* 1: the EFB itself, the libraries, and the flight's data lists */
     const app=(document.querySelector('script[src*="app-"]')||{}).src,L=[{u:oflScope()},{u:app},{u:new URL("manifest.webmanifest",location.href).href},{u:new URL("apple-touch-icon.png",location.href).href},
       {u:"https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"},{u:"https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"},
-      {u:"https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.js"}].filter(q=>q.u);
+      {u:"https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.js"},{u:M3A_URL}].filter(q=>q.u);
     const css=(document.querySelector('link[rel="stylesheet"][href*="fonts.googleapis"]')||{}).href;if(css)L.push({u:css});
     if(B){apts.forEach(ic=>{L.push({u:B+"/api/efb/charts?icao="+encodeURIComponent(ic)},{u:B+"/api/efb/airport?icao="+encodeURIComponent(ic)},{u:B+"/api/efb/airport-layout?icao="+encodeURIComponent(ic)})});
       L.push({u:B+"/api/efb/apts?set=a"},{u:B+"/api/efb/apts?set=b"},{u:B+"/api/efb/fir"},{u:B+"/api/efb/fir?v=3"});

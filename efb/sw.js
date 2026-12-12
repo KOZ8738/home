@@ -14,7 +14,7 @@ const OFF_API = /^\/api\/efb\/(charts|chart-pdf|navproc|airport|airport-layout|o
 function offWant(u) {
   if (u.origin === self.location.origin) { const p = new URL(self.registration.scope).pathname; return u.pathname.startsWith(p) && !u.pathname.startsWith(p + 'music/'); }
   if (u.hostname === 'efb-api.koz8738.com') return OFF_API.test(u.pathname + u.search);
-  if (u.hostname === 'cdnjs.cloudflare.com') return /^\/ajax\/libs\/(pdf\.js|maplibre-gl)\//.test(u.pathname);
+  if (u.hostname === 'cdnjs.cloudflare.com') return /^\/ajax\/libs\/(pdf\.js|maplibre-gl|three\.js)\//.test(u.pathname);
   return u.hostname === 'tiles.openfreemap.org' || u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com';
 }
 /* a saved whole file answers a byte-range request (the chart viewer reads big PDFs in pieces) */

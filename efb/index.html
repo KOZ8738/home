@@ -785,7 +785,8 @@ i.by-pm,i.by-fo{background:color-mix(in srgb,var(--bronze) 18%,transparent);colo
 html.pwa-ios{height:100%!important;overflow:hidden;padding:0!important}
 html.pwa-ios body{position:fixed;inset:0;width:auto;height:auto;padding-top:var(--sat,0px);overflow:hidden}
 html.pwa-ios body::before{height:var(--sat,0px)}
-html.pwa-ios:not(.x-in) body{padding-top:0}
+html.pwa-ios:not(.x-in){background:var(--wp4)}
+html.pwa-ios:not(.x-in) body{padding-top:0;background:var(--wp1)}
 html.pwa-ios:not(.x-in) body::before{height:0;background:transparent}
 html.pwa-ios:not(.x-in) .screen{--sbh:var(--sat,0px)}
 html.pwa-ios .home .dockwrap{padding-bottom:max(12px,calc(var(--sab,0px) - 12px))}

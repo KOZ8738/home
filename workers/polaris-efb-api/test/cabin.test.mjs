@@ -252,7 +252,7 @@ await test('closed (the default): the page shows, the state says off, a claim is
 await test('a wrong code: the page is a 404 page of its own, state, claim, leave and qr.svg 404, the window closed 4004', async () => {
   const W = mkWorld(); await open(W); const v = viewer(), bad = 'zzzzzz2345';
   const pg = await call(W, v, '', { code: bad }); assert.equal(pg.status, 404); assert.match(pg.headers.get('Content-Type'), /text\/html/);
-  const body = await pg.text(); assert.match(body, /not valid/); assert.equal(body.includes('<script'), false);
+  const body = await pg.text(); assert.match(body, /登機連結無效/); assert.equal(body.includes('<script'), false);
   assert.equal((await call(W, v, 'state', { code: bad })).status, 404);
   assert.equal((await call(W, v, 'claim', { code: bad, method: 'POST', body: { seat: '1A' } })).status, 404);
   assert.equal((await call(W, v, 'leave', { code: bad, method: 'POST', body: {} })).status, 404);
@@ -739,7 +739,7 @@ await test('the page itself: seated, its window plays the pilot\'s camera; Broad
   const v = viewer(), P = await page(W, v);
   await P.run(0); assert.equal(P.el('#board').hidden, false); assert.equal(P.el('#seated').hidden, true);
   P.el('#nick').value = 'Mango'; P.seat('23A'); P.click('claim'); await P.run(0);
-  assert.equal(P.el('#seated').hidden, false); assert.match(P.el('#msg').textContent, /Welcome aboard, seat 23A/);
+  assert.equal(P.el('#seated').hidden, false); assert.match(P.el('#msg').textContent, /已入座 23A/);
   const s1 = P.ws(); assert.equal(s1.readyState, 1); assert.equal(s1.chan, 'pilot:PAW0006'); assert.equal(P.sockets.length, 1);
   await W.relay('pilot:PAW0006').webSocketMessage(pp, frame({ cam: 2, seq: 1 })); await P.run(50);
   assert.ok(P.drawn >= 1, 'the picture is painted'); assert.equal(P.el('#live').hidden, false);
@@ -767,7 +767,7 @@ await test('the page itself: its camera off for 30 s, the window asks again wher
   const s1 = P.ws(); assert.equal(s1.readyState, 1); assert.equal(s1.chan, 'cam');
   await P.run(25_000); assert.equal(P.ws(), s1, 'not yet');
   await P.run(6000); const s2 = P.ws(); assert.notEqual(s2, s1); assert.equal(s1.readyState, 3); assert.equal(s2.readyState, 1);
-  assert.match(P.el('#ph').textContent, /not on yet/);
+  assert.match(P.el('#ph').textContent, /等待窗景畫面/);
   /* a refusal for too many requests: the page waits, then connects */
   const take = W.cabin.take; W.cabin.take = (kind, iph, now) => (kind === 'gate' ? false : take.call(W.cabin, kind, iph, now));
   s2.srv.close(4012, GUEST_MOVED); await P.run(400);
@@ -816,11 +816,22 @@ await test('a seat whose page keeps asking outlives the object leaving memory be
   W.cabinCtx.storage.put = put; assert.equal(puts.filter((k) => k === 'st').length, 1);
 });
 
-await test('the window page on small phones: a widebody\'s wings narrower below 400px, the seats smaller below 350px, nothing wider than the screen', () => {
-  assert.match(CABIN_HTML, /@media\(max-width:400px\)\{\.wb \.wing\{width:26px\}\.wb \.wing\.l\{left:-27px\}\.wb \.wing\.r\{right:-27px\}\}/);
-  assert.match(CABIN_HTML, /@media\(max-width:350px\)\{\.row\{gap:2px\}/);
+await test('the window page on small phones: a widebody\'s middle seats and aisles narrower, the wings only on a computer, nothing wider than the screen', () => {
+  assert.match(CABIN_HTML, /\.fus\.wb\{--md:16px;--ai:16px;--g:2px;--fp:8px\}/);
+  const wide = CABIN_HTML.indexOf('@media(min-width:860px)'), wing = CABIN_HTML.indexOf('.row.wg::before,.row.wg::after{');
+  assert.ok(wide > 0 && wing > wide, 'the wings are drawn only on a computer');
   assert.match(CABIN_HTML, /main\{[^}]*overflow-x:clip\}/);
-  /* (measured in a browser at 360 and 320 px, both layouts: the page's scrollWidth is the screen's, the wings inside it) */
+  /* (measured in a browser at 390, 360 and 320 px, both layouts: the page's scrollWidth is the screen's) */
+});
+
+await test('the window page\'s look: flat (no gradients, glows, blurs or pulsing), one typeface, Chinese only, the logo once, the real QR code', () => {
+  const css = CABIN_HTML.match(/<style>([\s\S]*?)<\/style>/)[1];
+  for (const x of ['gradient', 'backdrop-filter', 'box-shadow', 'body::before', 'body::after', '@keyframes', 'Marcellus', 'IBM Plex Mono']) assert.equal(CABIN_HTML.includes(x), false, x);
+  assert.equal(/shadow[^;}]*\b0 0 \d+px/.test(css), false, 'no outer glow');
+  assert.match(CABIN_HTML, /family=Jost:wght@400;500;600&display=swap/);
+  assert.equal(CABIN_HTML.match(/<svg class="logo"/g).length, 1);
+  for (const x of ['Welcome', 'Boarding', 'Seat ', 'Window', 'Claim', 'Depart', 'Arrive', 'Passenger', 'Standby', 'Connecting']) assert.equal(CABIN_HTML.includes(x), false, x);
+  assert.ok(PAGE_JS.includes('/qr.svg" alt="分享靠窗座 QR Code" width="88" height="88"'));
 });
 
 /* ---- 8. the relay's guest: one camera, nothing else ---- */
@@ -992,7 +1003,7 @@ await test('the window page: well formed, its one script parses, every element i
 
 await test('the overlay (OBS): the window seat\'s badge, and its script parses; the Broadcast card on the admin page: its fields, and every script parses', async () => {
   const u = new URL(ORIGIN + '/live/o/' + 'a'.repeat(24)), ov = await (await deskPublic(new Request(u), u, {})).text();
-  assert.match(ov, /<div id="spot" class="glass" hidden>/); assert.match(ov, /id="spotS"/); assert.match(ov, /id="spotN"/); assert.match(ov, /Window view/);
+  assert.match(ov, /<div id="spot" class="glass" hidden>/); assert.match(ov, /id="spotS"/); assert.match(ov, /id="spotN"/); assert.match(ov, /<small>全民靠窗座<\/small>/);
   const OL = scriptsOf(ov); assert.ok(OL.length >= 1 && OL.some((s) => s.includes('SPOT')));
   for (const s of OL) assert.doesNotThrow(() => new vm.Script(s, { filename: 'overlay-inline.js' }));
   for (const id of ['bcCab', 'cbOn', 'cbFlight', 'cbFrom', 'cbTo', 'cbAc', 'cbLay', 'cbL', 'cbR', 'cbMax', 'cbSave', 'cbReset', 'cbUrl', 'cbCopy', 'cbQrB', 'cbNew', 'cbQr', 'cbSpot', 'cbPax'])

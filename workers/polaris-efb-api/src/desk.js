@@ -19,9 +19,9 @@
    Not kept: OBS's pictures (the last of each scene, in memory only), its numbers, the last 100 events (in memory).
    Cabin Window Seats (cabin.js, Dec 2026) asks the desk two things, from inside the Worker only:
      GET  https://desk/cabin               -> { on, pilot, fl: { alt, gs, ph } | null, flAt }   whose cameras the window
-                                              seats show (the streaming pilot, Option A) and the strip under the window
-     POST https://desk/spot { spot: { seat, name, side } | null }   the seat the director put on the overlay ("WINDOW
-                                              VIEW · SEAT 23A · <nickname>"), or none; kept in storage (spot) so the
+                                              seats show (the streaming pilot, Option A), and its numbers (the state's fl)
+     POST https://desk/spot { spot: { seat, name, side } | null }   the seat the director put on the overlay
+                                              ("全民靠窗座" over "23A · <nickname>"), or none; kept in storage (spot) so the
                                               overlay still shows it after the desk was away from memory
    Black Box Theater (Dec 2026): Polaris Navdata's instant replay of the landing (its replay.js) tells the desk
      { t:'replay', on:true, vs, g, dur, cam } when it goes on air in OBS and { t:'replay', on:false } when it ends; the
@@ -477,8 +477,6 @@ export class LiveDesk {
 /* ---- the overlay page, for OBS's Browser source (1920 × 1080, transparent). ?demo=1 shows made-up numbers, to place
    it in OBS before the flight ---- */
 const LOGO = ((ADMIN_HTML.match(/<svg class="logo"[\s\S]*?<\/svg>/) || [''])[0]).replace('class="logo"', 'class="logo" aria-label="Polaris Airways"');
-/* the window seat's badge (Cabin Window Seats, cabin.js) in the cabin page's own look, the Polaris compass star on it */
-const SPOT_STAR = 'url("data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#1B1510" d="M12 .5 13.25 10.1 16.6 7.4 13.9 10.75 21 12 13.9 13.25 16.6 16.6 13.25 13.9 12 23.5 10.75 13.9 7.4 16.6 10.1 13.25 3 12 10.1 10.75 7.4 7.4 10.75 10.1Z"/></svg>') + '")';
 const OVERLAY_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <title>Polaris Airways · broadcast overlay</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&family=Marcellus&display=swap" rel="stylesheet">
@@ -508,13 +506,10 @@ html,body{margin:0;width:100vw;height:100vh;overflow:hidden;background:transpare
 #map .maplibregl-ctrl-attrib{font-size:.55rem;background:rgba(8,14,28,.55);color:#9FB4D0}#map .maplibregl-ctrl-attrib a{color:#9FB4D0}
 #map .maplibregl-ctrl-attrib-button{display:none}
 #map.off{visibility:hidden}
-#spot{position:absolute;left:3rem;top:6.4rem;display:flex;align-items:center;gap:1.05rem;padding:.7rem 1.7rem .7rem .8rem;border-radius:.9rem;border:1px solid rgba(195,164,135,.55);background:linear-gradient(135deg,rgba(17,50,56,.94),rgba(6,20,23,.93));box-shadow:0 .4rem 1.8rem rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.07);animation:spin .5s ease-out both}
-#spot::before{content:"";position:absolute;left:1.4rem;right:1.4rem;top:-1px;height:1px;background:linear-gradient(90deg,transparent,rgba(230,208,185,.95),transparent)}
-#spot .win{flex:none;position:relative;width:2.3rem;height:3.05rem;padding:.22rem;border-radius:46%/38%;background:radial-gradient(ellipse at 50% 28%,#3A5458,#17292C);box-shadow:0 0 0 1px rgba(195,164,135,.85),0 .2rem .6rem rgba(0,0,0,.5)}
-#spot .win i{display:block;width:100%;height:100%;border-radius:46%/38%;background:linear-gradient(#C9B39F,#C9B39F) 50% 21%/38% 2px no-repeat,linear-gradient(180deg,#1D3539 0 25%,#A8DAE0 25%,#62ABB4 62%,#2C6D76);box-shadow:inset 0 0 0 1px rgba(195,164,135,.5),inset 0 .2rem .4rem rgba(0,0,0,.35)}
-#spot .win::after{content:"";position:absolute;right:-.5rem;top:-.4rem;width:1.1rem;height:1.1rem;border-radius:50%;background:${SPOT_STAR} 50% 50%/64% no-repeat,linear-gradient(180deg,#E6D0B9,#B08F72);box-shadow:0 .1rem .35rem rgba(0,0,0,.55)}
-#spot small{display:block;font:600 .76rem/1.2 Jost,system-ui,sans-serif;letter-spacing:.24em;text-transform:uppercase;color:#C3A487}
-#spot b{display:block;margin-top:.22rem;font:400 1.75rem/1.2 Marcellus,Georgia,serif;color:#F2EDE6;white-space:nowrap;max-width:36rem;overflow:hidden;text-overflow:ellipsis}#spot b span{color:#E6D0B9}#spot b em{font:500 1.4rem/1 Jost,system-ui,sans-serif;font-style:normal;color:#CFDCDC}
+/* the window seat on air (Cabin Window Seats, cabin.js): a card like the others, its label and the seat with its nickname */
+#spot{position:absolute;left:3rem;top:6.4rem;padding:.75rem 1.4rem .85rem;animation:spin .5s ease-out both}
+#spot small{display:block;font:500 .8rem/1.2 Jost,"PingFang TC","Microsoft JhengHei",system-ui,sans-serif;color:#9FB4D0}
+#spot b{display:block;margin-top:.3rem;font:500 1.6rem/1.2 Jost,"PingFang TC","Microsoft JhengHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;color:#fff;white-space:nowrap;max-width:36rem;overflow:hidden;text-overflow:ellipsis}#spot b em{font-style:normal}
 @keyframes spin{from{opacity:0;transform:translateX(-1.5rem)}to{opacity:1;transform:none}}
 #rp{position:absolute;left:50%;top:2.6rem;transform:translateX(-50%);display:flex;align-items:center;gap:1.3rem;padding:.7rem 1.6rem .7rem .8rem;border-radius:999px;animation:rpIn .45s cubic-bezier(.2,.9,.3,1.2) both}
 #rp .tag{display:flex;align-items:center;gap:.6rem;background:linear-gradient(135deg,#E2B86A,#B8873A);color:#0B1426;border-radius:999px;padding:.38rem 1rem .38rem .8rem;font:600 1.05rem/1.2 Jost,system-ui,sans-serif;letter-spacing:.2em}
@@ -527,7 +522,7 @@ html,body{margin:0;width:100vw;height:100vh;overflow:hidden;background:transpare
 </style></head><body>
 <div id="live" hidden><div class="pill"><i></i>LIVE</div>${LOGO}</div>
 <div id="rp" class="glass" hidden><div class="tag"><i></i>INSTANT REPLAY</div><div class="n"><span id="rpV">—</span><small>fpm</small></div><div class="sep"></div><div class="n"><span id="rpG">—</span><small>G</small></div><span class="cam" id="rpC"></span></div>
-<div id="spot" class="glass" hidden><div class="win"><i></i></div><div><small>Window view · 全民靠窗座</small><b>Seat <span id="spotS"></span><em id="spotN"></em></b></div></div>
+<div id="spot" class="glass" hidden><small>全民靠窗座</small><b><span id="spotS"></span><em id="spotN"></em></b></div>
 <div id="map" class="off"></div>
 <div id="lt" hidden><div class="bar"></div><div class="in glass"><small>Polaris Airways</small><b id="ltT"></b><span id="ltS"></span></div></div>
 <div id="data" class="glass" hidden></div>

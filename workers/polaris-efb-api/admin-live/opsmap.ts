@@ -164,8 +164,6 @@ function baseStyle(dark: boolean): Record<string, unknown> {
 }
 
 /* ---------- layers that can be switched ---------- */
-/** the note on a VATSIM aircraft */
-const vsNote = (p: Record<string, unknown>): string => `<b>${esc(String(p.c))}</b>${p.ac ? ' · ' + esc(String(p.ac)) : ''}<br>${esc(String(p.dep || '····'))} → ${esc(String(p.arr || '····'))}<br>${+(p.g as number) < 50 ? 'On the ground' : esc(lvl(+(p.a as number))) + ' · ' + Math.round(+(p.g as number)) + ' kt'}<br><small>VATSIM</small>`;
 type Lay = 'radar' | 'sig' | 'fir' | 'wx' | 'vatsim';
 const LAYS: [Lay, string][] = [['radar', 'Weather radar'], ['sig', 'SIGMETs and AIRMETs'], ['fir', 'FIR boundaries'], ['wx', 'Airport weather'], ['vatsim', 'VATSIM traffic']];
 const LAY_KEY = 'pmMapLayers';
@@ -818,6 +816,8 @@ export class OpsMap implements MapApi {
 }
 
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+/** the note on a VATSIM aircraft */
+const vsNote = (p: Record<string, unknown>): string => `<b>${esc(String(p.c))}</b>${p.ac ? ' · ' + esc(String(p.ac)) : ''}<br>${esc(String(p.dep || '····'))} → ${esc(String(p.arr || '····'))}<br>${+(p.g as number) < 50 ? 'On the ground' : esc(lvl(+(p.a as number))) + ' · ' + Math.round(+(p.g as number)) + ' kt'}<br><small>VATSIM</small>`;
 
 function injectCss(): void {
   if (document.getElementById('lvMapCss')) return;

@@ -164,6 +164,8 @@ function baseStyle(dark: boolean): Record<string, unknown> {
 }
 
 /* ---------- layers that can be switched ---------- */
+/** the note on a VATSIM aircraft */
+const vsNote = (p: Record<string, unknown>): string => `<b>${esc(String(p.c))}</b>${p.ac ? ' · ' + esc(String(p.ac)) : ''}<br>${esc(String(p.dep || '····'))} → ${esc(String(p.arr || '····'))}<br>${+(p.g as number) < 50 ? 'On the ground' : esc(lvl(+(p.a as number))) + ' · ' + Math.round(+(p.g as number)) + ' kt'}<br><small>VATSIM</small>`;
 type Lay = 'radar' | 'sig' | 'fir' | 'wx' | 'vatsim';
 const LAYS: [Lay, string][] = [['radar', 'Weather radar'], ['sig', 'SIGMETs and AIRMETs'], ['fir', 'FIR boundaries'], ['wx', 'Airport weather'], ['vatsim', 'VATSIM traffic']];
 const LAY_KEY = 'pmMapLayers';
@@ -283,6 +285,8 @@ export class OpsMap implements MapApi {
   private spinRaf = 0;
   private lastTouch = 0;
   private popup: ML = null;
+  /** the VATSIM callsign whose note is open: it follows the aircraft on each VATSIM update and closes when it leaves */
+  private popVs: string | null = null;
   private timers: number[] = [];
   private ro: ResizeObserver | null = null;
   private mo: MutationObserver | null = null;
@@ -444,7 +448,7 @@ export class OpsMap implements MapApi {
       const ac = hit(e.point, ['atc-t', 'atc-ta'], 4);
       if (ac.length) { this.note(e.lngLat, this.atcNote(String(ac[0].properties.k))); return; }
       const v = hit(e.point, ['vs-ac', 'vs-gnd']);
-      if (v.length) { const p = v[0].properties; this.note(v[0].geometry.coordinates, `<b>${esc(p.c)}</b>${p.ac ? ' · ' + esc(p.ac) : ''}<br>${esc(p.dep || '····')} → ${esc(p.arr || '····')}<br>${p.g < 50 ? 'On the ground' : esc(lvl(+p.a)) + ' · ' + Math.round(+p.g) + ' kt'}<br><small>VATSIM</small>`); return; }
+      if (v.length) { const p = v[0].properties; this.note(v[0].geometry.coordinates, vsNote(p)); this.popVs = String(p.c); return; }
       const s = hit(e.point, ['sig-f']);
       // a controller's area under the tap (the smallest), unless a SIGMET there is smaller still
       const af = m.getLayer('atc-f') ? m.queryRenderedFeatures(e.point, { layers: ['atc-f'] }) : [];
@@ -460,7 +464,10 @@ export class OpsMap implements MapApi {
   }
   private note(at: unknown, html: string): void {
     this.popup?.remove();
-    this.popup = new this.lib.Popup({ closeButton: true, maxWidth: '320px', className: 'lv-pop' }).setLngLat(at).setHTML(html).addTo(this.map);
+    this.popVs = null;
+    const pop = new this.lib.Popup({ closeButton: true, maxWidth: '320px', className: 'lv-pop' }).setLngLat(at).setHTML(html).addTo(this.map);
+    pop.on('close', () => { if (this.popup === pop) { this.popup = null; this.popVs = null; } });
+    this.popup = pop;
   }
 
   /* ---------- the layer switches ---------- */
@@ -626,7 +633,14 @@ export class OpsMap implements MapApi {
   /** VATSIM traffic, less the Polaris flights (those are drawn as ours) */
   private drawVatsim(): void {
     const ours = new Set(this.flights.map((f) => f.callsign));
-    this.setData('vs', fc(this.on.vatsim ? (this.vs as { properties: { c: string } }[]).filter((f) => !ours.has(f.properties.c)) : []));
+    const shown = this.on.vatsim ? (this.vs as { geometry: { coordinates: LL }; properties: { c: string } }[]).filter((f) => !ours.has(f.properties.c)) : [];
+    this.setData('vs', fc(shown));
+    // an open VATSIM note moves with its aircraft and shows the new level and speed; gone from the feed (or drawn as ours, or the layer off): it closes
+    if (this.popVs && this.popup?.isOpen?.()) {
+      const f = shown.find((x) => x.properties.c === this.popVs);
+      if (f) this.popup.setLngLat(f.geometry.coordinates).setHTML(vsNote(f.properties as Record<string, unknown>));
+      else this.popup.remove();
+    }
   }
 
   /* ---------- VATSIM controllers (with the VATSIM traffic layer) ---------- */

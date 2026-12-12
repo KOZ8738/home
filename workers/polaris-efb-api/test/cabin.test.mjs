@@ -621,16 +621,20 @@ await test('requests are limited a network (state: 120 at once, then 5 a second)
    refusal), its timers on the test's clock (P.run(ms)), and WebCodecs stood in for when asked */
 const PAGE_JS = [...CABIN_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
 const ownerOf = (W, srv) => { for (const [ch, o] of W.relays) if (o.ctx.getWebSockets().includes(srv)) return { ch, relay: o.relay }; return null; };
-async function page(W, v, { webcodecs = false } = {}) {
-  const P = { sockets: [], drawn: 0, decoders: [], errors: [], reloads: 0, timers: [], tid: 0, pending: new Set() };
-  const els = new Map(), HIDDEN = new Set(['#drawer', '#live', '#closed', '#board', '#seated']), on = {};
+async function page(W, v, { webcodecs = false, ext = null, audio = false } = {}) {
+  const P = { sockets: [], drawn: 0, decoders: [], errors: [], reloads: 0, timers: [], tid: 0, pending: new Set(), drawCalls: [], ctxs: [], audios: [], ext: [], paths: [] };
+  const els = new Map(), HIDDEN = new Set(['#drawer', '#live', '#closed', '#board', '#seated', '#pMap', '#pAud', '#pDin', '#pGame', '#audOn', '#plC', '#g2K', '#tvW', '#tvX', '#tvGo']), on = {};
+  /* a canvas's 2D context: drawImage counted (the window), every other call kept by name (the Flight Map) */
+  const ctx2d = () => new Proxy({ drawImage: () => { P.drawn++; } }, {
+    get: (t, k) => (k in t ? t[k] : typeof k === 'string' ? (...a) => { P.drawCalls.push([k, ...a]); } : t[k]),
+    set: (t, k, x) => { t[k] = x; P.drawCalls.push(['=' + String(k), x]); return true; } });
   const el = (sel) => {
     let e = els.get(sel); if (e) return e;
     const attrs = {}, cls = new Set();
-    e = { sel, textContent: '', innerHTML: '', hidden: HIDDEN.has(sel), value: '', disabled: false, className: '', width: 0, height: 0,
+    e = { sel, textContent: '', innerHTML: '', hidden: HIDDEN.has(sel), value: '', disabled: false, className: '', width: 0, height: 0, cls,
       style: { setProperty() {} }, setAttribute: (k, x) => { attrs[k] = String(x); }, getAttribute: (k) => (k in attrs ? attrs[k] : null),
       classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c) }, addEventListener() {}, setPointerCapture() {},
-      getBoundingClientRect: () => ({ width: 300, height: 420, top: 0, left: 0 }), getContext: () => ({ drawImage: () => { P.drawn++; } }) };
+      getBoundingClientRect: () => ({ width: 300, height: 420, top: 0, left: 0 }), getContext: () => ctx2d() };
     els.set(sel, e); return e;
   };
   const track = (p) => { P.pending.add(p); p.then(() => P.pending.delete(p), () => P.pending.delete(p)); return p; };
@@ -638,7 +642,10 @@ async function page(W, v, { webcodecs = false } = {}) {
   const clear = (id) => { P.timers = P.timers.filter((t) => t.id !== id); };
   const store = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, x) => { m.set(k, String(x)); }, removeItem: (k) => { m.delete(k); } }; };
   const fetch = (path, o = {}) => track((async () => {
-    const h = { 'CF-Connecting-IP': v.ip, ...(o.headers || {}) }; if (v.cid) h.Cookie = 'pcab=' + v.cid;
+    /* another site (the Polaris Sound playlist): ext answers, or the network is down */
+    if (/^https?:/.test(path)) { P.ext.push({ url: path, o }); if (!ext) throw new TypeError('Failed to fetch'); return ext(path, o); }
+    P.paths.push((o.method || 'GET') + ' ' + path);
+    const h ={ 'CF-Connecting-IP': v.ip, ...(o.headers || {}) }; if (v.cid) h.Cookie = 'pcab=' + v.cid;
     if (o.method === 'POST') Object.assign(h, { Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' });
     const req = new Request(ORIGIN + path, { method: o.method || 'GET', headers: h, body: o.body });
     const r = await cabinPublic(req, new URL(req.url), W.env);
@@ -672,10 +679,33 @@ async function page(W, v, { webcodecs = false } = {}) {
   }
   const sb = { document: { hidden: false, querySelector: el, addEventListener: (t, f) => { on[t] = f; } },
     location: { pathname: '/live/cabin/' + W.code, protocol: 'https:', host: 'efb-api.example', reload: () => { P.reloads++; } },
-    sessionStorage: store(), localStorage: store(), fetch, WebSocket, Date, ArrayBuffer, Uint8Array, DataView, Blob, console,
+    sessionStorage: store(), localStorage: store(), fetch, WebSocket, Date, ArrayBuffer, Uint8Array, DataView, Blob, URL, console,
     setTimeout: (f, ms) => later(f, ms, 0), setInterval: (f, ms) => later(f, ms, ms), clearTimeout: clear, clearInterval: clear,
     requestAnimationFrame: (f) => later(f, 16, 0), performance: { now: () => NOW }, devicePixelRatio: 1,
     createImageBitmap: async () => ({ width: 960, height: 540, close() {} }) };
+  if (audio) {
+    /* Web Audio and <audio>, stood in for: the nodes made and joined, the master gain's level, the context's state */
+    const param = () => ({ value: 0, cancelScheduledValues() {}, setValueAtTime(x) { this.value = x; }, setTargetAtTime(x) { this.value = x; } });
+    const node = (kind, x) => ({ kind, to: [], started: false, connect(n) { this.to.push(n); }, start() { this.started = true; }, ...x });
+    sb.AudioContext = class {
+      constructor() { this.state = 'running'; this.currentTime = 0; this.sampleRate = 8000; this.destination = { kind: 'out' }; this.nodes = []; P.ctxs.push(this); }
+      add(n) { this.nodes.push(n); return n; }
+      createBuffer(ch, n) { const d = Array.from({ length: ch }, () => new Float32Array(n)); return { length: n, getChannelData: (i) => d[i] }; }
+      createBufferSource() { return this.add(node('src', { buffer: null, loop: false })); }
+      createBiquadFilter() { return this.add(node('biquad', { type: '', frequency: param(), Q: param(), gain: param() })); }
+      createGain() { return this.add(node('gain', { gain: param() })); }
+      createOscillator() { return this.add(node('osc', { type: 'sine', frequency: param() })); }
+      resume() { this.state = 'running'; return Promise.resolve(); }
+      suspend() { this.state = 'suspended'; return Promise.resolve(); }
+      close() { this.state = 'closed'; return Promise.resolve(); }
+    };
+    sb.Audio = class {
+      constructor() { this.l = {}; this.paused = true; this.src = ''; this.volume = 1; P.audios.push(this); }
+      addEventListener(t, f) { this.l[t] = f; } getAttribute(k) { return k === 'src' && this.src ? this.src : null; }
+      play() { this.paused = false; if (this.l.play) this.l.play(); return Promise.resolve(); }
+      pause() { if (this.paused) return; this.paused = true; if (this.l.pause) this.l.pause(); }
+    };
+  }
   if (webcodecs) {
     sb.VideoDecoder = class { constructor(o) { this.o = o; this.state = 'unconfigured'; this.decodeQueueSize = 0; this.chunks = []; P.decoders.push(this); } configure(c) { this.codec = c.codec; this.state = 'configured'; } decode(ch) { if (this.state !== 'configured') throw new Error('closed'); this.chunks.push(ch); } close() { this.state = 'closed'; } };
     sb.EncodedVideoChunk = class { constructor(o) { Object.assign(this, o); } };
@@ -700,10 +730,15 @@ async function page(W, v, { webcodecs = false } = {}) {
     }
     NOW = Math.max(NOW, end); await settle();
   };
-  const button = (id, seat, inMap) => ({ id, disabled: false, getAttribute: (k) => (k === 'data-seat' ? seat || null : null), closest: (s) => (s === '#map' && inMap ? {} : null) });
+  const button = (id, seat, inMap, data = {}) => ({ id, disabled: false, getAttribute: (k) => (k === 'data-seat' ? seat || null : k in data ? String(data[k]) : null), closest: (s) => (s === '#map' && inMap ? {} : null) });
   P.click = (id) => on.click({ target: { closest: (s) => (s === 'button' ? button(id) : null) } });
   P.seat = (seat) => on.click({ target: { closest: (s) => (s === 'button' ? button('', seat, true) : null) } });
-  P.el = el; P.ws = () => P.sockets.at(-1);
+  /* a button known by its data- (the seatback's): P.tap({ 'data-tab': 'map' }) */
+  P.tap = (data, id = '') => on.click({ target: { closest: (s) => (s === 'button' ? button(id, '', false, data) : null) } });
+  P.tab = (t) => P.tap({ 'data-tab': t });
+  /* a key pressed, on the page or in a field (tagName) */
+  P.key = (key, tagName = 'BODY') => { const e = { key, target: { tagName }, prevented: false, preventDefault() { this.prevented = true; } }; on.keydown(e); return e; };
+  P.on = on; P.sb = sb; P.el = el; P.ws = () => P.sockets.at(-1);
   return P;
 }
 function h264({ cam = 2, seq, key = false }) {
@@ -869,6 +904,278 @@ await test('a seat whose page keeps asking outlives the object leaving memory be
   const puts = [], put = W.cabinCtx.storage.put; W.cabinCtx.storage.put = async (k, x) => { puts.push(k); return put(k, x); };
   for (let k = 0; k < 7; k++) { NOW += 5000; await stateOf(W, v); }   /* 35 s: one write, at 30 */
   W.cabinCtx.storage.put = put; assert.equal(puts.filter((k) => k === 'st').length, 1);
+});
+
+/* ---- 7c. the seatback screen (Dec 2026): Window View, Flight Map, Audio, Dining, Games ---- */
+const PLAN = () => ({ key: 'plan-1', dep: { icao: 'RCTP', name: 'Taoyuan', la: 25.0777, lo: 121.2328 }, arr: { icao: 'RJAA', name: 'Narita', la: 35.7647, lo: 140.3864 }, inn: NOW + 3 * 3600_000 });
+const FL = (x = {}) => ({ fl: { alt: 35012.4, gs: 451.6, la: 30.1234, lo: 128.5432, h: 40, k: 47.5, mv: -4.5, ...x }, ph: 'cruise', flAt: NOW });
+/* the seatback's own page: seated in a seat, its tab open */
+async function seatback(W, v, seat, opt) { const P = await page(W, v, opt); await P.run(0); P.seat(seat); P.click('claim'); await P.run(0); assert.equal(P.el('#seated').hidden, false); return P; }
+const CJK = /[\u2e80-\u2fdf\u3000-\u303f\u3040-\u30ff\u3100-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]/;
+
+await test('the seatback screen: five tabs right over the window, its panels on the stage; English only, flat (no gradients, blurs, shadows or keyframes), the CSS balanced and the script parsing; the page\'s lock lets in the Polaris website for the playlist only', async () => {
+  const css = CABIN_HTML.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const tabs = [...CABIN_HTML.matchAll(/<button type="button" role="tab" id="(t\w+)" data-tab="(\w+)" aria-controls="(\w+)" aria-selected="(true|false)">([^<]+)/g)].map((m) => [m[2], m[5], m[4], m[3]]);
+  assert.deepEqual(tabs, [['win', 'Window View', 'true', 'cab'], ['map', 'Flight Map', 'false', 'pMap'], ['aud', 'Audio', 'false', 'pAud'], ['din', 'Dining', 'false', 'pDin'], ['game', 'Games', 'false', 'pGame']]);
+  assert.ok(CABIN_HTML.includes('<span class="aon" id="audOn" hidden> · ON</span>'), 'the Audio tab says · ON while something plays');
+  const at = (s) => CABIN_HTML.indexOf(s);
+  assert.ok(at('<section id="seated"') < at('id="ifT"') && at('id="ifT"') < at('id="cab"'), 'the bar right over the stage, once seated');
+  for (const p of ['pMap', 'pAud', 'pDin', 'pGame']) assert.ok(at('id="cab"') < at('id="' + p + '"') && at('id="' + p + '"') < at('id="bp"'), p + ' on the stage, the pass after it');
+  /* the bar: IBM Plex Sans 13 px, the label colour, the ink and a 2 px teal line for the tab shown; it scrolls sideways, no scrollbar */
+  assert.match(css, /\.ift\{display:flex;margin:0 -16px;[^}]*overflow-x:auto;[^}]*scrollbar-width:none;/); assert.match(css, /\.ift::-webkit-scrollbar\{display:none\}/);
+  assert.match(css, /\.ift button\{[^}]*border-bottom:2px solid transparent;[^}]*color:var\(--label\);font:500 13px\/1 var\(--f\);/);
+  assert.match(css, /\.ift button\[aria-selected="true"\]\{color:var\(--ink\);border-bottom-color:var\(--link\)\}/);
+  assert.match(css, /@media\(prefers-color-scheme:dark\)\{\.ift button\[aria-selected="true"\]\{border-bottom-color:var\(--ink\)\}\}/, 'neutral in dark mode, no teal');
+  assert.match(css, /:root\{[^}]*--ink:#0F2A2E;--label:#51696C;--teal:#1A6772;[^}]*--link:#1A6772;/);
+  assert.match(css, /\.aon\{[^}]*color:var\(--bronze\)\}/);
+  /* the stage: obsidian for every tab but the window (pure black, as before); a phone lets a tab grow, a computer keeps 16:9 */
+  assert.match(css, /\.stage\.alt\{background:#0E1113\}/); assert.match(css, /\.ifp\{position:absolute;inset:0;[^}]*overflow:auto;background:#0E1113;/);
+  assert.match(css, /@media\(max-width:639px\)\{\.stage\.alt\{aspect-ratio:auto;min-height:56\.25vw\}\.stage\.alt \.ifp\{position:relative;inset:auto;overflow:visible\}/);
+  assert.match(css, /\.stage\{[^}]*aspect-ratio:16\/9;margin:0 -16px 16px;[^}]*background:#000;/);
+  /* flat, English, well formed: the window page and its 404 page alike */
+  const W = mkWorld(); await open(W); const gone = await (await call(W, viewer(), '', { code: 'nosuchcode1' })).text();
+  for (const [n, h] of [['page', CABIN_HTML], ['404', gone]]) {
+    assert.equal(CJK.test(h), false, n + ': no Chinese, Japanese or Korean anywhere');
+    for (const x of ['linear-gradient', 'radial-gradient', 'conic-gradient', 'gradient', 'backdrop-filter', 'box-shadow', '@keyframes']) assert.equal(h.includes(x), false, n + ': ' + x);
+    let depth = 0; for (const c of h.match(/<style>([\s\S]*?)<\/style>/)[1]) { if (c === '{') depth++; if (c === '}') { depth--; assert.ok(depth >= 0); } } assert.equal(depth, 0, n + ': the CSS braces balance');
+  }
+  assert.match(gone, /^<!doctype html><html lang="en">/);
+  assert.doesNotThrow(() => new vm.Script(PAGE_JS, { filename: 'cabin-seatback.js' }));
+  /* each tab's own words and colours */
+  for (const x of ['>ALTITUDE<', '>GROUND SPEED<', '>HEADING<', '>PHASE<', 'WAITING FOR LIVE TELEMETRY', 'No boarding tracks published yet. Cabin Ambience is ready above.', '>Mains</button>', '>Beverages</button>', '>Light Bites</button>', '>2048</button>', '>Aviation Trivia</button>', '>New game</button>'])
+    assert.ok(CABIN_HTML.includes(x), x);
+  for (const x of ['"#0C1012"', '"#182024"', '"#141A1D"', '"#1A6772"', '"#3D464B"', '"#C3A487"', "'IBM Plex Mono'", 'frequency.value=62', 'frequency.value=124', 'createBiquadFilter', 'createGain', '"Preparing for "', '"Served to "', '3500'])
+    assert.ok(PAGE_JS.includes(x), x);
+  for (const d of ['Seared Hokkaido Scallop', 'Braised Wagyu Short Rib', 'Pan-Roasted Black Cod', 'Champagne Brut Reserve', 'Formosa Oolong Cold Brew', 'Single-Origin Espresso', 'Polaris Signature Beef Noodle', 'Artisanal Cheese & Fig Plate'])
+    assert.ok(PAGE_JS.includes('n:"' + d + '"'), d);
+  const QS = vm.runInNewContext('(' + PAGE_JS.match(/var QS=(\[[\s\S]*?\]);/)[1] + ')');
+  assert.equal(QS.length, 15); assert.equal(new Set(QS.map((q) => q.q)).size, 15);
+  for (const q of QS) { assert.equal(q.a.length, 4); assert.ok(Number.isInteger(q.c) && q.c >= 0 && q.c < 4); assert.ok(q.x.length > 30); }
+  /* the lock: the Polaris website only for its playlist (connect-src) and its tracks (media-src); scripts as tight as before */
+  const csp = (await call(W, viewer())).headers.get('Content-Security-Policy');
+  for (const d of ["default-src 'none';", "script-src 'unsafe-inline';", "connect-src 'self' wss://efb-api.example https://koz8738.com;", 'media-src https://koz8738.com;', "img-src 'self' data: blob:;"]) assert.ok(csp.includes(d), d);
+  assert.equal(CB.MUSIC_ORIGIN, 'https://koz8738.com');
+  assert.deepEqual([...new Set([...PAGE_JS.matchAll(/https?:\/\/[^/"'\s]+/g)].map((m) => m[0]))], ['https://koz8738.com'], 'besides its own origin, the script reaches only the Polaris website');
+  /* the map's world: every land a closed ring of points on the globe; Taoyuan and Narita on land, the mid-Pacific not */
+  const rings = (s) => s.split('|').map((p) => p.split(' ').map((q) => q.split(',').map(Number)));
+  const L = rings(CB.MAP_LAND); assert.ok(L.length >= 40);
+  for (const r of [...L, ...rings(CB.MAP_WATER)]) { assert.ok(r.length >= 4); for (const [x, y] of r) assert.ok(x >= -180 && x <= 191 && y >= -90 && y <= 90, x + ',' + y); assert.deepEqual(r[0], r.at(-1)); }
+  const inside = (lon, lat) => L.some((r) => { let n = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [xi, yi] = r[i], [xj, yj] = r[j]; if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) n = !n; } return n; });
+  assert.ok(inside(121.2328, 25.0777), 'RCTP'); assert.ok(inside(140.3864, 35.7647), 'RJAA'); assert.ok(inside(-122.375, 37.619), 'KSFO'); assert.ok(inside(2.55, 49.01), 'LFPG');
+  assert.equal(inside(-150, 30), false, 'the Pacific'); assert.equal(inside(125, 25), false, 'the sea east of Taiwan');
+});
+
+await test('state: the Flight Map\'s flight (fl): where the aircraft is and where it points, the plan\'s airports and arrival, each only when known; { alt, gs, ph } as before', async () => {
+  const W = mkWorld({ desk: { on: true, pilot: 'PAW0006' } }); await open(W); const v = viewer();
+  W.desk.plan = PLAN(); W.desk.pc = FL();
+  /* the desk's answer: the aircraft's true track once moving (its magnetic track plus the variation), the plan's two airports */
+  const d = await (await W.desk.fetch(new Request('https://desk/cabin'))).json();
+  assert.deepEqual(d.fl, { alt: 35012.4, gs: 451.6, ph: 'cruise', lat: 30.1234, lon: 128.5432, hdg: 43 });
+  assert.deepEqual(d.rt, { dep: { icao: 'RCTP', lat: 25.0777, lon: 121.2328 }, arr: { icao: 'RJAA', lat: 35.7647, lon: 140.3864 }, eta: W.desk.plan.inn });
+  await claim(W, v, '15A', 'Map');
+  const route = { depLat: 25.0777, depLon: 121.2328, arrLat: 35.7647, arrLon: 140.3864, eta: W.desk.plan.inn };
+  assert.deepEqual((await stateOf(W, v)).j.fl, { alt: 35012, gs: 452, ph: 'cruise', lat: 30.1234, lon: 128.5432, hdg: 43, ...route });
+  /* slow on the ground: the heading, not the track */
+  NOW += 5001; W.desk.pc = FL({ gs: 12, h: 358.6, k: 200, mv: 2 });
+  assert.equal((await stateOf(W, v)).j.fl.hdg, 1);
+  /* no position from the simulator: no lat, lon or hdg (never 0, 0) */
+  NOW += 5001; W.desk.pc = FL({ la: null, lo: null });
+  assert.deepEqual((await stateOf(W, v)).j.fl, { alt: 35012, gs: 452, ph: 'cruise', ...route });
+  /* the numbers a minute old: the route alone, to draw the route overview */
+  NOW += 5001; W.desk.pc = FL(); W.desk.pc.flAt = NOW - 61_000;
+  assert.deepEqual((await stateOf(W, v)).j.fl, { alt: null, gs: null, ph: '', ...route });
+  /* the plan is another flight's (its airports not the cabin's): no route; neither: null */
+  NOW += 5001; W.desk.plan = { ...PLAN(), dep: { icao: 'KSFO', la: 37.619, lo: -122.375 } };
+  assert.equal((await stateOf(W, v)).j.fl, null);
+  NOW += 5001; W.desk.pc = FL();
+  assert.deepEqual((await stateOf(W, v)).j.fl, { alt: 35012, gs: 452, ph: 'cruise', lat: 30.1234, lon: 128.5432, hdg: 43 });
+  /* the cabin closed: nothing, whatever the desk has */
+  await director(W, { op: 'cfg', on: false });
+  assert.equal((await stateOf(W, v)).j.fl, null);
+  /* flOut on its own: nonsense dropped, the arrival only when near now, an airport named in IATA letters taken as it is */
+  const { flOut } = CB, c = { from: 'RCTP', to: 'RJAA' }, rt = { dep: { icao: 'RCTP', lat: 25, lon: 121 }, arr: { icao: 'RJAA', lat: 35, lon: 140 }, eta: NOW + 3600_000 };
+  assert.equal(flOut(null, null, c, NOW), null);
+  assert.deepEqual(flOut({ alt: 1000, gs: 140, ph: 'climb', lat: 95, lon: 10, hdg: 90 }, null, c, NOW), { alt: 1000, gs: 140, ph: 'climb' });
+  assert.deepEqual(flOut({ alt: 1000, gs: 140, ph: '<b>x', lat: '25.1', lon: '121.2', hdg: -90 }, null, c, NOW), { alt: 1000, gs: 140, ph: 'b x', lat: 25.1, lon: 121.2, hdg: 270 });
+  assert.equal('eta' in flOut(null, { ...rt, eta: 0 }, c, NOW), false); assert.equal('eta' in flOut(null, { ...rt, eta: NOW + 3 * 86400_000 }, c, NOW), false);
+  assert.deepEqual(flOut(null, rt, { from: 'TPE', to: 'NRT' }, NOW), { alt: null, gs: null, ph: '', depLat: 25, depLon: 121, arrLat: 35, arrLon: 140, eta: rt.eta });
+  assert.equal(flOut(null, { ...rt, arr: { icao: 'RJAA', lat: 'x', lon: 140 } }, c, NOW), null);
+});
+
+await test('the seatback screen on the page: the tabs switch the stage; Flight Map draws the land, the route (flown teal, to go dashed), the airports and the aircraft, and fills its strip; the window keeps its socket meanwhile', async () => {
+  const W = mkWorld({ desk: { on: true, pilot: 'PAW0006' } }); await open(W); W.desk.plan = PLAN(); W.desk.pc = FL();
+  const P = await seatback(W, viewer(), '15A');
+  const sock = P.ws(); assert.ok(sock && sock.readyState === 1, 'the window is open');
+  P.tab('map'); await P.run(0);
+  assert.equal(P.el('#pMap').hidden, false); assert.ok(P.el('#cab').cls.has('alt'));
+  assert.deepEqual(['#tWin', '#tMap', '#tAud', '#tDin', '#tGame'].map((t) => P.el(t).getAttribute('aria-selected')), ['false', 'true', 'false', 'false', 'false']);
+  for (const p of ['#pAud', '#pDin', '#pGame']) assert.equal(P.el(p).hidden, true, p);
+  assert.deepEqual(['#mAlt', '#mGs', '#mHdg', '#mPh'].map((s) => P.el(s).textContent), ['35,012 FT', '452 KT', '043°', 'CRUISE']);
+  assert.equal(P.el('#mWait').hidden, true);
+  const tag = P.el('#mTag').innerHTML, m = tag.match(/^<span>RCTP → RJAA<\/span><span>([\d,]+) NM TO GO<\/span><span>ETA (\d\d):(\d\d)Z<\/span>$/);
+  const r = Math.PI / 180, s1 = Math.sin((35.7647 - 30.1234) * r / 2), s2 = Math.sin((140.3864 - 128.5432) * r / 2), nm = 2 * Math.asin(Math.sqrt(s1 * s1 + Math.cos(30.1234 * r) * Math.cos(35.7647 * r) * s2 * s2)) * 3440.065;
+  assert.ok(m, tag); assert.equal(+m[1].replace(/,/g, ''), Math.round(nm)); assert.ok(nm > 680 && nm < 690, 'about 685 NM from 30.12N 128.54E to Narita');
+  const eta = new Date(NOW + (nm / 452) * 3600_000); assert.equal(m[2] + ':' + m[3], String(eta.getUTCHours()).padStart(2, '0') + ':' + String(eta.getUTCMinutes()).padStart(2, '0'));
+  const calls = P.drawCalls, sets = (k) => calls.filter((c) => c[0] === '=' + k).map((c) => c[1]);
+  for (const x of ['#0C1012', '#182024', '#C3A487']) assert.ok(sets('fillStyle').includes(x), 'fill ' + x);
+  for (const x of ['#141A1D', '#1A6772', '#3D464B']) assert.ok(sets('strokeStyle').includes(x), 'stroke ' + x);
+  assert.deepEqual(calls.filter((c) => c[0] === 'setLineDash').map((c) => [...c[1]]), [[6, 6], []], 'the way to go dashed, then solid again');
+  assert.deepEqual(calls.filter((c) => c[0] === 'fillText').map((c) => c[1]), ['RCTP', 'RJAA']); assert.ok(sets('font').every((f) => f.includes("'IBM Plex Mono'")));
+  const rot = calls.filter((c) => c[0] === 'rotate'); assert.equal(rot.length, 1); assert.ok(Math.abs(rot[0][1] - 43 * Math.PI / 180) < 1e-9, 'the aircraft points along its track');
+  /* the window still has its socket (and draws nothing while hidden); back on it, as it was */
+  assert.equal(P.ws(), sock); assert.equal(sock.readyState, 1);
+  /* the numbers follow the state while the map shows */
+  W.desk.pc = FL({ alt: 36000, gs: 470, k: 60, mv: 0 }); await P.run(6000);
+  assert.deepEqual(['#mAlt', '#mGs', '#mHdg'].map((s) => P.el(s).textContent), ['36,000 FT', '470 KT', '060°']);
+  /* no live numbers for a minute: the route overview, WAITING FOR LIVE TELEMETRY under it */
+  W.desk.pc.flAt = NOW - 61_000; P.drawCalls.length = 0; await P.run(6000);
+  assert.equal(P.el('#mWait').hidden, false); assert.equal(P.el('#mWait').className, 'mwait lo');
+  assert.deepEqual(['#mAlt', '#mGs', '#mHdg', '#mPh'].map((s) => P.el(s).textContent), ['—', '—', '—', '—']);
+  assert.match(P.el('#mTag').innerHTML, /^<span>RCTP → RJAA<\/span><span>ETA \d\d:\d\dZ<\/span>$/, 'the plan\'s arrival');
+  assert.deepEqual(P.drawCalls.filter((c) => c[0] === 'fillText').map((c) => c[1]), ['RCTP', 'RJAA']); assert.equal(P.drawCalls.filter((c) => c[0] === 'rotate').length, 0, 'no aircraft');
+  P.tab('win'); await P.run(0);
+  assert.equal(P.el('#cab').cls.has('alt'), false); assert.equal(P.el('#pMap').hidden, true); assert.equal(P.el('#tWin').getAttribute('aria-selected'), 'true');
+  /* neither the plan nor the numbers: the strip says so, the waiting line in the middle */
+  const W2 = mkWorld(); await open(W2); const P2 = await seatback(W2, viewer(), '12A'); P2.tab('map'); await P2.run(0);
+  assert.equal(P2.el('#mWait').hidden, false); assert.equal(P2.el('#mWait').className, 'mwait'); assert.equal(P2.el('#mAlt').textContent, '—');
+  assert.equal(P2.drawCalls.filter((c) => c[0] === 'fillText').length, 0);
+  /* leaving the seat: back to the window */
+  P2.click('leave'); await P2.run(0);
+  assert.equal(P2.el('#cab').cls.has('alt'), false); assert.equal(P2.el('#pMap').hidden, true);
+  assert.deepEqual(P.errors, []); assert.deepEqual(P2.errors, []);
+});
+
+await test('the seatback Audio: Cabin Ambience made here (brown noise, low-pass, a 62 and 124 Hz hum) plays on any tab (· ON); the Polaris Sound playlist from the website, its tracks from there only, as text; leaving the seat stops both', async () => {
+  const tracks = { tracks: [{ title: 'Departure', artist: 'Polaris Airways', src: 'music/departure.mp3' }, { title: '<img src=x onerror=alert(1)>', artist: 'A&B', src: 'https://koz8738.com/efb/music/b.mp3' },
+    { title: 'Elsewhere', src: 'https://evil.example/x.mp3' }, { title: 'Sneaky', src: '//evil.example/y.mp3' }, { src: 'music/Cruise_Night.m4a' }, { title: 'Script', src: 'javascript:alert(1)' }, null, { title: 'No source' }] };
+  const W = mkWorld(); await open(W);
+  const P = await seatback(W, viewer(), '12A', { audio: true, ext: async () => new Response(JSON.stringify(tracks), { headers: { 'Content-Type': 'application/json' } }) });
+  P.tab('aud'); await P.run(0);
+  assert.equal(P.el('#pAud').hidden, false);
+  assert.deepEqual(P.ext.map((x) => [x.url, x.o.credentials]), [['https://koz8738.com/efb/music/tracks.json', 'omit']]);
+  const L = P.el('#plL').innerHTML;
+  assert.deepEqual([...L.matchAll(/<button type="button" data-trk="(\d)"[^>]*><i>(\d\d)<\/i><span>([^<]*)<\/span><em>([^<]*)<\/em><\/button>/g)].map((m) => m.slice(1)),
+    [['0', '01', 'Departure', 'Polaris Airways'], ['1', '02', '&lt;img src=x onerror=alert(1)&gt;', 'A&amp;B'], ['2', '03', 'Cruise Night', 'Polaris Airways']]);
+  assert.equal(P.el('#plC').hidden, false); assert.equal(P.el('#audOn').hidden, true);
+  /* Cabin Ambience: one context, a looped brown noise through a 420 Hz low-pass, two hums, a master gain at the volume */
+  P.click('ambB'); await P.run(0);
+  assert.equal(P.ctxs.length, 1); const C = P.ctxs[0], N = (k) => C.nodes.filter((n) => n.kind === k);
+  const src = N('src')[0], d = src.buffer.getChannelData(0); assert.ok(src.loop && src.started); assert.ok(Math.abs(d[0] - d[d.length - 1]) < 1e-6, 'the loop has no click');
+  assert.ok(d.some((x) => x !== 0), 'noise, not silence');
+  assert.ok(N('biquad').some((b) => b.type === 'lowpass' && b.frequency.value === 420));
+  assert.deepEqual(N('osc').filter((o) => o.frequency.value >= 50).map((o) => o.frequency.value).sort((a, b) => a - b), [62, 124]);
+  const master = N('gain').find((g) => g.to.includes(C.destination)); assert.ok(Math.abs(master.gain.value - 0.6 * 0.6 * 0.9) < 1e-9);
+  assert.deepEqual([P.el('#ambB').textContent, P.el('#ambB').getAttribute('aria-pressed'), P.el('#ambS').textContent, P.el('#audOn').hidden], ['Pause', 'true', 'PLAYING', false]);
+  /* it keeps playing on the other tabs */
+  for (const t of ['win', 'map', 'din', 'game']) { P.tab(t); await P.run(1000); assert.equal(C.state, 'running', t); assert.ok(master.gain.value > 0, t); assert.equal(P.el('#audOn').hidden, false, t); }
+  /* paused: silent, then the context suspended */
+  P.tab('aud'); P.click('ambB'); await P.run(1000);
+  assert.deepEqual([master.gain.value, C.state, P.el('#ambB').textContent, P.el('#audOn').hidden], [0, 'suspended', 'Play', true]);
+  /* the playlist: a track, the next one, and on to the first after the last */
+  P.tap({ 'data-trk': 1 }); await P.run(0);
+  const A = P.audios[0]; assert.equal(P.audios.length, 1);
+  assert.deepEqual([A.src, A.paused, A.volume, P.el('#plP').textContent, P.el('#audOn').hidden], ['https://koz8738.com/efb/music/b.mp3', false, 0.8, 'Pause', false]);
+  assert.equal(P.el('#plNow').textContent, 'Now playing: <img src=x onerror=alert(1)> · A&B');
+  P.click('plNx'); await P.run(0); assert.equal(A.src, 'https://koz8738.com/efb/music/Cruise_Night.m4a');
+  A.l.ended(); await P.run(0); assert.equal(A.src, 'https://koz8738.com/efb/music/departure.mp3'); assert.equal(A.paused, false);
+  P.click('plP'); await P.run(0); assert.deepEqual([A.paused, P.el('#plP').textContent, P.el('#audOn').hidden], [true, 'Play', true]);
+  /* both on, then the seat left: both stop, the context closed, back to the window */
+  P.click('plP'); P.click('ambB'); await P.run(0); assert.equal(C.state, 'running'); assert.equal(A.paused, false);
+  P.tab('game'); await P.run(0); P.click('leave'); await P.run(0);
+  assert.deepEqual([C.state, A.paused, P.el('#audOn').hidden, P.el('#cab').cls.has('alt'), P.el('#pGame').hidden], ['closed', true, true, false, true]);
+  assert.deepEqual(P.errors, []);
+  /* no playlist (none published, the site down, not JSON, a 404): a calm word, and the ambience still there */
+  for (const ext of [null, async () => new Response('{"tracks":[]}'), async () => new Response('[]'), async () => new Response('{not json'), async () => new Response('Not found', { status: 404 })]) {
+    const W2 = mkWorld(); await open(W2); const P2 = await seatback(W2, viewer(), '12A', { audio: true, ext });
+    P2.tab('aud'); await P2.run(0);
+    assert.equal(P2.el('#plL').innerHTML, '<p class="ifs">No boarding tracks published yet. Cabin Ambience is ready above.</p>'); assert.equal(P2.el('#plC').hidden, true);
+    P2.click('ambB'); await P2.run(0); assert.equal(P2.el('#ambS').textContent, 'PLAYING'); assert.deepEqual(P2.errors, []);
+  }
+  /* no Web Audio in this browser: said so */
+  const W3 = mkWorld(); await open(W3); const P3 = await seatback(W3, viewer(), '12A'); P3.tab('aud'); P3.click('ambB'); await P3.run(0);
+  assert.deepEqual([P3.el('#ambS').textContent, P3.el('#audOn').hidden], ['NOT IN THIS BROWSER', true]); assert.deepEqual(P3.errors, []);
+});
+
+await test('the seatback Dining: the menu by course (Mains, Beverages, Light Bites), as text; Order: "Preparing for <seat>…", 3.5 s later "Served to <seat>", on this page only', async () => {
+  const W = mkWorld(); await open(W); const P = await seatback(W, viewer(), '4F'); const sent = P.paths.length;
+  const dishes = () => [...P.el('#dinG').innerHTML.matchAll(/<article class="dish"><span class="dmeta">([^<]*)<\/span><h4>([^<]*)<\/h4><p>[^<]*<\/p><button type="button" class="ifb (\w+)" data-dish="(\d+)"( disabled)?>([^<]*)<\/button><\/article>/g)].map((m) => [m[2], m[6], m[3], !!m[5]]);
+  P.tab('din'); await P.run(0);
+  assert.equal(P.el('#pDin').hidden, false); assert.equal(P.el('#dinS').textContent, 'Served to seat 4F, with the compliments of the crew.');
+  assert.deepEqual(['#dpM', '#dpB', '#dpL'].map((s) => P.el(s).getAttribute('aria-pressed')), ['true', 'false', 'false']);
+  assert.deepEqual(dishes().map((x) => x[0]), ['Seared Hokkaido Scallop', 'Braised Wagyu Short Rib', 'Pan-Roasted Black Cod', 'Polaris Signature Beef Noodle']);
+  assert.ok(dishes().every((x) => x[1] === 'Order' && x[2] === 'pr' && !x[3]));
+  P.tap({ 'data-dish': 0 }); await P.run(0);
+  assert.deepEqual(dishes()[0].slice(1), ['Preparing for 4F…', 'prep', true]); assert.deepEqual(dishes()[1].slice(1), ['Order', 'pr', false]);
+  P.tap({ 'data-dish': 0 }); await P.run(3400); assert.equal(dishes()[0][1], 'Preparing for 4F…', 'ordered once');
+  await P.run(100); assert.deepEqual(dishes()[0].slice(1), ['Served to 4F', 'done', true]);
+  P.tap({ 'data-pill': 'b' }); await P.run(0);
+  assert.deepEqual(['#dpM', '#dpB', '#dpL'].map((s) => P.el(s).getAttribute('aria-pressed')), ['false', 'true', 'false']);
+  assert.deepEqual(dishes().map((x) => x[0]), ['Champagne Brut Reserve', 'Formosa Oolong Cold Brew', 'Single-Origin Espresso', 'Yuzu &amp; Elderflower Spritz']);
+  /* ordered, then another tab: served all the same */
+  P.tap({ 'data-dish': 4 }); P.tab('win'); await P.run(3500); P.tab('din'); await P.run(0);
+  assert.deepEqual(dishes()[0].slice(1), ['Served to 4F', 'done', true]);
+  P.tap({ 'data-pill': 'l' }); await P.run(0);
+  assert.deepEqual(dishes().map((x) => x[0]), ['Artisanal Cheese &amp; Fig Plate', 'Pineapple Cake &amp; Jasmine Tea', 'Warm Mixed Nuts']);
+  P.tap({ 'data-pill': 'constructor' }); P.tap({ 'data-dish': 99 }); P.tap({ 'data-tab': 'toString' }); await P.run(0);
+  assert.equal(P.el('#dpL').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(P.paths.slice(sent).filter((p) => !/^GET \/live\/cabin\/\w+\/state$/.test(p)), [], 'nothing sent but the usual state');
+  assert.deepEqual(P.ext, []); assert.deepEqual(P.errors, []);
+});
+
+await test('the seatback Games: 2048 (arrow keys only on its tab and never while typing, the board\'s arrows, joins counted, the best kept on the device) and Aviation Trivia (15 questions, right or wrong said and explained, the score, play again)', async () => {
+  const W = mkWorld(); await open(W); const P = await seatback(W, viewer(), '12A');
+  vm.runInContext('Math.random=function(){return 0}', P.sb);   /* each new tile: a 2, in the first free cell */
+  const board = () => [...P.el('#g2b').innerHTML.matchAll(/<i(?: class="([^"]*)")?>(\d*)<\/i>/g)].map((m) => +m[2] || 0);
+  /* not on the Games tab: the arrows are the page's */
+  assert.equal(P.key('ArrowLeft').prevented, false);
+  P.tab('game'); await P.run(0);
+  assert.equal(P.el('#pGame').hidden, false); assert.equal(P.el('#g2W').hidden, false); assert.equal(P.el('#tvW').hidden, true);
+  assert.deepEqual(board(), [2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); assert.equal(P.el('#g2S').textContent, '0');
+  assert.match(P.el('#g2b').innerHTML, /^<i class="v2">2<\/i><i class="v2">2<\/i><i><\/i>/);
+  /* typing in a field: nothing moves */
+  const t = P.key('ArrowLeft', 'INPUT'); assert.equal(t.prevented, false); assert.deepEqual(board().slice(0, 4), [2, 2, 0, 0]);
+  assert.equal(P.key('ArrowLeft', 'TEXTAREA').prevented, false);
+  /* left: the two 2s join (4 points), a new 2 in the first free cell */
+  const e = P.key('ArrowLeft'); assert.equal(e.prevented, true);
+  assert.deepEqual(board().slice(0, 4), [4, 2, 0, 0]); assert.deepEqual([P.el('#g2S').textContent, P.el('#g2B').textContent], ['4', '4']);
+  assert.equal(P.sb.localStorage.getItem('pcab:2048'), '4');
+  /* right (a board arrow): slid, nothing joined */
+  P.tap({ 'data-g2': 1 }); await P.run(0); assert.deepEqual(board().slice(0, 4), [2, 0, 4, 2]); assert.equal(P.el('#g2S').textContent, '4');
+  /* down then up */
+  P.key('ArrowDown'); assert.deepEqual([board()[0], board()[12], board()[14], board()[15]], [2, 2, 4, 2]);
+  P.key('ArrowUp'); assert.deepEqual(board().slice(0, 4), [4, 2, 4, 2]); assert.equal(P.el('#g2S').textContent, '8');
+  /* a move that moves nothing adds no tile */
+  const before = board().join(); P.key('ArrowUp'); assert.equal(board().join(), before);
+  /* a new game: the score back to 0, the best kept */
+  P.click('g2N'); await P.run(0); assert.deepEqual([P.el('#g2S').textContent, P.el('#g2B').textContent], ['0', '8']); assert.deepEqual(board().slice(0, 3), [2, 2, 0]);
+  /* another tab: the arrows are the page's again */
+  P.tab('win'); const b2 = board().join(); assert.equal(P.key('ArrowLeft').prevented, false); assert.equal(board().join(), b2); P.tab('game');
+  /* Aviation Trivia: every question answered, the first one wrongly */
+  const QS = vm.runInNewContext('(' + PAGE_JS.match(/var QS=(\[[\s\S]*?\]);/)[1] + ')');
+  P.tap({ 'data-game': 'tv' }); await P.run(0);
+  assert.deepEqual([P.el('#g2W').hidden, P.el('#tvW').hidden, P.el('#gtB').getAttribute('aria-pressed'), P.el('#gmN').textContent], [true, false, 'true', 'Aviation Trivia']);
+  const seen = new Set();
+  for (let k = 0; k < 15; k++) {
+    assert.equal(P.el('#tvN').textContent, 'Question ' + (k + 1) + ' of 15');
+    const Q = QS.find((q) => q.q === P.el('#tvQ').textContent); assert.ok(Q, P.el('#tvQ').textContent); seen.add(Q.q);
+    assert.equal((P.el('#tvA').innerHTML.match(/data-ans="\d"/g) || []).length, 4); assert.equal(P.el('#tvX').hidden, true); assert.equal(P.el('#tvGo').hidden, true);
+    P.click('tvGo'); await P.run(0); assert.equal(P.el('#tvN').textContent, 'Question ' + (k + 1) + ' of 15', 'no skipping a question unanswered');
+    const pick = k === 0 ? (Q.c + 1) % 4 : Q.c;
+    P.tap({ 'data-ans': pick }); P.tap({ 'data-ans': Q.c }); await P.run(0);
+    const h = P.el('#tvA').innerHTML;
+    assert.ok(h.includes('data-ans="' + Q.c + '" class="ok" disabled>'), 'the right answer shown');
+    if (k === 0) assert.ok(h.includes('data-ans="' + pick + '" class="no" disabled>'), 'the wrong pick shown');
+    assert.deepEqual([P.el('#tvX').hidden, P.el('#tvR').textContent, P.el('#tvXt').textContent], [false, k === 0 ? 'NOT QUITE' : 'CORRECT', Q.x]);
+    assert.equal(P.el('#tvS').textContent, 'Score ' + k + ' / 15', 'a second answer does not count');
+    assert.equal(P.el('#tvGo').textContent, k < 14 ? 'Next question' : 'See your score');
+    P.click('tvGo'); await P.run(0);
+  }
+  assert.equal(seen.size, 15);
+  assert.deepEqual([P.el('#tvN').textContent, P.el('#tvQ').textContent, P.el('#tvGo').textContent], ['Finished', 'You scored 14 out of 15. Captain material.', 'Play again']);
+  P.click('tvGo'); await P.run(0); assert.deepEqual([P.el('#tvN').textContent, P.el('#tvS').textContent], ['Question 1 of 15', 'Score 0 / 15']);
+  /* back to 2048: the game as it was */
+  P.tap({ 'data-game': 'g2' }); await P.run(0); assert.equal(P.el('#g2W').hidden, false); assert.equal(P.el('#g2S').textContent, '0');
+  assert.deepEqual(P.errors, []);
 });
 
 await test('the window page on small phones: a widebody\'s middle seats and aisles narrower, Business\'s seats in Economy\'s groups, the wings only on a computer, nothing wider than the screen', () => {

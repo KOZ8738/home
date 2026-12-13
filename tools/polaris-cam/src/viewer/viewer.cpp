@@ -41,6 +41,7 @@ using std::min;
 #include "../shared/version.hpp"
 #include "remote_stream.hpp"
 #include "replay_buffer.hpp"
+#include "replay_choice.hpp"
 #include "replay_server.hpp"
 #include "waiting_status.hpp"
 
@@ -107,6 +108,8 @@ enum ControlId : int {
   IdSavePreset,
   IdAntialias,
   IdRemoteQuality,
+  IdReplayCamera,
+  IdReplayNote,
   IdCamera = 200,  // + feed
   IdPreset = 210,  // + feed
   IdField = 220,   // + 0..5
@@ -114,7 +117,7 @@ enum ControlId : int {
   IdRestore = 320,  // + preset
 };
 // Every id is one control's or one menu item's alone: the ranges never meet.
-static_assert(IdRemoteQuality < IdCamera && IdCamera + static_cast<int>(Feeds) <= IdPreset && IdPreset + static_cast<int>(Feeds) <= IdField &&
+static_assert(IdReplayNote < IdCamera && IdCamera + static_cast<int>(Feeds) <= IdPreset && IdPreset + static_cast<int>(Feeds) <= IdField &&
                   IdField + 6 <= IdSaveAs && IdSaveAs + CustomPreset <= IdRestore,
               "control ids overlap");
 
@@ -135,9 +138,10 @@ struct Settings {
   // The back office's H.264 size: 540, 720 or 1080 lines (remote::set_quality).
   std::uint32_t remote_quality = remote::DefaultQuality;
   // The instant replay (replay_buffer.hpp, replay_server.hpp), in the ini's
-  // [replay] only: on, which cameras (bit 0 the first; only ticked ones, while
-  // the broadcast is on), how long and how much memory, the port Polaris
-  // Navdata asks on, and how many clips are kept.
+  // [replay]: on, which cameras (bit 0 the first; the window's 落地重播 sets
+  // one; only ticked ones, else the first ticked: replay_cameras; while the
+  // broadcast is on), how long and how much memory, the port Polaris Navdata
+  // asks on, and how many clips are kept.
   bool replay = true;
   std::uint32_t replay_mask = 1;
   std::uint32_t replay_seconds = 60;
@@ -227,6 +231,7 @@ struct App {
   std::uint64_t mounts_dirty_ms = 0;  // unsaved mount changes since then; 0 none
   std::uint64_t remote_dirty_ms = 0;  // the link typed in since then and not used yet; 0 none
   std::wstring remote_status;
+  std::wstring replay_note;  // what 落地重播's note says now (remote_cams), "!" after it in orange
 } app;
 // The last minute of each replay camera's H.264 (defined before remote_stream,
 // which keeps its pictures there, so it goes after it).
@@ -498,6 +503,8 @@ void load_settings() {
   }
   s.replay = GetPrivateProfileIntW(L"replay", L"enabled", 1, path.c_str()) != 0;
   s.replay_mask = static_cast<std::uint32_t>(GetPrivateProfileIntW(L"replay", L"cameras", 1, path.c_str())) & ((1u << Feeds) - 1);
+  if (!s.replay_mask)
+    s.replay_mask = 1;  // (enabled=0 turns it off)
   s.replay_seconds = std::clamp<std::uint32_t>(GetPrivateProfileIntW(L"replay", L"seconds", 60, path.c_str()), 10, 300);
   s.replay_memory_mb = std::clamp<std::uint32_t>(GetPrivateProfileIntW(L"replay", L"memory_mb", 128, path.c_str()), 16, 1024);
   {
@@ -1350,7 +1357,7 @@ void dark_frame(HWND window) {
 // --- layout -----------------------------------------------------------------
 constexpr int PanelWidth = 360, Margin = 16, LabelHeight = 26;
 // Where the help line starts, below the last card of the panel (create_controls).
-constexpr int PanelHintTop = 728;
+constexpr int PanelHintTop = 756;
 RECT preview_area() {
   RECT client{};
   GetClientRect(app.main, &client);
@@ -1426,7 +1433,7 @@ struct CardBand {
   int top, bottom;
 };
 constexpr int CardLeft = 12, CardRight = PanelWidth - 12, CardRadius = 10;
-constexpr std::array<CardBand, 4> Cards{{{114, 270}, {278, 428}, {436, 578}, {586, 718}}};
+constexpr std::array<CardBand, 4> Cards{{{114, 270}, {278, 456}, {464, 606}, {614, 746}}};
 // A text field: the edit sits inside a box the window draws (paint_panel).
 struct InputBox {
   int id;
@@ -1569,6 +1576,9 @@ void fill_controls() {
   for (std::size_t i = 0; i < RemoteQualities.size(); ++i)
     if (RemoteQualities[i] == s.remote_quality)
       SendMessageW(control(IdRemoteQuality), CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+  // (several cameras from the ini: the first shown; a choice here makes it one)
+  SendMessageW(control(IdReplayCamera), CB_SETCURSEL, first_camera(s.replay_mask), 0);
+  EnableWindow(control(IdReplayCamera), s.replay);
   Button_SetCheck(control(IdGuard), s.memory_guard ? BST_CHECKED : BST_UNCHECKED);
   Button_SetCheck(control(IdAntialias), s.antialias ? BST_CHECKED : BST_UNCHECKED);
   for (std::size_t i = 0; i < DrawDistances.size(); ++i)
@@ -1584,12 +1594,13 @@ void fill_controls() {
 //     畫質 24,175 | 1080p 80,170 64x26 | 720p 144,170 64x26 (one segmented control) | 抗鋸齒 (FXAA) 220,172
 //     幀數 24,208 | combo 80,204 72 | fps（每顆鏡頭）160,208
 //     繪製距離 24,238 | combo 80,234 150 | 近一點較省 238,238
-//   card 278-428: 鏡頭 heading at 288 (paint_panel); cameras 1-4 at 310, 338, 366, 394 (22 high, combo 1 above)
-//   card 436-578: 鏡頭 N 的位置 24,449 | select 120,445 76 | 重設 202,444 52x26 | 存為預設… 258,444 78x26
-//     six fields at 480, 510, 540 (boxes 88x26; two columns, labels at 24 and 182)
-//   card 586-718: OBS output windows (switch) 24,596 | 傳送到後台監看 (switch) 24,624 | quality combo 256,623 80
-//     後台連結 24,661 | link box 92,656 244x26 | remote status 24,690 312x18
-//   help (HintShort, click for HintKeys) from PanelHintTop = 728 to the bottom
+//   card 278-456: 鏡頭 heading at 288 (paint_panel); cameras 1-4 at 310, 338, 366, 394 (22 high, combo 1 above)
+//     落地重播 24,425 | combo 92,421 76 | its note 176,425 160x18
+//   card 464-606: 鏡頭 N 的位置 24,477 | select 120,473 76 | 重設 202,472 52x26 | 存為預設… 258,472 78x26
+//     six fields at 508, 538, 568 (boxes 88x26; two columns, labels at 24 and 182)
+//   card 614-746: OBS output windows (switch) 24,624 | 傳送到後台監看 (switch) 24,652 | quality combo 256,651 80
+//     後台連結 24,689 | link box 92,684 244x26 | remote status 24,718 312x18
+//   help (HintShort, click for HintKeys) from PanelHintTop = 756 to the bottom
 void create_controls() {
   make(L"STATIC", AppTitle, SS_NOPREFIX, 20, 12, 150, 30, -1, app.title, look::Text);
   make(L"STATIC", L"原型 " POLARIS_CAM_VERSION_WIDE L"（Taxi Cam " TAXI_CAM_VERSION_WIDE L"）", SS_RIGHT, 176, 22, 160, 18, -1, app.small,
@@ -1627,37 +1638,47 @@ void create_controls() {
     make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 92, y - 1, 244, 240, IdPreset + static_cast<int>(feed));
   }
   fill_preset_lists();
-  make(L"STATIC", L"", 0, 24, 449, 94, 20, IdMountTitle, app.bold, look::Text);  // "鏡頭 N 的位置" (fill_mount_fields)
-  HWND select = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 120, 445, 76, 200, IdSelect);
+  // The instant replay's camera (Polaris Navdata cuts the one it keeps), and a
+  // note: which it keeps now, or why none (remote_cams).
+  make(L"STATIC", L"落地重播", 0, 24, 425, 66, 20, -1);
+  HWND landing = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 92, 421, 76, 200, IdReplayCamera);
+  for (unsigned feed = 0; feed < Feeds; ++feed) {
+    wchar_t text[16];
+    std::swprintf(text, 16, L"鏡頭 %u", feed + 1);
+    SendMessageW(landing, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
+  }
+  make(L"STATIC", L"", SS_ENDELLIPSIS | SS_NOPREFIX, 176, 425, PanelWidth - 24 - 176, 18, IdReplayNote, app.small, look::Faint);
+  make(L"STATIC", L"", 0, 24, 477, 94, 20, IdMountTitle, app.bold, look::Text);  // "鏡頭 N 的位置" (fill_mount_fields)
+  HWND select = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 120, 473, 76, 200, IdSelect);
   for (unsigned feed = 0; feed < Feeds; ++feed) {
     wchar_t text[16];
     std::swprintf(text, 16, L"鏡頭 %u", feed + 1);
     SendMessageW(select, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
   }
-  make(L"BUTTON", L"重設", WS_TABSTOP, 202, 444, 52, 26, IdReset);
-  make(L"BUTTON", L"存為預設…", WS_TABSTOP, 258, 444, 78, 26, IdSavePreset);
+  make(L"BUTTON", L"重設", WS_TABSTOP, 202, 472, 52, 26, IdReset);
+  make(L"BUTTON", L"存為預設…", WS_TABSTOP, 258, 472, 78, 26, IdSavePreset);
   // Two columns: position on the left, direction and view angle on the right.
   constexpr std::array<int, 6> Column{0, 0, 0, 1, 1, 1}, Row{0, 1, 2, 0, 1, 2};
   for (unsigned i = 0; i < 6; ++i) {
-    const int x = 24 + Column[i] * 158, y = 480 + Row[i] * 30;
+    const int x = 24 + Column[i] * 158, y = 508 + Row[i] * 30;
     make(L"STATIC", FieldNames[i], 0, x, y + 4, 54, 20, -1);
     make_input(x + 66, y, 88, 26, IdField + static_cast<int>(i));
   }
-  make(L"BUTTON", L"開啟給 OBS 擷取的輸出視窗", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 596, 312, 24, IdWindows);
+  make(L"BUTTON", L"開啟給 OBS 擷取的輸出視窗", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 624, 312, 24, IdWindows);
   // The back office: a switch, the link it gave, and how sending goes.
-  make(L"BUTTON", L"傳送到後台監看", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 624, 224, 24, IdRemote);
+  make(L"BUTTON", L"傳送到後台監看", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 652, 224, 24, IdRemote);
   // The H.264's size there (the JPEG stays 540p): 540p, 720p, 1080p.
-  HWND quality = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 256, 623, 80, 200, IdRemoteQuality);
+  HWND quality = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 256, 651, 80, 200, IdRemoteQuality);
   for (const auto lines : RemoteQualities) {
     wchar_t text[16];
     std::swprintf(text, 16, L"%up", lines);
     SendMessageW(quality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
   }
-  make(L"STATIC", L"後台連結", 0, 24, 661, 64, 20, -1);
-  HWND url = make_input(92, 656, PanelWidth - 24 - 92, 26, IdRemoteUrl);
+  make(L"STATIC", L"後台連結", 0, 24, 689, 64, 20, -1);
+  HWND url = make_input(92, 684, PanelWidth - 24 - 92, 26, IdRemoteUrl);
   // Left empty: the automatic mode, as the pilot Polaris Navdata is paired as (remote_stream.hpp).
   SendMessageW(url, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"留空＝自動使用 Polaris Navdata 身分"));
-  make(L"STATIC", L"", SS_ENDELLIPSIS | SS_NOPREFIX, 24, 690, PanelWidth - 24 - 24, 18, IdRemoteStatus, app.small);
+  make(L"STATIC", L"", SS_ENDELLIPSIS | SS_NOPREFIX, 24, 718, PanelWidth - 24 - 24, 18, IdRemoteStatus, app.small);
   make(L"STATIC", HintShort, SS_NOTIFY, 20, PanelHintTop, PanelWidth - 20 - 16, 200, IdHint, nullptr, look::Faint);
 }
 
@@ -1677,13 +1698,44 @@ void remote_cams() {
     cams[index].height = height;
   }
   remote_stream.set_cams(cams);
-  // The replay's cameras: ticked ones, while the broadcast is on (no pictures
-  // come otherwise, and no encoder is held open for nothing).
+  // The replay's cameras: the 落地重播 choice if ticked, else the first ticked
+  // one (replay_cameras), while the broadcast is on (no pictures come
+  // otherwise, and no encoder is held open for nothing).
   const auto& s = app.settings;
-  const unsigned replay_cams = s.replay && s.enabled && replay_server.running() ? s.replay_mask & s.mask : 0;
-  if (replay_cams != remote_stream.replay_mask())
-    note(L"replay: cameras 0x%x", replay_cams);
+  const std::uint32_t ticked = s.mask & ((1u << Feeds) - 1), kept = replay_cameras(s.replay_mask, ticked);
+  const unsigned replay_cams = s.replay && s.enabled && replay_server.running() ? kept : 0;
+  if (replay_cams != remote_stream.replay_mask()) {
+    if (replay_cams && !(s.replay_mask & ticked))
+      note(L"replay: cameras 0x%x (camera %u not ticked: camera %u instead)", replay_cams, first_camera(s.replay_mask) + 1,
+           first_camera(replay_cams) + 1);
+    else
+      note(L"replay: cameras 0x%x", replay_cams);
+  }
   remote_stream.set_replay(replay_cams ? &replay_buffer : nullptr, replay_cams);
+  // 落地重播's note: the camera kept, the one kept instead, or why none is.
+  wchar_t text[64];
+  COLORREF tone = look::Faint;
+  if (!s.replay) {
+    std::swprintf(text, 64, L"已在 polaris-cam.ini 關閉");
+  } else if (!replay_server.running()) {
+    std::swprintf(text, 64, L"沒有啟動，請看記錄檔");
+    tone = look::Warn;
+  } else if (!s.enabled) {
+    std::swprintf(text, 64, L"直播模式開著才會錄");
+  } else if (!(s.replay_mask & ticked)) {
+    std::swprintf(text, 64, L"鏡頭 %u 沒勾，改錄鏡頭 %u", first_camera(s.replay_mask) + 1, first_camera(kept) + 1);
+    tone = look::Warn;
+  } else {
+    std::swprintf(text, 64, L"OBS 和後台重播這顆");
+  }
+  const std::wstring shown = std::wstring(text) + (tone == look::Warn ? L"!" : L"");
+  if (shown != app.replay_note) {
+    app.replay_note = shown;
+    HWND note_control = control(IdReplayNote);
+    SetWindowLongPtrW(note_control, GWLP_USERDATA, static_cast<LONG_PTR>(tone) + 1);
+    SetWindowTextW(note_control, text);
+    InvalidateRect(note_control, nullptr, TRUE);
+  }
 }
 // The instant replay's buffer and its door for Polaris Navdata (replay_server.hpp).
 void start_replay() {
@@ -1959,6 +2011,14 @@ void on_command(int id, int code) {
     if (choice >= 0 && choice < static_cast<LRESULT>(RemoteQualities.size()) && RemoteQualities[static_cast<std::size_t>(choice)] != s.remote_quality) {
       s.remote_quality = RemoteQualities[static_cast<std::size_t>(choice)];
       note(L"settings: remote quality %up", s.remote_quality);
+      save_settings();
+      remote_cams();
+    }
+  } else if (id == IdReplayCamera && code == CBN_SELCHANGE) {
+    const auto choice = SendMessageW(control(IdReplayCamera), CB_GETCURSEL, 0, 0);
+    if (choice >= 0 && choice < static_cast<LRESULT>(Feeds) && s.replay_mask != 1u << static_cast<unsigned>(choice)) {
+      s.replay_mask = 1u << static_cast<unsigned>(choice);
+      note(L"settings: replay camera %u", static_cast<unsigned>(choice) + 1);
       save_settings();
       remote_cams();
     }
@@ -2366,10 +2426,16 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       return 0;
     case WM_GETMINMAXINFO: {
       auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
-      // The panel down to its help line (PanelHintTop), one line of it, and the frame.
-      info->ptMinTrackSize = {px(940), px(PanelHintTop + 20 + Margin) + GetSystemMetricsForDpi(SM_CYCAPTION, app.dpi) +
-                                            2 * GetSystemMetricsForDpi(SM_CYSIZEFRAME, app.dpi) +
-                                            2 * GetSystemMetricsForDpi(SM_CXPADDEDBORDER, app.dpi)};
+      // The panel down to its help line (PanelHintTop), one line of it, and the
+      // frame; never taller than the monitor's work area (a 1080p one at 125 %
+      // then shows the cards whole and the help line in part).
+      LONG height = px(PanelHintTop + 20 + Margin) + GetSystemMetricsForDpi(SM_CYCAPTION, app.dpi) +
+                    2 * GetSystemMetricsForDpi(SM_CYSIZEFRAME, app.dpi) + 2 * GetSystemMetricsForDpi(SM_CXPADDEDBORDER, app.dpi);
+      MONITORINFO monitor{};
+      monitor.cbSize = sizeof(monitor);
+      if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor) && monitor.rcWork.bottom > monitor.rcWork.top)
+        height = std::min(height, monitor.rcWork.bottom - monitor.rcWork.top);
+      info->ptMinTrackSize = {px(940), height};
       return 0;
     }
     case WM_DPICHANGED: {

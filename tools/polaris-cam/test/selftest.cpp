@@ -31,6 +31,7 @@
 #include "../src/graphics/broadcast_output.hpp"
 #include "../src/profiles/discovered.hpp"
 #include "../src/shared/broadcast_link.hpp"
+#include "../src/viewer/replay_choice.hpp"
 #include "../src/viewer/waiting_status.hpp"
 
 namespace {
@@ -648,6 +649,18 @@ void verify_waiting_status() {
   expect(!ticked_cameras_all_failed(link_idle, reason_none, 0b0011, 0b0011), "with the broadcast off: the bridge's own words");
 }
 
+void verify_replay_cameras() {
+  std::printf("-- the cameras the instant replay keeps (落地重播)\n");
+  expect(replay_cameras(0b0001, 0b0011) == 0b0001, "camera 1 chosen and ticked: camera 1");
+  expect(replay_cameras(0b0100, 0b0110) == 0b0100, "camera 3 chosen and ticked: camera 3");
+  expect(replay_cameras(0b0001, 0b0110) == 0b0010, "camera 1 chosen, only 2 and 3 ticked: camera 2, the first ticked");
+  expect(replay_cameras(0b0001, 0b1000) == 0b1000, "camera 1 chosen, only 4 ticked: camera 4");
+  expect(replay_cameras(0b0101, 0b0110) == 0b0100, "cameras 1 and 3 chosen (the ini), 2 and 3 ticked: camera 3");
+  expect(replay_cameras(0b0001, 0) == 0, "no camera ticked: none");
+  expect(first_camera(0b0100) == 2 && first_camera(0b1010) == 1 && first_camera(0) == 0 && first_camera(0, 9) == 9,
+         "the first camera of a mask; none for no camera");
+}
+
 void verify_sent_size() {
   std::printf("-- the size the window's status line gives while pictures are sent\n");
   // A status with feed_mask, and each camera as {state, generation, width, height}.
@@ -699,6 +712,7 @@ int verify(bool hardware) {
   verify_request();
   verify_status_text();
   verify_waiting_status();
+  verify_replay_cameras();
   verify_sent_size();
   Gpu gpu;
   if (!gpu.open(hardware, true)) {

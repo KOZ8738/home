@@ -49,6 +49,10 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
           讓模擬器跑十秒左右再勾，才算得出來。飛近機場時模擬器自己也會變慢，
           這部分也會被算到鏡頭頭上，所以進場、落地時這個數字會偏高；
           要知道真正的差別，就在同一個地方取消直播模式，看模擬器 fps 回到多少。）
+落地重播  鏡頭清單下面的選單：落地後 OBS 自動重播、和後台 Replays 的影片用哪一顆鏡頭（預設鏡頭 1）。
+        Polaris Navdata 落地時會問 Polaris Cam 正在錄哪一顆，兩邊都跟著這裡，不用改別的設定。
+        選的鏡頭要有勾才錄得到；沒勾時自動改錄第一顆有勾的，旁邊會用橘字寫「鏡頭 1 沒勾，改錄鏡頭 2」。
+        換鏡頭後是從那時才開始錄，最好在進場前就選好（落地前至少 20 秒）。
 位置    每顆鏡頭的下拉選單有幾個起始位置（二排中、機長側、副駕側、機腹、尾翼、客艙），
         是以 A320 系列概略估的，每架飛機的原點不同，一定要再調。直接在預覽上操作：
           左鍵拖曳        轉向（鏡頭跟著滑鼠轉）
@@ -104,14 +108,17 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   這個 Windows 使用者解得開，不寫在設定檔裡（舊版存在 polaris-cam.ini 的連結，第一次開新版時會搬過去）。
 
 落地重播（OBS 自動重播落地）
-  落地後 12 秒，OBS 自動切到「REPLAY」場景，播放落地前 20 秒到落地後 8 秒的鏡頭 1 畫面，
-  播完再切回原本的場景。
+  落地後 12 秒，OBS 自動切到「REPLAY」場景，播放落地前 20 秒到落地後 8 秒的畫面，
+  播完再切回原本的場景。用哪顆鏡頭：polaris-cam.exe 的「落地重播」選單（預設鏡頭 1），
+  後台 Replays 的影片也是同一顆。
   需要：
-  - 直播模式開著，鏡頭 1 有勾，顯示卡有 H.264 硬體編碼器。
+  - 直播模式開著，顯示卡有 H.264 硬體編碼器。「落地重播」選的鏡頭要有勾，
+    沒勾時改錄第一顆有勾的鏡頭（選單旁會用橘字說）。
   - 這台電腦的 Polaris Navdata 已連上 OBS（EFB 的 Ground › Simulator PC › Broadcast）。
   - OBS 裡有一個叫「REPLAY」的場景。裡面的媒體來源「Polaris Replay」第一次重播時會自動建立，
     自己先建好也可以（名稱要一樣）。
-  Polaris Cam 只把鏡頭 1 最近 60 秒的 H.264 畫面放在記憶體裡（最多 128 MB），平常不寫硬碟；
+  Polaris Cam 只把那顆鏡頭最近 60 秒的 H.264 畫面放在記憶體裡（最多 128 MB），平常不寫硬碟；
+  換鏡頭時舊的那段就丟掉，新的從那時開始錄。
   重播的畫質跟「後台畫質」一樣（同一個 H.264）。1080p 一顆鏡頭 60 秒約 45 MB，
   開多顆鏡頭重播又選 1080p 時，記憶體上限到了會先丟最舊的，留下的秒數會少於 60 秒。
   只有落地時才把那一段存成 .mp4，放在 %LOCALAPPDATA%\Polaris Cam\replays\（只留最近 20 個）。
@@ -119,11 +126,12 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   自動導播開著時，重播期間不會切走；重播完切到當時階段的場景。
   只接受這台電腦（127.0.0.1）上、帶著 Polaris Cam 每次啟動時新產生的通行碼
   （%LOCALAPPDATA%\Polaris Cam\replay.json）的要求，網頁發出的要求一律拒絕。
-  設定：polaris-cam.ini 的 [replay]：enabled=0 關掉；cameras 哪幾顆鏡頭（1＝鏡頭 1，3＝鏡頭 1 和 2）；
-  seconds 留幾秒；memory_mb 最多用多少記憶體；port 埠；keep 留幾個 .mp4。
+  設定：polaris-cam.ini 的 [replay]：enabled=0 關掉；cameras 哪幾顆鏡頭（「落地重播」選單會寫這裡；
+  1＝鏡頭 1，3＝鏡頭 1 和 2）；seconds 留幾秒；memory_mb 最多用多少記憶體；port 埠；keep 留幾個 .mp4。
   時間和場景名稱：%LOCALAPPDATA%\Polaris Navdata\instant-replay.json，例如
-    { "delayMs": 12000, "beforeMs": 20000, "afterMs": 8000, "scene": "REPLAY", "source": "Polaris Replay", "cam": 0 }
-  （cam 0＝鏡頭 1；"enabled": false 關掉）。
+    { "delayMs": 12000, "beforeMs": 20000, "afterMs": 8000, "scene": "REPLAY", "source": "Polaris Replay" }
+  （"enabled": false 關掉。也可以加 "cam": 0～3 指定 OBS 重播哪一顆（0＝鏡頭 1），
+  但只在 Polaris Cam 有錄那一顆時才用；平常不用加，跟著「落地重播」選單就好。）
 
 
 四、這個原型想回答的三件事

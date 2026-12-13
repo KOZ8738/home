@@ -6,7 +6,8 @@
    of STD (OUT), an arrival within 15 minutes of STA (IN), as the industry counts it. Staff see the figures on /admin
    (On-time tab) and can give a late flight its delay reason (the IATA delay code groups).
 
-   KV (STORE):  ooo:v1:live -> { [cs:dep:arr]: { k, cs, pilot, cid, name, dep, arr, ac, src, first, out, off, on, in, std, sta, still, miss } }
+   KV (STORE):  ooo:v1:live -> { [cs:dep:arr]: { k, cs, pilot, cid, name, dep, arr, ac, src, first, out, oe, off, on, in, std, sta, still, miss } }
+                (off === 0: first seen already in the air, OFF not seen; OUT is then when it was first seen, oe: 1)
                 ooo:v1:log  -> [the same, finished, with reason (reasonBy, reasonAt)] (90 days, at most 2000)
    Both are kept and changed in the ops ledger (ledger.js, its "doc:ooo" object, Dec 2026) and copied to KV for the
    readers (/admin, the queued arrival report): the cron reads the watch list from there and hands back what it made of
@@ -35,15 +36,22 @@ const airborne = (f) => f.gs > 100 || (f.alt > 3000 && f.gs > 60);
 /* one step of a flight: the stage only moves forward; returns true when something worth keeping changed. OUT needs a
    push or taxi phase, or moving (3 kt or more) on two samples in a row (a minute apart): one sample that moves (a
    nudge on the stand, a position glitch) is noted (mv) and forgotten when the next is still; OUT is then the time of
-   the first of the two */
+   the first of the two.
+   A flight first seen already in the air (P1, Dec 2026): OFF stays 0 (not seen), and OUT is when it was first seen
+   (oe: 1, estimated: it left the gate before then), so it has a departure time, a block time and an arrival report
+   with its OUT, and is never shown as still at the gate. A row from before this (off 0, no OUT) gets it on its next
+   step. */
 export function oooStep(r, f, now) {
   const p = String(f.vphase || '').toLowerCase(), air = airborne(f), done = /arriv|block|park|deboard|shut|complete/.test(p);
   let ch = false; const set = (k, v) => { if (r[k] == null) { r[k] = v; ch = true; } };
+  if (r.off === 0 && r.out == null) { r.out = r.first || now; r.oe = 1; ch = true; }
   if (r.off == null) {                       // not airborne yet (off === 0: airborne, but first seen in the air)
     if (air) {
-      r.off = r.out == null && now === r.first ? 0 : now; ch = true;
-      /* airborne before a second moving sample: OUT is the moving one, else the takeoff (never first seen flying) */
-      if (r.out == null && r.off) r.out = r.mv || r.off;
+      const seenFlying = r.out == null && now === r.first;
+      r.off = seenFlying ? 0 : now; ch = true;
+      /* airborne before a second moving sample: OUT is the moving one, else the takeoff; first seen flying: when it was
+         first seen (see above) */
+      if (r.out == null) { if (seenFlying) { r.out = now; r.oe = 1; } else r.out = r.mv || now; }
       if (r.mv) delete r.mv;
     }
     else if (/push|taxi/.test(p) && !/in\b|arriv/.test(p)) { set('out', r.mv || now); if (r.mv) { delete r.mv; ch = true; } }

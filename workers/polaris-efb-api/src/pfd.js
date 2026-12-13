@@ -11,8 +11,16 @@
    devices; the newest is kept (stored, small) and passed to the others, and given to a device that joins, so Cabin on a
    second screen and the PFD on the iPad steer to the same airport. An older one than the relay has is answered with it.
    Share my flight (src/share.js): while the pilot shares the flight, a viewer of the shared page counts as one more
-   device for 30 s after each look (/last), and a point every 30 s is kept for the track (deleted when sharing stops). */
-import { sessionOf, wsTicket, wsTicketUser, navWsTicketUser } from './auth.js';
+   device for 30 s after each look (/last), and a point every 30 s is kept for the track (deleted when sharing stops).
+   Signing out (P1, Dec 2026): each socket remembers the sign-in its ticket was bought with (sid, and when that sign-in
+   runs out: sx), or the Polaris Navdata key (kid). auth.js tells the relay when one ends (POST /revoke: { sid } a
+   device signed out, { kid } a key removed, { all } staff signed the pilot out) and its sockets are closed 4401. The
+   relay also checks for itself, on the messages it gets: a socket whose sign-in has run out is closed at once, and once
+   a minute the pilot's record is read (auth.js pilotLive) and a socket whose sign-in or key is no longer in it is
+   closed (one opened in the last 2 minutes is given time, as KV may not show its sign-in here yet; the store failing
+   closes nothing). */
+import { sessionOf, wsTicket, wsTicketInfo, navWsTicketInfo, pilotLive } from './auth.js';
+const CHECK_MS = 60_000, FRESH_MS = 120_000, SIGNED_OUT = 4401;
 
 export async function pfdRoute(req, url, env, h) {
   const res = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...h, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
@@ -21,7 +29,7 @@ export async function pfdRoute(req, url, env, h) {
     if (req.method !== 'POST') return res({ error: 'Method not allowed' }, 405);
     const me = await sessionOf(req, env);
     if (!me) return res({ error: 'Sign in first' }, 401);
-    return res({ ticket: await wsTicket(env, me.u) });
+    return res({ ticket: await wsTicket(env, me.u, me) });
   }
   if (path === '/api/efb/pfd/ws') {
     if ((req.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') return res({ error: 'WebSocket only' }, 426);
@@ -29,25 +37,56 @@ export async function pfdRoute(req, url, env, h) {
     const nav = url.searchParams.get('nav') === '1';
     const origin = req.headers.get('Origin') || '', allowed = String(env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim());
     if (!nav && !allowed.includes(origin)) return new Response('Not allowed', { status: 403 });
-    const u = nav ? await navWsTicketUser(env, url.searchParams.get('ticket')) : await wsTicketUser(env, url.searchParams.get('ticket'));
-    if (!u) return new Response('Sign in first', { status: 401 });
-    const role = nav || url.searchParams.get('role') === 'pub' ? 'pub' : 'sub';
+    const t = nav ? await navWsTicketInfo(env, url.searchParams.get('ticket')) : await wsTicketInfo(env, url.searchParams.get('ticket'));
+    if (!t) return new Response('Sign in first', { status: 401 });
+    const u = t.u, role = nav || url.searchParams.get('role') === 'pub' ? 'pub' : 'sub';
     const stub = env.PFD.get(env.PFD.idFromName(u));
-    return stub.fetch(new Request('https://pfd/ws?role=' + role, req));
+    /* who the socket is: the pilot, and the sign-in (sid, sx) or Navdata key (kid) it came with */
+    const q = new URLSearchParams({ role, u, ...(t.sid ? { sid: t.sid, sx: String(t.sx || 0) } : {}), ...(t.kid ? { kid: t.kid } : {}) });
+    return stub.fetch(new Request('https://pfd/ws?' + q, req));
   }
   return res({ error: 'Not found' }, 404);
 }
 
 export class PfdRelay {
-  constructor(ctx, env) { this.ctx = ctx; this.env = env; this.last = null; this.lastAt = 0; this.watchUntil = 0; this.trkAt = 0; this.sh = undefined; }
+  constructor(ctx, env) { this.ctx = ctx; this.env = env; this.last = null; this.lastAt = 0; this.watchUntil = 0; this.trkAt = 0; this.sh = undefined; this.chkAt = 0; }
   socks(tag, except) { return this.ctx.getWebSockets(tag).filter((w) => w !== except && w.readyState !== 3 && w.readyState !== 2); }
   send(w, m) { try { w.send(typeof m === 'string' ? m : JSON.stringify(m)); } catch (e) {} }
   tellPub(except) { const n = this.socks('sub', except).length + (Date.now() < this.watchUntil ? 1 : 0); for (const w of this.socks('pub', except)) this.send(w, { subs: n }); }
   tellSubs(on, except) { for (const w of this.socks('sub', except)) this.send(w, { pub: on }); }
   async shareOn() { if (this.sh === undefined) this.sh = (await this.ctx.storage.get('sh')) || null; return this.sh && this.sh.exp > Date.now(); }
   async alarm() { this.tellPub(); }
+  /* a socket's { u, sid, sx, kid, at } (see fetch); {} for one without */
+  who(w) { try { return w.deserializeAttachment() || {}; } catch (e) { return {}; } }
+  /* a socket whose sign-in or key has ended: closed, and the others told at once (as when it goes by itself) */
+  drop(w, why) { try { w.close(SIGNED_OUT, why || 'Signed out'); } catch (e) {} this.gone(w); }
+  /* once a minute, as messages come (webSocketMessage): the sockets whose sign-in has run out closed, then the pilot's
+     record read and the sockets whose sign-in or Navdata key is no longer in it closed (see the top) */
+  async recheck(now = Date.now()) {
+    this.chkAt = now;
+    let u = '';
+    for (const w of this.ctx.getWebSockets()) {
+      const a = this.who(w); if (a.u) u = a.u;
+      if (a.sx && a.sx <= now && w.readyState === 1) this.drop(w, 'Your sign-in has ended');
+    }
+    if (!u) return;
+    let live; try { live = await pilotLive(this.env, u); } catch (e) { console.warn('[pfd] sign-in check', e && e.message); return; }
+    for (const w of this.ctx.getWebSockets()) {
+      const a = this.who(w); if (w.readyState !== 1 || !(now - (a.at || 0) > FRESH_MS)) continue;
+      if ((a.sid && !live.sids.has(a.sid)) || (a.kid && !live.kids.has(a.kid))) this.drop(w, 'Signed out');
+    }
+  }
   async fetch(req) {
     const path = new URL(req.url).pathname;
+    /* from auth.js: a sign-in or Navdata key that has ended (see the top) */
+    if (path === '/revoke') {
+      const b = await req.json().catch(() => ({})); let n = 0;
+      for (const w of this.ctx.getWebSockets()) {
+        const a = this.who(w); if (w.readyState !== 1) continue;
+        if (b.all || (b.sid && a.sid === String(b.sid)) || (b.kid && a.kid === String(b.kid))) { this.drop(w, 'Signed out'); n++; }
+      }
+      return new Response(JSON.stringify({ ok: true, closed: n }));
+    }
     if (path === '/share') {
       const b = await req.json().catch(() => ({}));
       this.sh = b.on ? { exp: +b.exp || Date.now() + 86400e3 } : null;
@@ -64,11 +103,12 @@ export class PfdRelay {
       const trk = (await this.ctx.storage.get('trk')) || [];
       return new Response(JSON.stringify({ f: this.last, at: this.lastAt, trk }));
     }
-    const role = new URL(req.url).searchParams.get('role') === 'pub' ? 'pub' : 'sub';
+    const q = new URL(req.url).searchParams, role = q.get('role') === 'pub' ? 'pub' : 'sub';
     const [client, server] = Object.values(new WebSocketPair());
     /* one PC at a time: a new one replaces the old */
     if (role === 'pub') for (const w of this.socks('pub')) { try { w.close(4000, 'Another simulator PC took over'); } catch (e) {} }
     this.ctx.acceptWebSocket(server, [role]);
+    try { server.serializeAttachment({ u: q.get('u') || '', sid: q.get('sid') || '', sx: +q.get('sx') || 0, kid: q.get('kid') || '', at: Date.now() }); } catch (e) {}
     if (role === 'pub') { this.send(server, { hello: 1, subs: this.socks('sub').length }); this.tellSubs(true); }
     else { this.send(server, { hello: 1, pub: this.socks('pub').length > 0 }); if (this.last) this.send(server, this.last); this.tellPub(); }
     const dv = await this.getDv(); if (dv && dv.at) this.send(server, { dv: dv.d, dvAt: dv.at });
@@ -91,6 +131,11 @@ export class PfdRelay {
     for (const w of this.ctx.getWebSockets()) if (w !== ws && w.readyState === 1) this.send(w, { dv: d, dvAt: at });
   }
   async webSocketMessage(ws, msg) {
+    /* a socket whose sign-in has run out says nothing more (see recheck) */
+    const sx = this.who(ws).sx; if (sx && sx <= Date.now()) { this.drop(ws, 'Your sign-in has ended'); return; }
+    try { await this.relay(ws, msg); } finally { if (Date.now() - this.chkAt >= CHECK_MS) await this.recheck(); }
+  }
+  async relay(ws, msg) {
     if (typeof msg !== 'string' || msg.length > 4000) return;
     if (msg.startsWith('{"ping"')) { this.send(ws, '{"pong"' + msg.slice(7)); return; }
     if (msg.startsWith('{"dv"')) { await this.onDv(ws, msg); return; }

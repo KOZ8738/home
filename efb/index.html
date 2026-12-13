@@ -10,8 +10,8 @@
 <meta name="apple-mobile-web-app-title" content="Polaris EFB">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="efb-build" content="1213.1235">
-<link rel="preload" href="app-1213.1235.js" as="script">
+<meta name="efb-build" content="1213.1410">
+<link rel="preload" href="app-1213.1410.js" as="script">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://efb-api.koz8738.com" crossorigin>
@@ -55,6 +55,50 @@
   --wg:#1C1C1E; --wg-ink:#FFFFFF; --wg-sub:#98989F; --wg-line:rgba(255,255,255,.14);
   --wx-a:#11264A; --wx-b:#2C5488; --dockbg:rgba(38,38,40,.45); --dockline:rgba(255,255,255,.2); --desk:#050707; color-scheme:dark}
 
+/* Colour themes (Settings › Display & Brightness › Colour theme): <html data-palette>, next to Day / Night's data-theme.
+   "polaris" is the tokens above; each other palette gives its brand, accent, secondary colour (--bronze) and the
+   Polaris Dunes wallpaper's colours (--wp0..--wp5) for Day, and again for Night. Day's tinted surfaces (background,
+   lines, text, app bar) go back to the neutral Night ones in Night, for every palette. Status colours never change.
+   White text sits on --brand everywhere, so every --brand keeps 4.5:1 or more against it. */
+:root[data-palette="starlux"]{
+  --bg:#F6F4F0; --panel-2:#F6F4F0; --line:#DAD3C8; --ink:#1C1B1A; --label:#6B6258; --grid:#ECE7DF; --shadow:rgba(28,27,26,.32);
+  --bar:#1C1B1A; --bar-label:#E6DCCB; --bar-line:#34312D; --brand:#1C1B1A; --accent:#8A6B3F; --accent-h:#8A6B3F; --bronze:#B89B72; --bronze-soft:#D6C4A6; --mist:#ECE7DF;
+  --wp0:#EEEAE3; --wp1:#1C1B1A; --wp2:#4A4540; --wp3:#E6DCCB; --wp4:#B89B72; --wp5:#F8F5F0}
+:root[data-palette="lufthansa"]{
+  --bg:#F3F5F9; --panel-2:#F3F5F9; --line:#CED4E0; --ink:#0A1433; --label:#4E5A75; --grid:#E4E8F0; --shadow:rgba(5,22,77,.32);
+  --bar:#05164D; --bar-label:#D9DEEA; --bar-line:#1A2B63; --brand:#05164D; --accent:#05164D; --accent-h:#05164D; --bronze:#E8A817; --bronze-soft:#F2CC72; --mist:#E4E8F0;
+  --wp0:#E6EAF2; --wp1:#05164D; --wp2:#33508F; --wp3:#F1E3BF; --wp4:#E8A817; --wp5:#F8F9FC}
+:root[data-palette="ana"]{
+  --bg:#F2F6FB; --panel-2:#F2F6FB; --line:#CBD6E5; --ink:#0B2346; --label:#4C6283; --grid:#E2EAF4; --shadow:rgba(19,68,140,.32);
+  --bar:#13448C; --bar-label:#DCE7F5; --bar-line:#2A579C; --brand:#13448C; --accent:#13448C; --accent-h:#13448C; --bronze:#2B8AC6; --bronze-soft:#8EC1E3; --mist:#E2EAF4;
+  --wp0:#E4EDF7; --wp1:#13448C; --wp2:#5B9BD0; --wp3:#D7E7F5; --wp4:#2B8AC6; --wp5:#F6FAFD}
+:root[data-palette="cathay"]{
+  --bg:#F2F7F6; --panel-2:#F2F7F6; --line:#C9D9D7; --ink:#0A2A29; --label:#4E6967; --grid:#E1EBEA; --shadow:rgba(0,101,100,.32);
+  --bar:#006564; --bar-label:#DDEBE9; --bar-line:#147473; --brand:#006564; --accent:#006564; --accent-h:#006564; --bronze:#A9987B; --bronze-soft:#CBBFA9; --mist:#E1EBEA;
+  --wp0:#E4EEEC; --wp1:#006564; --wp2:#4C9A95; --wp3:#ECE4D6; --wp4:#A9987B; --wp5:#F7FAF9}
+:root[data-palette="jal"]{
+  --bg:#F5F6F7; --panel-2:#F5F6F7; --line:#D5D9DD; --ink:#1D2125; --label:#5A626A; --grid:#E8EAEC; --shadow:rgba(200,16,46,.28);
+  --bar:#C8102E; --bar-label:#F7DADF; --bar-line:#D52F49; --brand:#C8102E; --accent:#C8102E; --accent-h:#C8102E; --bronze:#5A626A; --bronze-soft:#9AA1A8; --mist:#E8EAEC;
+  --wp0:#ECEEF0; --wp1:#C8102E; --wp2:#8E979F; --wp3:#E4E7EA; --wp4:#5A626A; --wp5:#FAFBFC}
+/* Night: the neutral surfaces back (as :root[data-theme="dark"] above), then each palette's own night colours */
+@media (prefers-color-scheme:dark){:root[data-palette]:not([data-theme="light"]){
+  --bg:#121213; --panel-2:#222225; --line:#2E2E32; --ink:#E8E8E9; --label:#9C9CA1; --grid:#232326; --shadow:rgba(0,0,0,.6);
+  --bar:#0B0B0C; --bar-label:#9C9CA1; --bar-line:#2E2E32; --accent-h:#E8E8E9; --mist:#E3E9E9}}
+:root[data-palette][data-theme="dark"]{
+  --bg:#121213; --panel-2:#222225; --line:#2E2E32; --ink:#E8E8E9; --label:#9C9CA1; --grid:#232326; --shadow:rgba(0,0,0,.6);
+  --bar:#0B0B0C; --bar-label:#9C9CA1; --bar-line:#2E2E32; --accent-h:#E8E8E9; --mist:#E3E9E9}
+@media (prefers-color-scheme:dark){
+  :root[data-palette="starlux"]:not([data-theme="light"]){--brand:#7A6446; --accent:#D4BC94; --bronze:#C8AE86; --bronze-soft:#D6C4A6; --wp0:#0A0908; --wp1:#161514; --wp2:#2B2825; --wp3:#3A3127; --wp4:#6A573C; --wp5:#1F1D1B}
+  :root[data-palette="lufthansa"]:not([data-theme="light"]){--brand:#1B2F73; --accent:#E8A817; --bronze:#E8A817; --bronze-soft:#F2CC72; --wp0:#02061A; --wp1:#05113D; --wp2:#12245A; --wp3:#33290F; --wp4:#7A5808; --wp5:#0B1638}
+  :root[data-palette="ana"]:not([data-theme="light"]){--brand:#13448C; --accent:#6DB3E5; --bronze:#4FA3DA; --bronze-soft:#8EC1E3; --wp0:#030A16; --wp1:#0A2248; --wp2:#153C6E; --wp3:#0E2C47; --wp4:#1B5C86; --wp5:#0B1A31}
+  :root[data-palette="cathay"]:not([data-theme="light"]){--brand:#006564; --accent:#5FBFB9; --bronze:#C2B194; --bronze-soft:#CBBFA9; --wp0:#021110; --wp1:#003A3A; --wp2:#0D5452; --wp3:#36302A; --wp4:#5C513F; --wp5:#0D2524}
+  :root[data-palette="jal"]:not([data-theme="light"]){--brand:#B00E29; --accent:#FF7A8C; --bronze:#8E979F; --bronze-soft:#9AA1A8; --wp0:#0A0B0C; --wp1:#5E0815; --wp2:#2A2E33; --wp3:#23262A; --wp4:#3D434A; --wp5:#16181B}}
+:root[data-palette="starlux"][data-theme="dark"]{--brand:#7A6446; --accent:#D4BC94; --bronze:#C8AE86; --bronze-soft:#D6C4A6; --wp0:#0A0908; --wp1:#161514; --wp2:#2B2825; --wp3:#3A3127; --wp4:#6A573C; --wp5:#1F1D1B}
+:root[data-palette="lufthansa"][data-theme="dark"]{--brand:#1B2F73; --accent:#E8A817; --bronze:#E8A817; --bronze-soft:#F2CC72; --wp0:#02061A; --wp1:#05113D; --wp2:#12245A; --wp3:#33290F; --wp4:#7A5808; --wp5:#0B1638}
+:root[data-palette="ana"][data-theme="dark"]{--brand:#13448C; --accent:#6DB3E5; --bronze:#4FA3DA; --bronze-soft:#8EC1E3; --wp0:#030A16; --wp1:#0A2248; --wp2:#153C6E; --wp3:#0E2C47; --wp4:#1B5C86; --wp5:#0B1A31}
+:root[data-palette="cathay"][data-theme="dark"]{--brand:#006564; --accent:#5FBFB9; --bronze:#C2B194; --bronze-soft:#CBBFA9; --wp0:#021110; --wp1:#003A3A; --wp2:#0D5452; --wp3:#36302A; --wp4:#5C513F; --wp5:#0D2524}
+:root[data-palette="jal"][data-theme="dark"]{--brand:#B00E29; --accent:#FF7A8C; --bronze:#8E979F; --bronze-soft:#9AA1A8; --wp0:#0A0B0C; --wp1:#5E0815; --wp2:#2A2E33; --wp3:#23262A; --wp4:#3D434A; --wp5:#16181B}
+
 html,body{height:100%}
 body{background:var(--sbg,var(--wp0));color:var(--ink);font-family:var(--f-ui);font-size:13.5px;line-height:1.4;overflow:hidden}
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--sbg,var(--wp0))}
@@ -94,6 +138,10 @@ button,input,select,textarea{font:inherit;color:inherit}
 .home{position:absolute;inset:0;padding-top:var(--sbh);display:grid;grid-template-rows:minmax(0,1fr) auto auto;--ic:clamp(54px,6.3cqw,72px);font-family:var(--f-os)}
 .wallpaper{position:absolute;inset:0;width:100%;height:100%;z-index:0}
 .home>*:not(.wallpaper){position:relative;z-index:1}
+/* the pilot's own photo as the wallpaper (Settings › Display & Brightness › Wallpaper), and its Dim overlay; taps go
+   through to the Home Screen (a tap on the wallpaper ends Edit Home Screen), and iOS offers no "Save Image" on it */
+.wallpaper.wp-photo{object-fit:cover;object-position:center;display:block;pointer-events:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.wallpaper.wp-dim{background:rgba(0,0,0,.3);pointer-events:none}
 .pages{display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;min-height:0}
 .pages::-webkit-scrollbar{display:none}
 .page{flex:0 0 100%;min-width:0;overflow-y:auto;scroll-snap-align:start;scrollbar-width:none;padding-block:max(18px,3.4cqh) 12px;padding-left:max(16px,env(safe-area-inset-left,0px),5cqw);padding-right:max(16px,env(safe-area-inset-right,0px),5cqw)}
@@ -552,8 +600,8 @@ svg.lrchart{display:block;width:100%;height:150px}
 /* home screen: one page on iPad, two swipeable pages on a phone */
 .p2,.dots{display:none}
 @media (max-width:1099px),(pointer:coarse),(max-height:759px){
-html:not(.x-in) body{background:var(--wp4)}
-html:not(.x-in) body::before{background:var(--wp1)}
+html:not(.x-in) body{background:var(--wpb,var(--wp4))}
+html:not(.x-in) body::before{background:var(--wpt,var(--wp1))}
 html.x-in body{background:var(--bg)}
 }
 @container screen (max-width:560px){
@@ -780,12 +828,14 @@ i.by-pm,i.by-fo{background:color-mix(in srgb,var(--bronze) 18%,transparent);colo
 .home .apps .lbl{text-shadow:0 1px 2px rgba(0,0,0,.55),0 0 10px rgba(0,0,0,.35)}
 
 /* iPhone / iPad home-screen web app (see assist.js): the EFB is one fixed layer filling the
-   viewport. --sat / --sab are the status-bar and home-indicator insets still inside that layer. */
+   viewport. --sat / --sab are the status-bar and home-indicator insets still inside that layer.
+   On the Home Screen the status bar and the strip below take the wallpaper's top and bottom edge colours: --wpt / --wpb
+   when a wallpaper preset or the pilot's photo sets them (the app does), else Polaris Dunes' own --wp1 / --wp4. */
 html.pwa-ios{height:100%!important;overflow:hidden;padding:0!important}
 html.pwa-ios body{position:fixed;inset:0;width:auto;height:auto;padding-top:var(--sat,0px);overflow:hidden}
 html.pwa-ios body::before{height:var(--sat,0px)}
-html.pwa-ios:not(.x-in){background:var(--wp4)}
-html.pwa-ios:not(.x-in) body{padding-top:0;background:var(--wp1)}
+html.pwa-ios:not(.x-in){background:var(--wpb,var(--wp4))}
+html.pwa-ios:not(.x-in) body{padding-top:0;background:var(--wpt,var(--wp1))}
 html.pwa-ios:not(.x-in) body::before{height:0;background:transparent}
 html.pwa-ios:not(.x-in) .screen{--sbh:var(--sat,0px)}
 html.pwa-ios .home .dockwrap{padding-bottom:max(12px,calc(var(--sab,0px) - 12px))}
@@ -1622,6 +1672,6 @@ div.f{display:flex;flex-direction:column;gap:4px;min-width:0}
  </div>
 </div>
 
-<script src="app-1213.1235.js" charset="utf-8"></script>
+<script src="app-1213.1410.js" charset="utf-8"></script>
 
 </body></html>

@@ -1754,7 +1754,7 @@ void start_replay() {
   options.cams = [] { return remote_stream.replay_mask(); };
   std::wstring why;
   if (replay_server.start(options, &why))
-    note(L"replay: 127.0.0.1:%u, cameras 0x%x, %u s, %u MB, clips in %ls", replay_server.port(), s.replay_mask, s.replay_seconds,
+    note(L"replay: 127.0.0.1:%u, cameras chosen 0x%x, %u s, %u MB, clips in %ls", replay_server.port(), s.replay_mask, s.replay_seconds,
          s.replay_memory_mb, replay_server.clip_dir().c_str());
   else
     note(L"replay: not started (%ls)", why.c_str());

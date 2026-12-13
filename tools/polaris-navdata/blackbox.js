@@ -44,7 +44,7 @@ const CLIP_MAX = 25 * 1024 * 1024, WANT_MAX = 4;
 /* the touchdown's clip, cut at once: TD_BEFORE before it, TD_AFTER after. A moment's window within TOL_US of a kept
    clip is that clip's; once a kept clip's start is older than KEEP_US, Polaris Cam (a minute or so of pictures) is not
    asked again for what it shows: it would have less */
-const TD_BEFORE = 20000, TD_AFTER = 8000, TOL_US = 1000000, KEEP_US = 50e6;
+const TD_BEFORE = 20000, TD_AFTER = 8000, TOL_US = 1000000, KEEP_US = 50e6, READY_MS = 10000;
 /* the server's refusals that stay refusals: not asked again */
 const FINAL = Object.freeze([400, 401, 403, 404, 409, 413, 415]);
 
@@ -238,8 +238,11 @@ class BlackBox {
     try { info = this.camInfo(); } catch (e) { /* not running: said when the flight is sent */ }
     try { rp = this.o.replay ? this.o.replay() : null; } catch (e) { rp = null; }
     const same = !!rp && +rp.slow === 1 && rp.beforeMs >= TD_BEFORE && rp.afterMs >= TD_AFTER && Math.abs(rp.us - T.us) <= TOL_US;
+    /* (the instant replay's camera waited for READY_MS at most: past that, none taken for its) */
+    let timer = null;
+    const theirsP = same ? Promise.race([Promise.resolve(rp.ready || rp.cam), new Promise((r) => { timer = setTimeout(r, READY_MS, null); })]).finally(() => clearTimeout(timer)) : null;
     const cutting = (async () => {
-      const [cams, theirs] = await Promise.all([this.camsFor(info), same ? (rp.ready || rp.cam) : null]);
+      const [cams, theirs] = await Promise.all([this.camsFor(info), theirsP]);
       if (R.td !== T || R.done || R.cutting !== cutting) return;
       R.cams = cams;
       const mine = cams.filter((cam) => cam !== theirs), waits = cams.filter((cam) => cam === theirs).map((cam) => this.wait(R, T, cam));

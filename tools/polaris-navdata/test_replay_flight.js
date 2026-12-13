@@ -65,7 +65,25 @@ async function unit() {
   ck('(on air)', R.onAir === T && desk.held && desk.pgm === 'REPLAY' && desk.sent[0].on === true);
   R.lastTd = 0; R.touchdown({ g: 1, gf: 1.1, tdv: -90 }, { g: 0, ias: 130, vs: -90, gf: 1 }, Date.now()); await sleep(50);
   ck('a new touchdown while a replay is on air: it ends (back to B, the desk told), the auto director let go, the new one asked for', R.onAir === null && !desk.held && desk.pgm === 'B' && desk.sent.some((m) => m.on === false) && logs.some((l) => /Polaris Cam is not running/.test(l)), { sent: desk.sent, pgm: desk.pgm });
-  R.stop(); fs.rmSync(dir, { recursive: true, force: true });
+  R.stop();
+  /* the director's TAKE while Polaris Cam is still being asked which camera it keeps (it answers late): the replay
+     is off, yet its camera still said (cutting().ready: the black box waits on it), the clip still told */
+  const tok = crypto.randomBytes(16).toString('hex'), slow = http.createServer((q, r) => {
+    const send = (s, o) => { r.statusCode = s; r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(o)); };
+    if (q.headers.authorization !== 'Bearer ' + tok) return send(401, { ok: false });
+    if (q.url === '/replay/status') return setTimeout(() => send(200, { ok: true, app: 'Polaris Cam', cams: [1] }), 400);
+    send(404, { ok: false, error: 'no pictures of camera 2 kept for that time' });
+  });
+  await new Promise((r) => slow.listen(0, '127.0.0.1', r));
+  const slowInfo = path.join(dir, 'slow-replay.json'), told = []; fs.writeFileSync(slowInfo, JSON.stringify({ port: slow.address().port, token: tok }));
+  desk.pgm = 'A'; desk.lastTake = 0;
+  const R2 = new Replay({ log: () => {}, obs, desk, info: slowInfo, dir, changed() {}, clip: (c) => told.push(c) }); clearInterval(R2.tick);
+  R2.touchdown({ g: 1, gf: 1.2, tdv: -150 }, { g: 0, ias: 130, vs: -150, gf: 1 }, Date.now());
+  const rp = R2.cutting(); desk.lastTake = Date.now(); R2.take();
+  const said = await Promise.race([rp.ready, sleep(5000).then(() => 'never')]);
+  await until(() => told.length, 3000);
+  ck('a TAKE before Polaris Cam said which camera it keeps: the replay off, its camera still said (camera 2), the clip told to the black box once', rp.cam === null && R2.td === null && said === 1 && told.length === 1 && told[0].cam === 1 && told[0].ok === false, { said, told });
+  R2.stop(); slow.close(); fs.rmSync(dir, { recursive: true, force: true });
 }
 
 /* ---- an .mp4, read back: every box, avcC, the samples by their AVCC lengths ---- */

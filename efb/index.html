@@ -10,8 +10,8 @@
 <meta name="apple-mobile-web-app-title" content="Polaris EFB">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="efb-build" content="1213.0810">
-<link rel="preload" href="app-1213.0810.js" as="script">
+<meta name="efb-build" content="1213.0910">
+<link rel="preload" href="app-1213.0910.js" as="script">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://efb-api.koz8738.com" crossorigin>
@@ -1552,6 +1552,21 @@ div.f{display:flex;flex-direction:column;gap:4px;min-width:0}
 .ck-tabs button{display:flex;flex-direction:column;align-items:center;gap:3px;border:0;background:transparent;color:var(--ck-sub);font:500 11px var(--f-os);cursor:pointer}
 .ck-tabs svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .ck-tabs button[aria-pressed="true"]{color:var(--ck-orange)}
+/* Dec 2026 (P1): fingers on iPad and iPhone. The small controls keep their look and get a hit area of at least 36 px:
+   an invisible ::after around the radar's time dots and the map's (i), a minimum size for the rest (Home's music
+   previous / next, the chart overlay's row buttons, the airport sheet's tabs and category chips, the route editor's
+   airway chips, the map card's close button) */
+@media (pointer:coarse){
+  html .mapattr-i::after{width:44px;height:44px}
+  html .rb-dots button{position:relative}
+  html .rb-dots button::after{content:"";position:absolute;left:-1.5px;right:-1.5px;top:-15px;bottom:-15px}
+  html .muw-c button{width:36px;height:36px}
+  html .ov-row .btn{min-height:36px}
+  html .as-tabs button,html .as-c{min-height:36px}
+  html .as-chv{min-width:44px}
+  html .re-awy-ids button,html .re-awy>button{min-height:36px;min-width:44px}
+  html #mapX{min-width:36px;min-height:36px}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 
@@ -1602,6 +1617,6 @@ div.f{display:flex;flex-direction:column;gap:4px;min-width:0}
  </div>
 </div>
 
-<script src="app-1213.0810.js" charset="utf-8"></script>
+<script src="app-1213.0910.js" charset="utf-8"></script>
 
 </body></html>

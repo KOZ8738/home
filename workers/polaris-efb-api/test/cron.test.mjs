@@ -264,7 +264,7 @@ await test('aocOnce: a send that failed and could not give its claim up waits on
   assert.deepEqual(autos(W.kv), ['gate', 'sig'], 'and once');
 });
 
-await test('OOOI: one moving sample on the ground, then airborne: OUT is the moving sample (never no OUT); no moving sample: OUT at takeoff', async () => {
+await test('OOOI: one moving sample on the ground, then airborne: OUT is the moving sample (never no OUT); no moving sample: OUT at takeoff; first seen flying: OUT when first seen (oe)', async () => {
   const { oooStep } = await import('../src/ooo.js');
   const t = NOW, r = { first: t - 600_000 };
   oooStep(r, { gs: 15, alt: 0 }, t); assert.equal(r.out, undefined);
@@ -274,7 +274,7 @@ await test('OOOI: one moving sample on the ground, then airborne: OUT is the mov
   oooStep(s, { gs: 0, alt: 0 }, t); oooStep(s, { gs: 170, alt: 800 }, t + 60_000);
   assert.equal(s.out, t + 60_000); assert.equal(s.off, t + 60_000);
   const f = { first: t };
-  oooStep(f, { gs: 450, alt: 35000 }, t); assert.equal(f.off, 0); assert.equal(f.out, undefined, 'first seen flying: OUT unknown');
+  oooStep(f, { gs: 450, alt: 35000 }, t); assert.equal(f.off, 0); assert.equal(f.out, t, 'first seen flying: OUT when first seen'); assert.equal(f.oe, 1, 'marked estimated');
 });
 
 await test('OOOI: OUT needs two samples in a row moving (or a pushback / taxi phase); one that moves and then stops is no OUT', async () => {

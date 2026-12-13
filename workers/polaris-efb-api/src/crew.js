@@ -132,7 +132,8 @@ export class Crew {
       case 'key': return { key: (await this.vapid()).pub };
       case 'sub': { const r = this.sub(a); await this.wake(); return r; }
       case 'dnd': return this.setDnd(a);
-      case 'unsub': this.sql.exec('DELETE FROM subs WHERE ep = ?', String(a.endpoint || '')); return { ok: true };
+      /* u given (signing out, auth.js): only a subscription of that pilot's, never one another pilot has since taken */
+      case 'unsub': if (a.u) this.sql.exec('DELETE FROM subs WHERE ep = ? AND u = ?', String(a.endpoint || ''), String(a.u)); else this.sql.exec('DELETE FROM subs WHERE ep = ?', String(a.endpoint || '')); return { ok: true };
       case 'unsubAll': this.sql.exec('DELETE FROM subs WHERE u = ?', String(a.u || '')); return { ok: true };
       case 'subGet': { const s = this.one('SELECT u, cats, ok FROM subs WHERE ep = ?', String(a.endpoint || '')); return { sub: s && s.u === a.u ? { cats: s.cats.split(',').filter(Boolean), ok: s.ok } : null }; }
       case 'notify': { const n = this.enqueue(a.to || {}, a.cat || 'mail', a.payload || {}); await this.wake(); return { ok: true, devices: n }; }

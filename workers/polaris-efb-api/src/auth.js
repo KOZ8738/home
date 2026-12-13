@@ -12,7 +12,8 @@
      POST /auth/confirm  code=               -> the code the waiting EFB shows, typed in the browser that signed in
      GET  /auth/pair?id=                     -> { token } once confirmed, else 202 { waiting }
      GET  /auth/me       (Bearer token)      -> { pilot: { username, name, rank, vatsim }, exp }
-     POST /auth/logout   (Bearer token)      -> ends this device's sign-in
+     POST /auth/logout   (Bearer token)      -> ends this device's sign-in, closes its backup PFD sockets and, given
+                         { endpoint }           its push subscription, takes that device off push (P1, Dec 2026)
 
    Token: v1.<payload>.<HMAC-SHA256>, payload { u, pid, n, r, c, sid, iat, exp }. It is only good while the pilot's
    record still lists its sid, so signing out (here or by staff on /admin) ends it at once.
@@ -66,9 +67,13 @@ async function unsign(env, kind, tok) {
   if (!ok) return null;
   try { const o = JSON.parse(dec.decode(unb64u(p[1]))); return o && o.exp && o.exp > Date.now() ? o : null; } catch (e) { return null; }
 }
-/** a ticket for one WebSocket connection (browsers cannot send the Authorization header with one): pilot u, 60 s */
-export async function wsTicket(env, u) { return sign(env, 'wt', { u, exp: Date.now() + 60_000 }); }
-export async function wsTicketUser(env, t) { const o = await unsign(env, 'wt', t); return o && o.u ? String(o.u) : null; }
+/** a ticket for one WebSocket connection (browsers cannot send the Authorization header with one): pilot u, 60 s.
+   s: the sign-in it was bought with ({ sid, exp } from sessionOf), so a relay can close the socket when that sign-in
+   ends (signed out on that device, or by staff) or runs out (see pfd.js). */
+export async function wsTicket(env, u, s) { return sign(env, 'wt', { u, ...(s && s.sid ? { sid: String(s.sid), sx: +s.exp || 0 } : {}), exp: Date.now() + 60_000 }); }
+/** a ticket's { u, sid, sx } (sid '' and sx 0 for one bought without them), or null */
+export async function wsTicketInfo(env, t) { const o = await unsign(env, 'wt', t); return o && o.u ? { u: String(o.u), sid: o.sid ? String(o.sid) : '', sx: +o.sx || 0 } : null; }
+export async function wsTicketUser(env, t) { const o = await wsTicketInfo(env, t); return o ? o.u : null; }
 /** the same for Polaris Navdata on the pilot's simulator PC (not a browser: no Origin to check, so its own kind).
    Good for one connection: its id is noted once used (in KV, for 2 minutes; KV is only eventually consistent across
    Cloudflare's locations, so this is best effort against a ticket replayed elsewhere within its 60 s, not a guarantee). */
@@ -93,8 +98,9 @@ export async function linkSig(env, text) {
 /* ---- pilot records ---- */
 const recKey = (u) => 'auth:p:' + String(u).toUpperCase();
 const recMem = new Map(); // username -> { at, rec }
-/** the store could not be read just now (not the same as no record): the caller answers 503, and nothing is decided */
-export class RecUnavailable extends Error { constructor(e) { super('The pilot record could not be read just now' + (e && e.message ? ' (' + e.message + ')' : '')); this.unavailable = true; } }
+/** the store could not be read just now (not the same as no record): the caller answers 503, and nothing is decided.
+   status 503: a route that answers an error with its status answers this one so (index.js answers it so for all). */
+export class RecUnavailable extends Error { constructor(e) { super('The pilot record could not be read just now' + (e && e.message ? ' (' + e.message + ')' : '')); this.unavailable = true; this.status = 503; } }
 /* the pilot's record, or null when there is none; throws RecUnavailable when KV fails (a failure is never kept) */
 async function loadRec(env, u, fresh) {
   const k = String(u).toUpperCase(), hit = recMem.get(k);
@@ -104,8 +110,6 @@ async function loadRec(env, u, fresh) {
   recMem.set(k, { at: Date.now(), rec });
   return rec;
 }
-/* the same, null also when KV fails (a sign-in check: refused this once) */
-async function readRec(env, u, fresh) { try { return await loadRec(env, u, fresh); } catch (e) { return null; } }
 async function writeRec(env, rec) {
   rec.s = (rec.s || []).filter((x) => x.exp > Date.now());
   await env.STORE.put(recKey(rec.u), JSON.stringify(rec));
@@ -128,8 +132,8 @@ export async function navPair(env, u, name) {
   const all = [{ kid, name: String(name || 'Simulator PC').slice(0, 40), t: now }, ...(rec.nk || [])];
   rec.nk = all.slice(0, 4);
   await writeRec(env, rec);
-  /* a fifth PC pushes out the oldest: its last use and its Polaris Cam sockets go with it (best effort) */
-  for (const x of all.slice(4)) { if (!x || !x.kid) continue; nklMem.delete(x.kid); await env.STORE.delete(nklKey(x.kid)).catch(() => {}); await camNavRevoke(env, rec.u, x.kid); }
+  /* a fifth PC pushes out the oldest: its last use and its Polaris Cam and backup PFD sockets go with it (best effort) */
+  for (const x of all.slice(4)) { if (!x || !x.kid) continue; nklMem.delete(x.kid); await env.STORE.delete(nklKey(x.kid)).catch(() => {}); await camNavRevoke(env, rec.u, x.kid); await pfdRevoke(env, rec.u, { kid: x.kid }); }
   return { kid, key: await sign(env, 'nk', { u: rec.u, kid, iat: now, exp: now + NAV_MS }) };
 }
 export async function navList(env, u) {
@@ -141,7 +145,7 @@ export async function navList(env, u) {
 export async function navUnpair(env, u, kid) {
   const rec = await loadRec(env, u, true); if (!rec) return false;
   const n = (rec.nk || []).length; rec.nk = (rec.nk || []).filter((x) => x.kid !== kid);
-  if (rec.nk.length !== n) { await writeRec(env, rec); nklMem.delete(kid); await env.STORE.delete(nklKey(kid)).catch(() => {}); await camNavRevoke(env, rec.u, kid); }
+  if (rec.nk.length !== n) { await writeRec(env, rec); nklMem.delete(kid); await env.STORE.delete(nklKey(kid)).catch(() => {}); await camNavRevoke(env, rec.u, kid); await pfdRevoke(env, rec.u, { kid }); }
   return rec.nk.length !== n;
 }
 /* Polaris Cam sockets opened with a ticket from a Navdata key that is gone are closed on the pilot's Cam channel
@@ -157,6 +161,18 @@ async function camNavRevoke(env, pilot, kid) {
     const p = String(pilot == null ? '' : pilot).trim().toUpperCase(); if (!/^[A-Z0-9]{2,16}$/.test(p)) return;
     await C.get(C.idFromName('pilot:' + p)).fetch('https://cam/revoke-pub?pilot=' + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(kid ? { pilot: p, kid } : { pilot: p }) });
   } catch (e) { console.warn('[auth] Polaris Cam revoke', e && e.message); }
+}
+/* The same for the backup PFD relay (PfdRelay in pfd.js, one per pilot: env.PFD.idFromName(PILOT)), its POST
+   https://pfd/revoke with what ended: { sid } one device's sign-in (its sockets), { kid } a Navdata key (the sockets
+   Navdata opened with it), { all: true } every sign-in and key of the pilot (staff signing the pilot out). The sockets
+   are closed 4401. Best effort, as above: the relay also checks the pilot's record itself (pfd.js, recheck).
+   (env.PFD directly, as pfd.js imports this file.) */
+async function pfdRevoke(env, pilot, what) {
+  try {
+    const P = env && env.PFD; if (!P || typeof P.idFromName !== 'function' || typeof P.get !== 'function') return;
+    const p = String(pilot == null ? '' : pilot).trim().toUpperCase(); if (!/^[A-Z0-9]{2,16}$/.test(p)) return;
+    await P.get(P.idFromName(p)).fetch('https://pfd/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(what || {}) });
+  } catch (e) { console.warn('[auth] PFD revoke', e && e.message); }
 }
 /** Which pilot's Navdata sent this request: { u, kid }, or null when its key is no good for good (not one, not
    signed with this server's key, expired, or no longer in the pilot's record). Throws RecUnavailable when that
@@ -192,16 +208,30 @@ async function navTouch(env, kid) {
   try { await env.STORE.put(nklKey(kid), String(now), { expirationTtl: Math.round(NAV_MS / 1000) }); } catch (e) { /* next time */ }
 }
 
-/** Who is signed in on this request: { u, pid, n, r, c, sid, exp } or null. */
+/** Who is signed in on this request: { u, pid, n, r, c, sid, exp }, or null when nobody is (no token, one that is not
+   signed here or has run out, or a sign-in that has ended: signed out, or by staff). Throws RecUnavailable when that
+   cannot be told just now, the store failing (P1, Dec 2026): never null for it, as the caller would answer 401 and the
+   EFB takes a 401 for a sign-in that has ended, signing the pilot out and dropping what is kept on the device for them.
+   index.js answers RecUnavailable 503 (no-store) wherever it comes from. */
 export async function sessionOf(req, env, fresh) {
   if (!env || !env.STORE) return null;
   const m = (req.headers.get('Authorization') || '').match(/^Bearer\s+(\S+)$/i);
   if (!m) return null;
+  /* (the signing key first, outside unsign, which takes any failure for a bad signature: see navUser) */
+  try { await signKey(env); } catch (e) { throw new RecUnavailable(e); }
   const t = await unsign(env, 'v1', m[1]);
   if (!t || !t.u || !t.sid) return null;
-  const rec = await readRec(env, t.u, fresh);
+  const rec = await loadRec(env, t.u, fresh);
   if (!rec || !(rec.s || []).some((x) => x.sid === t.sid && x.exp > Date.now())) return null;
   return t;
+}
+/** For a relay that keeps the pilot's sockets open (pfd.js): which of the pilot's sign-ins (sid) and Polaris Navdata
+   keys (kid) are good now, read afresh: { sids, kids } (Sets; both empty when the pilot has no record). Throws
+   RecUnavailable when the store fails: a socket is then left open, never closed for it. */
+export async function pilotLive(env, u) {
+  const rec = await loadRec(env, u, true), now = Date.now();
+  return { sids: new Set(((rec && rec.s) || []).filter((x) => x && x.sid && x.exp > now).map((x) => String(x.sid))),
+    kids: new Set(((rec && rec.nk) || []).filter((x) => x && x.kid).map((x) => String(x.kid))) };
 }
 
 /* ---- pages ---- */
@@ -238,7 +268,9 @@ ${msg ? `<p class="err">${esc(msg)}</p>` : ''}<form method="post" action="/auth/
   { status: status || 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" } });
 }
 
-/** deps: { cors(req, env), json(body, status, headers), display(env, username) -> { name, rank } } */
+/** deps: { cors(req, env), json(body, status, headers), display(env, username) -> { name, rank },
+   unsub(username, endpoint) (optional): takes that push subscription off the pilot's devices (crew.js) }
+   The store failing on /auth/me or /auth/logout throws RecUnavailable (the caller answers 503: see sessionOf). */
 export async function authRoute(req, url, env, deps) {
   const path = url.pathname.replace(/\/+$/, ''), clientId = String(env.VAMSYS_PILOT_CLIENT_ID || '').trim();
   const redirectUri = url.origin + '/auth/callback';
@@ -354,11 +386,31 @@ export async function authRoute(req, url, env, deps) {
     return deps.json({ pilot: { username: s.u, name: s.n || '', rank: s.r || '', vatsim: s.c || '' }, exp: s.exp }, 200, h);
   }
   if (path === '/auth/logout' && req.method === 'POST') {
+    /* the store failing: RecUnavailable (503), never an "ok" for a sign-in left as it was */
     const s = await sessionOf(req, env, true);
-    if (s) { const rec = await readRec(env, s.u, true); if (rec) { rec.s = (rec.s || []).filter((x) => x.sid !== s.sid); await writeRec(env, rec); } }
+    if (s) {
+      const rec = await loadRec(env, s.u, true);
+      if (rec) { rec.s = (rec.s || []).filter((x) => x.sid !== s.sid); await writeRec(env, rec); }
+      /* what this device had open goes with its sign-in (P1, Dec 2026): its backup PFD sockets, and its push
+         subscription when the EFB names it ({ endpoint }; only one of this pilot's: see crew.js unsub). Best effort:
+         the sign-in has ended whatever they answer. */
+      await pfdRevoke(env, s.u, { sid: s.sid });
+      const ep = await logoutEndpoint(req);
+      if (ep && deps.unsub) { try { await deps.unsub(s.u, ep); } catch (e) { console.warn('[auth] push unsub', e && e.message); } }
+    }
     return deps.json({ ok: true }, 200, h);
   }
   return deps.json({ error: 'Not found' }, 404, h);
+}
+
+/* the push subscription an EFB names when it signs out ({ endpoint } as JSON; any type, as it is read only as
+   text: an EFB from before sends no body), or '' */
+async function logoutEndpoint(req) {
+  let t = ''; try { t = await req.text(); } catch (e) { return ''; }
+  if (!t || t.length > 4000) return '';
+  let b; try { b = JSON.parse(t); } catch (e) { return ''; }
+  const ep = b && typeof b.endpoint === 'string' ? b.endpoint : '';
+  return /^https:\/\/[^\s]+$/.test(ep) && ep.length <= 1000 ? ep : '';
 }
 
 /* ---- staff admin (Pilots tab) ---- */
@@ -373,14 +425,17 @@ export async function signedInPilots(env) {
   } while (cursor);
   return out;
 }
-/** Ends every sign-in of one pilot (they can sign in again with vAMSYS). */
+/** Ends every sign-in of one pilot (they can sign in again with vAMSYS): false when the pilot has no record. Throws
+   RecUnavailable when the store fails (503), never "has not signed in". Their Polaris Cam ticket sockets and every
+   backup PFD socket are closed (best effort); the caller takes their devices off push (index.js, unsubAll). */
 export async function signOutPilot(env, username) {
-  const rec = await readRec(env, username, true);
+  const rec = await loadRec(env, username, true);
   if (!rec) return false;
   const kids = (rec.nk || []).map((x) => x.kid);
   rec.s = []; rec.nk = [];
   await writeRec(env, rec);
   for (const kid of kids) { nklMem.delete(kid); await env.STORE.delete(nklKey(kid)).catch(() => {}); }
   await camNavRevoke(env, rec.u || username);
+  await pfdRevoke(env, rec.u || username, { all: true });
   return true;
 }

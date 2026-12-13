@@ -75,7 +75,7 @@
 import { liveFlights, PAW_APTS } from './live.js';
 import { siteRoute, siteLive, siteEvents } from './site.js';
 import { PRIVACY_HTML } from './privacy.js';
-import { authRoute, sessionOf, linkSig, signedInPilots, signOutPilot } from './auth.js';
+import { authRoute, sessionOf, linkSig, signedInPilots, signOutPilot, RecUnavailable } from './auth.js';
 import { mailPublic, mailAttachment, mailAdmin, taskStaff, staffOfPilot } from './mail.js';
 import { board as taskBoard } from './tasks.js';
 import { taskDueCron } from './taskmail.js';
@@ -1871,7 +1871,19 @@ export default {
   },
   /* the background jobs on the queue (jobs.js): the arrival reports, tried again until they are sent */
   async queue(batch, env, ctx) { await jobsRun(batch, env, jobDeps(env)); },
+  /* A pilot's sign-in that cannot be checked just now, the store failing (auth.js RecUnavailable, from sessionOf and the
+     pilot record), is 503 wherever it comes from (P1, Dec 2026), never a 401 (the EFB takes a 401 for a sign-in that
+     has ended: the pilot is signed out and what the device keeps for them dropped) nor the Worker's own error page. */
   async fetch(req, env, ctx) {
+    try { return await fetchAll(req, env, ctx); }
+    catch (e) { if (e instanceof RecUnavailable) return signInUnavailable(req, env, e); throw e; }
+  },
+};
+export function signInUnavailable(req, env, e) {
+  console.warn('[auth] sign-in not checked:', e && e.message);
+  return json({ error: 'The EFB server could not check your sign-in just now. Please try again in a moment.', retry: true }, 503, { ...cors(req, env), 'Cache-Control': 'no-store', 'Retry-After': '10' });
+}
+async function fetchAll(req, env, ctx) {
     /* the EFB privacy policy (linked from the "Login with vAMSYS" consent screen) */
     if (/^\/privacy\/?$/.test(new URL(req.url).pathname)) return new Response(PRIVACY_HTML, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' } });
     /* Nav Data's health, for an ops puller with the token (see navhealth.js): no CORS, never cached */
@@ -1882,12 +1894,14 @@ export default {
     /* pilot sign-in with vAMSYS (see auth.js) */
     if (new URL(req.url).pathname.startsWith('/auth/')) {
       const display = async (e, u) => { const p = await findPilot(e, u), rk = await ranks(e).catch(() => new Map()), k = rk.get(p.rank_id); return { name: p.name || '', rank: (k && k.name) || '' }; };
-      try { return await authRoute(req, new URL(req.url), env, { cors, json, display: siteDeps.configured ? display : async () => null }); }
-      catch (e) { console.warn('[auth]', e && e.message); return json({ error: 'Sign-in is not available right now' }, 500, cors(req, env)); }
+      /* signing out takes that device's push subscription off too, when the EFB names it (only one of this pilot's) */
+      const unsub = (u, endpoint) => crewCall(env, { op: 'unsub', u, endpoint });
+      try { return await authRoute(req, new URL(req.url), env, { cors, json, display: siteDeps.configured ? display : async () => null, unsub }); }
+      catch (e) { if (e instanceof RecUnavailable) throw e; console.warn('[auth]', e && e.message); return json({ error: 'Sign-in is not available right now' }, 500, cors(req, env)); }
     }
     const h = cors(req, env);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
-    if (new URL(req.url).pathname.replace(/\/+$/, '') === '/api/efb/ovgeo' && (req.method === 'GET' || req.method === 'POST')) { try { return await ovgeoRoute(req, new URL(req.url), env, h); } catch (e) { return json({ error: e.message || 'Error' }, e.status || 500, h); } }
+    if (new URL(req.url).pathname.replace(/\/+$/, '') === '/api/efb/ovgeo' && (req.method === 'GET' || req.method === 'POST')) { try { return await ovgeoRoute(req, new URL(req.url), env, h); } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, e.status || 500, h); } }
     /* Polaris flights online now: vAMSYS (ACARS) first, then PAW flights seen only on VATSIM; either source may be down */
     const pawLive = async () => {
       const [vs, va] = await Promise.all([vatsimFeed(ctx).catch(() => null), siteDeps.configured ? siteLive(siteDeps).catch(() => null) : Promise.resolve(null)]);
@@ -2017,9 +2031,9 @@ export default {
        window's picture (a read-only socket to Polaris Cam's relay; see cabin.js) */
     if (CABIN_ROUTE.test(new URL(req.url).pathname)) { try { return await cabinPublic(req, new URL(req.url), env); } catch (e) { console.warn('[cabin]', e && e.message); return json({ error: 'Window seats are not available right now' }, 500, h); } }
     /* Share my flight: the pilot's link and the public page (see share.js) */
-    if (/^\/(api\/efb\/share|s\/[A-Za-z0-9_-]+(\/data)?)\/?$/.test(new URL(req.url).pathname)) { try { const r = await shareRoute(req, new URL(req.url), env, h, { pawLive }); if (r) return r; } catch (e) { return json({ error: e.message || 'Error' }, 500, h); } }
+    if (/^\/(api\/efb\/share|s\/[A-Za-z0-9_-]+(\/data)?)\/?$/.test(new URL(req.url).pathname)) { try { const r = await shareRoute(req, new URL(req.url), env, h, { pawLive }); if (r) return r; } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, 500, h); } }
     /* backup PFD: the simulator PC's attitude and speeds relayed to the pilot's devices (see pfd.js) */
-    if (/^\/api\/efb\/pfd\/(ticket|ws)\/?$/.test(new URL(req.url).pathname)) { try { return await pfdRoute(req, new URL(req.url), env, h); } catch (e) { return json({ error: e.message || 'Error' }, 500, h); } }
+    if (/^\/api\/efb\/pfd\/(ticket|ws)\/?$/.test(new URL(req.url).pathname)) { try { return await pfdRoute(req, new URL(req.url), env, h); } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, 500, h); } }
     /* Web Push and check-in (see crew.js) */
     if (/^\/api\/efb\/(push\/(key|sub|unsub|state|test|dnd)|crew(\/(checkin|checkout|alarms|ofp|release|sync|sync\/ofp))?|gsx)\/?$/.test(new URL(req.url).pathname)) {
       const me = await sessionOf(req, env, req.method === 'POST');
@@ -2149,7 +2163,7 @@ export default {
       }
       return json({ error: 'vAMSYS keys are not set on the server' }, 503, h);
     } catch (e) {
+      if (e instanceof RecUnavailable) throw e;
       return json({ error: e.message || 'Server error' }, e.status || 500, h);
     }
-  },
-};
+}

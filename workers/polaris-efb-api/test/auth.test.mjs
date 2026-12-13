@@ -87,6 +87,55 @@ await test('a sign-in returns to the EFB only', async () => {
   }
 });
 
+/* ---- the EFB's one-time nonce (n=): login CSRF (a #auth= link carrying someone else's token) ---- */
+const N1 = '0123456789abcdef0123456789abcdef';
+await test('n= round-trips: /auth/start keeps it in the signed sign-in cookie; /auth/callback returns #auth=<token>&n=<n>', async () => {
+  const { start, cb } = await signIn('return=https://koz8738.com/efb/&n=' + N1);
+  assert.equal(start.status, 302);
+  assert.doesNotMatch(start.headers.get('Location'), new RegExp(N1), 'the nonce is not sent to vAMSYS');
+  const flow = cookies(start).match(/__Host-pefb_login=([^;]+)/)[1];
+  assert.equal(JSON.parse(Buffer.from(flow.split('.')[1], 'base64url').toString()).n, N1, 'in the signed cookie');
+  assert.equal(cb.status, 302);
+  const loc = cb.headers.get('Location');
+  assert.match(loc, new RegExp('^https://koz8738\\.com/efb/#auth=v1\\.[\\w-]+\\.[\\w-]+&n=' + N1 + '$'));
+  const token = loc.match(/#auth=([\w.-]+)/)[1];
+  assert.equal((await sessionOf(new Request('https://x/', { headers: { Authorization: 'Bearer ' + token } }), env)).u, 'PAW0006', 'the token still reads as before');
+});
+
+await test('n= is optional (an EFB from before): no n, no &n=; a malformed n is dropped, never reflected', async () => {
+  let { cb } = await signIn('return=https://koz8738.com/efb/');
+  assert.equal(cb.status, 302); assert.match(cb.headers.get('Location'), /#auth=v1\.[\w-]+\.[\w-]+$/);
+  for (const bad of ['short', 'a'.repeat(65), '"><script>alert(1)</script>xxxxxxxx', 'abcdefghijklmnop&x=1', 'abcdefghijklmnop%23auth', 'abcdefgh ijklmnopq']) {
+    ({ cb } = await signIn('return=https://koz8738.com/efb/&n=' + encodeURIComponent(bad)));
+    assert.equal(cb.status, 302, bad);
+    assert.doesNotMatch(cb.headers.get('Location'), /&n=/, bad);
+    assert.ok(!cb.headers.get('Location').includes(bad), bad);
+  }
+  /* 16 and 64 characters, with _ and -, are taken */
+  for (const ok of ['A-b_C-d_E-f_G-h_', 'Z'.repeat(64)]) {
+    ({ cb } = await signIn('return=https://koz8738.com/efb/&n=' + ok));
+    assert.ok(cb.headers.get('Location').endsWith('&n=' + ok), ok);
+  }
+});
+
+await test('n= comes only from the signed cookie: not from the callback\'s query, and a tampered cookie is refused', async () => {
+  const s = await call('/auth/start?return=https://koz8738.com/efb/&n=' + N1);
+  const state = new URL(s.headers.get('Location')).searchParams.get('state');
+  const evilN = 'f'.repeat(32);
+  const c = await call('/auth/callback?code=abc&state=' + state + '&n=' + evilN, { headers: { Cookie: cookies(s) } });
+  assert.ok(c.headers.get('Location').endsWith('&n=' + N1), 'the query\'s n is ignored');
+  /* the cookie's n changed without its signature: the sign-in is refused */
+  const flow = cookies(s).match(/__Host-pefb_login=([^;]+)/)[1], [k, b, sig] = flow.split('.');
+  const body = JSON.parse(Buffer.from(b, 'base64url').toString()); body.n = evilN;
+  const forged = k + '.' + Buffer.from(JSON.stringify(body)).toString('base64url') + '.' + sig;
+  const f = await call('/auth/callback?code=abc&state=' + state, { headers: { Cookie: '__Host-pefb_login=' + forged } });
+  assert.equal(f.status, 400); assert.match(await f.text(), /Sign-in expired/);
+  /* a waiting (home-screen) EFB with an n still gets the code page, not a #auth= redirect */
+  const pid2 = 'p'.repeat(30);
+  const { cb } = await signIn(`return=https://koz8738.com/efb/&pair=${pid2}&pc=${sha(pid2 + ':' + code)}&n=${N1}`);
+  assert.equal(cb.status, 200); assert.match(await cb.text(), /Enter the code from your EFB/);
+});
+
 /* ---- Polaris Navdata's keys (navPair, navUser) and the record around them ---- */
 const navReq = (key, path = '/api/nav/ticket') => { const url = new URL('https://efb-api.koz8738.com' + path); return [new Request(url, { method: 'POST', headers: { Authorization: 'Bearer ' + key } }), url]; };
 const navCall = async (key, path) => { const [r, u] = navReq(key, path); const res = await navRoute(r, u, env, {}); return { status: res.status, body: await res.json() }; };

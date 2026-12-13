@@ -3,8 +3,10 @@
    who they are, confirms they are a Polaris pilot, and gives the EFB its own 30-day sign-in token. The vAMSYS access
    token is used once here and thrown away; no vAMSYS token, password or email address is stored (see /privacy).
 
-     GET  /auth/start?return=<EFB address>   -> redirect to vamsys.io/oauth/authorize
-     GET  /auth/callback?code=&state=        -> back to the EFB with #auth=<token>, or an error page
+     GET  /auth/start?return=<EFB address>&n=<nonce>  -> redirect to vamsys.io/oauth/authorize (n: optional, the EFB's
+                                                one-time nonce, [A-Za-z0-9_-]{16,64}; kept in the signed sign-in cookie)
+     GET  /auth/callback?code=&state=        -> back to the EFB with #auth=<token>&n=<nonce> (#auth=<token> when the
+                                                start had no n), or an error page
      GET  /auth/start?return=&pair=&pc=      -> the same, for an EFB opened from the home screen, which waits for the
                                                 sign-in (pair: its waiting id; pc: SHA-256 hex of "<pair>:<code>")
      POST /auth/confirm  code=               -> the code the waiting EFB shows, typed in the browser that signed in
@@ -222,6 +224,7 @@ function allowedReturn(env, ret) {
 }
 const cookieOf = (req, name) => { const m = (req.headers.get('Cookie') || '').match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)')); return m ? m[1] : ''; };
 const FLOW = '__Host-pefb_login', PEND = '__Host-pefb_pend';
+const NONCE_RE = /^[a-zA-Z0-9_-]{16,64}$/;
 const sha256hex = async (t) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 /* the page that asks for the waiting EFB's code */
 function codePage(msg, status) {
@@ -246,13 +249,16 @@ export async function authRoute(req, url, env, deps) {
     /* a home-screen EFB signs in through the browser and waits: the token is left for it under this pairing id */
     const pair = /^[\w-]{24,64}$/.test(url.searchParams.get('pair') || '') ? url.searchParams.get('pair') : '';
     const pc = /^[0-9a-f]{64}$/.test(url.searchParams.get('pc') || '') ? url.searchParams.get('pc') : '';
+    /* the EFB's one-time nonce (kept in the tab that started the sign-in): it comes back after the token, so that EFB
+       takes only the sign-in it started, never a #auth= link someone else made. Optional: an EFB from before sends none */
+    const n = NONCE_RE.test(url.searchParams.get('n') || '') ? url.searchParams.get('n') : '';
     /* a waiting EFB from before the code: it is updated before it signs in this way */
     if (pair && !pc) return page('Update the EFB first', 'This copy of the Polaris EFB is out of date. Close it completely and open it again to update, then sign in.', ret, 400);
     if (!clientId) return page('Sign-in is not set up yet', 'The vAMSYS Pilot API client is missing on the EFB server (VAMSYS_PILOT_CLIENT_ID).', ret, 503);
     const verifier = rand(48), state = rand(18);
     const challenge = b64u(await crypto.subtle.digest('SHA-256', enc.encode(verifier)));
     /* the verifier stays in this browser (signed, HTTP-only), so the answer only works where the sign-in started */
-    const flow = await sign(env, 'f1', { v: verifier, s: state, r: ret, p: pair, pc, exp: Date.now() + 600_000 });
+    const flow = await sign(env, 'f1', { v: verifier, s: state, r: ret, p: pair, pc, ...(n ? { n } : {}), exp: Date.now() + 600_000 });
     const to = new URL(AUTHORIZE);
     to.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: SCOPES, state, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
     return new Response(null, { status: 302, headers: { Location: to.toString(), 'Set-Cookie': `${FLOW}=${flow}; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax`, 'Cache-Control': 'no-store' } });
@@ -306,7 +312,8 @@ export async function authRoute(req, url, env, deps) {
       ask.headers.append('Set-Cookie', `${PEND}=${nonce}; Path=/; Max-Age=300; HttpOnly; Secure; SameSite=Lax`);
       return ask;
     }
-    return new Response(null, { status: 302, headers: { Location: ret + '#auth=' + token, 'Set-Cookie': clear, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+    const back = ret + '#auth=' + token + (flow.n && NONCE_RE.test(flow.n) ? '&n=' + flow.n : '');
+    return new Response(null, { status: 302, headers: { Location: back, 'Set-Cookie': clear, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
   }
 
   /* the code from the waiting EFB, typed in the browser that signed in (its cookie names the sign-in waiting here) */

@@ -61,7 +61,7 @@ try { SC = require('node-simconnect'); ({ ProcReader } = require('./navdata')); 
 const args = process.argv.slice(2);
 const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
 /* (--as-version: the tests' stand-in for an older or newer Polaris Navdata) */
-const VERSION = opt('--as-version') || '1.8.0';
+const VERSION = opt('--as-version') || '1.9.0';
 const SAFE = args.includes('--safe'), STAY = args.includes('--stay'), FROM_LINK = args.includes('--from-link'), BG = args.includes('--background');
 /* (--no-msfs: for the tests, never connect to MSFS, even one running on this PC) */
 const NO_MSFS = args.includes('--no-msfs');

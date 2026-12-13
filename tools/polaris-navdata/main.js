@@ -6,6 +6,9 @@
    - the live values for the EFB's Backup PFD, landing rate, Ground (GSX) and OOOI times: MSFS's through SimConnect
      (msfs.js; no FSUIPC needed), X-Plane 12's through its own Web API (12.1.1 and later; xplane.js). Read from the
      simulator only while an EFB asks for them ({ cmd:"live", on, gsx })
+   - Ground's GSX Pro controls, MSFS only ({ cmd:"gsx_act", action, index }: open GSX's menu, pick one of its entries,
+     or ask for a service), only with the aircraft stationary on the ground (msfs.js, triggerGsx); hello says
+     gsxControl
    The pilot chooses, on the EFB (Ground › Simulator PC), how it runs on this PC:
    - with the EFB (the default): on Windows it sets up a polaris-navdata: link, so the EFB on this PC can start it (one
      tap, the browser asking once), and it closes by itself 10 minutes after the last EFB on this PC went away;
@@ -27,6 +30,7 @@
             --main EXE   (with it) the program it was copied from
             --startup    (as Polaris Navdata 1.4 and 1.5 had Windows start it) run a copy without a window and go
             --data-dir D where it keeps its log and its pairing (%LOCALAPPDATA%\\Polaris Navdata otherwise)
+            --gsx-menu F GSX Pro's menu file (found by itself from GSX's Addon Manager otherwise)
             --dev        also let pages on this PC connect (http://localhost or 127.0.0.1, any port: a test copy of
                          the EFB); the same with POLARIS_NAVDATA_DEV=1 in the environment
    With the pilot's say (on the EFB), it also sends to the EFB server by itself when no EFB is open on this PC, so
@@ -44,7 +48,7 @@
 const fs = require('fs'), os = require('os'), path = require('path');
 const { WebSocketServer, WebSocket } = require('ws');
 const { XpLink, CifpReader, findXPlane } = require('./xplane');
-const { MsfsLive } = require('./msfs');
+const { MsfsLive, GSX_ACTIONS, readGsxMenu } = require('./msfs');
 const { Cloud, dpapi } = require('./cloud');
 const { ObsLink } = require('./obs');
 const { Desk } = require('./desk');
@@ -57,8 +61,10 @@ try { SC = require('node-simconnect'); ({ ProcReader } = require('./navdata')); 
 const args = process.argv.slice(2);
 const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
 /* (--as-version: the tests' stand-in for an older or newer Polaris Navdata) */
-const VERSION = opt('--as-version') || '1.7.1';
+const VERSION = opt('--as-version') || '1.8.0';
 const SAFE = args.includes('--safe'), STAY = args.includes('--stay'), FROM_LINK = args.includes('--from-link'), BG = args.includes('--background');
+/* (--no-msfs: for the tests, never connect to MSFS, even one running on this PC) */
+const NO_MSFS = args.includes('--no-msfs');
 /* started by Windows at sign-in by Polaris Navdata 1.4 or 1.5's Run entry: the same program again, without a window,
    and this one goes (it then makes the copy that has none at all, and points the Run entry at it). The copy is started
    with its own entry point first, as Node is (pkg's .exe takes it the same way) */
@@ -108,7 +114,9 @@ function hello() {
   const xpUp = XP.st !== 'off', liveSim = S.handle ? 'msfs' : XP.on ? 'xp' : '';
   return { cmd: 'hello', app: 'Polaris Navdata', v: VERSION, sim: !!S.handle || xpUp, simName: S.handle ? S.sim : xpUp ? XP.name() : '', safe: SAFE,
     msfs: !!S.handle, xp: XP.on, xpName: xpUp ? XP.name() : '', xpWait: XP.st === 'wait' ? XP.err : '', xpData: !!CIFP,
-    live: liveSim, liveName: liveSim === 'msfs' ? S.sim : liveSim === 'xp' ? XP.name() : '', autostart: AUTO, bg: BG, cloud: CLOUD.on, cloudKid: CLOUD.kid, cloudErr: CLOUD.err, obs: obsHello() };
+    live: liveSim, liveName: liveSim === 'msfs' ? S.sim : liveSim === 'xp' ? XP.name() : '', autostart: AUTO, bg: BG, cloud: CLOUD.on, cloudKid: CLOUD.kid, cloudErr: CLOUD.err, obs: obsHello(),
+    /* this Polaris Navdata takes gsx_act (MSFS's GSX Pro; whether MSFS is there now: msfs) */
+    gsxControl: true };
 }
 /* OBS for the broadcast desk, as the EFB shows it (never the password itself: only whether one is kept) */
 function obsHello() { return { on: OBS.on, st: OBS.st, err: OBS.err, v: OBS.v, port: OBS.port, pw: !!OBS.pw, remote: OBSCFG.remote, desk: DESK.on }; }
@@ -178,15 +186,15 @@ async function obsSet(j) {
 let simSeenAt = Date.now();
 const simLater = () => (Date.now() - simSeenAt < 120000 ? 5000 : 15000);
 async function connect() {
-  if (!SC || S.handle || S.connecting || S.closing) return; S.connecting = true;
+  if (!SC || NO_MSFS || S.handle || S.connecting || S.closing) return; S.connecting = true;
   let opened = null;
   try {
     const { recvOpen, handle } = await SC.open('Polaris Navdata', SC.Protocol.KittyHawk); opened = handle;
     S.handle = handle; S.sim = recvOpen.applicationName || 'Flight Simulator'; S.cache.clear();
     S.reader = new ProcReader(handle, { coords: !SAFE });
-    S.live = new MsfsLive(handle, SC, { log, onFrame: (f) => live(f, 'msfs'), onGsx: gsxOut });
+    S.live = new MsfsLive(handle, SC, { log, onFrame: (f) => live(f, 'msfs'), onGsx: gsxOut, gsxMenu: () => readGsxMenu(GSX_MENU.file) });
     log('Connected to', S.sim + (SAFE ? ' (safe mode)' : ''));
-    const lost = () => { if (!S.handle) return; S.handle = null; S.reader = null; S.live = null; S.cache.clear(); simSeenAt = Date.now(); if (S.closing) return; log('The simulator closed. Waiting for it again...'); tell(hello()); applyWant(); setTimeout(connect, 5000); };
+    const lost = () => { if (!S.handle) return; S.handle = null; S.reader = null; if (S.live) S.live.close(); S.live = null; S.cache.clear(); simSeenAt = Date.now(); if (S.closing) return; log('The simulator closed. Waiting for it again...'); tell(hello()); applyWant(); setTimeout(connect, 5000); };
     handle.on('quit', lost); handle.on('close', lost);
     handle.on('error', (e) => log('SimConnect:', e && e.message));
     handle.on('exception', (x) => { if (process.env.NAVDATA_DEBUG) log('SimConnect exception', x.exception, 'packet', x.sendId, 'index', x.index); });
@@ -195,7 +203,7 @@ async function connect() {
     /* connected, but setting up failed: let go of it, so it is tried again (and not taken for connected) */
     if (opened) {
       log('MSFS: could not set up (' + ((e && e.message) || e) + '); trying again...');
-      if (S.handle === opened) { S.handle = null; S.reader = null; S.live = null; S.cache.clear(); }
+      if (S.handle === opened) { S.handle = null; S.reader = null; if (S.live) S.live.close(); S.live = null; S.cache.clear(); }
       try { opened.close(); } catch (x) { /* closed */ }
       tell(hello()); applyWant();
     }
@@ -232,6 +240,25 @@ const okOrigin = (o) => !o || EFB_ORIGINS.includes(String(o).toLowerCase()) || (
 const WIN = process.platform === 'win32' && !!process.pkg && !args.includes('--no-link');
 const REG_EXE = path.win32.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32', 'reg.exe');
 const reg = (a) => new Promise((r) => require('child_process').execFile(REG_EXE, a, { windowsHide: true }, (e, out) => r(e ? null : String(out))));
+/* GSX Pro's menu file, which Ground's controls read GSX's entries from (msfs.js): --gsx-menu, or in GSX's Addon Manager
+   folder (as GSX keeps it in this user's settings, or the machine's, or where it installs by default); looked for again,
+   at most once a minute, while not found */
+const GSX_MENU = { file: opt('--gsx-menu') || '', at: 0 };
+async function findGsxMenu() {
+  if (GSX_MENU.file || process.platform !== 'win32' || Date.now() - GSX_MENU.at < 60000) return;
+  GSX_MENU.at = Date.now();
+  const roots = [];
+  for (const [k, v] of [['HKCU\\Software\\FSDreamTeam', 'root'], ['HKLM\\SOFTWARE\\WOW6432Node\\FSDreamTeam\\Addon Manager', 'Path']]) {
+    const out = await reg(['query', k, '/v', v]), m = out && out.match(new RegExp('^\\s*' + v + '\\s+REG_SZ\\s+(.+?)\\s*$', 'mi'));
+    if (m) roots.push(m[1]);
+  }
+  roots.push('C:\\Program Files (x86)\\Addon Manager');
+  for (const r of roots) {
+    const f = path.win32.join(r, 'MSFS', 'fsdreamteam-gsx-pro', 'html_ui', 'InGamePanels', 'FSDT_GSX_Panel', 'menu');
+    if (path.win32.isAbsolute(r) && fs.existsSync(f)) { GSX_MENU.file = f; log('GSX Pro found on this PC: Ground on the EFB can ask it for its services.'); return; }
+  }
+}
+const oneLine = (s) => String(s || '').replace(/[\r\n\t]+/g, ' ').slice(0, 120);
 /* the copy Windows starts, and the program it is made from (this one, unless this is the copy) */
 const BG_EXE = path.join(LOG_DIR, 'PolarisNavdata-bg.exe'), BG_META = path.join(LOG_DIR, 'PolarisNavdata-bg.json');
 const IS_COPY = path.resolve(process.execPath).toLowerCase() === path.resolve(BG_EXE).toLowerCase();
@@ -343,7 +370,7 @@ function onListening() {
   listened = true;
   log(`Polaris Navdata ${VERSION} ready for the EFB on ws://localhost:${PORT}` + (BG ? ' (started with Windows, no window)' : ''));
   registerLink();
-  CLOUD.load(); obsLoad();
+  CLOUD.load(); obsLoad(); findGsxMenu();
   autoRead().then(() => { if (AUTO) log('Starts with Windows (chosen on the EFB, Ground › Simulator PC): it keeps running, ready for the EFB.'); tell(hello()); });
   connect();
   XP.start();
@@ -394,6 +421,18 @@ async function onMessage(ws, raw, send) {
   if (j.cmd === 'cloud') { const err = await CLOUD.set(j); send({ cmd: 'cloud', ok: !err, on: CLOUD.on, kid: CLOUD.kid, error: err }); return; }
   /* OBS for the broadcast desk: its port and password, and whether the desk may start and stop the stream */
   if (j.cmd === 'obs') { const err = await obsSet(j); send({ cmd: 'obs', ok: !err, error: err, obs: obsHello() }); tell(hello()); return; }
+  /* Ground's GSX controls (MSFS's GSX Pro): only the actions msfs.js knows, only with MSFS; one answer to each, with
+     the entry chosen and the menu GSX shows after (GSX's own words: shown as text) */
+  if (j.cmd === 'gsx_act') {
+    const action = GSX_ACTIONS.includes(j.action) ? j.action : '';
+    const reply = (r) => send({ cmd: 'gsx_act', id: j.id, action: action || (typeof j.action === 'string' ? oneLine(j.action).slice(0, 20) : ''), ok: !!r.ok, error: r.ok ? '' : String(r.error || 'Not done'), item: r.item || '', menu: r.menu || null });
+    if (!action) return reply({ error: 'Unknown GSX action' });
+    if (!S.handle || !S.live) return reply({ error: 'MSFS is not connected (GSX Pro is for MSFS)' });
+    await findGsxMenu();
+    const r = S.live ? await S.live.triggerGsx(action, j.index) : { error: 'MSFS is not connected (GSX Pro is for MSFS)' };
+    log('GSX from the EFB: ' + action + (action === 'choice' && Number.isInteger(j.index) ? ' ' + (j.index + 1) : '') + (r.ok ? (r.item ? ' (' + oneLine(r.item) + ')' : '') : ' - not done: ' + oneLine(r.error)));
+    return reply(r);
+  }
   if (j.cmd === 'procs') {
     try { const data = await procs(j.icao); send({ cmd: 'procs', id: j.id, icao: data.icao, ok: true, data }); }
     catch (e) {

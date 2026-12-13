@@ -19,14 +19,18 @@
      the same window at normal speed) is taken instead of asking twice. A touch-and-go, the next flight: forgotten.
    - The server asked again only while its answer may change (offline, 5xx): never after a refusal that stays one (400,
      401, 403, 404, 409, 413, 415), for the recording or a clip.
+   - The cameras: those Polaris Cam keeps for its replay (its 落地重播 choice in its window, or the first camera ticked
+     when that one is not: GET /replay/status, as replay.js), asked at the touchdown; so the pilot chooses them there.
    - Settings (each may be left out): Navdata's folder\black-box.json, { enabled, cams (the cameras for the clips, 0-3:
-     [0]), clips (false: the values only), airMs, doneMs (the touchdown: after that long in the air; the landing over:
-     that long after it) }. */
+     these rather than Polaris Cam's, those of them it keeps; Polaris Cam's when it keeps none of them), clips (false:
+     the values only), airMs, doneMs (the touchdown: after that long in the air; the landing over: that long after
+     it) }. */
 'use strict';
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
-const { camRequest, defaultInfo, nowUs } = require('./replay');
+const { camRequest, camCams, defaultInfo, nowUs } = require('./replay');
 
-const DEFAULTS = Object.freeze({ enabled: true, cams: Object.freeze([0]), clips: true, airMs: 10000, doneMs: 20000 });
+/* (cams null: Polaris Cam's) */
+const DEFAULTS = Object.freeze({ enabled: true, cams: null, clips: true, airMs: 10000, doneMs: 20000 });
 const SETTINGS_FILE = 'black-box.json';
 /* a sample each STEP_MS; MAX of them; the PRE_MS before the start kept; the take-off (HEAD samples) and the last TAIL_MS
    never thinned; the recording sent within BODY_MAX bytes (the server takes 4 MiB) */
@@ -54,7 +58,7 @@ const angle = (a, b) => Math.abs(((((a - b) % 360) + 540) % 360) - 180);
 
 /* the settings: the defaults, and from the file what is right */
 function settings(o) {
-  const c = { ...DEFAULTS, cams: [...DEFAULTS.cams] }; o = o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  const c = { ...DEFAULTS }; o = o && typeof o === 'object' && !Array.isArray(o) ? o : {};
   if (typeof o.enabled === 'boolean') c.enabled = o.enabled;
   if (typeof o.clips === 'boolean') c.clips = o.clips;
   if (Array.isArray(o.cams)) { const L = [...new Set(o.cams.filter((x) => Number.isInteger(x) && x >= 0 && x <= 3))].slice(0, 4); if (L.length) c.cams = L; }
@@ -214,17 +218,35 @@ class BlackBox {
     if (!j || typeof j !== 'object' || !(j.port >= 1 && j.port <= 65535) || !/^[0-9a-f]{32}$/i.test(String(j.token || ''))) throw new Error('no port or token');
     return { port: j.port | 0, token: String(j.token) };
   }
-  /* each camera chosen, one after the other (Polaris Cam answers once the 8 s after it are there); where the instant
-     replay is cutting the same (o.replay()), its clip waited for instead (noteClip). R.cutting: all of them done */
+  /* the cameras for the clips: black-box.json's that Polaris Cam keeps (all it keeps when the file names none, or none
+     it keeps); when Polaris Cam keeps none or did not say, the file's, or camera 1 */
+  async camsFor(info) {
+    const want = this.cfg.cams, cams = info ? await camCams(info) : null;
+    if (cams && cams.length) {
+      const L = want ? want.filter((cam) => cams.includes(cam)) : [];
+      if (want && L.length < want.length) this.o.log(`Black box: camera${want.length === 1 ? '' : 's'} ${want.map((x) => x + 1).join(', ')} (${SETTINGS_FILE}) not all kept by Polaris Cam: camera${(L.length ? L : cams).length === 1 ? '' : 's'} ${(L.length ? L : cams).map((x) => x + 1).join(', ')}.`);
+      return L.length ? L : cams.slice(0, 4);
+    }
+    return want ? want.slice() : [0];
+  }
+  /* each camera (camsFor), one after the other (Polaris Cam answers once the 8 s after it are there); where the
+     instant replay is cutting the same (o.replay(): its camera once it knows it), its clip waited for instead
+     (noteClip). R.cams: the cameras; R.cutting: all of them done */
   capture(R, T) {
     this.forget(R);
     let info = null, rp = null;
     try { info = this.camInfo(); } catch (e) { /* not running: said when the flight is sent */ }
     try { rp = this.o.replay ? this.o.replay() : null; } catch (e) { rp = null; }
-    const theirs = (cam) => !!rp && rp.cam === cam && +rp.slow === 1 && rp.beforeMs >= TD_BEFORE && rp.afterMs >= TD_AFTER && Math.abs(rp.us - T.us) <= TOL_US;
-    const mine = this.cfg.cams.filter((cam) => !theirs(cam)), waits = this.cfg.cams.filter(theirs).map((cam) => this.wait(R, T, cam));
-    const own = info && mine.length ? (async () => { for (const cam of mine) { if (R.td !== T || R.done) return; await this.cut(R, T, info, cam); } })() : null;
-    R.cutting = Promise.all([own, ...waits]);
+    const same = !!rp && +rp.slow === 1 && rp.beforeMs >= TD_BEFORE && rp.afterMs >= TD_AFTER && Math.abs(rp.us - T.us) <= TOL_US;
+    const cutting = (async () => {
+      const [cams, theirs] = await Promise.all([this.camsFor(info), same ? (rp.ready || rp.cam) : null]);
+      if (R.td !== T || R.done || R.cutting !== cutting) return;
+      R.cams = cams;
+      const mine = cams.filter((cam) => cam !== theirs), waits = cams.filter((cam) => cam === theirs).map((cam) => this.wait(R, T, cam));
+      const own = info && mine.length ? (async () => { for (const cam of mine) { if (R.td !== T || R.done) return; await this.cut(R, T, info, cam); } })() : null;
+      await Promise.all([own, ...waits]);
+    })();
+    R.cutting = cutting;
   }
   /* one camera's, asked of Polaris Cam (never fails: what goes wrong is said, and the moment asked again later) */
   async cut(R, T, info, cam) {
@@ -239,7 +261,7 @@ class BlackBox {
   /* a clip of this touchdown kept with the recording (Polaris Cam's .mp4, on this PC; the longer if there are two of a
      camera): whether that camera now has one */
   keep(R, T, c, from) {
-    if (!R || R.td !== T || R.done || !this.cfg.cams.includes(c.cam)) return false;
+    if (!R || R.td !== T || R.done || !(R.cams || []).includes(c.cam)) return false;
     const has = () => R.saved.some((x) => x.cam === c.cam), file = String(c.path || '');
     if (!path.isAbsolute(file) || !/\.mp4$/i.test(file)) return has();
     const s = num(+c.startUs), e = num(+c.endUs), d = num(+c.dur);
@@ -352,8 +374,10 @@ class BlackBox {
     if (!info && !saved.length) { this.o.log('Black box: Polaris Cam is not running, or its replay is off (' + why + '): the flight is kept without video.'); return; }
     if (!info) this.o.log('Black box: Polaris Cam is not running, or its replay is off (' + why + '): only the touchdown\'s clips cut at the time are sent.');
     const c = this.o.cloud, done = this.sent.find((x) => x.id === id) || { clips: [] };
+    /* the touchdown's cameras (Polaris Cam's then: what it keeps of the minutes before is theirs) */
+    const cams = R.cams && R.cams.length ? R.cams : await this.camsFor(info);
     let sent = 0, tried = 0, reused = 0, camUp = !!info;
-    all: for (const w of want) for (const cam of this.cfg.cams) {
+    all: for (const w of want) for (const cam of cams) {
       tried++;
       const at = R.baseUs + Math.round(+w.t * 1000), before = Math.max(0, Math.min(60000, Math.round(+w.beforeMs || 0))), after = Math.max(0, Math.min(30000, Math.round(+w.afterMs || 0)));
       const s0 = at - before * 1000, s1 = at + after * 1000, name = `${w.code || w.evId}, camera ${cam + 1}`, cover = (x) => Math.min(x.endUs, s1) - Math.max(x.startUs, s0);

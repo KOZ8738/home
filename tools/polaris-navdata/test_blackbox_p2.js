@@ -89,7 +89,7 @@ const esrv = http.createServer((q, r) => { const parts = []; q.on('data', (d) =>
 esrv.on('upgrade', (q, s) => s.destroy());
 
 /* ---- Polaris Cam's replay door (played here): pictures kept for the last 60 s; a clip waits for its end ---- */
-const CAM = { seen: [], token: crypto.randomBytes(16).toString('hex'), start: 0, srv: null, files: [] };
+const CAM = { seen: [], status: 0, token: crypto.randomBytes(16).toString('hex'), start: 0, srv: null, files: [] };
 function mp4Of(n, start, end) {
   const box = (t, b) => { const h = Buffer.alloc(8); h.writeUInt32BE(8 + b.length); h.write(t, 4, 'latin1'); return Buffer.concat([h, b]); };
   const meta = Buffer.from(JSON.stringify({ start, end, n }));
@@ -99,6 +99,8 @@ function camDoor(infoFile) {
   CAM.start = nowUs();
   CAM.srv = http.createServer((q, r) => { let b = ''; q.on('data', (d) => { b += d; }); q.on('end', async () => {
     const send = (o, s = 200) => { r.statusCode = s; r.setHeader('Content-Type', 'application/json'); r.setHeader('Connection', 'close'); r.end(JSON.stringify(o)); };
+    /* the cameras it keeps for its replay (as Polaris Cam's window: its 落地重播 choice), asked apart (CAM.status) */
+    if (q.method === 'GET' && q.url === '/replay/status' && q.headers.origin === undefined && q.headers.authorization === 'Bearer ' + CAM.token) { CAM.status++; return send({ ok: true, app: 'Polaris Cam', cams: [0, 2] }); }
     const seen = { at: Date.now(), us: nowUs(), headers: { ...q.headers }, url: q.url, body: b }; CAM.seen.push(seen);
     if (q.headers.origin !== undefined) return send({ ok: false, error: 'requests from web pages are not taken' }, 403);
     if (q.headers.authorization !== 'Bearer ' + CAM.token) return send({ ok: false, error: 'the token is missing or wrong' }, 401);
@@ -120,8 +122,8 @@ function camDoor(infoFile) {
 async function unit() {
   const B = require('./blackbox');
   const s = B.settings({ enabled: false, cams: [2, 2, 0, 9, 1.5], clips: false, airMs: 5, doneMs: 1e9 });
-  ck('settings: the defaults (on, camera 1, with clips, 10 s in the air, sent 20 s after the touchdown)', B.DEFAULTS.enabled === true && B.DEFAULTS.cams.join() === '0' && B.DEFAULTS.clips === true && B.DEFAULTS.airMs === 10000 && B.DEFAULTS.doneMs === 20000 && B.SETTINGS_FILE === 'black-box.json');
-  ck('settings: from the file only what is right (cameras 0-3, each once), each in its range', s.enabled === false && s.cams.join() === '2,0' && s.clips === false && s.airMs === 1000 && s.doneMs === 600000 && B.settings({ cams: 3 }).cams.join() === '3' && B.settings({ cams: [] }).cams.join() === '0' && B.settings([1]).enabled === true, s);
+  ck('settings: the defaults (on, Polaris Cam\'s cameras, with clips, 10 s in the air, sent 20 s after the touchdown)', B.DEFAULTS.enabled === true && B.DEFAULTS.cams === null && B.DEFAULTS.clips === true && B.DEFAULTS.airMs === 10000 && B.DEFAULTS.doneMs === 20000 && B.SETTINGS_FILE === 'black-box.json');
+  ck('settings: from the file only what is right (cameras 0-3, each once), each in its range', s.enabled === false && s.cams.join() === '2,0' && s.clips === false && s.airMs === 1000 && s.doneMs === 600000 && B.settings({ cams: 3 }).cams.join() === '3' && B.settings({ cams: [] }).cams === null && B.settings({ cams: [9] }).cams === null && B.settings([1]).enabled === true, s);
   ck('the columns: the server\'s (foqa.js FIELDS)', B.COLS.join() === FQ.FIELDS.join(), B.COLS);
   const f = { p: 2.345, b: -12.34, h: 330.06, mv: -7.5, ias: 141.26, gs: 139, vs: -742, alt: 1203, ra: 1068, la: 35.1234567, lo: 140.7654321, gf: 1.234, g: 0, gear: 1, flaps: 0.625, sp: -0.5, ap: 1 };
   ck('a sample: rounded, the heading true, the levers', JSON.stringify(B.sampleOf(f, 123, [1, 1])) === JSON.stringify([123, 35.12346, 140.76543, 1203, 1068, 139, 141.3, -742, 322.6, 2.3, -12.3, 1.23, 0.63, 1, -0.5, 1, 0]), B.sampleOf(f, 123, [1, 1]));
@@ -180,10 +182,12 @@ async function unitClips() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pnd-bb-clips-')), files = path.join(dir, 'cam'), INFO = path.join(dir, 'replay.json'); fs.mkdirSync(files);
   fs.writeFileSync(path.join(dir, B.SETTINGS_FILE), JSON.stringify({ cams: [0, 1] }));
   const realNow = Date.now; let clock = 2e12; Date.now = () => clock; const us = () => clock * 1000;
-  const cam = { seen: [], files: [], token: crypto.randomBytes(16).toString('hex') };
+  /* (cams: those it keeps for its replay, null: it does not say, as an older one; asked: how often it was asked) */
+  const cam = { seen: [], files: [], token: crypto.randomBytes(16).toString('hex'), cams: [0, 1], asked: 0 };
   const srv = http.createServer((q, r) => { let b = ''; q.on('data', (d) => { b += d; }); q.on('end', () => {
     const send = (o, s = 200) => { r.statusCode = s; r.setHeader('Content-Type', 'application/json'); r.setHeader('Connection', 'close'); r.end(JSON.stringify(o)); };
     if (q.headers.authorization !== 'Bearer ' + cam.token || q.headers.origin !== undefined) return send({ ok: false, error: 'no' }, 401);
+    if (q.method === 'GET' && q.url === '/replay/status') { cam.asked++; return cam.cams ? send({ ok: true, app: 'Polaris Cam', cams: cam.cams }) : send({ ok: false, error: 'not found' }, 404); }
     const j = JSON.parse(b), seen = { us: us(), j }; cam.seen.push(seen);
     const end = j.touchdown_qpc_us + j.after_ms * 1000, start = Math.max(j.touchdown_qpc_us - j.before_ms * 1000, us() - 60e6);
     if (start >= end) { seen.status = 404; return send({ ok: false, error: 'no pictures of camera ' + (j.cam + 1) + ' kept for that time' }, 404); }
@@ -309,6 +313,41 @@ async function unitClips() {
     ck('clips off: none asked at the touchdown; its rate not known: null, said so', cam.seen.length === 0 && bb.rec && bb.rec.td && bb.rec.td.vs === null && logs.some((l) => /^Black box: touchdown \(its rate not known\)/.test(l)), bb.rec && bb.rec.td);
     await taxiIn();
     ck('sent with tdVs null (not 0 fpm); no clip', calls.length === 1 && calls[0].b.tdVs === null && ups.length === 0 && cam.seen.length === 0, calls[0] && calls[0].b.tdVs);
+
+    /* ---- 8: the cameras Polaris Cam keeps for its replay (its 落地重播 choice): taken when black-box.json names none; of
+       those it names, those Polaris Cam keeps; the file's when Polaris Cam does not say ---- */
+    const setFile = (o) => { fs.writeFileSync(path.join(dir, B.SETTINGS_FILE), JSON.stringify(o)); bb.cfgAt = -1; bb.load(); };
+    fresh(); setFile({}); cam.cams = [2]; cam.asked = 0;
+    const td8 = toTouchdown(), R8 = bb.rec; await R8.cutting;
+    ck('black-box.json naming no camera: Polaris Cam asked which it keeps (camera 3), that one cut', cam.asked === 1 && cam.seen.length === 1 && cam.seen[0].j.cam === 2 && cam.seen[0].j.touchdown_qpc_us === td8 && R8.cams.join() === '2' && R8.saved.length === 1 && R8.saved[0].cam === 2, { asked: cam.asked, seen: cam.seen.map((s) => s.j.cam), cams: R8.cams });
+    await taxiIn();
+    ck('sent with the flight as camera 3\'s (Polaris Cam not asked again: the touchdown\'s cameras)', ups.length === 1 && ups[0].q.cam === '2' && ups.every(tdT0(td8)) && cam.seen.length === 1 && cam.asked === 1, { ups: ups.map((u) => u.q), asked: cam.asked });
+    fresh(); setFile({ cams: [0, 1] }); cam.cams = [1, 3];
+    toTouchdown(); await bb.rec.cutting;
+    ck('black-box.json\'s cameras 1 and 2, Polaris Cam keeping 2 and 4: camera 2 alone, said so', cam.seen.length === 1 && cam.seen[0].j.cam === 1 && logs.includes('Black box: cameras 1, 2 (black-box.json) not all kept by Polaris Cam: camera 2.'), { seen: cam.seen.map((s) => s.j.cam), logs: logs.slice(-3) });
+    await taxiIn();
+    fresh(); cam.cams = [3];
+    toTouchdown(); await bb.rec.cutting;
+    ck('black-box.json\'s cameras, Polaris Cam keeping none of them: Polaris Cam\'s (camera 4)', cam.seen.length === 1 && cam.seen[0].j.cam === 3 && logs.includes('Black box: cameras 1, 2 (black-box.json) not all kept by Polaris Cam: camera 4.'), { seen: cam.seen.map((s) => s.j.cam), logs: logs.slice(-3) });
+    await taxiIn();
+    fresh(); cam.cams = null;
+    toTouchdown(); await bb.rec.cutting;
+    ck('Polaris Cam not saying which it keeps (an older one): black-box.json\'s cameras', cam.seen.length === 2 && cam.seen.map((s) => s.j.cam).join() === '0,1', cam.seen.map((s) => s.j.cam));
+    await taxiIn();
+    /* the instant replay cutting Polaris Cam's camera, known only once Polaris Cam said it (rp.ready): waited for */
+    fresh(); setFile({}); cam.cams = [2];
+    let said = null; const td9 = toTouchdown((td) => { RP = { cam: null, ready: new Promise((r) => { said = r; }), us: td, beforeMs: 20000, afterMs: 8000, slow: 1 }; }), R9 = bb.rec; RP = null;
+    await sleep(50); ck('(the black box waiting for the instant replay\'s camera)', bb.waits.size === 0 && cam.seen.length === 0);
+    said(2); await until(() => bb.waits.size === 1, 3000);
+    ck('the instant replay cutting camera 3 (said once Polaris Cam answered it): waited for, not asked here', bb.waits.size === 1 && [...bb.waits][0].cam === 2 && cam.seen.length === 0);
+    const f9 = path.join(files, 'instant-replay-3.mp4'), b9 = mp4Of(840, td9 - 20e6, td9 + 8e6); fs.writeFileSync(f9, b9);
+    bb.noteClip({ ok: true, cam: 2, tdUs: td9, beforeMs: 20000, afterMs: 8000, slow: 1, path: f9, startUs: td9 - 20e6, endUs: td9 + 8e6, dur: 28000 });
+    await R9.cutting; await taxiIn();
+    ck('its clip kept and sent for camera 3; Polaris Cam asked for none here', ups.length === 1 && ups[0].q.cam === '2' && ups[0].sha === sha(b9) && cam.seen.length === 0, ups.map((u) => u.q));
+    fresh();
+    toTouchdown((td) => { RP = { cam: null, ready: Promise.resolve(null), us: td, beforeMs: 20000, afterMs: 8000, slow: 1 }; }); RP = null; await bb.rec.cutting;
+    ck('the instant replay cutting none after all (Polaris Cam not there for it): camera 3 cut here', cam.seen.length === 1 && cam.seen[0].j.cam === 2 && bb.rec.saved.length === 1);
+    await taxiIn();
   } finally { Date.now = realNow; bb.stop(); srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 }
 

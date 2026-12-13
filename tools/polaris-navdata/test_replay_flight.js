@@ -20,10 +20,15 @@ const CFG = { delayMs: 3000, beforeMs: 3000, afterMs: 1500, airMs: 5000, gapMs: 
 
 /* ---- replay.js on its own: the settings, what is a touchdown, and the director's TAKE at the worst moment ---- */
 async function unit() {
-  const { Replay, settings, DEFAULTS } = require('./replay');
+  const { Replay, settings, DEFAULTS, pickCam } = require('./replay');
   const s = settings({ enabled: false, scene: 'X', cam: 7, delayMs: -5, beforeMs: '9', afterMs: 1e9, slow: 2.6, airMs: 1, gapMs: null });
-  ck('settings: the defaults (12 s after the touchdown; 20 s before, 8 s after; camera 1; REPLAY, “Polaris Replay”)', DEFAULTS.enabled === true && DEFAULTS.scene === 'REPLAY' && DEFAULTS.source === 'Polaris Replay' && DEFAULTS.cam === 0 && DEFAULTS.delayMs === 12000 && DEFAULTS.beforeMs === 20000 && DEFAULTS.afterMs === 8000);
-  ck('settings: from the file only what is right, each kept in its range', s.enabled === false && s.scene === 'X' && s.cam === 3 && s.delayMs === 0 && s.beforeMs === 20000 && s.afterMs === 30000 && s.slow === 3 && s.airMs === 1000 && s.gapMs === 60000 && settings(null).scene === 'REPLAY' && settings([1]).cam === 0, s);
+  ck('settings: the defaults (12 s after the touchdown; 20 s before, 8 s after; Polaris Cam\'s camera; REPLAY, “Polaris Replay”)', DEFAULTS.enabled === true && DEFAULTS.scene === 'REPLAY' && DEFAULTS.source === 'Polaris Replay' && DEFAULTS.cam === null && DEFAULTS.delayMs === 12000 && DEFAULTS.beforeMs === 20000 && DEFAULTS.afterMs === 8000);
+  ck('settings: from the file only what is right, each kept in its range', s.enabled === false && s.scene === 'X' && s.cam === 3 && s.delayMs === 0 && s.beforeMs === 20000 && s.afterMs === 30000 && s.slow === 3 && s.airMs === 1000 && s.gapMs === 60000 && settings(null).scene === 'REPLAY' && settings([1]).cam === null && settings({ cam: '2' }).cam === null, s);
+  /* the camera: Polaris Cam's first (its 落地重播 choice); the file's while Polaris Cam keeps it; camera 1 when it did not say */
+  const pk = (w, c) => pickCam(w, c).cam;
+  ck('the camera: Polaris Cam\'s first; the file\'s while Polaris Cam keeps it, else Polaris Cam\'s; with no word from Polaris Cam (or none kept), the file\'s or camera 1',
+    pk(null, [2]) === 2 && pk(null, [3, 1]) === 3 && pk(1, [3, 1]) === 1 && pk(0, [2]) === 2 && pk(null, null) === 0 && pk(3, null) === 3 && pk(null, []) === 0 && pk(2, []) === 2
+    && /is not kept by Polaris Cam/.test(pickCam(0, [2]).why) && /did not say/.test(pickCam(null, null).why) && /keeps no camera/.test(pickCam(null, []).why));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pnd-replay-unit-')), logs = [];
   const obs = { on: true, st: 'on', reqs: [], req: async (t, d) => { obs.reqs.push({ t, d }); return {}; } };
   const desk = { scenes: ['A', 'B', 'REPLAY'], pgm: 'A', lastTake: 0, held: false, sent: [], gate: null,
@@ -173,7 +178,8 @@ const toPc = (o) => SV.pc && SV.pc.send(JSON.stringify(o));
 const got = (t, f) => SV.m.filter((x) => x.t === t && (!f || f(x)));
 
 /* ---- Polaris Cam's replay door: the real one, or one played here; and the go-between Navdata talks to ---- */
-const CAM = { seen: [], backend: null, token: '', exe: process.env.POLARIS_CAM_REPLAY_TEST_EXE || '', proc: null, out: '', mock: { clips: 0 } };
+/* (seen: the clips asked; status: the cameras asked; mock.cams: those the one played here keeps) */
+const CAM = { seen: [], status: [], backend: null, token: '', exe: process.env.POLARIS_CAM_REPLAY_TEST_EXE || '', proc: null, out: '', mock: { clips: 0, cams: [0] } };
 function mockCam(dir, infoFile) {
   const token = crypto.randomBytes(16).toString('hex');
   const srv = http.createServer((q, r) => { let b = ''; q.on('data', (d) => { b += d; }); q.on('end', async () => {
@@ -181,8 +187,10 @@ function mockCam(dir, infoFile) {
     if (q.headers.origin !== undefined) return send({ ok: false, error: 'requests from web pages are not taken' }, 403);
     if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(String(q.headers.host || ''))) return send({ ok: false, error: 'only 127.0.0.1 is served' }, 403);
     if (q.headers.authorization !== 'Bearer ' + token) return send({ ok: false, error: 'the token is missing or wrong' }, 401);
+    if (q.method === 'GET' && q.url === '/replay/status') return send({ ok: true, app: 'Polaris Cam', pid: process.pid, qpc_us: nowUs(), cams: CAM.mock.cams });
     if (q.method !== 'POST' || q.url !== '/replay/clip') return send({ ok: false, error: 'not found' }, 404);
     let j; try { j = JSON.parse(b); } catch (e) { return send({ ok: false, error: 'not JSON' }, 400); }
+    if (!CAM.mock.cams.includes(j.cam)) return send({ ok: false, error: 'no pictures of camera ' + (j.cam + 1) + ' kept for that time' }, 404);
     const td = j.touchdown_qpc_us, before = j.before_ms * 1000, after = j.after_ms * 1000, slow = j.slow || 1;
     while (nowUs() < td + after + 100000) await sleep(20);
     const start = Math.floor((td - before) / 1e6) * 1e6, end = td + after, n = Math.round((end - start) / 33333) + 1;
@@ -202,7 +210,8 @@ async function realCam(dir, infoFile) {
 /* what Navdata sends, kept, and passed on as it is (but to the door's own Host) */
 function goBetween(infoFile) {
   const srv = http.createServer((q, r) => { const parts = []; q.on('data', (d) => parts.push(d)); q.on('end', () => {
-    const body = Buffer.concat(parts), seen = { method: q.method, url: q.url, headers: { ...q.headers }, body: body.toString('utf8'), at: Date.now(), us: nowUs() }; CAM.seen.push(seen);
+    const body = Buffer.concat(parts), seen = { method: q.method, url: q.url, headers: { ...q.headers }, body: body.toString('utf8'), at: Date.now(), us: nowUs() };
+    (q.url === '/replay/status' ? CAM.status : CAM.seen).push(seen);
     const B = CAM.backend, headers = { ...q.headers, host: '127.0.0.1:' + B.port };
     const f = http.request({ host: '127.0.0.1', port: B.port, path: q.url, method: q.method, headers, agent: false }, (a) => {
       const back = []; a.on('data', (d) => back.push(d)); a.on('end', () => { const t = Buffer.concat(back); seen.status = a.statusCode; seen.answer = t.toString('utf8'); seen.answeredAt = Date.now(); r.writeHead(a.statusCode, { 'Content-Type': 'application/json', 'Content-Length': t.length, Connection: 'close' }); r.end(t); });
@@ -271,6 +280,8 @@ function goBetween(infoFile) {
     ck('the touchdown: one clip asked of Polaris Cam, at once, with its token and no Origin, on 127.0.0.1', CAM.seen.length === 1 && s1.method === 'POST' && s1.url === '/replay/clip' && s1.headers.authorization === 'Bearer ' + CAM.backend.token && s1.headers.origin === undefined && /^127\.0\.0\.1:\d+$/.test(s1.headers.host) && s1.at - L1.at < 800, { n: CAM.seen.length, h: s1.headers, ms: s1.at - L1.at });
     ck('stamped on the shared clock: within 0.5 s after the wheels touched', b1.touchdown_qpc_us >= L1.us && b1.touchdown_qpc_us - L1.us < 500000, { navdata: b1.touchdown_qpc_us, wheels: L1.us, ms: (b1.touchdown_qpc_us - L1.us) / 1000 });
     ck('what was asked: camera 1, 3 s before, 1.5 s after', b1.cam === 0 && b1.before_ms === 3000 && b1.after_ms === 1500 && b1.slow === 1 && Number.isInteger(b1.touchdown_qpc_us), b1);
+    const st1 = CAM.status.filter((s) => s.at >= L1.at - 500 && s.at <= s1.at);
+    ck('the camera asked of Polaris Cam first (GET /replay/status, its token, no Origin): the one it keeps for its replay, camera 1', st1.length >= 1 && st1.every((s) => s.method === 'GET' && s.headers.authorization === 'Bearer ' + CAM.backend.token && s.headers.origin === undefined) && /Instant replay: camera 1 \(the one Polaris Cam keeps for its replay\)/.test(nav.out), { st: st1.length });
     ck('Polaris Cam answered with the clip: from before to after the touchdown', s1.status === 200 && c1.ok && c1.start_qpc_us <= b1.touchdown_qpc_us - 3000000 && c1.end_qpc_us >= b1.touchdown_qpc_us + 1500000 - 50000 && c1.frames > 100, { status: s1.status, frames: c1.frames, dur: c1.duration_ms, before: (b1.touchdown_qpc_us - c1.start_qpc_us) / 1e6, after: (c1.end_qpc_us - b1.touchdown_qpc_us) / 1e6, answered: s1.answeredAt - s1.at });
     let m1 = {}; try { m1 = readMp4(fs.readFileSync(c1.path)); } catch (e) { m1 = { err: e.message }; }
     ck('the .mp4: ftyp, moov, mdat; avcC with its SPS and PPS; a sample each picture (stsz), key pictures (stss), AVCC lengths filling each sample',
@@ -289,12 +300,16 @@ function goBetween(infoFile) {
     ck('back to the scene before (CAM 2) when it ended, 1.5 s after its end; the desk told', back1 && back1.name === 'CAM 2 · Captain' && back1.at - on1.at >= c1.duration_ms + 1400 && back1.at - on1.at < c1.duration_ms + 3000 && off1 && off1.at >= back1.at - 500, { back: back1, ms: back1 && back1.at - on1.at, dur: c1.duration_ms });
     ck('the bounce: the same touchdown (no second clip)', CAM.seen.length === 1 && got('replay', (m) => m.on === true).length === 1, CAM.seen.length);
 
-    /* landing 2: the director's TAKE while the replay is on air */
-    await takeoff(); await fly(6500);
+    /* landing 2: camera 3 chosen in Polaris Cam during the flight (its 落地重播; the one played here); the director's
+       TAKE while the replay is on air */
+    await takeoff(); CAM.mock.cams = [2]; await fly(6500);
     const L2 = await touchdown(-230, 1.41); await rollout();
     await until(() => O.pgm === 'REPLAY', 9000);
     const si2 = reqs('SetInputSettings').pop(), c2 = clipOf(CAM.seen[1] || {});
     ck('landing 2: the Media Source there now, its file changed (overlay), on air', CAM.seen.length === 2 && si2 && si2.q.inputSettings.local_file === c2.path && si2.q.overlay === true && reqs('CreateInput').length === 1 && O.pgm === 'REPLAY', { n: CAM.seen.length });
+    const b2 = JSON.parse((CAM.seen[1] || {}).body || '{}'), r2 = got('replay', (m) => m.on === true && m.at > L2.at)[0], want2 = CAM.exe ? 0 : 2;
+    ck('landing 2: the camera Polaris Cam keeps now (camera 3 chosen there; Navdata\'s settings as they were): its clip asked, the desk told so, the black box waiting for that one (Polaris Cam asked once)', b2.cam === want2 && r2 && r2.cam === want2 && (CAM.exe || /Instant replay: camera 3 \(the one Polaris Cam keeps for its replay\)/.test(nav.out)), { b2, r2 });
+    CAM.mock.cams = [0];
     await sleep(800); const take = Date.now(), offs = got('replay', (m) => m.on === false).length;
     toPc({ cmd: { id: 'k1', op: 'scene', name: 'CAM 3 · Tower' } });
     const ack = await until(() => got('ack', (k) => k.id === 'k1')[0], 4000);

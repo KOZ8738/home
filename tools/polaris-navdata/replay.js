@@ -13,20 +13,24 @@
    director: a TAKE on the desk after the touchdown means no replay, and one during it ends it there (no switching back);
    the auto director waits while it is on air, and a phase that changed meanwhile is taken up when it ends. The desk is
    told { t:'replay', on:true, vs, g, dur, cam } when it starts and { t:'replay', on:false } when it ends.
-   Settings (each may be left out): Navdata's folder\instant-replay.json, { enabled, scene, source, cam (0-3), delayMs,
-   beforeMs, afterMs, slow (1-4: the clip that many times slower), airMs and gapMs (a touchdown: after that long in the
-   air, and that long after the last one) }.
+   The camera: the one Polaris Cam keeps for its replay (its 落地重播 choice in its window, or the first camera ticked
+   when that one is not: GET /replay/status, its "cams"), asked at the touchdown; so the pilot chooses it there alone.
+   Settings (each may be left out): Navdata's folder\instant-replay.json, { enabled, scene, source, cam (0-3: this camera
+   rather than Polaris Cam's first, while Polaris Cam keeps it), delayMs, beforeMs, afterMs, slow (1-4: the clip that
+   many times slower), airMs and gapMs (a touchdown: after that long in the air, and that long after the last one) }.
    The clip, once Polaris Cam has cut it (or could not), is told to the black box too (o.clip: blackbox.js keeps the
    touchdown's for the flight's reel rather than asking Polaris Cam twice), shown or not; cutting() says which camera and
    window it is being cut for meanwhile. */
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 
-const DEFAULTS = Object.freeze({ enabled: true, scene: 'REPLAY', source: 'Polaris Replay', cam: 0, delayMs: 12000, beforeMs: 20000, afterMs: 8000, slow: 1, airMs: 10000, gapMs: 60000 });
+/* (cam null: Polaris Cam's) */
+const DEFAULTS = Object.freeze({ enabled: true, scene: 'REPLAY', source: 'Polaris Replay', cam: null, delayMs: 12000, beforeMs: 20000, afterMs: 8000, slow: 1, airMs: 10000, gapMs: 60000 });
 const SETTINGS_FILE = 'instant-replay.json';
 /* a touchdown's G: the most in the G_MS after it; the clip waited for at most WAIT_MS past its time; back BACK_MS after
-   it ended; values more than STALE_MS apart are not taken for a touchdown (the simulator paused, a flight loaded) */
-const G_MS = 1500, WAIT_MS = 20000, BACK_MS = 1500, STALE_MS = 2000;
+   it ended; values more than STALE_MS apart are not taken for a touchdown (the simulator paused, a flight loaded);
+   Polaris Cam's cameras waited for STATUS_MS at most */
+const G_MS = 1500, WAIT_MS = 20000, BACK_MS = 1500, STALE_MS = 2000, STATUS_MS = 3000;
 /* the shared clock: Windows' QueryPerformanceCounter in microseconds, as Polaris Cam stamps its pictures */
 const nowUs = () => Number(process.hrtime.bigint() / 1000n);
 const defaultInfo = () => path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Polaris Cam', 'replay.json');
@@ -56,6 +60,23 @@ function camRequest(info, method, p, body, ms) {
     q.on('error', rej);
     q.end(data || undefined);
   });
+}
+/* the cameras Polaris Cam keeps for its replay now (GET /replay/status, its "cams": 0-3, the first its 落地重播
+   choice), or null when it did not say (not answering, an answer of another kind) */
+async function camCams(info, ms = STATUS_MS) {
+  try {
+    const r = await camRequest(info, 'GET', '/replay/status', null, ms), L = r.status === 200 && r.json && r.json.ok && r.json.cams;
+    return Array.isArray(L) ? [...new Set(L.filter((x) => Number.isInteger(x) && x >= 0 && x <= 3))] : null;
+  } catch (e) { return null; }
+}
+/* the camera to cut: the one wanted (0-3, or null for Polaris Cam's) while Polaris Cam keeps it, else Polaris Cam's
+   first; when Polaris Cam keeps none or did not say, the one wanted, or camera 1. And why, for the log */
+function pickCam(want, cams) {
+  if (cams && cams.length) {
+    if (want != null && cams.includes(want)) return { cam: want, why: SETTINGS_FILE + '\'s' };
+    return { cam: cams[0], why: want == null ? 'the one Polaris Cam keeps for its replay' : SETTINGS_FILE + '\'s camera ' + (want + 1) + ' is not kept by Polaris Cam' };
+  }
+  return { cam: want != null ? want : 0, why: cams ? 'Polaris Cam keeps no camera now (its broadcast off?)' : 'Polaris Cam did not say which it keeps' };
 }
 
 class Replay {
@@ -104,26 +125,33 @@ class Replay {
     if (this.onAir) this.end(this.onAir, 'done'); else if (this.td) this.cancel(this.td, '');
     const c = this.cfg, T = { id: ++this.n, at: now, us, vs, vsSim: !!f.tdv, g: Math.max(+f.gf || 1, +p.gf || 1), cfg: { ...c }, state: 'clip', clip: null, timer: null };
     this.td = T;
-    this.o.log(`Touchdown ${Math.round(vs)} fpm: asking Polaris Cam for the replay (camera ${c.cam + 1}, ${c.beforeMs / 1000} s before, ${c.afterMs / 1000} s after).`);
+    this.o.log(`Touchdown ${Math.round(vs)} fpm: asking Polaris Cam for the replay (${c.beforeMs / 1000} s before, ${c.afterMs / 1000} s after).`);
     T.timer = setTimeout(() => this.due(T), c.delayMs);
     this.fetch(T);
   }
-  /* the clip being cut now: { cam, us (the touchdown), beforeMs, afterMs, slow }, or null (the black box's) */
+  /* the clip being cut now: { cam (null until Polaris Cam said which it keeps), ready (its camera once known: null when
+     none is cut), us (the touchdown), beforeMs, afterMs, slow }, or null (the black box's) */
   cutting() { return this.cut ? { ...this.cut } : null; }
   /* ---- the clip, from Polaris Cam ---- */
   async fetch(T) {
-    const c = T.cfg, cut = { cam: c.cam, us: T.us, beforeMs: c.beforeMs, afterMs: c.afterMs, slow: c.slow };
-    /* Polaris Cam's answer told to the black box (once), whether it is shown or not */
+    const c = T.cfg; let known = null;
+    const cut = { cam: null, ready: new Promise((r) => { known = r; }), us: T.us, beforeMs: c.beforeMs, afterMs: c.afterMs, slow: c.slow };
+    /* Polaris Cam's answer told to the black box (once), whether it is shown or not; none before the camera is known
+       (the black box waits for none then) */
     let told = false; this.cut = cut;
     const tell = (j, file) => {
-      if (told) return; told = true; if (this.cut === cut) this.cut = null;
-      if (this.o.clip) try { this.o.clip({ ...cut, tdUs: T.us, ok: !!j, path: j ? file : '', startUs: j ? +j.start_qpc_us || 0 : 0, endUs: j ? +j.end_qpc_us || 0 : 0, dur: j ? +j.duration_ms || 0 : 0 }); } catch (e) { /* the black box's own */ }
+      if (told) return; told = true; known(cut.cam); if (this.cut === cut) this.cut = null;
+      if (this.o.clip && cut.cam != null) try { this.o.clip({ cam: cut.cam, us: cut.us, beforeMs: cut.beforeMs, afterMs: cut.afterMs, slow: cut.slow, tdUs: T.us, ok: !!j, path: j ? file : '', startUs: j ? +j.start_qpc_us || 0 : 0, endUs: j ? +j.end_qpc_us || 0 : 0, dur: j ? +j.duration_ms || 0 : 0 }); } catch (e) { /* the black box's own */ }
     };
     let info;
     try { const j = JSON.parse(fs.readFileSync(this.info, 'utf8')); if (!(j.port >= 1 && j.port <= 65535) || !/^[0-9a-f]{32}$/i.test(String(j.token || ''))) throw new Error('no port or token'); info = { port: j.port | 0, token: String(j.token) }; }
     catch (e) { tell(null); return this.failed(T, 'Polaris Cam is not running, or its replay is off (' + (e.code === 'ENOENT' ? 'no ' + this.info : e.message) + ')'); }
+    /* the camera: Polaris Cam's, asked now (the pilot may have changed it, or ticked another, during the flight) */
+    const p = pickCam(c.cam, await camCams(info));
+    cut.cam = T.cam = p.cam; known(p.cam);
+    this.o.log(`Instant replay: camera ${p.cam + 1} (${p.why}).`);
     try {
-      const r = await camRequest(info, 'POST', '/replay/clip', { cam: c.cam, touchdown_qpc_us: T.us, before_ms: c.beforeMs, after_ms: c.afterMs, slow: c.slow }, c.afterMs + 30000);
+      const r = await camRequest(info, 'POST', '/replay/clip', { cam: p.cam, touchdown_qpc_us: T.us, before_ms: c.beforeMs, after_ms: c.afterMs, slow: c.slow }, c.afterMs + 30000);
       const j = r.json || {};
       if (r.status !== 200 || !j.ok) { tell(null); return this.failed(T, 'Polaris Cam: ' + (j.error || 'HTTP ' + r.status)); }
       const file = String(j.path || '');
@@ -171,7 +199,7 @@ class Replay {
     if (this.onAir !== T) return;
     if (err) { this.onAir = null; D.hold(false); return this.cancel(T, 'OBS: ' + err); }
     this.o.log(`Instant replay on air (${(T.clip.dur / 1000).toFixed(1)} s), then back to “${T.prev || '(the same)'}”.`);
-    D.send({ t: 'replay', on: true, vs: Math.round(T.vs), g: +T.g.toFixed(2), dur: T.clip.dur, cam: c.cam });
+    D.send({ t: 'replay', on: true, vs: Math.round(T.vs), g: +T.g.toFixed(2), dur: T.clip.dur, cam: T.cam != null ? T.cam : 0 });
     T.timer = setTimeout(() => this.end(T, 'done'), T.clip.dur + BACK_MS);
   }
   /* ended: by itself (back to the scene before, or the auto director's if a phase changed meanwhile), or by a TAKE or
@@ -203,4 +231,4 @@ class Replay {
 }
 
 /* (camRequest: also the black box's, blackbox.js) */
-module.exports = { Replay, settings, nowUs, defaultInfo, camRequest, DEFAULTS, SETTINGS_FILE };
+module.exports = { Replay, settings, nowUs, defaultInfo, camRequest, camCams, pickCam, DEFAULTS, SETTINGS_FILE };

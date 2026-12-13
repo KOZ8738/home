@@ -12979,6 +12979,17 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .screen[data-app="map"] .mapwrap{--sx0:0px}
 @container screen (min-width:641px){.screen[data-app="map"] .mapwrap:is(.tb-as,.tb-fp){--sx0:calc(var(--tbx) + var(--tbw))}}
 .screen[data-app="map"] .mapwrap .cx-strip{top:var(--mt)!important;left:calc(var(--sx0) + (100% - var(--sx0)) / 2)!important;transform:translateX(-50%);max-width:calc(100% - var(--sx0) - 24px)!important;transition:left .34s cubic-bezier(.2,.9,.25,1)}
+/* an iPad's floating Dynamic Island (top --sbh + 9px, 37px tall) covers the top middle of the Map: the strip sits below it,
+   and the chart overlay's bar and list, which sit under the strip, move down with it. A phone keeps its own rule below;
+   in the desk frame the island sits in the status bar, so there they keep the top of the Map. */
+@container screen (min-width:641px){
+  .screen.isl-on[data-app="map"] .mapwrap .cx-strip{top:max(54px,var(--mt))!important}
+  .screen.ft-on.ft-on.ft-on.isl-on[data-app="map"] .mapwrap .ovbar{top:calc(max(54px,var(--mt)) + 64px)!important}
+  .screen.isl-on[data-app="map"] .mapwrap .ovpanel{top:calc(max(54px,var(--mt)) + 54px)!important}}
+@media (pointer:fine) and (min-width:1100px) and (min-height:760px){
+  .screen.isl-on[data-app="map"] .mapwrap .cx-strip{top:var(--mt)!important}
+  .screen.ft-on.ft-on.ft-on.isl-on[data-app="map"] .mapwrap .ovbar{top:calc(var(--mt) + 64px)!important}
+  .screen.isl-on[data-app="map"] .mapwrap .ovpanel{top:calc(var(--mt) + 54px)!important}}
 .screen[data-app="map"] .mapwrap .cx-strip.cx-under:not([hidden]){display:flex!important}
 @container screen (max-width:640px){.screen[data-app="map"] .mapwrap .cx-strip{top:max(52px,var(--mt,52px))!important;max-width:calc(100% - 16px)!important}}
 @media (prefers-reduced-motion:reduce){.screen[data-app="map"] .mapwrap .cx-strip{transition:none}}
@@ -14868,12 +14879,16 @@ function gxTimeline(L,std,oo,running){if(!L||!L.length)return "";
   const grp=(keys,marks,title)=>{const rows=keys.map(([k,n])=>[k,n,gxSpan(L,k)]).filter(r=>r[2]);if(!rows.length)return "";
     const ts=[];rows.forEach(r=>{const p=r[2];[p.r,p.s,p.e].forEach(t=>t&&ts.push(t));if(p.s&&!p.e&&on(r[0]))ts.push(Date.now())});marks.forEach(m=>m[1]&&ts.push(m[1]));
     let t0=Math.min(...ts),t1=Math.max(...ts);if(t1-t0<20*60000){const c=(t0+t1)/2;t0=c-10*60000;t1=c+10*60000}const pd=(t1-t0)*.04;t0-=pd;t1+=pd;
-    const X=t=>((t-t0)/(t1-t0)*100).toFixed(2)+"%";const span=t1-t0,step=[5,10,15,30,60,120].find(m=>span/(m*60000)<=6)*60000;
+    /* kept on the track (0–100 %), whatever a stored time says */
+    const X=t=>{const v=(t-t0)/(t1-t0)*100;return(isFinite(v)?Math.max(0,Math.min(100,v)):0).toFixed(2)+"%"};const span=t1-t0,step=[5,10,15,30,60,120].find(m=>span/(m*60000)<=6)*60000;
     const ticks=[];for(let t=Math.ceil(t0/step)*step;t<t1;t+=step)ticks.push(`<i style="left:${X(t)}"><span>${gxHM(t).slice(0,4)}</span></i>`);
     const mk=marks.filter(m=>m[1]).map(m=>`<b class="gx-tl-m ${m[2]||""}${(m[1]-t0)/(t1-t0)>.8?" r":""}" style="left:${X(m[1])}"><span>${m[0]} ${gxHM(m[1]).slice(0,4)}</span></b>`).join("");
-    return `<div class="gx-tl"><div class="gx-tl-h">${title}</div>${rows.map(([k,n,p])=>{const a=p.s||p.r,b=p.e||(p.s&&on(k)?Date.now():p.s||p.r),q=p.r&&p.s&&p.s>p.r;
-      const dur=p.s&&p.e?gxMin(p.e-p.s):p.s?(on(k)?"in progress":"end not recorded"):on(k)?"waiting":"not started";
-      return `<div class="gx-tl-r"><span class="gx-tl-n">${n}<small>${p.s?gxHM(p.s).slice(0,4)+(p.e?"–"+gxHM(p.e).slice(0,4):""):p.r?"called "+gxHM(p.r).slice(0,4):""} · ${dur}</small></span>
+    return `<div class="gx-tl"><div class="gx-tl-h">${title}</div>${rows.map(([k,n,p])=>{
+      /* a service GSX had already finished when this EFB first saw it has only its end (no call, no start): it is that moment */
+      const a=p.s||p.r||p.e;if(!a)return "";const b=p.e||(p.s&&on(k)?Date.now():a),q=p.r&&p.s&&p.s>p.r;
+      const dur=p.s&&p.e?gxMin(p.e-p.s):p.s?(on(k)?"in progress":"end not recorded"):p.e?"completed":on(k)?"waiting":"not started";
+      const tm=p.s?gxHM(p.s).slice(0,4)+(p.e?"–"+gxHM(p.e).slice(0,4):""):p.e?gxHM(p.e).slice(0,4):p.r?"called "+gxHM(p.r).slice(0,4):"";
+      return `<div class="gx-tl-r"><span class="gx-tl-n">${n}<small>${tm?tm+" · ":""}${dur}</small></span>
         <span class="gx-tl-t">${q?`<i class="w" style="left:${X(p.r)};width:calc(${X(p.s)} - ${X(p.r)})"></i>`:""}<i class="${p.e||!on(k)?"d":"p"}" style="left:${X(a)};width:max(4px,calc(${X(b)} - ${X(a)}))"></i>${mk}</span></div>`}).join("")}
       <div class="gx-tl-r ax"><span></span><span class="gx-tl-t">${ticks.join("")}</span></div></div>`};
   const out=gxOoT(oo&&oo.OUT,std||L[0].t),inn=gxOoT(oo&&oo.IN,L[L.length-1].t);

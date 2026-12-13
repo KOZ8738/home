@@ -258,4 +258,33 @@ await test('review 3 and 5: the same count for a new plan is news; the checklist
   assert.equal(P.BP.pfC, null, 'the PFD bugs worked out again'); assert.ok(P.renders >= 1); assert.ok(P.posts.length > n0 && P.posts.at(-1).body.w.paxAct === 172, 'sent for the new plan');
 });
 
+/* Ground › Turnaround's timeline (gxSpan, gxTimeline), alone in a page of its own; GSX's live state is gx */
+function tlPage(gx = null) {
+  const ctx = vm.createContext({ GX: { v: gx } });
+  const code = ['const pad=', 'const gxHM=', 'const gxMin=', 'const GX_SVC=', 'function gxSpan(', 'function gxOoT(', 'function gxTimeline('].map((p) => grab(SRC, p, app)).join('\n');
+  return vm.runInContext(code + '\n;({gxSpan,gxTimeline})', ctx);
+}
+/* every left / width of a bar, a mark or a tick, as numbers (a calc() gives both of its terms) */
+const tlPcts = (h) => [...h.matchAll(/style="([^"]*)"/g)].flatMap((m) => [...m[1].matchAll(/(-?[\d.]+(?:e[+-]?\d+)?|NaN|-?Infinity)%/g)].map((x) => Number(x[1])));
+
+await test('Turnaround: boarding GSX had finished before the EFB saw it (only its end, {r:null,s:null,e}): a short bar on the track, "HHMM · completed"', () => {
+  const T = tlPage(), ts = Date.UTC(2026, 11, 13, 7, 42), std = ts + 30 * 60000;
+  const L = [{ k: 'board', s: 6, t: ts }, { k: 'cater', s: 4, t: ts - 20 * 60000 }, { k: 'cater', s: 5, t: ts - 15 * 60000 }, { k: 'cater', s: 6, t: ts - 5 * 60000 }];
+  assert.equal(JSON.stringify(T.gxSpan(L, 'board')), JSON.stringify({ r: null, s: null, e: ts }));
+  const h = T.gxTimeline(L, std, {}, false), P = tlPcts(h);
+  assert.ok(P.length > 6 && P.every((v) => v >= 0 && v <= 100), 'every bar, mark and tick on the track (0–100 %): ' + P.join(' '));
+  const row = h.split('<div class="gx-tl-r">').find((r) => r.includes('Boarding'));
+  assert.match(row, /<small>0742 · completed<\/small>/);
+  assert.match(row, /<i class="d" style="left:([\d.]+)%;width:max\(4px,calc\(\1% - \1%\)\)">/, 'one 4 px mark at 0742, green (done)');
+  assert.doesNotMatch(h, /not started|<small> · /, 'no "not started" and no middot without a time');
+  assert.match(h.split('<div class="gx-tl-r">').find((r) => r.includes('Catering')), /<small>0727–0737 · 10 min<\/small>/, 'a service seen from its start reads as before');
+});
+
+await test('Turnaround: a stored time that is not a number keeps every bar on the track (no NaN %, no row without a time)', () => {
+  const T = tlPage(), ts = Date.UTC(2026, 11, 13, 7, 42);
+  const h = T.gxTimeline([{ k: 'board', s: 6, t: ts }, { k: 'fuel', s: 5, t: 'x' }, { k: 'cater', s: 9, t: ts }], ts + 1800e3, {}, false), P = tlPcts(h);
+  assert.ok(P.length && P.every((v) => Number.isFinite(v) && v >= 0 && v <= 100), P.join(' '));
+  assert.doesNotMatch(h, /Catering/, 'a service with no call, start or end of its own has no row');
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

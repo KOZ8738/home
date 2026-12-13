@@ -188,6 +188,9 @@ struct App {
   HANDLE frame_event = nullptr;
   Settings settings;
   std::wstring aircraft;  // the key the mounts and the user's presets are saved under
+  // The same aircraft's folder as it is written ("PMDG 777F"), for the window
+  // to show (aircraft_name); never saved. Empty: show the key.
+  std::wstring aircraft_shown;
   // The user's own position for each preset on this aircraft (load_presets);
   // none: the built-in one.
   std::array<std::optional<Mount>, Presets.size()> own_presets{};
@@ -300,6 +303,29 @@ std::wstring aircraft_key(const char* path) {
   for (const char c : name)
     key += (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ? static_cast<wchar_t>(c) : L'_';
   return key.empty() ? L"default" : key;
+}
+// The same folder as it is written: "SimObjects\Airplanes\PMDG 777F\presets\..."
+// -> "PMDG 777F", for the window to show. Empty without one.
+std::wstring aircraft_name(const char* path) {
+  const std::string text(path, strnlen(path, 259));
+  std::string lower = text;  // same length: the positions match
+  for (auto& c : lower)
+    c = c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+  const auto at = lower.find("airplanes/");
+  if (at == std::string::npos)
+    return {};
+  const auto start = at + 10, end = std::min(lower.find('/', start), text.size());
+  std::wstring name;
+  for (auto i = start; i < end; ++i) {
+    const auto c = static_cast<unsigned char>(text[i]);
+    name += c >= 0x20 && c < 0x7F ? static_cast<wchar_t>(c) : L'?';
+  }
+  return name;
+}
+// The loaded aircraft as the window names it: its folder as it is written, or
+// the key it is saved under.
+std::wstring aircraft_label() {
+  return app.aircraft_shown.empty() ? app.aircraft : app.aircraft_shown;
 }
 // --- presets -------------------------------------------------------------
 // Each preset can be replaced by a position of the user's own, for the
@@ -1076,6 +1102,7 @@ void apply_mount(Mount mount);
 void save_mounts();
 RECT cell_rect(unsigned index);
 RECT label_rect(unsigned index);
+RECT cameras_heading_rect();
 
 // A camera that should show a picture and cannot: the bridge could not start
 // it, or this window could not open its textures (show_newest has just tried).
@@ -1159,6 +1186,9 @@ void tick() {
     if (key != app.aircraft && key != L"default") {
       save_mounts();
       app.aircraft = key;
+      app.aircraft_shown = aircraft_name(app.link_aircraft);
+      const RECT heading = cameras_heading_rect();  // the aircraft is named there (paint_panel)
+      InvalidateRect(app.main, &heading, TRUE);
       load_presets();
       load_mounts(key);
       fill_preset_lists();
@@ -1584,7 +1614,8 @@ void fill_controls() {
 //     畫質 24,175 | 1080p 80,170 64x26 | 720p 144,170 64x26 (one segmented control) | 抗鋸齒 (FXAA) 220,172
 //     幀數 24,208 | combo 80,204 72 | fps（每顆鏡頭）160,208
 //     繪製距離 24,238 | combo 80,234 150 | 近一點較省 238,238
-//   card 278-428: 鏡頭 heading at 288 (paint_panel); cameras 1-4 at 310, 338, 366, 394 (22 high, combo 1 above)
+//   card 278-428: 鏡頭 heading at 288 (paint_panel), 機種：<aircraft> on its right; cameras 1-4 at 310, 338, 366, 394
+//     (22 high, combo 1 above)
 //   card 436-578: 鏡頭 N 的位置 24,449 | select 120,445 76 | 重設 202,444 52x26 | 存為預設… 258,444 78x26
 //     six fields at 480, 510, 540 (boxes 88x26; two columns, labels at 24 and 182)
 //   card 586-718: OBS output windows (switch) 24,596 | 傳送到後台監看 (switch) 24,624 | quality combo 256,623 80
@@ -1876,10 +1907,14 @@ void show_preset_menu() {
   // Without an aircraft there is no reference point to keep a position for.
   const bool aircraft = app.aircraft != L"default";
   wchar_t text[160];
-  if (aircraft)
-    std::swprintf(text, 160, L"把鏡頭 %u 現在的位置，存成這架飛機（%ls）的：", app.selected + 1, app.aircraft.c_str());
-  else
+  if (aircraft) {
+    std::wstring name;  // a menu takes & as a shortcut mark: && is one &
+    for (const wchar_t c : aircraft_label())
+      name += c == L'&' ? std::wstring(L"&&") : std::wstring(1, c);
+    std::swprintf(text, 160, L"把鏡頭 %u 現在的位置，存成這架飛機（%ls）的：", app.selected + 1, name.c_str());
+  } else {
     std::swprintf(text, 160, L"連上模擬器、載入飛機後才能存（每架飛機的原點不同）");
+  }
   AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, text);
   bool own = false;
   for (std::size_t i = 0; i < Presets.size(); ++i) {
@@ -2027,6 +2062,10 @@ std::wstring preset_name(unsigned feed) {
   const int preset = app.settings.presets[feed];
   return preset >= 0 && preset < CustomPreset ? preset_label(static_cast<std::size_t>(preset)) : std::wstring(L"自訂");
 }
+// The cameras' card's heading line: 鏡頭, its note, and the aircraft on the right.
+RECT cameras_heading_rect() {
+  return scaled({24, 286, 336, 306});
+}
 // The panel behind its controls: the page, the panel, its cards, the drawn
 // headings, the text fields' boxes and the status dot.
 void paint_panel(HDC dc) {
@@ -2040,12 +2079,18 @@ void paint_panel(HDC dc) {
     surface(dc, scaled({CardLeft, card.top, CardRight, card.bottom}), px(CardRadius), look::Card, look::Border);
   // Under the broadcast switch, apart from the picture settings.
   fill(dc, scaled({24, 158, 336, 159}), look::Border);
-  RECT heading = scaled({24, 286, 336, 306});
+  RECT heading = cameras_heading_rect();
   text_in(dc, L"鏡頭", heading, app.bold, look::Text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   RECT width = heading;
   text_in(dc, L"鏡頭", width, app.bold, look::Text, DT_LEFT | DT_SINGLELINE | DT_CALCRECT);
   heading.left = width.right + px(8);
   text_in(dc, L"勾選的才會渲染", heading, app.small, look::Faint, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  // On the right, the aircraft whose positions these are (they are kept per aircraft).
+  width = heading;
+  text_in(dc, L"勾選的才會渲染", width, app.small, look::Faint, DT_LEFT | DT_SINGLELINE | DT_CALCRECT);
+  heading.left = width.right + px(12);
+  const std::wstring aircraft = app.aircraft == L"default" ? std::wstring(L"機種：尚未載入") : L"機種：" + aircraft_label();
+  text_in(dc, aircraft.c_str(), heading, app.small, look::Faint, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   const HWND focus = GetFocus();
   for (std::size_t i = 0; i < input_count; ++i) {
     const bool focused = focus && focus == control(input_boxes[i].id);

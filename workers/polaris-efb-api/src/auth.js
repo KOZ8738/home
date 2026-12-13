@@ -13,7 +13,8 @@
      GET  /auth/pair?id=                     -> { token } once confirmed, else 202 { waiting }
      GET  /auth/me       (Bearer token)      -> { pilot: { username, name, rank, vatsim }, exp }
      POST /auth/logout   (Bearer token)      -> ends this device's sign-in, closes its backup PFD sockets and, given
-                         { endpoint }           its push subscription, takes that device off push (P1, Dec 2026)
+                         { endpoint }           its push subscription, takes that device off push (P1, Dec 2026);
+                                                the record not written (KV failing): those two still, then 503 (P2)
 
    Token: v1.<payload>.<HMAC-SHA256>, payload { u, pid, n, r, c, sid, iat, exp }. It is only good while the pilot's
    record still lists its sid, so signing out (here or by staff on /admin) ends it at once.
@@ -70,9 +71,17 @@ async function unsign(env, kind, tok) {
 /** a ticket for one WebSocket connection (browsers cannot send the Authorization header with one): pilot u, 60 s.
    s: the sign-in it was bought with ({ sid, exp } from sessionOf), so a relay can close the socket when that sign-in
    ends (signed out on that device, or by staff) or runs out (see pfd.js). */
-export async function wsTicket(env, u, s) { return sign(env, 'wt', { u, ...(s && s.sid ? { sid: String(s.sid), sx: +s.exp || 0 } : {}), exp: Date.now() + 60_000 }); }
+export async function wsTicket(env, u, s) { return sign(env, 'wt', { u, ...(s && s.sid ? { sid: String(s.sid), sx: +s.exp || 0 } : {}), n: rand(12), exp: Date.now() + 60_000 }); }
 /** a ticket's { u, sid, sx } (sid '' and sx 0 for one bought without them), or null */
 export async function wsTicketInfo(env, t) { const o = await unsign(env, 'wt', t); return o && o.u ? { u: String(o.u), sid: o.sid ? String(o.sid) : '', sx: +o.sx || 0 } : null; }
+/** the same with what makes it good for one connection (P2, Dec 2026): { ..., id, exp }. id: its nonce (n), or for a
+   ticket made before there was one its signature. The pilot's PfdRelay keeps the ids it has let in (in memory, past
+   the ticket's 60 s) and refuses one seen before: no KV write for it (see pfd.js). */
+export async function wsTicketOnce(env, t) {
+  const o = await unsign(env, 'wt', t); if (!o || !o.u) return null;
+  const id = o.n ? String(o.n).slice(0, 40) : String(t).split('.')[2].slice(0, 43);
+  return { u: String(o.u), sid: o.sid ? String(o.sid) : '', sx: +o.sx || 0, id, exp: +o.exp || 0 };
+}
 export async function wsTicketUser(env, t) { const o = await wsTicketInfo(env, t); return o ? o.u : null; }
 /** the same for Polaris Navdata on the pilot's simulator PC (not a browser: no Origin to check, so its own kind).
    Good for one connection: its id is noted once used (in KV, for 2 minutes; KV is only eventually consistent across
@@ -389,14 +398,20 @@ export async function authRoute(req, url, env, deps) {
     /* the store failing: RecUnavailable (503), never an "ok" for a sign-in left as it was */
     const s = await sessionOf(req, env, true);
     if (s) {
-      const rec = await loadRec(env, s.u, true);
-      if (rec) { rec.s = (rec.s || []).filter((x) => x.sid !== s.sid); await writeRec(env, rec); }
+      /* the record not written (KV failing after the sign-in was checked): this device's sockets and push are still
+         ended below (P2, Dec 2026), then RecUnavailable (503 with retry), so the EFB tries the sign-out again */
+      let failed = null;
+      try {
+        const rec = await loadRec(env, s.u, true);
+        if (rec) { rec.s = (rec.s || []).filter((x) => x.sid !== s.sid); await writeRec(env, rec); }
+      } catch (e) { failed = e; }
       /* what this device had open goes with its sign-in (P1, Dec 2026): its backup PFD sockets, and its push
          subscription when the EFB names it ({ endpoint }; only one of this pilot's: see crew.js unsub). Best effort:
          the sign-in has ended whatever they answer. */
       await pfdRevoke(env, s.u, { sid: s.sid });
       const ep = await logoutEndpoint(req);
       if (ep && deps.unsub) { try { await deps.unsub(s.u, ep); } catch (e) { console.warn('[auth] push unsub', e && e.message); } }
+      if (failed) throw failed instanceof RecUnavailable ? failed : new RecUnavailable(failed);
     }
     return deps.json({ ok: true }, 200, h);
   }

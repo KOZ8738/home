@@ -132,8 +132,9 @@ await test('warm=1 refused by the limit is 429 (the EFB then asks again in an ho
   NET.builds.length = 0;
   const r = await ask(env, codes[30], { ip: 'fast', warm: true });
   assert.equal(r.status, 429); assert.deepEqual(NET.builds, []); assert.equal(kv.m.has('layout:v11:' + codes[30]), false);
-  /* a map already kept, or a code with none, is 202 whatever the limit */
-  assert.equal((await ask(env, codes[0], { ip: 'fast', warm: true })).status, 202);
+  /* a map already kept, or a code with none, is answered whatever the limit: ready (200, P2 Dec 2026) */
+  const k = await ask(env, codes[0], { ip: 'fast', warm: true });
+  assert.equal(k.status, 200); assert.equal(k.body.ready, true);
 });
 
 await test('someone walking thousands of codes: 30, then one every 3 s, and after 300 one every 30 s', async () => {

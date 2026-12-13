@@ -132,8 +132,10 @@ export class Crew {
       case 'key': return { key: (await this.vapid()).pub };
       case 'sub': { const r = this.sub(a); await this.wake(); return r; }
       case 'dnd': return this.setDnd(a);
-      /* u given (signing out, auth.js): only a subscription of that pilot's, never one another pilot has since taken */
-      case 'unsub': if (a.u) this.sql.exec('DELETE FROM subs WHERE ep = ? AND u = ?', String(a.endpoint || ''), String(a.u)); else this.sql.exec('DELETE FROM subs WHERE ep = ?', String(a.endpoint || '')); return { ok: true };
+      /* only a subscription of that pilot's (P2, Dec 2026): the EFB's /api/efb/push/unsub and signing out (auth.js) both
+         name the pilot signed in, so nobody takes another pilot's device off push; no pilot named is refused. The answer
+         is the same whether or not it was theirs (nothing to learn about someone else's endpoint). */
+      case 'unsub': if (!a.u) throw new CrewError(400, 'No pilot'); this.sql.exec('DELETE FROM subs WHERE ep = ? AND u = ?', String(a.endpoint || ''), String(a.u)); return { ok: true };
       case 'unsubAll': this.sql.exec('DELETE FROM subs WHERE u = ?', String(a.u || '')); return { ok: true };
       case 'subGet': { const s = this.one('SELECT u, cats, ok FROM subs WHERE ep = ?', String(a.endpoint || '')); return { sub: s && s.u === a.u ? { cats: s.cats.split(',').filter(Boolean), ok: s.ok } : null }; }
       case 'notify': { const n = this.enqueue(a.to || {}, a.cat || 'mail', a.payload || {}); await this.wake(); return { ok: true, devices: n }; }
@@ -191,7 +193,18 @@ export class Crew {
     let host = ''; try { host = new URL(ep).hostname.toLowerCase(); } catch (e) { /* not a URL */ }
     if (!PUSH_HOSTS.test(host)) throw new CrewError(400, 'That push service isn’t supported');
     if (!k.p256dh || !k.auth) throw new CrewError(400, 'The subscription has no keys');
+    if (!a.u) throw new CrewError(400, 'No pilot');
     const cats = (Array.isArray(a.cats) ? a.cats : ['mail', 'brief']).filter((c) => c === 'mail' || c === 'brief').join(',');
+    /* a device another pilot has registered (P2, Dec 2026): not taken over by its endpoint alone, which would send
+       that pilot's notifications to keys of the caller's choosing. Taken over only with the same keys (p256dh and
+       auth, which only that browser and this object have: another pilot now signed in on the same device), and then
+       what was held for the pilot before is dropped (their messages, not the new pilot's). The same pilot, or a new
+       endpoint: as before. */
+    const prev = this.one('SELECT u, p256dh, auth FROM subs WHERE ep = ?', ep);
+    if (prev && prev.u !== String(a.u)) {
+      if (prev.p256dh !== String(k.p256dh) || prev.auth !== String(k.auth)) throw new CrewError(403, 'This device is registered for push by another pilot');
+      this.sql.exec('DELETE FROM held WHERE ep = ?', ep);
+    }
     const old = this.one('SELECT dnd, dndf FROM subs WHERE ep = ?', ep) || { dnd: 0, dndf: 1 };
     const dnd = a.dnd != null ? (a.dnd ? 1 : 0) : old.dnd, dndf = a.dndFlight != null ? (a.dndFlight ? 1 : 0) : old.dndf;
     this.sql.exec('INSERT OR REPLACE INTO subs (ep, u, cid, p256dh, auth, cats, at, ok, fails, dnd, dndf) VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT ok FROM subs WHERE ep = ?), 0), 0, ?, ?)',
@@ -1056,7 +1069,7 @@ export async function crewPublic(req, url, env, h, me, deps) {
     switch (path) {
       case '/api/efb/push/sub': return res(await crew(env, { op: 'sub', u: me.u, cid: me.c ? String(me.c) : '', sub: b.sub, cats: b.cats, dnd: b.dnd, dndFlight: b.dndFlight }));
       case '/api/efb/push/dnd': return res(await crew(env, { op: 'dnd', u: me.u, endpoint: b.endpoint, dnd: !!b.dnd, dndFlight: b.dndFlight !== false }));
-      case '/api/efb/push/unsub': return res(await crew(env, { op: 'unsub', endpoint: b.endpoint }));
+      case '/api/efb/push/unsub': return res(await crew(env, { op: 'unsub', u: me.u, endpoint: b.endpoint }));
       case '/api/efb/push/state': return res(await crew(env, { op: 'subGet', u: me.u, endpoint: b.endpoint }));
       case '/api/efb/push/test': return res(await crew(env, { op: 'notify', to: { u: me.u }, cat: b.cat === 'brief' ? 'brief' : 'mail', payload: { title: 'Polaris EFB', body: 'Push notifications are working on this device.', url: '#prefs', tag: 'test' } }));
       case '/api/efb/crew/checkin': { csForget(me.u);

@@ -18,9 +18,13 @@
    relay also checks for itself, on the messages it gets: a socket whose sign-in has run out is closed at once, and once
    a minute the pilot's record is read (auth.js pilotLive) and a socket whose sign-in or key is no longer in it is
    closed (one opened in the last 2 minutes is given time, as KV may not show its sign-in here yet; the store failing
-   closes nothing). */
-import { sessionOf, wsTicket, wsTicketInfo, navWsTicketInfo, pilotLive } from './auth.js';
-const CHECK_MS = 60_000, FRESH_MS = 120_000, SIGNED_OUT = 4401;
+   closes nothing).
+   One connection per ticket (P2, Dec 2026): a browser's ticket (wt) is let in once. The Worker passes its id (wt) to
+   the pilot's relay, which keeps the ids it has let in for 90 s (longer than a ticket's 60 s) in memory and answers
+   one seen again 401 before any socket is made. No KV write: an object that has been out of memory since forgets
+   them, and the ticket's 60 s still hold. Polaris Navdata's tickets (wn) are used up in auth.js as before. */
+import { sessionOf, wsTicket, wsTicketOnce, navWsTicketInfo, pilotLive } from './auth.js';
+const CHECK_MS = 60_000, FRESH_MS = 120_000, SIGNED_OUT = 4401, WT_KEEP_MS = 90_000, WT_MAX = 2000;
 
 export async function pfdRoute(req, url, env, h) {
   const res = (b, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...h, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
@@ -37,19 +41,27 @@ export async function pfdRoute(req, url, env, h) {
     const nav = url.searchParams.get('nav') === '1';
     const origin = req.headers.get('Origin') || '', allowed = String(env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim());
     if (!nav && !allowed.includes(origin)) return new Response('Not allowed', { status: 403 });
-    const t = nav ? await navWsTicketInfo(env, url.searchParams.get('ticket')) : await wsTicketInfo(env, url.searchParams.get('ticket'));
+    const t = nav ? await navWsTicketInfo(env, url.searchParams.get('ticket')) : await wsTicketOnce(env, url.searchParams.get('ticket'));
     if (!t) return new Response('Sign in first', { status: 401 });
     const u = t.u, role = nav || url.searchParams.get('role') === 'pub' ? 'pub' : 'sub';
     const stub = env.PFD.get(env.PFD.idFromName(u));
     /* who the socket is: the pilot, and the sign-in (sid, sx) or Navdata key (kid) it came with */
-    const q = new URLSearchParams({ role, u, ...(t.sid ? { sid: t.sid, sx: String(t.sx || 0) } : {}), ...(t.kid ? { kid: t.kid } : {}) });
+    const q = new URLSearchParams({ role, u, ...(t.sid ? { sid: t.sid, sx: String(t.sx || 0) } : {}), ...(t.kid ? { kid: t.kid } : {}), ...(t.id ? { wt: t.id } : {}) });
     return stub.fetch(new Request('https://pfd/ws?' + q, req));
   }
   return res({ error: 'Not found' }, 404);
 }
 
 export class PfdRelay {
-  constructor(ctx, env) { this.ctx = ctx; this.env = env; this.last = null; this.lastAt = 0; this.watchUntil = 0; this.trkAt = 0; this.sh = undefined; this.chkAt = 0; }
+  constructor(ctx, env) { this.ctx = ctx; this.env = env; this.last = null; this.lastAt = 0; this.watchUntil = 0; this.trkAt = 0; this.sh = undefined; this.chkAt = 0; this.usedWt = new Map(); }
+  /* a browser ticket's id (see the top): true the first time, false when it has been let in before (kept 90 s) */
+  takeWt(id, now = Date.now()) {
+    for (const [k, until] of this.usedWt) if (until <= now) this.usedWt.delete(k);
+    if (this.usedWt.has(id)) return false;
+    if (this.usedWt.size >= WT_MAX) this.usedWt.delete(this.usedWt.keys().next().value);
+    this.usedWt.set(id, now + WT_KEEP_MS);
+    return true;
+  }
   socks(tag, except) { return this.ctx.getWebSockets(tag).filter((w) => w !== except && w.readyState !== 3 && w.readyState !== 2); }
   send(w, m) { try { w.send(typeof m === 'string' ? m : JSON.stringify(m)); } catch (e) {} }
   tellPub(except) { const n = this.socks('sub', except).length + (Date.now() < this.watchUntil ? 1 : 0); for (const w of this.socks('pub', except)) this.send(w, { subs: n }); }
@@ -104,6 +116,8 @@ export class PfdRelay {
       return new Response(JSON.stringify({ f: this.last, at: this.lastAt, trk }));
     }
     const q = new URL(req.url).searchParams, role = q.get('role') === 'pub' ? 'pub' : 'sub';
+    /* a browser's ticket used before: refused before anything is made or closed (a PC's socket is not replaced) */
+    const wt = q.get('wt'); if (wt && !this.takeWt(wt)) return new Response('This ticket has been used', { status: 401 });
     const [client, server] = Object.values(new WebSocketPair());
     /* one PC at a time: a new one replaces the old */
     if (role === 'pub') for (const w of this.socks('pub')) { try { w.close(4000, 'Another simulator PC took over'); } catch (e) {} }

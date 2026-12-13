@@ -5,11 +5,19 @@ export const ADMIN_HTML = `<!doctype html>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&family=Marcellus&display=swap" rel="stylesheet">
 <script>try{const t=localStorage.getItem("pmTheme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}
 /* inside the EFB's Admin app: tell the EFB the admin opened (it shows Sign in otherwise) */
-if(window.parent!==window){document.documentElement.classList.add("in-efb");try{parent.postMessage({pmAdmin:1},"*")}catch(e){}
+if(window.parent!==window){document.documentElement.classList.add("in-efb");
+ /* to the EFB only, never "*" (P2, Dec 2026): the parent's origin from location.ancestorOrigins (Chrome, Safari), sent
+    nothing when it is not the EFB's; else from document.referrer when that is the EFB's; else (Firefox, a referrer
+    left by the Access sign-in's redirects) each origin the EFB has, and the browser delivers to the parent's only */
+ const pmTo=(()=>{const ok=["https://koz8738.com","https://www.koz8738.com",location.origin];let o="";
+  try{const a=location.ancestorOrigins;if(a&&a.length)return ok.includes(a[0])?[a[0]]:[];if(document.referrer)o=new URL(document.referrer).origin}catch(e){}
+  return ok.includes(o)?[o]:ok})();
+ const pmPost=m=>{for(const o of pmTo){try{parent.postMessage(m,o)}catch(e){}}};
+ pmPost({pmAdmin:1});
  /* the EFB's day or night (Nov 2026): given with the address when the EFB opens the admin (&theme=) and sent again when it
     changes, so the EFB's own top bar and the admin match; the admin's own Light/Auto/Dark buttons go while it does */
  /* and the colour of its top bar, so the EFB colours the strips above it the same (after the .25s colour change) */
- let topT=0;const topSend=()=>{clearTimeout(topT);topT=setTimeout(()=>{try{const h=document.querySelector("header");if(h)parent.postMessage({pmTop:getComputedStyle(h).backgroundColor},"*")}catch(e){}},320)};
+ let topT=0;const topSend=()=>{clearTimeout(topT);topT=setTimeout(()=>{try{const h=document.querySelector("header");if(h)pmPost({pmTop:getComputedStyle(h).backgroundColor})}catch(e){}},320)};
  const efbThm=t=>{if(t!=="dark"&&t!=="light"&&t!=="auto")return;const R=document.documentElement;R.classList.add("efb-thm");if(t==="auto")delete R.dataset.theme;else R.dataset.theme=t;topSend()};
  try{efbThm(new URLSearchParams(location.search).get("theme"))}catch(e){}
  window.addEventListener("message",e=>{if(e.source!==window.parent||!/^https:\\/\\/(www\\.)?koz8738\\.com$/.test(e.origin)||!e.data||typeof e.data.pmTheme!=="string")return;efbThm(e.data.pmTheme)});

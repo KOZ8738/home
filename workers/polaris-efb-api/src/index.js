@@ -17,7 +17,8 @@
  *   GET /api/efb/chart-pdf?cycle=&file= -> one FAA chart PDF (passed through, cached)
  *                                          (airports RCxx: AIP ROC from the CAA eAIP, same shape, cycle "TW…")
  *   GET /api/efb/airport-layout?icao=   -> runways, taxiways, stands and holds from OpenStreetMap (&warm=1: build it ahead, small answer);
- *                                          any ICAO code, new maps limited per client (429), Polaris's airports kept ready hourly
+ *                                          any ICAO code, new maps limited per client (429), Polaris's airports kept ready hourly;
+ *                                          warm=1 answers { ok, ready: true } 200 when kept, { ok, ready: false } 202 when just started
  *   GET /api/efb/fir                    -> FIR / ARTCC boundaries (VATSpy Data Project, CC BY-SA 4.0), simplified
  *   GET /api/efb/aero?set=nav|cell=     -> the Map's Aeronautical layer: navaids of the world, runway ends of an 8-degree cell
  *                                          (OurAirports, public domain; see aero.js)
@@ -2012,7 +2013,11 @@ async function fetchAll(req, env, ctx) {
       try {
         if (u.pathname.startsWith('/api/efb/photos/i/')) return await photoImage(req, u, env, h);
         return await photosPublic(req, u, env, h, await sessionOf(req, env));
-      } catch (e) { console.warn('[photos]', e && e.message); return json({ error: e && e.unavailable ? 'Please try again in a moment' : 'Photos are not available right now' }, e && e.unavailable ? 503 : 500, h); }
+      } catch (e) {
+        /* the sign-in not checked (KV failing): 503 no-store with Retry-After and retry: true, as everywhere (P2) */
+        if (e instanceof RecUnavailable) throw e;
+        console.warn('[photos]', e && e.message); return json({ error: e && e.unavailable ? 'Please try again in a moment' : 'Photos are not available right now', ...(e && e.unavailable ? { retry: true } : {}) }, e && e.unavailable ? 503 : 500, { ...h, ...(e && e.unavailable ? { 'Retry-After': '10' } : {}) });
+      }
     }
     /* each pilot's kneeboard pages (see kb.js); only the pilot can read them */
     if (/^\/api\/efb\/kb\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
@@ -2020,16 +2025,16 @@ async function fetchAll(req, env, ctx) {
       return kbPublic(req, new URL(req.url), env, h, me);
     }
     /* Polaris Navdata on the pilot's simulator PC, sending without an EFB open there (see nav.js) */
-    if (/^\/api\/(efb\/nav\/(pair|pairs|unpair|want)|nav\/(ticket|flight|gsx|navproc|desk\/ws|reel\/(telemetry|clip)))\/?$/.test(new URL(req.url).pathname)) { try { return await navRoute(req, new URL(req.url), env, h); } catch (e) { return json({ error: e.message || 'Error' }, e.status || 500, h); } }
+    if (/^\/api\/(efb\/nav\/(pair|pairs|unpair|want)|nav\/(ticket|flight|gsx|navproc|desk\/ws|reel\/(telemetry|clip)))\/?$/.test(new URL(req.url).pathname)) { try { return await navRoute(req, new URL(req.url), env, h); } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, e.status || 500, h); } }
     /* the broadcast desk's overlay page, for OBS on the streaming pilot's PC (see desk.js) */
-    if (/^\/live\/o\/[A-Za-z0-9_-]{24,40}(\/ws)?\/?$/.test(new URL(req.url).pathname)) { try { const r = await deskPublic(req, new URL(req.url), env); if (r) return r; } catch (e) { return json({ error: e.message || 'Error' }, 500, h); } }
+    if (/^\/live\/o\/[A-Za-z0-9_-]{24,40}(\/ws)?\/?$/.test(new URL(req.url).pathname)) { try { const r = await deskPublic(req, new URL(req.url), env); if (r) return r; } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, 500, h); } }
     /* Polaris Cam on a pilot's simulator PC, sending its cockpit cameras to Flight Watch and Broadcast (see cam.js):
        signed in by Polaris Navdata (/live/cam/pilot/ws), a pilot's own link (/live/cam/p/<ID>/<token>/ws) or
        Broadcast's link (/live/cam/<token>/ws) */
-    if (/^\/live\/cam\/(pilot\/ws|p\/[^/]{1,40}\/[^/]{1,200}\/ws|[^/]{1,200}\/ws)\/?$/.test(new URL(req.url).pathname)) { try { return await camPublic(req, new URL(req.url), env); } catch (e) { return json({ error: e.message || 'Error' }, 500, h); } }
+    if (/^\/live\/cam\/(pilot\/ws|p\/[^/]{1,40}\/[^/]{1,200}\/ws|[^/]{1,200}\/ws)\/?$/.test(new URL(req.url).pathname)) { try { return await camPublic(req, new URL(req.url), env); } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, 500, h); } }
     /* Cabin Window Seats: the viewers' boarding pass and window page, its state, claiming and leaving a seat, and the
        window's picture (a read-only socket to Polaris Cam's relay; see cabin.js) */
-    if (CABIN_ROUTE.test(new URL(req.url).pathname)) { try { return await cabinPublic(req, new URL(req.url), env); } catch (e) { console.warn('[cabin]', e && e.message); return json({ error: 'Window seats are not available right now' }, 500, h); } }
+    if (CABIN_ROUTE.test(new URL(req.url).pathname)) { try { return await cabinPublic(req, new URL(req.url), env); } catch (e) { if (e instanceof RecUnavailable) throw e; console.warn('[cabin]', e && e.message); return json({ error: 'Window seats are not available right now' }, 500, h); } }
     /* Share my flight: the pilot's link and the public page (see share.js) */
     if (/^\/(api\/efb\/share|s\/[A-Za-z0-9_-]+(\/data)?)\/?$/.test(new URL(req.url).pathname)) { try { const r = await shareRoute(req, new URL(req.url), env, h, { pawLive }); if (r) return r; } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, 500, h); } }
     /* backup PFD: the simulator PC's attitude and speeds relayed to the pilot's devices (see pfd.js) */
@@ -2119,8 +2124,15 @@ async function fetchAll(req, env, ctx) {
         case '/api/efb/airport-layout': { let started; const go = new Promise((r) => { started = r; });
           const p = layoutRoute(url.searchParams.get('icao'), env, ctx, req.headers.get('CF-Connecting-IP') || 'unknown', started); if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {}));
           /* warm=1: the EFB only asks the server to have it ready: answered as soon as the map is there or its build has
-             started (202), without the diagram; refused by the throttle (429), so the EFB asks again later */
-          if (url.searchParams.get('warm') === '1') { await Promise.race([go, p]); return json({ ok: true, warm: true }, 202, h); }
+             started, without the diagram; refused by the throttle (429), so the EFB asks again later. ready (P2, Dec
+             2026): true (200) when the map was already there (or OpenStreetMap is known to have none: notFound), false
+             (202) when its build has only just started, so the EFB marks the airport done for three weeks only once ready
+             (an EFB from before reads only r.ok, as before) */
+          if (url.searchParams.get('warm') === '1') {
+            const won = await Promise.race([go.then(() => null), p.then((v) => ({ v }))]);
+            if (!won) return json({ ok: true, warm: true, ready: false }, 202, h);
+            return json({ ok: true, warm: true, ready: true, ...(won.v && won.v.notFound ? { notFound: true } : {}) }, 200, h);
+          }
           return json({ ...(await p), updatedAt: new Date().toISOString() }, 200, h); }
         case '/api/efb/airport': return json({ ...(await airportRoute(url.searchParams.get('icao'), ctx)), updatedAt: new Date().toISOString() }, 200, h);
         case '/api/efb/major': return json({ ...(await majorRoute(env)), updatedAt: new Date().toISOString() }, 200, h);

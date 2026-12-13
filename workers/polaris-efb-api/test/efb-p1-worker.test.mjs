@@ -187,7 +187,7 @@ await test('P1-5 the Worker wires /auth/logout to the crew object (unsub with th
   assert.deepEqual(PFD.calls.map((c) => [c.id, c.url, c.body]), [['id:PAW0107', 'https://pfd/revoke', { sid: 'sid-g' }]]);
 });
 
-await test('P1-5 the crew object: unsub with a pilot takes off only that pilot\'s subscription; without one, as before', async () => {
+await test('P1-5 the crew object: unsub with a pilot takes off only that pilot\'s subscription; without one, refused (P2)', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(':memory:');
   const sql = { exec(q, ...b) { const st = db.prepare(q), rows = /^\s*(SELECT|WITH)\b/i.test(q) ? st.all(...b) : (st.run(...b), []); return { toArray: () => rows }; } };
@@ -201,8 +201,11 @@ await test('P1-5 the crew object: unsub with a pilot takes off only that pilot\'
   assert.deepEqual(eps(), ['https://fcm.googleapis.com/1=PAW0001', 'https://fcm.googleapis.com/2=PAW0002']);
   await crew.call({ op: 'unsub', u: 'PAW0001', endpoint: 'https://fcm.googleapis.com/1' });
   assert.deepEqual(eps(), ['https://fcm.googleapis.com/2=PAW0002']);
-  await crew.call({ op: 'unsub', endpoint: 'https://fcm.googleapis.com/2' });
-  assert.deepEqual(eps(), [], '/api/efb/push/unsub (no pilot): as before');
+  /* no pilot named: refused since P2 (Dec 2026; /api/efb/push/unsub names the pilot signed in), nothing taken off */
+  await assert.rejects(crew.call({ op: 'unsub', endpoint: 'https://fcm.googleapis.com/2' }), (e) => e.status === 400);
+  assert.deepEqual(eps(), ['https://fcm.googleapis.com/2=PAW0002']);
+  await crew.call({ op: 'unsub', u: 'PAW0002', endpoint: 'https://fcm.googleapis.com/2' });
+  assert.deepEqual(eps(), [], 'its own pilot: taken off');
 });
 
 await test('P1-5 staff signing a pilot out closes every PFD socket of theirs; removing a Navdata key (or a fifth pushing one out) closes its own', async () => {

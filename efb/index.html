@@ -10,8 +10,8 @@
 <meta name="apple-mobile-web-app-title" content="Polaris EFB">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="efb-build" content="1213.0910">
-<link rel="preload" href="app-1213.0910.js" as="script">
+<meta name="efb-build" content="1213.1150">
+<link rel="preload" href="app-1213.1150.js" as="script">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://efb-api.koz8738.com" crossorigin>
@@ -735,7 +735,6 @@ i.by-pm,i.by-fo{background:color-mix(in srgb,var(--bronze) 18%,transparent);colo
 .isx-mc svg{width:28px;height:28px;fill:none;stroke:currentColor}
 /* phone without a hardware island: give the island its own row above the app bar */
 @container screen (max-width:640px){
-  .screen.isl-on.in-app .nav{padding-top:52px}
   .screen.isl-on .home .page{padding-top:62px}
   .isl{width:212px}.isl[data-k="music"]:not(.open),.isl[data-k="timer"]:not(.open),.isl[data-k="sw"]:not(.open){width:190px}
 }
@@ -869,11 +868,16 @@ html.pwa-ios .screen[data-app="map"] .mapwrap{--mb:calc(20px + var(--sab,0px))}
 .nav{grid-template-columns:minmax(0,1fr)!important;justify-items:center;min-height:0!important;padding-block:8px!important;row-gap:0!important}
 .nav .nav-tools{grid-column:1!important;grid-row:1!important;justify-self:center!important;max-width:100%;overflow-x:auto}
 .screen.no-tools .nav{display:none}
-.screen.isl-on.in-app .nav{display:grid;padding-top:54px!important}
-.screen.isl-on.in-app.no-tools .nav{padding:46px 0 0!important;border-bottom:0;background:var(--bg)}
-@container screen (max-width:640px){.screen.isl-on.in-app .nav{padding-top:52px!important}.screen.isl-on.in-app.no-tools .nav{padding-top:48px!important}}
-/* desktop preview of the iPad frame: the island sits inside the status bar, so no extra row is needed */
-@media (pointer:fine) and (min-width:1100px) and (min-height:760px){.screen.isl-on.in-app .nav{padding-top:8px!important}.screen.isl-on.in-app.no-tools .nav{padding-top:8px!important}}
+/* the island's row above an app's bar is --isl-pad (Dec 2026: one variable set per case, instead of six padding rules
+   that overrode one another with !important): an iPad 54 px (46 px with no tools, the bar then only the island's row),
+   a phone 52 / 48 px, the desktop preview of the iPad frame 8 px (the island sits inside the status bar there, so no
+   extra row). The Map keeps no bar at all (below). */
+.screen.isl-on.in-app .nav{--isl-pad:54px}
+.screen.isl-on.in-app.no-tools .nav{--isl-pad:46px}
+@container screen (max-width:640px){.screen.isl-on.in-app .nav{--isl-pad:52px}.screen.isl-on.in-app.no-tools .nav{--isl-pad:48px}}
+@media (pointer:fine) and (min-width:1100px) and (min-height:760px){.screen.isl-on.in-app .nav,.screen.isl-on.in-app.no-tools .nav{--isl-pad:8px}}
+.screen.isl-on.in-app .nav{display:grid;padding-top:var(--isl-pad)!important}
+.screen.isl-on.in-app.no-tools .nav{padding:var(--isl-pad) 0 0!important;border-bottom:0;background:var(--bg)}
 /* Map runs without the title bar: the map fills the window and the island floats over it */
 .screen.in-app[data-app="map"] .nav,.screen.isl-on.in-app.no-tools[data-app="map"] .nav{display:grid;min-height:0!important;height:0!important;padding-top:0!important;padding-bottom:0!important;border:0!important;overflow:hidden!important;visibility:hidden}
 
@@ -1617,6 +1621,6 @@ div.f{display:flex;flex-direction:column;gap:4px;min-width:0}
  </div>
 </div>
 
-<script src="app-1213.0910.js" charset="utf-8"></script>
+<script src="app-1213.1150.js" charset="utf-8"></script>
 
 </body></html>

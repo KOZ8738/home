@@ -17,14 +17,17 @@ function offWant(u) {
   if (u.hostname === 'cdnjs.cloudflare.com') return /^\/ajax\/libs\/(pdf\.js|maplibre-gl|three\.js)\//.test(u.pathname);
   return u.hostname === 'tiles.openfreemap.org' || u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com';
 }
-/* a saved whole file answers a byte-range request (the chart viewer reads big PDFs in pieces) */
+/* a saved whole file answers a byte-range request (the chart viewer reads big PDFs in pieces). Dec 2026 (P2): as a Blob
+   and a slice of it, so the browser hands over only the piece asked for instead of the worker reading the whole PDF
+   (tens of MB) into memory for every piece */
 async function offRange(req, res) {
   const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get('Range') || '');
   if (!m || res.status !== 200 || res.type === 'opaque') return res;
-  const buf = await res.arrayBuffer(), a = +m[1], b = m[2] ? Math.min(+m[2], buf.byteLength - 1) : buf.byteLength - 1;
-  if (a >= buf.byteLength) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + buf.byteLength } });
-  const h = new Headers(res.headers); h.set('Content-Range', `bytes ${a}-${b}/${buf.byteLength}`); h.set('Content-Length', String(b - a + 1));
-  return new Response(buf.slice(a, b + 1), { status: 206, statusText: 'Partial Content', headers: h });
+  const blob = await res.blob(), size = blob.size, start = +m[1], end = m[2] ? Math.min(+m[2], size - 1) : size - 1;
+  if (start >= size || end < start) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + size } });
+  const slice = blob.slice(start, end + 1, blob.type);
+  const h = new Headers(res.headers); h.set('Content-Range', `bytes ${start}-${end}/${size}`); h.set('Content-Length', String(slice.size));
+  return new Response(slice, { status: 206, statusText: 'Partial Content', headers: h });
 }
 async function offMatch(req) {
   if (!(await caches.has(OFF))) return null;

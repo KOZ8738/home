@@ -3,12 +3,48 @@
 "use strict";
 const mem={};
 const store={get(k,d){if(k in mem)return JSON.parse(mem[k]);try{const v=localStorage.getItem("pefb:"+k);return v==null?d:JSON.parse(v)}catch(e){return d}},
-  set(k,v){mem[k]=JSON.stringify(v);try{localStorage.setItem("pefb:"+k,mem[k])}catch(e){}}};
+  set(k,v){mem[k]=JSON.stringify(v);try{localStorage.setItem("pefb:"+k,mem[k])}catch(e){if(storeFull(e))storeRoom(k,mem[k])}if(STORE_PRUNE.test(k))storeAt(k)}};
+/* Dec 2026 (P1): a full localStorage. The write failed silently, and the next launch read the old value back (an old
+   flight plan came back from the dead). Now room is made by letting go of the oldest stored per-flight data and caches
+   (STORE_PRUNE: route edits, checklist ticks, OOOI, fuel, notes, PFD bugs and landings of other flights; procedure,
+   chart-position and document-page caches), never the sign-in, the lock, the server, the current plan, this flight's
+   own data or any setting, and the write is tried once more. If it still does not fit, the old value is removed (so it
+   cannot come back) and the pilot is told. "keyAt" keeps when each of those keys was last written. */
+const STORE_PRUNE=/^(rte|rteproc|pf|ld|oooi|nn2|cl2|fuel|gsxLog|bpBug|bpLand|np|ovgeo|drPg):/;
+const storeFull=e=>!!e&&(e.name==="QuotaExceededError"||e.name==="NS_ERROR_DOM_QUOTA_REACHED"||e.code===22||e.code===1014);
+let storeAtM=null;
+function storeAtGet(){if(!storeAtM){try{storeAtM=JSON.parse(localStorage.getItem("pefb:keyAt")||"{}")||{}}catch(e){storeAtM={}}}return storeAtM}
+function storeAtPut(){try{const a=storeAtGet(),ks=Object.keys(a);if(ks.length>400)ks.sort((x,y)=>a[x]-a[y]).slice(0,ks.length-400).forEach(k=>delete a[k]);localStorage.setItem("pefb:keyAt",JSON.stringify(a))}catch(e){}}
+function storeAt(k){storeAtGet()[k]=Date.now();storeAtPut()}
+function storeRoom(k,val){let id="";try{id=String(O().id||"")}catch(e){}const at=storeAtGet(),c=[];
+  try{for(let i=0;i<localStorage.length;i++){const lk=localStorage.key(i);if(!lk||lk.indexOf("pefb:")!==0)continue;const kk=lk.slice(5),m=kk.match(STORE_PRUNE);
+    if(!m||kk===k||(id&&kk.slice(m[0].length).split(":")[0]===id))continue;c.push({k:kk,t:+at[kk]||0,n:kk.length+String(localStorage.getItem(lk)||"").length})}}catch(e){}
+  c.sort((x,y)=>x.t-y.t);let freed=0,old=0;try{old=String(localStorage.getItem("pefb:"+k)||"").length}catch(e){}const need=Math.max(0,val.length-old)+8192;
+  for(const x of c){if(freed>=need)break;try{localStorage.removeItem("pefb:"+x.k)}catch(e){}delete mem[x.k];delete at[x.k];freed+=x.n}
+  if(freed)storeAtPut();
+  try{localStorage.setItem("pefb:"+k,val);return true}catch(e){}
+  try{localStorage.removeItem("pefb:"+k)}catch(e){}
+  if(Date.now()-(storeRoom.said||0)>30000){storeRoom.said=Date.now();try{toast("This device’s storage is full: the EFB can’t keep this for next time. Free up space on the device.")}catch(e){}}
+  return false}
 const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 /* an address that came from a server (an AIP's home page) is made a link only when it is https://: never javascript:,
-   data:, http: or anything else; with control characters in it, it is not a link either */
-const safeHttps=u=>{if(typeof u!=="string")return null;const s=u.trim();if(!/^https:\/\//i.test(s)||/[\u0000-\u001f\u007f]/.test(s))return null;try{const x=new URL(s);return x.protocol==="https:"&&x.hostname?x.href:null}catch(e){return null}};
+   data:, http: or anything else; with control characters in it, it is not a link either. Dec 2026 (P2): dom, when
+   given, is the only site it may go to (that host or one under it: "simbrief.com" takes www.simbrief.com) */
+const safeHttps=(u,dom)=>{if(typeof u!=="string")return null;const s=u.trim();if(!/^https:\/\//i.test(s)||/[\u0000-\u001f\u007f]/.test(s))return null;try{const x=new URL(s),h=x.hostname.toLowerCase();if(x.protocol!=="https:"||!h)return null;if(dom&&h!==dom&&!h.endsWith("."+dom))return null;return x.href}catch(e){return null}};
+/* Dec 2026 (P2): Object.hasOwn where the browser has none (Safari before 15.4) */
+if(!Object.hasOwn)try{Object.defineProperty(Object,"hasOwn",{value:(o,k)=>Object.prototype.hasOwnProperty.call(Object(o),k),configurable:true,writable:true})}catch(e){}
+/* Dec 2026 (P2): a server's "no" says why when it can: the {error} its JSON answer gives, else HTTP <n> */
+async function httpErr(r,who){let m="";try{const j=await r.json();if(j&&typeof j.error==="string")m=j.error.replace(/\s+/g," ").trim().slice(0,200)}catch(e){}
+  const e=new Error((who||"The server")+(m?": "+m+" (HTTP "+r.status+")":" answered HTTP "+r.status));e.status=r.status;e.srv=true;return e}
+/* Dec 2026 (P2): one AudioContext for the whole EFB (the timer's and clock's beeps, Settings' chime, the Backup PFD's
+   chimes, Cabin's chime): a browser allows only a few, and each holds on to the audio hardware. Made the first time a
+   sound is wanted; resumed when the browser has suspended it (a resume that is refused, outside a tap, is let be: the
+   next tap anywhere resumes it). */
+let AUDIO_CTX=null;
+function getAudioCtx(){try{if(!AUDIO_CTX||AUDIO_CTX.state==="closed"){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return null;AUDIO_CTX=new AC()}
+  if(AUDIO_CTX.state==="suspended"&&AUDIO_CTX.resume){const p=AUDIO_CTX.resume();if(p&&p.catch)p.catch(()=>{})}return AUDIO_CTX}catch(e){return null}}
+for(const ev of ["pointerdown","keydown"])document.addEventListener(ev,()=>{const c=AUDIO_CTX;if(c&&c.state==="suspended"&&c.resume)try{const p=c.resume();if(p&&p.catch)p.catch(()=>{})}catch(e){}},{capture:true,passive:true});
 /* "<label> ↗" as a link to an outside https page, or the label alone when the address isn't one */
 const aHttps=(u,label)=>{const h=safeHttps(u);return h?`<a href="${esc(h)}" target="_blank" rel="noopener">${esc(label)} ↗</a>`:`<span>${esc(label)}</span>`};
 /* an ImageBitmap holds its pixels (often on the GPU) until close(): let go of as soon as it has been drawn */
@@ -43,10 +79,22 @@ function O(){
   const units=S((ofp.params||{}).units)||"kgs";
   return{g,o,d,a,w,ac,fixes,unit:units.toLowerCase().startsWith("lb")?"LB":"KG",
     flight:(S(g.icao_airline)+S(g.flight_number))||S((ofp.atc||{}).callsign)||"—",
-    id:S((ofp.params||{}).request_id)||"local",
-    /* the plan's PDF is a link only when it is https:// (a pasted or synced plan could carry javascript: there) */
-    pdf:ofp.files&&S(ofp.files.directory)&&ofp.files.pdf?safeHttps(S(ofp.files.directory)+S(ofp.files.pdf.link))||"":""}
+    /* Dec 2026 (P2): a plan with no SimBrief request_id gets one from what it is (ofpId), never "local" */
+    id:S((ofp.params||{}).request_id)||(ofp._sample?"local":ofpId()),
+    /* the plan's PDF is a link only when it is https:// (a pasted or synced plan could carry javascript: there);
+       Dec 2026 (P2): and only to SimBrief, where OFP PDFs live */
+    pdf:ofp.files&&S(ofp.files.directory)&&ofp.files.pdf?safeHttps(S(ofp.files.directory)+S(ofp.files.pdf.link),"simbrief.com")||"":""}
 }
+/* Dec 2026 (P2): a plan with no SimBrief request_id (pasted, or from another planner) is known by what it is, so the
+   same plan has the same id on every load and two such plans never share their fuel log, OOOI times or edited route
+   (all of them were "local" before): ofpKey is what makes it that plan, ofpId a 64-bit hash of it, worked out once a
+   plan (kept until another plan is loaded) */
+function ofpKey(p){p=p||ofp||{};const g=p.general||{},o=p.origin||{},d=p.destination||{},ac=p.aircraft||{},pa=p.params||{},t=p.times||{},f=p.fuel||{},nl=p.navlog&&p.navlog.fix;
+  return [S(pa.time_generated),S(pa.user_id),S(g.icao_airline)+S(g.flight_number),S((p.atc||{}).callsign),S(o.icao_code),S(d.icao_code),S((p.alternate||{}).icao_code),S(ac.icaocode),S(ac.reg),S(g.route),S(t.sched_out),S(t.est_out),S(f.plan_ramp),String(nl?[].concat(nl).length:0)].join("|")}
+let OFP_IDC=null;
+function ofpId(){const p=ofp;if(OFP_IDC&&OFP_IDC.p===p)return OFP_IDC.id;const k=ofpKey(p);let a=0x811c9dc5,b=0x01000193^k.length;
+  for(let i=0;i<k.length;i++){const c=k.charCodeAt(i);a=Math.imul(a^c,0x01000193);b=Math.imul(b^c,0x5bd1e995);b^=b>>>15}
+  const id="p"+(a>>>0).toString(36)+"-"+(b>>>0).toString(36);OFP_IDC={p,id};return id}
 /* weather icons, drawn like the phone's weather widget */
 function wIco(k,sz){const S0=sz||22,sun=(x,y,r)=>`<g fill="#FFD43B" stroke="#FFD43B" stroke-width="1.6" stroke-linecap="round"><circle cx="${x}" cy="${y}" r="${r}"/>${[0,45,90,135,180,225,270,315].map(a=>{const t=a*Math.PI/180;return `<line x1="${(x+Math.cos(t)*(r+2.4)).toFixed(1)}" y1="${(y+Math.sin(t)*(r+2.4)).toFixed(1)}" x2="${(x+Math.cos(t)*(r+4.4)).toFixed(1)}" y2="${(y+Math.sin(t)*(r+4.4)).toFixed(1)}"/>`}).join("")}</g>`,
   moon=(x,y)=>`<path fill="#E9EEF6" d="M${x+3} ${y-7}a7.5 7.5 0 1 0 6 11 6 6 0 0 1-6-11z"/>`,
@@ -86,8 +134,8 @@ function decodeMetar(raw){
     else if((m=s.match(/^(\d{4})$/))&&r.visSM==null&&!r.clouds.length&&r.temp==null){r.visSM=+m[1]/1609;if(m[1]==="9999")r.vis10k=true}
     else if((m=s.match(/^(FEW|SCT|BKN|OVC|VV)(\d{3})/)))r.clouds.push({c:m[1],h:+m[2]*100});
     else if((m=s.match(/^(M?\d{2})\/(M?\d{2})?$/))){r.temp=+m[1].replace("M","-");r.dew=m[2]?+m[2].replace("M","-"):null}
-    else if((m=s.match(/^A(\d{4})$/)))r.alt={inhg:+m[1]/100,hpa:Math.round(+m[1]/100*33.8639)};
-    else if((m=s.match(/^Q(\d{4})$/)))r.alt={hpa:+m[1],inhg:+(+m[1]/33.8639).toFixed(2)};
+    else if((m=s.match(/^A(\d{4})$/)))r.alt={inhg:+m[1]/100,hpa:Math.round(+m[1]/100*33.8639),u:"A"};
+    else if((m=s.match(/^Q(\d{4})$/)))r.alt={hpa:+m[1],inhg:+(+m[1]/33.8639).toFixed(2),u:"Q"};
     else if(/^(-|\+|VC)?(?:(TS|SH|FZ|MI|BC|DR|BL|PR)(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)*|(RA|SN|DZ|GR|GS|PL|SG|IC|UP|BR|FG|HZ|FU|SA|DU|SQ|FC|PO|SS|DS|VA)+)$/.test(s))r.wx.push(s);}
   const ceil=r.clouds.filter(c=>/BKN|OVC|VV/.test(c.c)).map(c=>c.h);r.ceiling=ceil.length?Math.min(...ceil):null;
   const v=r.visSM==null?10:r.visSM,c=r.ceiling==null?99999:r.ceiling;
@@ -232,7 +280,9 @@ function clType(){const sel=store.get("clTypeSel","auto");let code="",src="OFP",
 const isNeo=()=>clType().neo;
 const clKey=()=>{const t=clType();return "cl2:"+O().id+":"+t.fam+(t.fam==="A320"&&t.neo?"n":"")};
 const clSafe=f=>{try{return f()}catch(e){return null}};
-const qnhOf=k=>clSafe(()=>{const a=wxFor(O()).find(a=>a[1]===k);const m=a&&decodeMetar(a[3]);if(!m||!m.alt)return null;return /^[KP]/.test(S(a[2].icao_code))?m.alt.inhg.toFixed(2):String(m.alt.hpa)});
+/* Dec 2026 (P1): the altimeter setting in the unit the METAR gives it (A2992: 29.92 inHg, also at CYVR; Q1013: 1013
+   hPa), not by the airport's country; the Scratch Pad's QNH does the same (qnhTxt) */
+const qnhOf=k=>clSafe(()=>{const a=wxFor(O()).find(a=>a[1]===k);const m=a&&decodeMetar(a[3]);if(!m||!m.alt)return null;return m.alt.u==="A"?m.alt.inhg.toFixed(2):String(m.alt.hpa)});
 const pfTo=()=>clSafe(()=>{const s=pfState();const keep=s.mode;s.mode="to";const R=pfCalc();s.mode=keep;return R});
 const pfLd=()=>clSafe(()=>{const s=pfState();const keep=s.mode;s.mode="ld";const R=pfCalc();s.mode=keep;return R});
 const fill=(v,suf)=>v==null||v===""?"___"+(suf?" "+suf:""):v+(suf?" "+suf:"");
@@ -243,7 +293,7 @@ function buildCL(){const ct=clType(),fam=ct.fam,neo=ct.neo,u=O().unit;
   const L=fam==='A350'?L350():[
    ["Cockpit preparation",[C("Aircraft documents","ON BOARD"),T("Gear pins & covers","REMOVED"),T("Fuel quantity",()=>fill(N((ofp.fuel||{}).plan_ramp)!=null?fmt(N((ofp.fuel||{}).plan_ramp)):null,u)),T("Seat belts","ON"),T("ADIRS","NAV"),T("Baro ref",()=>fill(qnhOf("DEP"))+" (BOTH)")],{when:"After the departure briefing"}],
    ["Before start",[C("Mobile devices","FLIGHT MODE"),T("Parking brake","___"),T("T.O speeds & thrust",()=>{const R=pfTo();return R&&R.v1?`${R.v1} · ${R.vr} · ${R.v2} · ${R.flex!=null?"FLX "+R.flex:"TOGA"} (BOTH)`:"___ (BOTH)"}),T("Windows & doors","CLOSED (BOTH)"),T("Beacon","ON")]],
-   ["After start",[T("Anti ice","___"),T("ECAM status","CHECKED"),T("Pitch trim",()=>{const L=clSafe(ldCalc);return L?L.tcg.toFixed(1)+" %":"___ %"}),T("Rudder trim","NEUTRAL")]],
+   ["After start",[T("Anti ice","___"),T("ECAM status","CHECKED"),T("Pitch trim",()=>{const L=acModeled()?clSafe(ldCalc):null;return L?thsTxt(L.tcg)+" · CG "+L.tcg.toFixed(1)+" %":"___"}),T("Rudder trim","NEUTRAL")]],
    ["Taxi",[T("Flight controls","CHECKED (BOTH)"),C("Flight instruments","CHECKED (BOTH)"),T("Flaps setting",()=>{const s=clSafe(pfState);return "CONF "+(s?s.to.flaps:"___")+" (BOTH)"}),T("Radar & PWS","ON & AUTO"),...(neo?[]:[T("Engine mode selector","___")]),T("ECAM memo","T.O NO BLUE",{memo:toMemo}),T("Cabin","READY")],{when:"After receiving the cabin report, or T.O memo all green"}],
    ["Departure change",[T("RWY & SID","___"),T("Flaps setting","CONF ___ (BOTH)"),T("T.O speeds & thrust","___ (BOTH)"),T("FCU alt","___")],{opt:1,when:"Only if the runway or SID changes after the Taxi checklist"}],
    ["Before takeoff",[T("Takeoff RWY",()=>fill(S(O().o.plan_rwy))+" (BOTH)"),T("TCAS","___"),T("Packs 1 & 2",()=>{const s=clSafe(pfState);return s?s.to.packs:"___"})]],
@@ -260,7 +310,7 @@ function buildCL(){const ct=clType(),fam=ct.fam,neo=ct.neo,u=O().unit;
    return [
    ["Cockpit preparation",[C("Aircraft documents","ON BOARD"),T("Gear pins & covers","REMOVED"),T("Signs","ON / AUTO"),T("ADIRS","NAV"),T("Fuel quantity",()=>fill(N((ofp.fuel||{}).plan_ramp)!=null?fmt(N((ofp.fuel||{}).plan_ramp)):null,u)),T("T.O data","SET"),T("Baro ref",()=>fill(qnhOf("DEP"))+" (BOTH)")],{when:"After the departure briefing"}],
    ["Before start",[C("Mobile devices","FLIGHT MODE"),T("Parking brake","___"),T("T.O speeds & thrust",()=>{const R=pfTo();return R&&R.v1?`${R.v1} · ${R.vr} · ${R.v2} · ${R.flex!=null?"FLX "+R.flex:"TOGA"} (BOTH)`:"___ (BOTH)"}),T("Windows & doors","CLOSED (BOTH)"),T("Beacon","ON")]],
-   ["After start",[T("Anti ice","___"),T("ECAM status","CHECKED"),T("T.O CG / pitch trim",()=>{const L=clSafe(ldCalc);return (L?L.tcg.toFixed(1)+" %":"___ %")+" CHECKED"})]],
+   ["After start",[T("Anti ice","___"),T("ECAM status","CHECKED"),T("T.O CG / pitch trim",()=>{const L=acModeled()?clSafe(ldCalc):null;return (L?"CG "+L.tcg.toFixed(1)+" % · "+thsTxt(L.tcg):"___")+" CHECKED"})]],
    ["Taxi",[T("Flight controls","CHECKED (BOTH)"),C("Flight instruments","CHECKED (BOTH)"),T("Flaps setting",()=>{const s=clSafe(pfState);return "CONF "+(s?s.to.flaps:"___")+" (BOTH)"}),T("Radar & PWS","ON & AUTO"),T("Engine mode selector","___"),T("ECAM memo","T.O NO BLUE",{memo:["AUTO BRK RTO","SIGNS ON","CABIN READY","SPLRS ARM","FLAPS T.O","T.O CONFIG NORM"]}),T("Cabin","READY")],{when:"After receiving the cabin report, or T.O memo all green"}],
    ["Departure change",[T("RWY & SID","___"),T("Flaps setting","CONF ___ (BOTH)"),T("T.O speeds & thrust","___ (BOTH)"),T("FCU alt","___")],{opt:1,when:"Only if the runway or SID changes after the Taxi checklist"}],
    ["Before takeoff",[T("Takeoff RWY",()=>fill(S(O().o.plan_rwy))+" (BOTH)"),T("TCAS","___"),T("Packs",()=>{const s=clSafe(pfState);return s?s.to.packs:"___"})]],
@@ -388,14 +438,20 @@ function clPush(i){const id=O().id;if(CLP.pushed[id]===i)return;CLP.pushed[id]=i
 function clTypeCheck(){const t=clType(),k=t.fam+":"+t.code,id=O().id,seen=store.get("clTypeSeen",{});
   if(CLP.typeKey!==k){const first=CLP.typeKey==null;CLP.typeKey=k;CL=buildCL();if(clIdx>=CL.length)clIdx=0;
     if(seen[id]!==k){seen[id]=k;store.set("clTypeSeen",seen);if(!first||t.src!=="OFP"){CLP.typeNote=t.name+" checklists";clPushBanner(clIdx,t.name+" checklists",(t.fam==="A350"?"A350 checklist":"A321 SOP")+" · from "+t.src+(t.ref?" "+t.ref:""));if(cur==="checklist")render();else if(!cur)renderHome()}}}}
-async function clLivePoll(){if(!vamOn()||!CLP.on||CLP.loading){clTypeCheck();return}CLP.loading=true;
+/* Dec 2026 (P1): not polled while the EFB is hidden, unless the pilot asked to be told of checklists while away
+   (Notifications); on the Checklist page each answer only redraws the live strip (clStripPatch), the whole page
+   only when the checklist shown changes (clPush) */
+async function clLivePoll(){if(document.hidden&&!(CLP.notify&&"Notification" in window&&Notification.permission==="granted"))return;
+  if(!vamOn()||!CLP.on||CLP.loading){clTypeCheck();return}CLP.loading=true;
   try{const lt=typeof MAP!=="undefined"?liveTicket():null;const j=await vamGet("/api/efb/live");const L=j.flights||[];const me=vam.user.toLowerCase();const x=O();
     const f=L.find(q=>q.pilot&&q.pilot.toLowerCase()===me)||null;CLP.flight=f;CLP.err=null;CLP.at=Date.now();if(lt)livePut(lt,L);
     if(!f)vamLoad("bookings");clTypeCheck();
     if(f){CLP.match=!f.from||!S(x.o.icao_code)||(f.from===S(x.o.icao_code)&&f.to===S(x.d.icao_code));const ph=clPhase(f);CLP.phase=f.phase||"";CLP.why=ph.why;CLP.idx=clDue(ph.sec);if(CLP.idx!=null&&CLP.match)clPush(CLP.idx)}
     else{CLP.idx=null;CLP.why=""}}
   catch(e){CLP.err=e.message}
-  CLP.loading=false;if(cur==="checklist"&&clMode==="normal")render();else if(!cur)renderHome()}
+  CLP.loading=false;if(cur==="checklist"&&clMode==="normal")clStripPatch();else if(!cur)renderHome()}
+function clStripPatch(){const el=document.querySelector("#view .live-strip");if(!el){renderSoon();return}const h=clLiveStrip();if(el._h===h)return;
+  const t=document.createElement("div");t.innerHTML=h;const n=t.firstElementChild;if(!n){renderSoon();return}n._h=h;el.replaceWith(n)}
 function clLiveStrip(){if(clMode!=="normal")return "";
   if(!vamOn())return `<div class="live-strip off">${ico("link")}<span>Connect vAMSYS in Settings to have checklists pushed by flight phase.</span><a class="btn sm" href="#prefs">Settings</a></div>`;
   const f=CLP.flight,tog=`<button class="btn sm" data-clauto="${CLP.on?0:1}" aria-pressed="${CLP.on}">${CLP.on?"Following":"Follow flight"}</button>`;
@@ -676,19 +732,25 @@ async function ovPage(n,doc,sel){doc=doc||OV.doc;sel=sel||OV.sel;if(!doc||!sel)r
   /* someone at Polaris may have lined this chart up already (charts with their own coordinates keep those) */
   if(OV.autoKind!=="pdf")ovSharedGet(sel,n,!!saved);return true}
   finally{ovDocDone(doc)}}
-async function ovOpen(c,icao,cycle){ovDocFree(OV.doc);OV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};OV.doc=null;OV.img=null;OV.inv=null;OV.page=1;OV.pages=1;OV.err=null;OV.edit=false;OV.loading=true;OV.open=false;ovUi();
-  const mine=OV.sel;OV.raw="";OV.auto=null;OV.src="";try{const lib=await loadPdfJs();const ctrl=new AbortController(),tm=setTimeout(()=>ctrl.abort(),90000);let buf;
-    try{const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf),{signal:ctrl.signal});if(!r.ok)throw new Error("Chart server answered HTTP "+r.status);buf=await r.arrayBuffer()}finally{clearTimeout(tm)}
-    if(OV.sel!==mine)return;try{OV.raw=new TextDecoder("latin1").decode(buf)}catch(e){OV.raw=""}
+/* Dec 2026 (P1): one download at a time. Opening another chart, or closing, stops the PDF still downloading for the
+   one before (OV.ctl, its AbortController); an open that was overtaken clears "loading" itself unless a newer open owns
+   it now (no spinner left behind when the chart was dropped some other way) */
+function ovAbort(){const c=OV.ctl;OV.ctl=null;if(c)try{c.abort()}catch(e){}}
+function ovGone(ctrl){if(OV.ctl===ctrl){OV.ctl=null;OV.loading=false;ovUi()}}
+async function ovOpen(c,icao,cycle){ovAbort();ovDocFree(OV.doc);OV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};OV.doc=null;OV.img=null;OV.inv=null;OV.page=1;OV.pages=1;OV.err=null;OV.edit=false;OV.loading=true;OV.open=false;ovUi();
+  const mine=OV.sel,ctrl=OV.ctl=new AbortController();OV.raw="";OV.auto=null;OV.src="";try{const lib=await loadPdfJs();if(OV.sel!==mine)return ovGone(ctrl);let slow=false;const tm=setTimeout(()=>{slow=true;ctrl.abort()},90000);let buf;
+    try{const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf),{signal:ctrl.signal});if(!r.ok)throw await httpErr(r,"Chart server");buf=await r.arrayBuffer()}
+    catch(e){if(e&&e.name==="AbortError"&&!slow)e.superseded=true;throw e}finally{clearTimeout(tm)}
+    if(OV.sel!==mine)return ovGone(ctrl);try{OV.raw=new TextDecoder("latin1").decode(buf)}catch(e){OV.raw=""}
     /* the document is destroyed in finally unless the overlay kept it (another chart picked meanwhile, or an error) */
     const task=lib.getDocument({data:buf,isEvalSupported:false});let doc=null,kept=false;
-    try{doc=await task.promise;if(OV.sel!==mine)return;OV.doc=doc;OV.pages=doc.numPages;await ovPage(1,doc,mine);if(OV.sel!==mine)return;kept=true;if(cur==="map")ovFly()}
+    try{doc=await task.promise;if(OV.sel!==mine)return ovGone(ctrl);OV.doc=doc;OV.pages=doc.numPages;await ovPage(1,doc,mine);if(OV.sel!==mine)return ovGone(ctrl);kept=true;if(cur==="map")ovFly()}
     finally{if(!doc){try{const p=task.destroy&&task.destroy();if(p&&p.catch)p.catch(()=>{})}catch(e){}}else if(!kept||OV.doc!==doc){if(OV.doc===doc)OV.doc=null;ovDocFree(doc)}}}
-  catch(e){if(OV.sel!==mine)return;OV.err=e&&e.name==="AbortError"?"The chart took too long to download. Check the connection and try again.":/fetch|network|load/i.test(e.message||"")?"Couldn’t download this chart. Check the connection and try again.":(e.message||"Chart couldn’t load")}
-  OV.loading=false;ovUi();ovSched()}
-function ovClose(){OV.crop=null;OV.sel=null;ovDocFree(OV.doc);OV.doc=null;OV.img=null;OV.inv=null;OV.raw="";OV.auto=null;OV.src="";OV.geo=null;OV.edit=false;OV.err=null;OV.loading=false;ovUi();ovSched()}
+  catch(e){if(OV.sel!==mine||(e&&e.superseded))return ovGone(ctrl);OV.err=e&&e.srv?e.message:e&&e.name==="AbortError"?"The chart took too long to download. Check the connection and try again.":/fetch|network|load/i.test(e.message||"")?"Couldn’t download this chart. Check the connection and try again.":(e.message||"Chart couldn’t load")}
+  if(OV.ctl===ctrl)OV.ctl=null;OV.loading=false;ovUi();ovSched()}
+function ovClose(){ovAbort();OV.crop=null;OV.sel=null;ovDocFree(OV.doc);OV.doc=null;OV.img=null;OV.inv=null;OV.raw="";OV.auto=null;OV.src="";OV.geo=null;OV.edit=false;OV.err=null;OV.loading=false;ovUi();ovSched()}
 function ovLoad(icao){if(!vam.url||!icao||CH.data[icao]||CH.loading[icao])return;CH.loading[icao]=true;CH.err[icao]=null;
-  vamGet("/api/efb/charts?icao="+encodeURIComponent(icao)).then(j=>{CH.data[icao]=j}).catch(e=>{CH.err[icao]=e.message}).finally(()=>{CH.loading[icao]=false;if(cur==="map")ovUi();if(cur==="charts")render()})}
+  vamGet("/api/efb/charts?icao="+encodeURIComponent(icao)).then(j=>{CH.data[icao]=j}).catch(e=>{CH.err[icao]=e.message}).finally(()=>{CH.loading[icao]=false;if(cur==="map")ovUi();if(cur==="charts")renderSoon()})}
 /* Georeference embedded in the PDF. FAA approach charts are geospatial PDFs: the page carries a viewport
    (/VP) whose /Measure lists ground points (/GPTS, lat lon) and where they sit in the viewport box (/LPTS).
    A similarity fit of page points to web-mercator gives the chart's centre, size and rotation on the map. */
@@ -1022,6 +1084,12 @@ function vecLostGiveUp(mp){if(VEC.map!==mp||!VEC.lost)return;clearTimeout(VEC.lo
   /* vecEnsure runs from drawMap: one is asked for when the wait is over, even if nothing else moves the map */
   clearTimeout(VEC.rtm);VEC.rtm=setTimeout(()=>{VEC.rtm=0;if(cur==="map"){drawMap();updMapNote()}},wait+100);
   if(cur==="map"){drawMap();updMapNote()}}
+/* Dec 2026 (P2): Cabin's globe (MapLibre 5) and its 3D aircraft take WebGL contexts of their own and an iPad keeps
+   only a few: the Map's detail map is let go (its context with it: MapLibre's remove() loses it) while Cabin is open,
+   so that there are never three at once; vecEnsure builds it again, as after a lost context, when the Map opens */
+function vecRelease(){const mp=VEC.map;if(!mp)return false;clearTimeout(VEC.lostTm);VEC.lostTm=0;clearTimeout(VEC.rtm);VEC.rtm=0;
+  VEC.map=null;VEC.ready=false;VEC.lost=false;VEC.t0=0;VEC.slow=false;VEC.firOk=false;VEC.key="";VEC.err=null;VEC.retryAt=0;
+  try{mp.remove()}catch(e){}try{if(VEC.el)VEC.el.textContent=""}catch(e){}return true}
 /* called from drawMap: makes sure the map exists, sits in the current map view, matches the theme */
 function vecEnsure(){const wrap=document.querySelector(".mapwrap");if(!wrap)return;
   /* a map library that failed to download is tried again after a wait (30 s, doubling to 5 min), or at once when the connection comes back */
@@ -1863,7 +1931,10 @@ const GWX_LVF=["isa","vv","ice","turb"];
 const gwxLv=()=>{const f=gwxF();return GWX_LVF.includes(f)?(+ML.gwxLv||250):0};
 /* standard-atmosphere temperature at a pressure level */
 const gwxIsa=p=>{const h=44330.77*(1-Math.pow(p/1013.25,0.190263));return h<=11000?15-0.0065*h:-56.5};
-/* which GFS fields make each layer, and how the values are turned into the units shown */
+/* which GFS fields make each layer, and how the values are turned into the units shown. Vertical speed: GFS's DZDT is
+   the geometric vertical velocity in m/s, upward positive (NCEP GRIB2 table 4.2-0-2, parameter 9; the pressure
+   vertical velocity, omega in Pa/s and downward positive, is VVEL, parameter 8), so it is turned into ft/min as it is
+   (1 m/s = 196.85 ft/min), with no omega conversion and no change of sign (checked Dec 2026) */
 const GWX_SRC={mslp:()=>[["PRMSL:mean sea level",v=>v/100]],jet:()=>[["UGRD:250 mb",v=>v*1.94384],["VGRD:250 mb",v=>v*1.94384]],
   isa:lv=>[["TMP:"+lv+" mb",v=>v-273.15-gwxIsa(lv)]],vis:()=>[["VIS:surface",v=>v]],vv:lv=>[["DZDT:"+lv+" mb",v=>v*196.85]],trop:()=>[["HGT:tropopause",v=>v*3.28084/100]]};
 /* fetch and decode the layer's fields once an hour */
@@ -2435,7 +2506,7 @@ function corTaf(raw,eta){const T=tafParse(raw);if(!T)return null;const R=S(raw).
   return{T,lines,at:tafAt(T,eta)}}
 {const _aw=asWx;asWx=function(icao){const s=_aw.apply(this,arguments);try{const j=AS.data[icao],e=j&&j.taf&&j.taf.raw?corEta(icao):null;if(!e)return s;const x=corTaf(j.taf.raw,e.t);if(!x)return s;
     const lbl={dep:"ETD",dest:"ETA",altn:"ETA alternate",route:"Overhead"}[e.role]||"ETA",z=corZ(e.t/1000),a=x.at;
-    const head=a?`<div class="cor-taf"><b>${lbl} ${z}</b> <i class="as-cat wx-${esc(a.cat)}">${esc(a.cat)}</i>${a.tempo?` <span>TEMPO ${esc(a.tempo)}</span>`:""}${COR.shift?" <small>times from now</small>":""}</div>`:`<div class="cor-taf"><b>${lbl} ${z}</b> <span>is outside this TAF</span></div>`;
+    const head=a?`<div class="cor-taf"><b>${lbl} ${z}</b> <i class="as-cat wx-${esc(a.cat)}">${esc(a.cat)}</i>${a.tempo?` <span>TEMPO ${esc(a.tempo)}</span>`:""}${a.prob?` <span>PROB${a.probP?esc(a.probP):""} ${esc(a.prob)}</span>`:""}${COR.shift?" <small>times from now</small>":""}</div>`:`<div class="cor-taf"><b>${lbl} ${z}</b> <span>is outside this TAF</span></div>`;
     const body=x.lines.map(l=>l.on?`<mark class="cor-on">${esc(l.p)}</mark>`:esc(l.p)).join("<br>");
     return s.replace(/(<div class="as-wx"><div class="as-wxh"><span>TAF<\/span><\/div>)<p class="mono">[\s\S]*?<\/p>/,(m0,h)=>h+head+`<p class="mono">${body}</p>`)}catch(e){return s}}}
 /* ---- a SIGMET's pop-up: why it counts or not ---- */
@@ -2937,14 +3008,17 @@ function asRwy(icao){const j=AS.data[icao],a=j&&j.airport;
   const cards=rw.map((r,i)=>{const es=all[i];
     const ends=es.map(e=>{const mh=e.hdg!=null?Math.round(((e.hdg-magE)%360+360)%360)||360:null;let comp="";
       if(can&&e.c){const h=e.c.h,x=e.c.x,hs=Math.round(Math.abs(h*w.spd)),xs=Math.round(Math.abs(x*w.spd));
-        const xs_=xs||(w.gust&&Math.round(Math.abs(x*w.gust)))?`<span class="rw-c x">${rwAr(x>0?"left":"right","g")}${rwKt(x,w)} kt</span>`:`<span class="rw-c x">${rwAr(x>0?"left":"right","g")}0 kt</span>`;
+        /* Dec 2026 (P1): the arrow shows the way the crosswind blows (from the right: pointing left), and R / L says the
+           side it comes from, as the wind rose's components (wrComp: X12R) */
+        const xside=x>0?"R":"L",xt=`title="Crosswind from the ${x>0?"right":"left"}" aria-label="Crosswind from the ${x>0?"right":"left"}"`;
+        const xs_=xs||(w.gust&&Math.round(Math.abs(x*w.gust)))?`<span class="rw-c x" ${xt}>${rwAr(x>0?"left":"right","g")}${rwKt(x,w)} kt ${xside}</span>`:`<span class="rw-c x">${rwAr(x>0?"left":"right","g")}0 kt</span>`;
         const hd=h>=0?`<span class="rw-c hw">${rwAr("down","hw")}${rwKt(h,w)} kt</span>`:`<span class="rw-c tw">${rwAr("up","tw")}${rwKt(h,w)} kt</span>`;
         comp=`<div class="rw-cs">${xs_}${hs||(w.gust&&Math.round(Math.abs(h*w.gust)))?hd:`<span class="rw-c">${rwAr("down","g")}0 kt</span>`}</div>`}
       else if(w&&w.spd>0&&w.dir==null)comp=`<div class="rw-cs"><span class="rw-c">Variable, up to ${w.gust||w.spd} kt</span></div>`;
       const isBest=can&&e.c&&e.c.h>0&&Math.abs(e.c.h-best)<1e-6;
       return `<div class="rw-end"><div class="rw-eh"><b>Rwy ${esc(e.id)}</b>${mh?`<small>${String(mh).padStart(3,"0")}°</small>`:""}${isBest?'<i class="rw-best">Best wind</i>':""}</div>${comp}</div>`}).join("");
     return `<div class="rw-card"><div class="rw-l"><b class="mono">${esc(r.id.replace("/"," – "))}</b><small>${r.lengthFt?fmt(r.lengthFt)+" × "+fmt(r.widthFt)+" ft":""}</small><small>${esc(AS_SURF[r.surface]||r.surface||"")}</small></div><div class="rw-r">${ends}</div></div>`}).join("");
-  return head+`<div class="rw-list">${cards}</div><p class="at-none">Headwind <span class="hw">↓</span>, tailwind <span class="tw">↑</span>, crosswind ← →. Gusts shown as a range. Runway headings magnetic.</p>`}
+  return head+`<div class="rw-list">${cards}</div><p class="at-none">Headwind <span class="hw">↓</span>, tailwind <span class="tw">↑</span>, crosswind ← → (the way the wind blows; R / L: from the right / left, as in Weather). Gusts shown as a range. Runway headings magnetic.</p>`}
 
 /* Official AIPs outside the US, by ICAO prefix (longest prefix wins). Airport charts are in each AIP's AD 2 part.
    Links go to each State's own publication; "sign-up" marks the ones that ask for a free account. */
@@ -3001,11 +3075,14 @@ function cvUi(){const el=cvEl();el.hidden=!CV.open;document.body.classList.toggl
   el.querySelector("#cvPg").textContent=CV.pages>1?CV.page+" / "+CV.pages:"";el.querySelectorAll('[data-cv="prev"],[data-cv="next"]').forEach(b=>b.hidden=CV.pages<2);
   el.querySelector('[data-cv="inv"]').setAttribute("aria-pressed",String(cvDark()));el.classList.toggle("inv",cvDark());
   const m=el.querySelector("#cvMsg");m.textContent=CV.loading?"Opening chart…":CV.err||"";m.hidden=!CV.loading&&!CV.err}
-async function cvOpen(c,icao,cycle){if(CV.task)try{CV.task.cancel()}catch(e){}CV.open=true;CV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.page=1;CV.pages=1;CV.rot=0;CV.err=null;CV.loading=true;cvUi();
-  const mine=CV.sel;try{const lib=await loadPdfJs();const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf));if(!r.ok)throw new Error("Chart server answered HTTP "+r.status);
-    const buf=await r.arrayBuffer();if(CV.sel!==mine)return;const doc=await lib.getDocument({data:buf,isEvalSupported:false}).promise;if(CV.sel!==mine){ovDocFree(doc);return}CV.doc=doc;CV.pages=doc.numPages;CV.loading=false;cvUi();await cvPage(1)}
-  catch(e){if(CV.sel!==mine)return;CV.loading=false;CV.err=e.message||"Chart couldn’t load";cvUi()}}
-function cvClose(){CV.open=false;if(CV.task)try{CV.task.cancel()}catch(e){}ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.sel=null;cvUi()}
+/* Dec 2026 (P1): as the overlay (ovOpen): another chart, or closing, stops the download before it (CV.ctl) */
+function cvAbort(){const c=CV.ctl;CV.ctl=null;if(c)try{c.abort()}catch(e){}}
+function cvGone(ctrl){if(CV.ctl===ctrl){CV.ctl=null;CV.loading=false;cvUi()}}
+async function cvOpen(c,icao,cycle){cvAbort();if(CV.task)try{CV.task.cancel()}catch(e){}CV.open=true;CV.sel={name:c.name,pdf:c.pdf,group:c.group,icao,cycle};ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.page=1;CV.pages=1;CV.rot=0;CV.err=null;CV.loading=true;cvUi();
+  const mine=CV.sel,ctrl=CV.ctl=new AbortController();try{const lib=await loadPdfJs();if(CV.sel!==mine)return cvGone(ctrl);const r=await fetch(vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf),{signal:ctrl.signal});if(!r.ok)throw await httpErr(r,"Chart server");
+    const buf=await r.arrayBuffer();if(CV.sel!==mine)return cvGone(ctrl);const doc=await lib.getDocument({data:buf,isEvalSupported:false}).promise;if(CV.sel!==mine){ovDocFree(doc);return cvGone(ctrl)}if(CV.ctl===ctrl)CV.ctl=null;CV.doc=doc;CV.pages=doc.numPages;CV.loading=false;cvUi();await cvPage(1)}
+  catch(e){if(CV.sel!==mine||(e&&e.name==="AbortError"))return cvGone(ctrl);if(CV.ctl===ctrl)CV.ctl=null;CV.loading=false;CV.err=e.message||"Chart couldn’t load";cvUi()}}
+function cvClose(){cvAbort();CV.loading=false;CV.open=false;if(CV.task)try{CV.task.cancel()}catch(e){}ovDocFree(CV.doc);CV.doc=null;CV.pg=null;CV.sel=null;cvUi()}
 /* the page sits on screen through one matrix: screen = T + R(rot)·s·p, with p in page points (y down) */
 const cvM=(st)=>{const r=st.rot*Math.PI/180,c=Math.cos(r)*st.s,n=Math.sin(r)*st.s;return[c,n,-n,c,st.tx,st.ty]};
 const cvInv=m=>{const det=m[0]*m[3]-m[1]*m[2];return[m[3]/det,-m[1]/det,-m[2]/det,m[0]/det,(m[2]*m[5]-m[3]*m[4])/det,(m[1]*m[4]-m[0]*m[5])/det]};
@@ -3275,19 +3352,29 @@ function tafParse(raw){raw=S(raw).replace(/\s+/g," ").replace(/=$/,"").replace(/
   const bd=new Date(base),bD=bd.getUTCDate(),bY=bd.getUTCFullYear(),bM=bd.getUTCMonth();
   const at=(dd,hh,mm)=>Date.UTC(bY,bM+(dd<bD-15?1:0),dd,hh,mm||0);
   const vp=raw.match(/\b(\d{2})(\d{2})\/(\d{2})(\d{2})\b/);if(!vp)return null;const from=at(+vp[1],+vp[2]),to=at(+vp[3],+vp[4]);
-  const parts=raw.slice(raw.indexOf(vp[0])+vp[0].length).split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|INTER\s|PROB\d{2}\s)/);
+  /* Dec 2026 (P1): "PROB40 TEMPO" is one group (it was split in two, and its TEMPO half taken as an ordinary TEMPO) */
+  const parts=raw.slice(raw.indexOf(vp[0])+vp[0].length).replace(/\bPROB(\d{2})\s(TEMPO|INTER)\b/g,"PROB$1~$2").split(/\s(?=FM\d{6}\b|BECMG\s|TEMPO\s|INTER\s|PROB\d{2}[\s~])/);
   const groups=[{k:"BASE",s:from,e:to,f:tafFields(parts[0]||"")}];
   parts.slice(1).forEach(p=>{let m;
     if((m=p.match(/^FM(\d{2})(\d{2})(\d{2})/)))groups.push({k:"FM",s:at(+m[1],+m[2],+m[3]),e:to,f:tafFields(p.slice(m[0].length))});
-    else if((m=p.match(/^(BECMG|TEMPO|INTER|PROB\d{2}(?:\s(?:TEMPO|INTER))?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/)))groups.push({k:/^BECMG/.test(m[1])?"BECMG":"TEMPO",s:at(+m[2],+m[3]),e:at(+m[4],+m[5]),f:tafFields(p.slice(m[0].length))})});
+    else if((m=p.match(/^(BECMG|TEMPO|INTER|PROB\d{2}(?:~(?:TEMPO|INTER))?)\s(\d{2})(\d{2})\/(\d{2})(\d{2})/)))groups.push({k:/^BECMG/.test(m[1])?"BECMG":/^PROB/.test(m[1])?"PROB":"TEMPO",p:/^PROB/.test(m[1])?+m[1].slice(4,6):undefined,s:at(+m[2],+m[3]),e:at(+m[4],+m[5]),f:tafFields(p.slice(m[0].length))})});
   return{from,to,groups}}
-/* prevailing conditions at time t (ms), plus the worst TEMPO/PROB category that covers it */
+/* prevailing conditions at time t (ms), plus the worst TEMPO category that covers it, and apart from it the worst PROB
+   (PROB30 / PROB40, with or without TEMPO: a chance, not what prevails or is expected from time to time) */
 function tafAt(T,t){if(!T||t<T.from||t>=T.to)return null;let st={};
-  /* groups come in time order: FM (and the base) replace everything, BECMG changes only what it lists */
-  T.groups.forEach(g=>{if(g.s>t)return;if(g.k==="BASE"||g.k==="FM")st=Object.assign({},g.f);else if(g.k==="BECMG")Object.assign(st,g.f)});
-  const ceil=tafCeil(st.clouds),cat=tafCat(st.vis,ceil);let tempo=null;
-  T.groups.forEach(g=>{if(g.k==="TEMPO"&&g.s<=t&&t<g.e){const c=tafCat(g.f.vis!=null?g.f.vis:st.vis,g.f.clouds?tafCeil(g.f.clouds):ceil);if(CAT_RANK[c]>CAT_RANK[cat]&&(!tempo||CAT_RANK[c]>CAT_RANK[tempo]))tempo=c}});
-  return{wind:st.wind||null,vis:st.vis,ceil,cat,tempo,wx:st.wx||[]}}
+  /* groups come in time order: FM (and the base) replace everything, BECMG changes only what it lists. Dec 2026 (P1):
+     while a BECMG is still becoming (its start to its end) the old and the new may each hold, so visibility, ceiling and
+     weather are the worse of the two: an improvement counts from the end of the change, a deterioration from its start */
+  T.groups.forEach(g=>{if(g.s>t)return;if(g.k==="BASE"||g.k==="FM")st=Object.assign({},g.f);
+    else if(g.k==="BECMG"){const o=st,n=g.f;st=Object.assign({},o,n);if(t>=g.e)return;
+      if(n.vis!=null&&o.vis!=null)st.vis=Math.min(o.vis,n.vis);
+      if(n.clouds&&o.clouds){const co=tafCeil(o.clouds),cn=tafCeil(n.clouds);if(co!=null&&(cn==null||co<cn))st.clouds=o.clouds}
+      if(Array.isArray(n.wx)&&!n.wx.length&&o.wx&&o.wx.length)st.wx=o.wx}});
+  const ceil=tafCeil(st.clouds),cat=tafCat(st.vis,ceil);let tempo=null,prob=null,probP=null;
+  T.groups.forEach(g=>{if((g.k==="TEMPO"||g.k==="PROB")&&g.s<=t&&t<g.e){const c=tafCat(g.f.vis!=null?g.f.vis:st.vis,g.f.clouds?tafCeil(g.f.clouds):ceil);
+    if(CAT_RANK[c]<=CAT_RANK[cat])return;
+    if(g.k==="TEMPO"){if(!tempo||CAT_RANK[c]>CAT_RANK[tempo])tempo=c}else if(!prob||CAT_RANK[c]>CAT_RANK[prob]){prob=c;probP=g.p||null}}});
+  return{wind:st.wind||null,vis:st.vis,ceil,cat,tempo,prob,probP,wx:st.wx||[]}}
 /* ---- formatting ---- */
 function fcwTime(ms,tz,o){try{return new Date(ms).toLocaleString("en-US",Object.assign({timeZone:tz||"UTC"},o))}catch(e){return new Date(ms).toLocaleString("en-US",Object.assign({timeZone:"UTC"},o))}}
 const fcwVis=v=>v==null?"—":v>=6.5?"6+ sm":(v<1?(Math.round(v*4)/4).toString().replace(/^0/,""):Math.round(v*10)/10)+" sm";
@@ -3310,7 +3397,7 @@ function fcwHtml(apt){const icao=S(apt.icao_code),lat=N(apt.pos_lat),lon=N(apt.p
   const table=`<div class="fc-wrap" role="region" aria-label="Hourly forecast" tabindex="0"><table class="fc-t"><tbody>
     <tr class="fc-tm">${th("")}${cols.map(c=>{const d=dayLbl(c),nd=d!==lastDay;lastDay=d;return `<td class="${c.now?"now":""}${nd?" nd":""}">${nd?`<span class="fc-day">${esc(d)}</span>`:""}<b>${c.now?"Now":esc(fcwTime(c.t,tz,{hour:"numeric"}).replace(" ",""))}</b><small>${new Date(c.t).toISOString().slice(11,13)}00Z</small></td>`}).join("")}</tr>
     ${row(th(""),c=>wIco(wmoKind(c.h.code,!!c.h.day),26),"fc-ic")}
-    ${row(th("Category"),c=>c.ta?`<b class="${c.ta.cat}">${c.ta.cat}</b>${c.ta.tempo?`<small class="${c.ta.tempo}">TEMPO ${c.ta.tempo}</small>`:""}`:"—")}
+    ${row(th("Category"),c=>c.ta?`<b class="${c.ta.cat}">${c.ta.cat}</b>${c.ta.tempo?`<small class="${c.ta.tempo}">TEMPO ${c.ta.tempo}</small>`:""}${c.ta.prob&&!c.ta.tempo?`<small class="${c.ta.prob}">PROB${c.ta.probP||""} ${c.ta.prob}</small>`:""}`:"—")}
     ${row(th("Ceiling","ft"),c=>c.ta?(c.ta.ceil==null?`<span class="${c.ta.cat}">None</span>`:`<span class="${c.ta.cat}">${fmt(c.ta.ceil)}</span>`):"—")}
     ${row(th("Visibility"),c=>`<span class="${c.ta?c.ta.cat:""}">${fcwVis(c.vis)}</span>`)}
     ${row(th("Wind","kt"),c=>fcwWind(c.w))}
@@ -3362,7 +3449,7 @@ function wrComp(e,m){const w=m&&m.wind;if(w&&w.spd===0&&!w.gust)return"Calm";if(
 {const _wd=wxDetail;wxDetail=function(role,label,apt,metar,taf){let s=_wd(role,label,apt,metar,taf);const icao=S(apt.icao_code);if(!icao||!vam.url)return s;
   if(!AS.data[icao]){if(typeof asLoad==="function")asLoad(icao);
     /* redraw once the runways are in */
-    if(!WR.poll[icao]){let n=0;WR.poll[icao]=setInterval(()=>{if(AS.data[icao]||++n>25){clearInterval(WR.poll[icao]);if(AS.data[icao]&&cur==="wx")render()}},1200)}return s}
+    if(!WR.poll[icao]){let n=0;WR.poll[icao]=setInterval(()=>{if(AS.data[icao]||++n>25){clearInterval(WR.poll[icao]);delete WR.poll[icao];if(AS.data[icao]&&cur==="wx")render()}},1200)}return s}
   const D=wrData(icao);if(!D||!D.rw.length)return s;const m=decodeMetar(metar),e=wrPick(icao,D,m,apt.plan_rwy);if(!e)return s;WR.last=WR.last||{};WR.last[icao]={m,plan:apt.plan_rwy};
   const pair=D.rw.find(x=>x.es.some(z=>z.id===e.id)),other=pair&&pair.es.find(z=>z.id!==e.id);
   /* the wind rose with the runway */
@@ -3534,7 +3621,7 @@ const CH={icao:null,data:{},loading:{},err:{},sel:null,doc:null,page:1,pages:1,z
 const CH_ORDER=["Airport diagram","Hot spots","LAHSO","Departures","Arrivals","Approaches","Minimums","Other"];
 function chApts(){const x=O();const a=[["DEP",S(x.o.icao_code)],["DEST",S(x.d.icao_code)],["ALTN",S(x.a.icao_code)]].filter(q=>q[1]);return a}
 function chLoad(icao,force){if(!vam.url||!icao)return;if(!force&&(CH.data[icao]||CH.loading[icao]))return;CH.loading[icao]=true;CH.err[icao]=null;
-  vamGet("/api/efb/charts?icao="+encodeURIComponent(icao)).then(j=>{CH.data[icao]=j}).catch(e=>{CH.err[icao]=e.message}).finally(()=>{CH.loading[icao]=false;if(cur==="charts")render()})}
+  vamGet("/api/efb/charts?icao="+encodeURIComponent(icao)).then(j=>{CH.data[icao]=j}).catch(e=>{CH.err[icao]=e.message}).finally(()=>{CH.loading[icao]=false;if(cur==="charts")renderSoon()})}
 let pdfLib=null;function loadPdfJs(){if(pdfLib)return pdfLib;const add=src=>new Promise((res,rej)=>{const sc=document.createElement("script");sc.src=src;sc.onload=res;sc.onerror=()=>rej(new Error("Chart viewer couldn’t load"));document.head.appendChild(sc)});
   pdfLib=add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js").then(()=>add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js")).then(()=>window.pdfjsLib).catch(e=>{pdfLib=null;throw e});return pdfLib}
 function chDrop(){if(typeof CHZ!=="undefined")CHZ.gen++;if(CH.task){try{CH.task.cancel()}catch(e){}CH.task=null}ovDocFree(CH.doc);CH.doc=null}
@@ -5209,24 +5296,27 @@ window.addEventListener("hashchange",()=>{if(location.hash==="#wx")wxlSync()});
    weather at the airport nearest your aircraft (the nearest one that reports a METAR), with how far it is. It follows
    the aircraft as it flies, has the location arrow in the iPhone's dots, and is gone once the flight ends. The airport
    list is the EFB's own (the one the map uses), so nothing new is asked of the server. */
-const WXP={f:null,at:0,busy:false,near:null,look:{},tm:0};
+const WXP={f:null,at:0,busy:false,near:null,look:{},tm:0,gen:0};
 const wxpNm=(a,b,c,d)=>{const r=Math.PI/180,x=Math.sin((c-a)*r/2),y=Math.sin((d-b)*r/2),h=x*x+Math.cos(a*r)*Math.cos(c*r)*y*y;return 3440.065*2*Math.asin(Math.min(1,Math.sqrt(h)))};
 function wxpPos(){const f=WXP.f;if(!f)return null;const la=N(f.lat),lo=N(f.lon);return la!=null&&lo!=null?{la,lo,f}:null}
 /* the live flight: the checklist's poll when it is fresh, else our own (every 30 s while Weather is open) */
+/* Dec 2026 (P1): each poll has its number (WXP.gen): an answer of an older one (the live list, an airport's METAR
+   lookup) never overwrites the aircraft's newer position, and its callbacks do nothing */
 function wxpPoll(){if(!vam.url||!vam.user)return;
-  if(typeof CLP!=="undefined"&&CLP.at&&Date.now()-CLP.at<40000){WXP.f=CLP.flight||null;WXP.at=CLP.at;wxpNear();return}
-  if(WXP.busy)return;WXP.busy=true;const lt=typeof MAP!=="undefined"?liveTicket():null;
-  vamGet("/api/efb/live",15000).then(j=>{const L=(j&&j.flights)||[],me=vam.user.toLowerCase();WXP.f=L.find(q=>q.pilot&&q.pilot.toLowerCase()===me)||null;WXP.at=Date.now();if(lt)livePut(lt,L)})
-    .catch(()=>{}).finally(()=>{WXP.busy=false;wxpNear()})}
+  if(typeof CLP!=="undefined"&&CLP.at&&Date.now()-CLP.at<40000){WXP.gen++;WXP.f=CLP.flight||null;WXP.at=CLP.at;wxpNear();return}
+  if(WXP.busy)return;const g=++WXP.gen;WXP.busy=true;const lt=typeof MAP!=="undefined"?liveTicket():null;
+  vamGet("/api/efb/live",15000).then(j=>{const L=(j&&j.flights)||[],me=vam.user.toLowerCase();if(lt)livePut(lt,L);if(g!==WXP.gen)return;WXP.f=L.find(q=>q.pilot&&q.pilot.toLowerCase()===me)||null;WXP.at=Date.now()})
+    .catch(()=>{}).finally(()=>{WXP.busy=false;if(g===WXP.gen)wxpNear()})}
 /* the nearest airport that has a METAR */
 function wxpNear(){const p=wxpPos(),was=WXP.near&&WXP.near.icao+":"+Math.round(WXP.near.nm/5);
   if(!p){WXP.near=null}else if(typeof APTS==="undefined"||!APTS.a){if(typeof aptsLoad==="function")aptsLoad("a");clearTimeout(WXP.tm);WXP.tm=setTimeout(wxpNear,1500);return}
   else{const c=[];for(const r of APTS.a){if(!/^[A-Z]{4}$/.test(r[0]))continue;const d=Math.abs(r[3]-p.la);if(d>12)continue;c.push([wxpNm(p.la,p.lo,r[3],r[4]),r])}
     c.sort((a,b)=>a[0]-b[0]);let pick=null;
     for(const[nm,r]of c.slice(0,6)){const icao=r[0],L=WXP.look[icao];
-      if(L==null){WXP.look[icao]="busy";vamGet("/api/efb/airport?icao="+icao,20000).then(j=>{WXP.look[icao]=j&&j.metar&&j.metar.raw?"ok":"none";if(j&&j.airport){if(typeof AS!=="undefined")AS.data[icao]=j;FCW.taf[icao]={at:Date.now(),raw:j.taf&&j.taf.raw||null,metar:j.metar&&j.metar.raw||null}}})
-        .catch(()=>{WXP.look[icao]="none"}).finally(()=>wxpNear());break}
-      if(L==="busy")break;if(L==="ok"){pick={icao,nm,name:r[2]};break}}
+      if(L==null){const g=WXP.gen;WXP.look[icao]="busy";vamGet("/api/efb/airport?icao="+icao,20000).then(j=>{WXP.look[icao]=j&&j.metar&&j.metar.raw?"ok":"none";if(j&&j.airport){if(typeof AS!=="undefined")AS.data[icao]=j;FCW.taf[icao]={at:Date.now(),raw:j.taf&&j.taf.raw||null,metar:j.metar&&j.metar.raw||null}}})
+        .catch(()=>{WXP.look[icao]="none"}).finally(()=>{if(g===WXP.gen)wxpNear()});break}
+      /* still being looked up (perhaps by an older poll, whose answer is not acted on): look again shortly */
+      if(L==="busy"){clearTimeout(WXP.tm);WXP.tm=setTimeout(wxpNear,1500);break}if(L==="ok"){pick={icao,nm,name:r[2]};break}}
     if(pick)WXP.near=pick;else if(!c.length)WXP.near=null}
   const now=WXP.near&&WXP.near.icao+":"+Math.round(WXP.near.nm/5);/* opened on the aircraft last time: back to it as soon as it is known again */
   if(now&&!was&&store.get("wxSel")==="POS")wxSel="POS";if(now!==was&&cur==="wx")render()}
@@ -5434,15 +5524,28 @@ function hotLook(){const t=HOT[WI.fl||"t1a"],oat=WI.oat,c=WI.cond||"sl";if(oat==
   if(c==="smra")notes.push("For very light or light snow mixed with light rain or drizzle, use light freezing rain times.");
   return{v,band,conc,notes}}
 const wiHM=m=>Math.floor(m/60)+":"+String(m%60).padStart(2,"0");
-/* suggest a condition from a METAR's present weather */
-function hotFromMetar(raw){const r=" "+String(raw||"").split(/ RMK /)[0]+" ";
+/* Dec 2026 (P1): snowfall intensity from the prevailing visibility (statute miles), FAA holdover time guidelines Table 57:
+   the visibility at or below which snow is heavy, moderate, light (above the last: very light), in darkness or daylight,
+   at −1 °C and below or above. The METAR's own -SN / SN / +SN is only a floor: -SN with 1/4 SM is heavy snow (no holdover
+   time), not light. With no lighting known, darkness (the heavier reading); no temperature, −1 °C and below (likewise). */
+const HOT_SN={dark:{cold:[1,2.5,4],warm:[.75,1.5,3]},day:{cold:[.5,1,2.5],warm:[.375,.875,2]}};
+function hotSnow(vis,temp,day){if(vis==null||!isFinite(vis))return null;const t=HOT_SN[day?"day":"dark"][temp!=null&&temp>-1?"warm":"cold"];
+  return vis<=t[0]?"heavy":vis<=t[1]?"sm":vis<=t[2]?"sl":"svl"}
+/* suggest a condition from a METAR's present weather (apt: the airport, for daylight at its position now) */
+function hotFromMetar(raw,apt){const r=" "+String(raw||"").split(/ RMK /)[0]+" ";
   if(/ (\+|)FZRA| PL| GR| GS|\+SN|\+SG/.test(r)&&!/ -FZRA/.test(r))return"oth";if(/ -FZRA/.test(r))return"lfzra";if(/FZDZ/.test(r))return"fzdz";
-  if(/(SN|SG|PL)\S*RA|RA\S*SN/.test(r))return"smra";if(/ (-|)(SN|SG) /.test(r)&&/FZFG/.test(r))return"snfg";if(/ -SN| -SG/.test(r))return"sl";if(/ SN | SG /.test(r))return"sm";if(/FZFG|IC /.test(r))return"fzfg";return null}
+  if(/(SN|SG|PL)\S*RA|RA\S*SN/.test(r))return"smra";if(/ (-|)(SN|SG) /.test(r)&&/FZFG/.test(r))return"snfg";
+  const light=/ -SN| -SG/.test(r),mod=/ SN | SG /.test(r);
+  if(light||mod){let m=null;try{m=decodeMetar(raw)}catch(e){}
+    let day=false;try{const la=N(apt&&apt.pos_lat),lo=N(apt&&apt.pos_long);if(la!=null&&lo!=null&&typeof bpSunAlt==="function")day=bpSunAlt(la,lo,Date.now())>0}catch(e){}
+    const by=m?hotSnow(m.visSM,m.temp,day):null,rank={svl:0,sl:1,sm:2,heavy:3},rep=mod?"sm":"sl",k=by&&rank[by]>rank[rep]?by:rep;
+    return k==="heavy"?"oth":k}
+  if(/FZFG|IC /.test(r))return"fzfg";return null}
 function wiPrefill(){const x=O(),W=wxFor(x),dep=W.find(a=>a[1]==="DEP"),dst=W.find(a=>a[1]==="DEST"),mr=dep?String(dep[3]||""):"";
-  if(WI._for===x.id){if(WI._mr===mr)return;WI._mr=mr;const md=dep&&decodeMetar(dep[3]),sug=dep&&hotFromMetar(dep[3]);
+  if(WI._for===x.id){if(WI._mr===mr)return;WI._mr=mr;const md=dep&&decodeMetar(dep[3]),sug=dep&&hotFromMetar(dep[3],dep[2]);
     if(md&&md.temp!=null&&WI.oat===WI._ao)WI.oat=WI._ao=md.temp;if(sug&&WI.cond===WI._ac)WI.cond=WI._ac=sug;wiSave();return}
   WI._for=x.id;WI._mr=mr;
-  const md=dep&&decodeMetar(dep[3]);if(md&&md.temp!=null)WI.oat=WI._ao=md.temp;const sug=dep&&hotFromMetar(dep[3]);if(sug)WI.cond=WI._ac=sug;
+  const md=dep&&decodeMetar(dep[3]);if(md&&md.temp!=null)WI.oat=WI._ao=md.temp;const sug=dep&&hotFromMetar(dep[3],dep[2]);if(sug)WI.cond=WI._ac=sug;
   const t=S(x.ac.icaocode);if(t&&!WI.fl)WI.fl=/^A35/.test(t)?"t1c":"t1a";
   const ma=dst&&decodeMetar(dst[3]);if(dst){WI.ad=S(dst[2].icao_code);const el=N(dst[2].elevation);if(el!=null)WI.elev=el;if(ma&&ma.temp!=null)WI.tad=ma.temp}wiSave()}
 function wiColdCalc(){const el=N(WI.elev),t=N(WI.tad);const ok=el!=null&&t!=null;let isa="Enter the aerodrome elevation and temperature.";if(ok){const dev=t-(15-1.98*el/1000);isa=`ISA ${dev>=0?"+":"−"}${Math.abs(dev).toFixed(0)} °C`+(t>0?" · no correction above 0 °C":"")}
@@ -5529,10 +5632,19 @@ const muTracks=()=>MU.list.concat(MU.local);
 const muFmt=s=>{if(!isFinite(s)||s<0)return "0:00";s=Math.floor(s);return Math.floor(s/60)+":"+pad(s%60)};
 function muName(n){n=String(n||"").split("/").pop().replace(/\.[a-z0-9]{2,4}$/i,"").replace(/_/g," ").trim();const m=n.match(/^(.+?)\s+-\s+(.+)$/);return m?{artist:m[1],title:m[2]}:{artist:"",title:n||"Untitled"}}
 /* IndexedDB for tracks added on this device */
-function muDb(){return new Promise((res,rej)=>{try{const r=indexedDB.open("polaris-efb-music",1);r.onupgradeneeded=()=>r.result.createObjectStore("tracks",{keyPath:"id"});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}})}
-async function muDbAll(){try{const db=await muDb();return await new Promise((res,rej)=>{const q=db.transaction("tracks").objectStore("tracks").getAll();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>rej(q.error)})}catch(e){return []}}
-async function muDbPut(rec){const db=await muDb();return new Promise((res,rej)=>{const tx=db.transaction("tracks","readwrite");tx.objectStore("tracks").put(rec);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
-async function muDbDel(id){try{const db=await muDb();await new Promise(res=>{const tx=db.transaction("tracks","readwrite");tx.objectStore("tracks").delete(id);tx.oncomplete=res;tx.onerror=res})}catch(e){}}
+/* Dec 2026 (P2): one connection to the music store for the page (it was opened again for every read and write and
+   never closed). Another tab upgrading the store (versionchange) closes it here, as does the browser; the next use
+   opens it again. */
+let MU_DB=null;
+function muDb(){if(MU_DB)return MU_DB;const p=MU_DB=new Promise((res,rej)=>{try{const r=indexedDB.open("polaris-efb-music",1);r.onupgradeneeded=()=>r.result.createObjectStore("tracks",{keyPath:"id"});
+    r.onsuccess=()=>{const db=r.result;db.onversionchange=()=>{try{db.close()}catch(e){}if(MU_DB===p)MU_DB=null};db.onclose=()=>{if(MU_DB===p)MU_DB=null};res(db)};
+    r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
+  p.catch(()=>{if(MU_DB===p)MU_DB=null});return p}
+/* a transaction on the kept connection, or on a new one when that one has been closed meanwhile */
+async function muTx(mode){const db=await muDb();try{return db.transaction("tracks",mode)}catch(e){if(MU_DB)try{(await MU_DB).close()}catch(x){}MU_DB=null;return (await muDb()).transaction("tracks",mode)}}
+async function muDbAll(){try{const tx=await muTx("readonly");return await new Promise((res,rej)=>{const q=tx.objectStore("tracks").getAll();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>rej(q.error)})}catch(e){return []}}
+async function muDbPut(rec){const tx=await muTx("readwrite");return new Promise((res,rej)=>{tx.objectStore("tracks").put(rec);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
+async function muDbDel(id){try{const tx=await muTx("readwrite");await new Promise(res=>{tx.objectStore("tracks").delete(id);tx.oncomplete=res;tx.onerror=res})}catch(e){}}
 async function muLoad(force){if(MU.loading||(MU.loaded&&!force))return;MU.loading=true;
   try{const r=await fetch("music/tracks.json",{cache:"no-store"});if(r.ok){const j=await r.json();const arr=Array.isArray(j)?j:(j.tracks||[]);
       MU.list=arr.filter(t=>t&&S(t.src)).map((t,i)=>{const n=muName(t.src);return{id:"p"+i,title:S(t.title)||n.title,artist:S(t.artist)||n.artist||"Polaris Airways",album:S(t.album)||"Polaris Sound",src:S(t.src),cover:S(t.cover),from:"polaris"}});MU.manifest="ok"}
@@ -5601,16 +5713,23 @@ function muWidget(){const t=muCur(),on=!!muA.dataset.src&&!muA.paused;
 
 const OD={pen:false,tool:"pen",col:store.get("odInkCol","red")||"red",undo:[],pencil:!!store.get("odPencil",false),finger:store.get("odFinger",null)||(store.get("odPencil",false)?"scroll":"write"),fs:+store.get("odFs",13)||13,night:store.get("odNight",null),q:"",hits:0,at:0,cacheId:null,html:""};
 const odNight=()=>OD.night!=null?!!OD.night:false;
+/* Dec 2026 (P2): also gone are the elements whose content a browser reads as raw text or markup again (noscript,
+   noembed, noframes, xmp, plaintext) and media that loads by itself; every inline style (the page's own styles set the
+   look); and every picture from elsewhere (a remote <img> tells another site who opened the plan, and when): only
+   pictures inside the plan (data:image/) or from this site stay */
+const OD_DROP="script,style,iframe,frame,frameset,object,embed,applet,form,input,button,select,textarea,link,meta,base,svg,math,template,noscript,noembed,noframes,xmp,plaintext,video,audio,source,track,picture,portal";
+const odImgOk=src=>{const s=String(src||"").trim();if(!s)return false;if(/^data:image\//i.test(s))return true;
+  try{const u=new URL(s,location.href);return /^https?:$/.test(u.protocol)&&u.origin===location.origin}catch(e){return false}};
 function odClean(raw){try{const doc=new DOMParser().parseFromString(String(raw||""),"text/html");
-    doc.querySelectorAll("script,style,iframe,frame,object,embed,form,input,button,link,meta,base,svg,math,template").forEach(n=>n.remove());
-    doc.body.querySelectorAll("*").forEach(n=>{[...n.attributes].forEach(a=>{const k=a.name.toLowerCase(),v=a.value.trim();
-      if(k.startsWith("on")||k==="style"&&/expression|url\(/i.test(v)||k==="srcset")n.removeAttribute(a.name);
-      else if((k==="href"||k==="src")&&!/^https?:\/\//i.test(v))n.removeAttribute(a.name)});
+    doc.querySelectorAll(OD_DROP).forEach(n=>n.remove());
+    doc.body.querySelectorAll("*").forEach(n=>{const img=n.tagName==="IMG";[...n.attributes].forEach(a=>{const k=a.name.toLowerCase(),v=a.value.trim();
+      if(k.startsWith("on")||k==="style"||k==="srcset"||k==="background"||k==="poster"||k==="ping"||k==="formaction"||k==="lowsrc"||k==="dynsrc"||k.indexOf(":")>=0)n.removeAttribute(a.name);
+      else if((k==="href"||k==="src")&&!/^https?:\/\//i.test(v)&&!(img&&k==="src"&&/^data:image\//i.test(v)))n.removeAttribute(a.name)});
       if(n.tagName==="A"){n.setAttribute("target","_blank");n.setAttribute("rel","noopener noreferrer")}
-      if(n.tagName==="IMG"){n.setAttribute("loading","lazy");n.setAttribute("referrerpolicy","no-referrer")}});
+      if(img){if(!odImgOk(n.getAttribute("src"))){n.remove();return}n.setAttribute("loading","lazy");n.setAttribute("referrerpolicy","no-referrer")}});
     return doc.body.innerHTML}catch(e){return ""}}
 function odHtml(){const id=O().id;if(OD.cacheId!==id){OD.cacheId=id;OD.undo=[];const t=ofp.text||{};OD.html=t.plan_html?odClean(S(t.plan_html)):""}return OD.html}
-const odPdf=()=>ofp.files&&S(ofp.files.directory)&&ofp.files.pdf&&S(ofp.files.pdf.link)?safeHttps(S(ofp.files.directory)+S(ofp.files.pdf.link))||"":"";
+const odPdf=()=>ofp.files&&S(ofp.files.directory)&&ofp.files.pdf&&S(ofp.files.pdf.link)?safeHttps(S(ofp.files.directory)+S(ofp.files.pdf.link),"simbrief.com")||"":"";
 V.ofpdoc=()=>{if(ofp._sample)return `<div style="padding:24px 16px;max-width:760px;margin:0 auto">${sampleNote()}</div>`;
   const x=O(),h=odHtml(),pdf=odPdf();
   return `<div class="od ${odNight()?"night":""} ${OD.pen?"inking":""}" id="odRoot" style="--odfs:${OD.fs}px;--odfsn:${OD.fs}">
@@ -6501,12 +6620,12 @@ function npHtml(){const kind=NP.kind,ic=npIcao(kind),d=NP.data[ic]||(NP.data[ic]
   if(!d)return head+`<div class="fp-body np-body">${npEmpty(ic)}</div>`;
   const {from,other}=npRows(kind,d,R),route=new Set(rePts().map(q=>q.n)),con=from.filter(r=>route.has(npEnd(kind,r))).length;
   const rws=(d.rw||[]).map(r=>r.n).sort();
-  const sel=`<label class="np-rw"><select data-nprw aria-label="Runway">${rws.map(n=>`<option value="${n}"${n===R?" selected":""}>RW${n}</option>`).join("")}${R&&!rws.includes(R)?`<option value="${esc(R)}" selected>RW${esc(R)}</option>`:""}</select></label>`;
+  const sel=`<label class="np-rw"><select data-nprw aria-label="Runway">${rws.map(n=>`<option value="${esc(n)}"${n===R?" selected":""}>RW${esc(n)}</option>`).join("")}${R&&!rws.includes(R)?`<option value="${esc(R)}" selected>RW${esc(R)}</option>`:""}</select></label>`;
   const top=`<div class="np-top"><span class="np-cnt"><b>${from.length}</b> ${from.length===1?W[0]:W[1]}${con?` · ${con} ${kind==="sid"?(con===1?"joins":"join"):(con===1?"starts on":"start on")} your route`:""}</span>${sel}</div>`;
   const cur=rpGet(),orig=cur[kind]==null&&kind!=="app"?rpOrig(kind):"",row=(r)=>{const on=cur[kind]!=null?cur[kind]===(kind==="app"?r.p.id:r.p.n)&&(cur[kind+"T"]||"")===(r.t||r.p.nf||"")&&(!cur[kind+"Rwy"]||cur[kind+"Rwy"]===r.r):orig===r.p.n&&r.r===R,hot=NP.sel===r.k||NP.hov===r.k,open=NP.open===r.k,ch=npChart(kind,r.p.n);
-    return `<div class="np-row${hot?" hot":""}${on?" cur":""}" data-npk="${r.k}" style="--c:${r.col}"><div class="np-rh"><i class="np-dot"></i><b>${esc(r.p.n)}</b>${on?'<em class="np-on">In route</em>':route.has(npEnd(kind,r))?'<em class="np-join">Joins route</em>':""}
-      <span class="np-bt">${ch?`<button data-npch="${r.k}" aria-label="Chart">${npI("chart")}</button>`:""}<button data-npinfo="${r.k}" aria-label="Legs" aria-expanded="${open}">${npI("info")}</button></span></div>
-      <div class="np-rd"><div><small>Transition</small><span>${esc(r.t||r.p.nf||(kind==="app"?"Vectors":"–"))}</span></div><div><small>Runway</small><span>${r.r&&r.r!=="ALL"?"RW"+esc(r.r):"All"}</span></div><button class="np-add" data-npadd="${r.k}">${on?"Added":"+ Add to route"}</button></div>
+    return `<div class="np-row${hot?" hot":""}${on?" cur":""}" data-npk="${esc(r.k)}" style="--c:${esc(r.col)}"><div class="np-rh"><i class="np-dot"></i><b>${esc(r.p.n)}</b>${on?'<em class="np-on">In route</em>':route.has(npEnd(kind,r))?'<em class="np-join">Joins route</em>':""}
+      <span class="np-bt">${ch?`<button data-npch="${esc(r.k)}" aria-label="Chart">${npI("chart")}</button>`:""}<button data-npinfo="${esc(r.k)}" aria-label="Legs" aria-expanded="${open}">${npI("info")}</button></span></div>
+      <div class="np-rd"><div><small>Transition</small><span>${esc(r.t||r.p.nf||(kind==="app"?"Vectors":"–"))}</span></div><div><small>Runway</small><span>${r.r&&r.r!=="ALL"?"RW"+esc(r.r):"All"}</span></div><button class="np-add" data-npadd="${esc(r.k)}">${on?"Added":"+ Add to route"}</button></div>
       ${open?npLegHtml(kind,r,d):""}</div>`};
   const src=d.src==="sim"?`From ${esc(npSimName())}`:d.src==="server"?"From your simulator (kept on the EFB server)":"From your simulator (on this device)";
   return head+`<div class="fp-body np-body">${top}<h4>${W[3]} RW${esc(R||"–")}</h4>${from.length?from.map(row).join(""):`<p class="np-none">No ${W[1]} ${kind==="sid"?"from":"to"} this runway.</p>`}
@@ -6551,7 +6670,7 @@ function npSvg(P,w,h){if(!NP.kind||!npOk()||cur!=="map")return"";const kind=NP.k
     const t=npLab(r),tw=t.length*7.6+12,th=19;let bx=end.xy[0]+8,by=end.xy[1]-th-6;
     for(const [dx,dy] of [[0,0],[-tw-16,0],[0,th+14],[-tw-16,th+14],[0,-th-4],[0,2*th+18]]){const b=[bx+dx,by+dy,bx+dx+tw,by+dy+th];if(!hit(b)){bx+=dx;by+=dy;break}}
     boxes.push([bx,by,bx+tw,by+th]);
-    labs+=`<g class="npb${on?" on":""}${dim?" dim":""}" data-npk="${r.k}"><rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${tw.toFixed(1)}" height="${th}" rx="3" style="fill:${on?r.col:"rgba(10,14,24,.88)"};stroke:${r.col}"/><text x="${(bx+tw/2).toFixed(1)}" y="${(by+13.5).toFixed(1)}" style="fill:${on?"#0B0F17":r.col}">${esc(t)}</text></g>`}
+    labs+=`<g class="npb${on?" on":""}${dim?" dim":""}" data-npk="${esc(r.k)}"><rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${tw.toFixed(1)}" height="${th}" rx="3" style="fill:${on?r.col:"rgba(10,14,24,.88)"};stroke:${r.col}"/><text x="${(bx+tw/2).toFixed(1)}" y="${(by+13.5).toFixed(1)}" style="fill:${on?"#0B0F17":r.col}">${esc(t)}</text></g>`}
   for(const [n,{o,on}] of fixes){const [X,Y]=o.xy;if(X<-10||Y<-10||X>w+10||Y>h+10)continue;dots+=`<path class="npf${on?" on":""}" d="M${X.toFixed(1)} ${(Y-4.5).toFixed(1)}l4 7h-8z"/>`;
     if(on||MAP.z>=8.5){const b=[X+6,Y-6,X+6+n.length*6.6,Y+6];if(!hit(b)){boxes.push(b);dots+=`<text class="npt${on?" on":""}" x="${(X+7).toFixed(1)}" y="${(Y+4).toFixed(1)}">${esc(n)}${on?npAltLab(o.q):""}</text>`}}}
   return `<g class="npg">${lines}${dots}${labs}</g>`}
@@ -6621,7 +6740,7 @@ document.addEventListener("click",e=>{if(!NP.kind)return;const t=e.target;const 
   const inf=t.closest("[data-npinfo]");if(inf){NP.open=NP.open===inf.dataset.npinfo?null:inf.dataset.npinfo;NP.sel=inf.dataset.npinfo;npRefresh();return}
   const ch=t.closest("[data-npch]");if(ch){const r=find(ch.dataset.npch),p=r&&npChart(kind,r.p.n);if(p&&typeof ovOpen==="function"){const ic=npIcao(kind),cd=CH.data[ic];ovOpen({name:p.c.name,pdf:p.c.pdf,group:p.c.group},ic,cd&&cd.cycle)}return}
   const row=t.closest("[data-npk]");if(row&&(row.closest(".fppanel")||row.closest("#mapSvg"))){const k=row.dataset.npk;NP.sel=NP.sel===k?null:k;
-    if(NP.sel&&d){const r=find(k);if(r)npFit(npPath(kind,r,d))}npRefresh();if(row.closest("#mapSvg")){const el=document.querySelector(`.fppanel [data-npk="${k}"]`);if(el)el.scrollIntoView({block:"nearest",behavior:"smooth"})}}});
+    if(NP.sel&&d){const r=find(k);if(r)npFit(npPath(kind,r,d))}npRefresh();if(row.closest("#mapSvg")){const el=[...document.querySelectorAll(".fppanel [data-npk]")].find(x=>x.dataset.npk===k);if(el)el.scrollIntoView({block:"nearest",behavior:"smooth"})}}});
 document.addEventListener("change",e=>{const s=e.target.closest("[data-nprw]");if(!s||!NP.kind)return;NP.rwy[NP.kind]=s.value;NP.sel=null;NP.hov=null;NP.open=null;npFitSoon=1;npRefresh()});
 /* the row under the pointer is drawn bold (a mouse; on a touch screen a tap selects) */
 document.addEventListener("pointerover",e=>{if(!NP.kind||e.pointerType==="touch")return;const r=e.target.closest(".fppanel [data-npk]");const k=r?r.dataset.npk:null;if(k!==NP.hov){NP.hov=k;document.querySelectorAll(".fppanel .np-row").forEach(el=>el.classList.toggle("hot",el.dataset.npk===k||el.dataset.npk===NP.sel));reRedraw()}});
@@ -6699,7 +6818,7 @@ function mailLoad(force){if(!vam.url||MAIL.loading)return;if(!force&&Date.now()-
        /* forget read/trash marks of messages that no longer exist (only when both lists came in) */
        if(MAIL.notes&&MAIL.pm&&!MAIL.err&&!MAIL.pmErr){const ids=new Set(MAIL.list.map(m=>m.id));["mailRead","mailTrash"].forEach(k=>{const s=mailSet(k),n=[...s].filter(id=>ids.has(id));if(n.length!==s.size)store.set(k,n)})}
        if(MAIL.sel&&!MAIL.list.some(m=>m.id===MAIL.sel))MAIL.sel=null;mailNotify()})
-    .finally(()=>{clearTimeout(tm);MAIL.loading=false;MAIL.at=Date.now();if(cur==="mail"){if(!mailBusy()){MAIL.stale=false;render()}else MAIL.stale=true}else renderHome()})}
+    .finally(()=>{clearTimeout(tm);MAIL.loading=false;MAIL.at=Date.now();if(cur==="mail"){if(!mailBusy()){MAIL.stale=false;renderSoon()}else MAIL.stale=true}else if(!cur)renderHome()})}
 /* typing a message: a background refresh must not redraw the page under the pilot's fingers */
 function mailBusy(){const a=document.activeElement;return !!MAIL.compose||!!(a&&a.closest&&a.closest(".pm-reply,.pm-search"))}
 /* the people a conversation is with, as the pilot sees them */
@@ -6718,7 +6837,8 @@ const pmPost=(p,b)=>fetch(vam.url.replace(/\/+$/,"")+p,{method:"POST",headers:{"
 /* tell the server which messages of a conversation were read (or not) */
 function pmMark(row,read){if(!row||!row.conv)return;const ids=row.msgs.filter(m=>!m.out&&(read?!m.read:true)).map(m=>m.id);const sel=read?ids:ids.slice(-1);if(!sel.length)return;
   row.msgs.forEach(m=>{if(sel.includes(m.id))m.read=read});pmPost("/api/efb/pm/state",{ids:sel,read}).catch(()=>{})}
-setTimeout(()=>mailLoad(true),1500);setInterval(()=>mailLoad(),60000);
+/* Dec 2026 (P1): no background refresh while the EFB is hidden (coming back to the front refreshes at once, below) */
+setTimeout(()=>mailLoad(true),1500);setInterval(()=>{if(!document.hidden)mailLoad()},60000);
 
 document.addEventListener("visibilitychange",()=>{if(!document.hidden){mailLoad();setTimeout(mailNotify,600)}});
 {const _b=badge;badge=function(id){if(id==="mail"){const n=mailUnread();return n?`<span class="badge" aria-label="${n} unread">${n>99?"99+":n}</span>`:""}return _b(id)}}
@@ -7137,7 +7257,7 @@ html.x-in[data-xapp="mail"] body,html.x-in[data-xapp="mail"] body::before,html.x
    the first few kilobytes of the page are read, then the download is cancelled. Checked 20 s after start, every 10 min,
    and when the EFB comes back to the front. A newer build lights a badge on Settings and General; Update reloads it. */
 const UPD={build:null,at:0,busy:false,err:null,alerted:null};
-const UPD_LOG=[["Dec 13, 2026",["Map › 3D: your aircraft, and the one the Preview flies, is now a 3D Polaris A350-900 or A321neo in the Teal Ribbon livery, on the terrain at its height, turned, pitched and banked as in the simulator, its gear, flaps, slats and spoilers moving as they do (with Polaris Navdata, worked out from the flight). Pixel shows the 3D map and the aircraft in a pixel style."]],["Dec 8, 2026",["Photos, a new app in the App Store: share screenshots from your simulator with every Polaris pilot, and see theirs, newest first. Upload up to 10 at a time from any device (each is made ready on the device, so where it was taken and the camera never leave it), add a caption, open any photo full screen, download it, and delete your own. Photos show as soon as they are uploaded; Polaris staff can take one down."]],["Dec 7, 2026",["Map: in the United States (lower 48, Alaska, Hawaii, Puerto Rico) the Satellite base map turns into NAIP aerial photos (USDA, from USGS The National Map) as you zoom in close, up to four times sharper than Sentinel-2; everywhere else it stays Sentinel-2."]],["Nov 30, 2026",["GSX: once boarding is complete, the passengers actually boarded set the final weights (Download › Fuel & weights, the Overview load sheet, the final loadsheet message, the V speeds and the Backup PFD bugs), with the plan’s figures beside them and any limit exceeded flagged.","Notifications about your check-in, briefings and the dispatch release open Flight › Download, also when the EFB was closed.","Clock: alarms set on another device are merged with this one’s, and ring in the time zone they were set in."]],["Nov 28, 2026",["Dynamic Island: with Polaris Sound connected, the name, the UTC clock and Paused no longer run into each other on a phone; the island is a little wider for them."]],["Nov 27, 2026",["Ground › Simulator PC › Broadcast (OBS), for a flight that is streamed: with Polaris Navdata 1.7, OBS Studio on the simulator PC links to the Operations broadcast desk, where the director switches OBS’s scenes and sees what it shows. OBS’s password stays on that PC, and the desk can start or end the stream only if you allow it here.","Map: the Draw, Measure and other tool panels have a plain heading (it was spaced out like a banner and squeezed its hint), and on a phone the duty calculator’s EASA / FAA 117 switch and Weather’s Refresh are easier to tap."]],["Nov 26, 2026",["Home Screen: while arranging, drag the corner of a widget to make it small, medium or large, as on iOS. Every widget has all three sizes (the clock shows the UTC and local times from medium, the checklist more items). A long press on a widget no longer starts the system's own link drag, and a dragged widget makes room by where the widget itself is.","No more pop-up notes that only repeat a setting you just changed (Airplane Mode, push notifications, Hoppie ACARS, a small PFD on the Map, automatic block times, the cabin's chime, views and text size, the chart beside the Map, the checklist type, what a finger does on the Scratch Pad, stars, repeat, inverted bank or pitch). Notes that something failed or was not allowed stay.","Settings: on a phone the list no longer shows the last section you opened in blue, or the last row you tapped in grey.","Download: after the first tap on Clear plan, “Tap again to clear” shows in white on the red button (the words were red on red).","Charts: a chart no longer zooms out smaller than the window; Fit size is the smallest, zooming in is as before.","Map: on a phone the pinned charts strip lies on the tab bar, the full width, instead of floating above it (on an iPhone home-screen app too, where the strip and the map's buttons kept a 20 px gap).","Charts: when an airport has no charts, the note now names every State whose AIP the EFB reads, and Settings › About › Data sources lists all of their eAIPs.","Charts: AIP charts from the States' eAIPs hold up better when a site is slow or briefly down, and charts from a list opened before an amendment still open after it.","Map › ⋯ › Taxi route: type the taxi clearance (“A, B2, hold short 05L”) and the route is drawn on the airport layout, with the hold-short point and every runway crossing.","Logbook: Duty and rest, the maximum flight duty period and the rest after it under EASA ORO.FTL or FAA Part 117, with your flight time against the 28-day and yearly limits.","Logbook: Recency, your take-offs and landings in the last 90 days, at night and for each type, and when each lapses.","Map › Weather › Model weather: Convection, where thunderstorms can grow (GFS surface CAPE, less where capped by CIN)."]],["Nov 25, 2026",["Map › Profile › Wx: tap the profile for the weather at that point and altitude: wind and head- or tailwind, temperature and ISA deviation, turbulence, icing, cloud, the ground and any SIGMET.","Map › Profile: Wx lays the weather along the route over the profile: SIGMET areas from base to top, cloud, icing and turbulence (GFS model guidance), and the head- or tailwind at each level.","Calendar: VATSIM events show as one entry a day; it lists that day's events by time and region, and opens each to its airports.","Calendar: VATSIM Events, a calendar of VATSIM's own events beside Polaris's; an event's airports open on the Map.","Charts from AIP Malaysia, Sweden, Finland, the Netherlands and Denmark (with the Faroe Islands and Greenland), for signed-in pilots: every chart listed by the country's own eAIP, sorted into departures, arrivals, approaches and the rest."]],["Nov 24, 2026",["Offline pack (Flight plan › Briefing): save the EFB with this flight's charts, procedures, airport data, OFP and the map along the route, so it opens and works without internet.","Icing and Turbulence on the map (Weather › Model weather), at FL100 to FL390: icing from the temperature and cloud water, turbulence from the Ellrod index, both worked out from the GFS model as guidance.","Flight plan › Briefing has a Cruise level card: the levels around the plan's, each with its average wind, temperature and the cruise time and rough fuel compared with the plan, from the nav log's winds (or the GFS model), and the best one for the winds.","Share my flight (Map › ⋯): a link anyone can open to follow your flight on a map, with the route, the track so far, altitude and speed. It ends when you stop it or a few hours after landing.","Set departure, arrival or approach suggests the runway (from the ATIS, else the wind) and the procedure that joins your route, with a button to use it.","Draw on the map (Map › ⋯): lines, pins and text in five colours, kept with your account on all your devices.","On iPhone the strips above an app (the status bar and the row with the UTC clock) take the app’s own colour, and Operations follows the EFB’s day or night. Easier to tap: Weather’s Refresh, Convert’s units, links in text, and the days in a narrow Calendar month (a tap opens the day). Old links to Performance and Loadsheet now say where their numbers went. Music’s buttons stay grey until it has tracks.","Staff: once an administrator adds your pilot ID to you in Operations › Settings › People, Calendar shows your open tasks with a due time (a Staff tasks calendar), and Open in Operations takes you to the task.","Calendar on a wide phone: the search field has its own row again (it was squeezed beside Calendars).","Flight has its own Settings: More › Settings (and the gear in Download) opens the SimBrief account, the base map, the map layers and the ruler inside Flight, with the tab bar, instead of the EFB’s Settings app. All EFB settings is at the foot.","Swiping back from the left edge of an iPhone goes back one page inside an app, as in iOS: from a Settings section to the Settings list, in the App Store from an app’s page to the list it came from and from Partners or Apps to Today, from a mail to the mailbox, from a PIREP to the list, from a Scratch Pad page to the pages, from an ACARS message to the messages and from a chart to the list. From an app’s first page it still goes to the Home Screen.","Map: the VATSIM callsigns no longer flicker when zoomed in among busy traffic (a name keeps its place from one moment to the next), and they keep clear of the Polaris traffic names.","Map: Profile is in the tool column on the left, under Weather. The layers and weather panels are shorter: a line under a switch now only says what is happening (loading, a problem, a live count, or what to do first), and the rows no longer run into each other.","App Store: Polaris Navdata’s Download button works when the EFB opens straight on the App Store (it pointed nowhere and did nothing).","Simulator PC with FSUIPC’s WebSocket Server running but FSUIPC not connected to the simulator (MSFS 2024, say): the EFB now reads the simulator through Polaris Navdata instead of waiting for FSUIPC, so the Backup PFD, GSX and the block times work; FSUIPC still comes first once it reads the simulator.","Map and Backup PFD sounds can be turned off: Alert sounds, in Flight › Settings and Settings › Navigation (the banners still show)."]],["Nov 23, 2026",["Polaris Navdata 1.6. On your iPad, Set departure, Set arrival and the approaches now work for any airport: when the EFB server doesn’t have it yet, your simulator PC reads it from the simulator and sends it, usually within a minute (with Send to my devices on there, and the simulator running). Started with Windows, it no longer opens any window, not even for a moment; and a newer Polaris Navdata you open replaces an older one that is running. GSX’s values now come even when GSX starts after Polaris Navdata (MSFS), and X-Plane 12’s procedures read right at more airports (runways named by true heading, circling approaches, runways the data has no threshold for). Also fixed: your chart pen marks, and the procedures read on the simulator PC, now reach your other devices (the server had been refusing them).","Polaris Navdata 1.5 can send by itself: on your simulator PC, in Ground › Simulator PC, turn on Start Polaris Navdata with Windows and then Send to my devices without the EFB open here. Your iPad then has the Backup PFD, the landing rate, GSX, the block times and your flight’s SIDs, STARs and approaches with no browser open on the PC. It reads the simulator only for a plan you loaded in the last 24 hours (and stamps OUT only near its departure airport), or while a device watches the PFD. The PCs you paired are listed there, on any of your devices, each with Remove.","Polaris Navdata 1.4: choose how it runs on your simulator PC, in Ground › Simulator PC. Off (as before): the EFB starts it and it closes 10 minutes after the EFB. On, Start Polaris Navdata with Windows: it starts when you sign in to Windows, without a window, and keeps running in the background, ready for the EFB (about 0.01 W while it waits). It also looks for the simulator less often while none is running.","MSFS without FSUIPC: with Polaris Navdata 1.3 the Backup PFD, its landing rate, GSX Pro (Ground) and the block times come straight from MSFS 2020 or 2024, as they do from X-Plane 12. If you use FSUIPC, the EFB still reads it first. Polaris Navdata now runs only while the EFB does: open it once, and from then on the EFB on the simulator PC starts it when you tap in it (or with Start, in Ground, Download and Set departure); it closes by itself 10 minutes after the EFB, and reads the simulator only for what the EFB shows. On the iPad, the PFD says when the EFB on the simulator PC isn’t open.","App Store: Polaris Navdata, the program for your simulator PC, is now there to download (Today and Apps › For your simulator PC), always the newest build, with what it does for MSFS and X-Plane 12. When it is open on that PC, the App Store says whether it is up to date.","X-Plane 12: open Polaris Navdata 1.2 on the simulator PC and turn on This PC runs the simulator (Ground), and X-Plane 12.1.1 or later gives the EFB what MSFS does: the Backup PFD with the landing rate at touchdown (on your iPad too), the block times (OUT at the first movement, OFF and ON from X-Plane, IN once parked with the engines off) and, on the Map, the SIDs, STARs and approaches from X-Plane’s own navigation data (Navigraph’s in Custom Data first). Nothing to install in X-Plane, and no FSUIPC.","iPad home-screen app: the tab bar runs to the bottom of the screen. The strip iOS leaves below the page now takes the tab bar’s colour on every screen, the Map included (it was the map’s sea colour, or a grey band), and the EFB’s own home-indicator row under the bar is gone: iOS shows its own there, and the floating button still goes Home","Charts lined up by hand carry over to the next AIRAC cycle only while they are the same drawing: each alignment made by hand (yours, and those shared by Polaris pilots) keeps a print of the page it was made on, and when the cycle changes the new chart is compared with it. A chart that has been redrawn sets the old alignment aside (the EFB says so) and uses its automatic line-up if it has one; a chart that is only amended, or moved a little on the page, keeps the alignment, moved with it"]],["Nov 22, 2026",["Charts line themselves up with the runways too: an aerodrome or ground chart is matched to the runways it draws, whichever way it is turned (runway-up, magnetic north up), and goes on the Map marked “Lined up automatically with the runways” — the aerodrome charts of Hong Kong, Singapore, Heathrow, Gatwick, Oslo and Taoyuan, and most of Shanghai Pudong’s and Beijing’s ground charts. An approach chart also counts the runway it draws as one of its points, so more of them line up (most of Heathrow’s approaches, more of Bergen’s). Japan’s charts and charts that show only part of the airport are lined up by hand as before","Charts line themselves up: a chart that prints latitudes and longitudes along its frame, or enough named fixes and navaids, goes on the Map and shows your aircraft on it without Line up (marked “Lined up automatically”; you can still adjust it). That covers most of AIP ROC’s approach, departure and arrival charts, Hong Kong’s approach charts, Norway’s RNAV departures and arrivals and some UK arrivals. Charts marked NOT TO SCALE, and ones where nothing agrees, are lined up by hand as before","Charts: the official charts of Hong Kong (and Macau), Singapore, the United Kingdom and Norway, from each one’s eAIP, once signed in with vAMSYS: in Charts, the airport sheet, the pin bar and on the Map (Line up to place them), with the source and its effective date under the list","Map: a tap on a chart in the pin bar opens it in Charts (the map button beside it lays it on the Map when it is lined up)","Map: a chart that is not lined up is no longer laid on the Map at a guessed place: it opens in Charts instead","Map: with a chart laid on the Map, the map shows no names of its own under it (places, airports, airways, airspace) and its roads and lines are faded; your own aircraft no longer trails a VATSIM line; Airports: no grabber at the top of the side panel","Documents: the reader has Find (every match marked, ‹ › to step through them), Rotate, a Pen with colours, a highlighter and an eraser, and PDF ↗ to open the file itself","Charts: an FAA chart with a second sheet (CONT.1) shows both sheets together, side by side or one under the other","Documents, OFP and charts: zoom stops at the whole page one way and a close look the other; − and + and a pinch keep the same spot of the same page in view; a pinch on the OFP is smooth; the room around the page stays black in day and night colours","OFP: Find marks the word itself (the mark sat a few letters to the right)","Messages: every message is shown in the same typeface, whether dispatch wrote it or it was sent automatically","Flight: the left column is the same width in Download, Airports, Charts, Documents, Messages and Scratch Pad; the tab bar is a light grey by day; Download no longer shows a red 1 when no plan is loaded","Charts: the categories are named, ordered and coloured as in the airport sheet (STAR, APP, TAXI, SID, REF)","Documents: the OFP’s cover is its own first page, and every Polaris document shows its first page","Map: with a chart laid over in See-through, the Map’s red runway tags are hidden so the chart’s own runway numbers read clearly","Documents › OFP: Rotate turns the document a quarter at a time; every page sits in the middle of the window; the Text button is gone (the text view only comes up if the PDF can’t be loaded)","Map: a chart laid over the Map is always shown whole (Plan view is gone)","Operations messages: the pop-up shows the first two lines, with … when there is more; tap the text to read it all in Messages","Documents › OFP: the OFP is SimBrief’s own PDF, page for page as printed; − and +, a pinch or Ctrl + wheel zoom the whole page, and Find and the pens work on it (Text shows the plan as text)","Charts: an FAA chart printed on two sheets (a STAR’s “CONT.1”) shows once in the list and opens with both pages, in Charts, the full-screen viewer and on the Map","China charts: AIP China’s own charts (CAAC eAIP) for the Chinese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, as Japan’s and the ROC’s; the next AIRAC’s take over at 00:00 Beijing on its date","Charts: Rotate turns the chart a quarter at a time, and each chart remembers how it was turned","Map: the pinned charts sit in the middle of the bottom edge of the Map on an iPad, and slide over when a panel opens on the left","Fixed: going back to the Map while editing the route showed an empty bar beside the tools instead of the Edit route panel","Operations messages (the pink pop-up) fit the screen: smaller on an iPad, and a long line wraps instead of being cut off","Download: switching between Overview, Briefing, Fuel, Route and the rest no longer reloads the page; Route shows the departure and destination at the ends of the route again, airways in bronze and the SID and STAR in teal","Map › Radar: a timeline across the bottom of the Map, with two hours of frames to play, step through or drag along, the colour scale and the frame’s time","Scratch Pad looks like the rest of Flight: the same panels, title bar and teal selection","The staff app is now called Operations","Japan charts: AIP Japan’s own charts (JCAB) for Japanese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, with what the ROC’s have: this flight’s charts pinned, Chart buttons in Set departure, arrival and approach, Line up, Draw and Split. Charts with a later AIP date take over on that date","AIP airspace on the Map (Layers › AIP airspace) for China and Japan: restricted, danger and training areas, approach control areas, control zones and the ADIZ from their AIPs, in place of openAIP’s there, with the AIRAC in use under the layer","IFR High and IFR Low cover China and Japan for signed-in pilots: airways (RNAV ones dashed), fixes and navaids from the official AIP data","The airport sheet for Chinese airports adds runways with their declared distances, the ILS and frequencies from AIP China"]],["Nov 21, 2026",["Three-letter airport codes (HKG, NRT…) now work offline too, from the codes kept on this device; and a “Get …” card left on screen closes when you open another app.","FIR boundaries on the Map are now the official ICAO FIRs (Beijing, Shanghai, Guangzhou, Taipei…), labelled with their code and name, instead of VATSIM’s control sectors.","Faster Map: it opens with about half the work it took before and stays smoother while you pan and zoom (it redraws only what changed); the EFB itself starts quicker after the first launch, and airport diagrams are prepared ahead without downloading them.","ROC charts: all 19 airports in AIP ROC, from the CAA eAIP amendment in force (now AMDT 05/26), in the Charts app, the airport sheet, the pin bar and on the Map, with everything the US charts have: this flight’s charts pinned by themselves, Chart buttons in Set departure, arrival and approach, Line up on two fixes, your aircraft on the chart, the pen and Split. The next amendment is picked up on its effective date","Charts for your flight, after Navigraph and ForeFlight: the origin's taxi diagram and SID, the STAR, the approach and the destination's taxi diagram are pinned by themselves at the front of the pin bar, on the Map and in the chart viewer, and follow the plan as you change it. Tap the flight number for its settings","A route strip along the top of the Map: origin and runway, SID, route, STAR, approach with its minimums, destination. Tap a part to change it","Set departure, arrival and approach list what joins your route first; the airport sheet and the Charts app put this flight's charts first and mark them","Minimums with the approach, in Set approach and the Flight panel: the same value as the Backup PFD's, and written beside the final approach segment on the Map","Line up a chart on two fixes: in the chart viewer tap Line up, tap a fix you can read on the chart and pick its name, then a second one; or Two fixes from Adjust on the Map. It is shared with Polaris pilots, and any lined-up chart now shows your aircraft in the full-screen viewer too","Charts that follow the flight: the approach chart is offered on descent, and after landing the destination's taxi diagram comes up by itself","Draw on charts: Draw in the chart viewer (an Apple Pencil draws any time), with colours, a highlighter, an eraser and Undo. Your marks are kept on the EFB server for your other devices, and show on the Map wherever the chart is laid over it","Split: on an iPad held sideways the chart sits beside the Map","Set departure, Set arrival and Set approach in the Map, after the charts apps (approaches with their transitions and the missed approach): the procedures for your runway first, then the others, each with its transition and runway, its legs and limits, and Add to route; every one drawn on the map in its own colour with its name. They come from your own simulator through Polaris Navdata on the simulator PC, and reach your iPad through the EFB server","Backup PFD, checked on a whole flight: the track and the flight path marker no longer lean off by the magnetic variation, the pitch ladder stays clear of the HSI, a new target altitude clears the old alert, no ALT DEVIATION chime descending on the approach, the ground on synthetic vision reaches the bottom of the screen at the gate","Cabin, checked on a whole flight: right after touchdown it shows the arrival (not the departure runway), a long hold short of the runway stays taxiing, the descent holds through level-offs, the timeline gives the departure and arrival times, the globe is only turned off when the globe itself is slow, and the destination\u2019s name stays readable over the flat map"]],["Nov 20, 2026",["Backup PFD on the simulator PC: steady data from FSUIPC with the aircraft standing still (no more NO DATA at the gate), and it asks again by itself if data stops","Polaris Sound over Bluetooth (from the website), in the Dynamic Island: the Bluetooth button in Cabin pairs, then the island becomes the player for the Music app\u2019s tracks","Cabin, redrawn after airlines\u2019 own screens: the destination over the curve of the earth, the route on a globe with one card of numbers (compass, landing time, more under its handle), a quiet journey line along the bottom, a view switcher, stars; the control-tower view on the ground with VATSIM traffic, a welcome at boarding, the Polaris network turning on the globe, three text sizes","Cabin, redesigned after airlines\u2019 seatback maps: the earth from space (NASA Blue Marble, city lights at night), the journey timeline along the bottom, window and cockpit views, Now over, a world clock and the destination\u2019s time and weather; the views follow the flight","Backup PFD › synthetic vision: the ground ahead behind the attitude, from the terrain tiles (red at or above you, yellow within 1,000 ft below), a flight path marker, and runways with their numbers on the approach (PFD settings to turn it off)","Map › 3D: the ground in relief with the flight plan as a curtain up to its planned altitudes, your aircraft live from the simulator (Me: chase view), VATSIM traffic at altitude, and Preview to fly along the plan","Logbook › a PIREP › 3D: the flight over the ground in relief, as a curtain up to the altitude flown, with the aircraft on top; Follow becomes a chase view (⤢ for a larger map)","Flight Plan › Overview › VATSIM: what goes in the flight plan, File on VATSIM (myVATSIM’s form filled in from the plan) and copy buttons for the route and the ICAO flight plan","Flight Plan › Briefing: the whole route on one page: airport weather, SIGMETs along the route (and whether they touch the cruise level), winds and temperatures at cruise, important NOTAMs, the highest ground near the route, and fuel","Logbook › Statistics: the last 90 days and recency (3 landings), totals, hours per month, landing rates, and the aircraft, routes and airports you fly most","Checklists › Read aloud: the EFB reads each challenge and waits: tap Checked, or answer by voice (where the browser can listen)","Map: VATSIM traffic shows a trail of the last 5 minutes; with the simulator connected, a heavier aircraft close ahead on your track gives a wake turbulence caution (PFD settings to turn it off)","Map › layers › Terrain hazard: ground at or above your altitude in red, within 1,000 ft below in yellow (your aircraft’s altitude from the simulator, or one you set)","Map › Profile: the ground along your route against the plan’s altitudes, with your aircraft and where its vertical speed takes it; “Ahead” shows the next 80 NM","Terrain alerts: “Terrain ahead” and “Terrain, pull up” from the next minute of your flight path against the ground, on the Map and the Backup PFD (a backup to the aircraft’s own EGPWS; quiet near runways)","Map: with the simulator connected (Ground on the simulator PC), your aircraft moves on the Map, the airport diagrams and a chart laid over the Map 15 times a second, with a speed vector and, zoomed in, at its real size; ME follows it","Runway callouts on the Map and the Backup PFD: “Approaching runway 05L” before you enter or cross one, “On runway 05L, 9,000 feet remaining” when lined up, and “Approaching runway” on final; a runway closed by a NOTAM is said so","Nearest airports: NRST on the Map and the Backup PFD lists the nearest airports for your type with distance, bearing, time, longest runway and weather; Direct sets a diversion that the Map draws and the PFD steers to","NOTAMs: Flight Plan › NOTAMs shows the plan’s NOTAMs by airport and kind, important ones first (runway closed, ILS out of service), with their validity; closed runways are crossed out on the Map, and a NOTAM with a place can be shown on the Map","Logbook: play a flight back from its PIREP: the aircraft moves along the track with a cursor on the profile, the time, altitude, ground speed and distance, at 10× to 240×","Runway numbers on the airport diagrams are shown with two digits (05L)"]],["Nov 19, 2026",["Backup PFD: an HSI with your flight plan’s course and cross-track (next waypoint, distance, time, distance to destination), VATSIM traffic around you with relative altitude, wind with head and cross components and OAT","Backup PFD: V1, VR, V2 and VLS, VAPP from Performance on the speed tape, an overspeed band (VMO / MMO by type), a target altitude with 1,000 ft-to-go and deviation alerts, minimums (baro or radio) with spoken callouts","Backup PFD: night colours after sunset at the aircraft, a small PFD on the Map (PFD button), and the touchdown rate and G of each landing (also filled in when you save Block times to the logbook)","Backup PFD: a new app in the App Store shows a standby primary flight display live from the simulator (attitude with bank scale and slip, flight path marker, speed and altitude tapes, vertical speed, heading and track, baro and radio altitude) on your iPad, phone or the simulator PC, with the delay shown and a red cross when data stops","Ground: refuelling shows the fuel on board against the plan’s block fuel; boarding, deboarding and refuelling show the time left and when they’ll be done, with a warning when boarding will run past STD","Ground: a Turnaround timeline of when each GSX service was called, started and finished, against STD and OUT; it is kept with the flight and shows in the Logbook with the PIREP","Ground: cargo in kg (or lb) as well as per cent, and a note when the simulator PC has another flight plan loaded","Loadsheet: when GSX finishes boarding, the passengers it boarded go into the Loadsheet (with a Use GSX button if you changed them)","Ground on the Home Screen and in the Dynamic Island while GSX is at work: boarding count, fuel per cent and the time each will be done","Home Screen: apps from the App Store that had no place (Ground, Fenix EFB) now appear on it","Ground: a new app shows GSX Pro’s boarding, refuelling, catering, pushback, de-icing and deboarding live, on your iPad as well as on the simulator PC (with FSUIPC7 and its WebSocket Server), with a notification when boarding, refuelling, catering or deboarding is done","Block times: with Ground set up on the simulator PC, OUT, OFF, ON and IN are stamped for you (GSX pushback, takeoff, touchdown, GSX deboarding) and show on all your devices for the same flight plan"]],["Nov 18, 2026",["Calculator: Convert is now a calculator with conversion built in (weight, fuel by density, length, speed, vertical speed, pressure, temperature, volume), with history and the reference tables","Mail: the Crew Mobile welcome when you land in another country now arrives in Mail, and the Messages app is gone (earlier texts moved to Mail)","Map: zoomed in to an airport, VATSIM aircraft are drawn to their real size from the filed type","Map: much smoother pans and pinches, above all on the IFR and VFR charts: labels fade in and out instead of being placed again at every frame, FIR boundaries are drawn by the map engine, and the IFR, VFR, airport and model-weather layers load new areas once the map stops moving","Map: VATSIM traffic stays smooth zoomed out to the whole world","Admin: for Polaris staff, the staff admin (Mail, Live, Inbox, Pilots) is now an app in the App Store, with its own staff sign-in","Weather: your saved airports and units follow you to every device you sign in on","Notifications: once you check in, you get a notice when the weather at your destination or the plan’s alternate gets worse (IFR or LIFR, thunderstorms, freezing precipitation, heavy snow, hail, squalls) and when it is back to VFR or MVFR","Calendar: a Polaris Events calendar shows the airline’s group events from vAMSYS, with their routes, airports, aircraft and points","Fenix EFB: a new app in the App Store opens the Fenix A320’s EFB from your simulator PC","Map: a newly loaded flight plan’s airport diagrams are prepared straight away","The 海岸航空 theme and partner page have been taken out for now","Map: airport diagrams of Polaris’s network (now including CYYZ, VHHH, RJTT, RCTP, ZBAA, ZSPD, WSSS, EGLL, LSZH and ENGM), your flight plan and your saved Weather airports are prepared ahead, so they open without the long first wait","Weather: the Moon’s lit side reaches the terminator as it should (a gibbous Moon no longer looks like a half Moon), and it sits clear of the Map button","Fixed: cloud layer labels close together no longer overlap; they move along the line and sit on a dark backing","Weather: the Moon tile shows the whole Moon, larger, with its night side faintly lit by the Earth, as on the iPhone","Fixed: the weather widget’s sky no longer jumps about while the Home Screen is being edited","Map: VATSIM aircraft on the ground are shown in tan, as in ForeFlight; airborne traffic stays blue and Polaris flights amber","Weather: smoother 3D clouds, without the fine grain over a cloudy sky","Weather: changing airport cross-fades the sky: the old sky (its stars, Moon and clouds) fades out as the new one fades in, whether you swipe, tap a dot or pick from the list","Weather: turning to the next airport follows your finger, with the next page coming in beside it and the sky cross-fading; let go past a third, or flick, to turn","Weather: while you fly a Polaris flight, the list starts with the weather at the airport nearest your aircraft, with its distance, and follows you as you fly; add airports by name or city too (e.g. “Narita”, “Tokyo”), not only by code","Weather: the airport cards in the list show each airport’s moving sky; add any airport by its ICAO or IATA code from the field under the list; the “…” menu has Edit List (remove and reorder your airports), °C or °F, and Units for wind, pressure, visibility and cloud height (the Home Screen widget follows °C or °F)","Weather fixes: a swipe from the very edge of the screen turns to the next or previous airport instead of leaving for the Home Screen; the page gives a small bounce at the first and last airport; arrow keys switch airports on a keyboard; the map’s Weather button moves up clear of the radar bar; weather layers the map button turned on go back off when you leave the map","Weather on iPhone: swipe left or right to go to the next airport, drag the airport list down to close it, and a slimmer bottom bar","Weather: a map button opens the Map on the airport shown with radar, METARs and SIGMETs on, and a Weather button there leads back; on the iPhone the bottom bar has the map button, a dot for each airport and a list button for all airports","Home Screen: the weather widget shows the Weather app’s sky for its airport: colours that follow the conditions and the Sun (night, dawn, dusk, day), with twinkling stars, tonight’s Moon, the Sun’s glow, clouds as the METAR reports them, rain, snow, fog and lightning"]],["Nov 17, 2026",["Weather: the sky follows the Sun at the airport: night, dawn and dusk with a warm horizon, sunrise and sunset, golden hour and day; stars fade out at first light and clouds catch the colour of the low Sun","Weather: the clouds drawn follow the METAR (few, scattered, broken, overcast), so a partly cloudy night has clouds and a clear day has none; thin cloud near the Moon glows with its light","Weather: new Sun and Moon tiles: sunrise and sunset with the Sun’s path through the day, first and last light, and tonight’s Moon with its phase, illumination, moonrise, moonset and the next full moon","Weather: clearer words: “Mostly clear”, “Partly cloudy”, “Mostly cloudy”, “Overcast”, and “light rain showers” or “thunderstorm with rain”; the ceiling tile names the lowest layer and its height","Weather: the METAR card says when the report was made and how old it is, and a report older than 75 minutes is flagged at the top; today’s high and low take in the temperature now, with a dot for it on today’s bar","Weather: the METAR decoder reads reports that start with METAR or SPECI, shows the station, uses the runway you enter, and draws the sky of the decoded report","Fixed in Weather: calm wind no longer shows a 000° direction; flight category, runway and note text are easier to read on every sky; the hourly list’s Now matches the METAR","Weather: the Moon is NASA’s real lunar surface, in tonight’s phase and turned the way it stands in the sky at the airport shown; it sets below the horizon too","Weather: 3D sky on devices with WebGL: volumetric clouds lit by the Sun or Moon and drifting with the wind, rain and snow in depth, rolling fog, lightning inside the clouds; older devices keep the 2D sky","Weather: the sky moves now, as on iOS: stars and tonight’s Moon, the Sun, drifting clouds, rain that follows the METAR intensity and wind, lightning, snow and fog","Mail: writing to other pilots’ online flights has been removed; messages go to Polaris staff only, and older conversations between pilots can be read but not answered","Calendar: a new app with Day, Week, Month and Year views of your bookings, the flight plan and your own events, all in UTC","Messages: a welcome text from your crew phone plan when you land in another country","App Store: Today has featured stories, and a new Partners tab shows our partner airline and the services the EFB works with","Fixed: a load exactly at MTOW or MLW no longer shows as over the limit (Overload of 0 kg) in the Loadsheet and Performance","Flight: a chart laid over the map from Flight shows a Back to Flight button","Weather: with no flight loaded, the Polaris base shows its live METAR again, and retries soon when the weather service is slow","Weather in the iOS 18 style: a sky that follows the conditions, airports as sky cards, a large temperature, and tiles for wind with the runway rose, visibility, ceiling, pressure and more; the hourly table, 7-day list, cloud layers, METAR and TAF are all still there","Fixed: the METAR decoder’s result no longer disappears when a forecast finishes loading","Flight types: a coloured tag next to the flight number shows what kind of Polaris flight it is (international or domestic, flagship, training, delivery, extra callsign), with SFRA for Washington National; in the Roster, the calendar widget, Dispatch, Flight Plan and Flight","Charts: pick a category first (APT, SID, STAR, APP or REF), then the charts in it show as larger cards in the category’s colour; a search still looks through every category","Flight: a new app for the preflight, step by step: Import Plan, OFP, Loadsheet, Takeoff, Descent and Charts. A step bar under each app moves back and forth, the plan moves on to the OFP when it loads, and Flight picks up where you left off","App Store: new pilots start with Roster, Mail, Map, Flight, Dispatch and Clock and add the rest from the App Store; your apps follow you to every device. Apps you already use stay where they are","Dispatch: the paste or upload card now stays hidden until fetching from SimBrief fails, or you tap “Paste or upload a plan instead”"]],["Nov 16, 2026",["Map: SIGMET, AIRMET and CWA areas no longer slow the map down when many are active","Kneeboard: swipe a page left to delete it or right to star it; starred pages stay at the top","Fixed: the EFB server now accepts the EFB’s sends, so Kneeboard sync, Mail messages, push sign-up and alarms reach it","Kneeboard moves: the New Page sheet springs up (swipe it down to close), pages slide in and out, filled boxes light up, strokes fade when undone or erased, night paper fades in, and the holding picture turns to the new course","Kneeboard: lined and grid paper and forms for a clearance (CRAFT), ATIS, takeoff and landing, holding, fuel and position log and PIREP; type or write with the OFP pens, on day or night paper; forms fill from the flight plan, the ATIS and Performance; pages sync to all your devices and only you can read them","Display: the brightness slider now goes brighter to the right, like the iPad’s","iPhone: swiping back in a Settings section returns to the Settings list","Home Screen: drag widgets, and remove apps or widgets with the minus badge (bring them back in Settings › Home Screen)","The floating Home button slides out of the way of cards, buttons and text","Map: pinch-zoom holds the spot under your fingers still and no longer slides or jumps when the fingers lift","Two-finger ruler on the map: hold two fingers still to measure distance and magnetic course each way (nm or km in Settings › Map)","Clock in the iOS 18 style: pick your own world clocks (with a day and night map on iPad), Alarms that also arrive as push notifications, an analog stopwatch, timer recents and labels","Mail search keeps the keyboard up when new mail arrives","Holding a widget no longer opens the browser’s link menu","Arrange the Home Screen: touch and hold an app, then drag it, including into and out of the Dock","Passcode keys respond the moment you touch them, so fast typing no longer drops digits","Mail in the iOS 18 style: Search, blue unread dots, sender circles and a bottom toolbar","Do Not Disturb now also holds push notifications, by hand or while your flight is airborne; flight briefings still come through"]],["Nov 15, 2026",["Roster with check-in and flight briefings, push notifications, and the flown track in the Logbook","Mail: write to Polaris staff or to a Polaris flight that is online (up to 20 messages a day); messages between pilots are private","Sign in with vAMSYS, iPad-style lock screen, and Settings in the iOS 18 style","Polaris Mail: notices from Polaris staff, with alerts in the Dynamic Island","VATSIM traffic on the map","Airport diagram labels no longer cover taxiway letters","Settings redesigned, with software update, notifications, connection and VATSIM status"]],
+const UPD_LOG=[["Dec 13, 2026",["Lock screen: after a few wrong passcodes it waits a little before the next try, the EFB behind it can't be reached from the keyboard, and your pilot ID no longer shows above the keypad while its digits are your passcode. A pilot ID with fewer than 4 digits now asks you to choose a passcode instead of leaving the EFB unlocked. Changing the EFB server signs you out first, and signing out also takes the sign-in-only charts and procedures out of the offline pack.","Signing out (or another pilot signing in) now leaves nothing of the last pilot on this device: their passcode (the next pilot unlocks with their own pilot ID digits), VATSIM CID, Hoppie logon and messages; the Backup PFD link closes and push notifications stop here. A moment's trouble on the EFB server no longer signs you out.","Scratch Pad › Takeoff & Landing and the checklists: the wind is worked out against the runway's true heading, a variable wind gives no component, the QNH is in the METAR's own unit (29.92 or 1013), the pitch trim is the THS setting with the CG beside it, and an aircraft the EFB has no performance model for is left for you to fill in. TAF BECMG and PROB groups, the snowfall intensity for holdover times and the real-world ATIS in Download are fixed.","Map › 3D: your aircraft, and the one the Preview flies, is now a 3D Polaris A350-900 or A321neo in the Teal Ribbon livery, on the terrain at its height, turned, pitched and banked as in the simulator, its gear, flaps, slats and spoilers moving as they do (with Polaris Navdata, worked out from the flight). Pixel shows the 3D map and the aircraft in a pixel style."]],["Dec 8, 2026",["Photos, a new app in the App Store: share screenshots from your simulator with every Polaris pilot, and see theirs, newest first. Upload up to 10 at a time from any device (each is made ready on the device, so where it was taken and the camera never leave it), add a caption, open any photo full screen, download it, and delete your own. Photos show as soon as they are uploaded; Polaris staff can take one down."]],["Dec 7, 2026",["Map: in the United States (lower 48, Alaska, Hawaii, Puerto Rico) the Satellite base map turns into NAIP aerial photos (USDA, from USGS The National Map) as you zoom in close, up to four times sharper than Sentinel-2; everywhere else it stays Sentinel-2."]],["Nov 30, 2026",["GSX: once boarding is complete, the passengers actually boarded set the final weights (Download › Fuel & weights, the Overview load sheet, the final loadsheet message, the V speeds and the Backup PFD bugs), with the plan’s figures beside them and any limit exceeded flagged.","Notifications about your check-in, briefings and the dispatch release open Flight › Download, also when the EFB was closed.","Clock: alarms set on another device are merged with this one’s, and ring in the time zone they were set in."]],["Nov 28, 2026",["Dynamic Island: with Polaris Sound connected, the name, the UTC clock and Paused no longer run into each other on a phone; the island is a little wider for them."]],["Nov 27, 2026",["Ground › Simulator PC › Broadcast (OBS), for a flight that is streamed: with Polaris Navdata 1.7, OBS Studio on the simulator PC links to the Operations broadcast desk, where the director switches OBS’s scenes and sees what it shows. OBS’s password stays on that PC, and the desk can start or end the stream only if you allow it here.","Map: the Draw, Measure and other tool panels have a plain heading (it was spaced out like a banner and squeezed its hint), and on a phone the duty calculator’s EASA / FAA 117 switch and Weather’s Refresh are easier to tap."]],["Nov 26, 2026",["Home Screen: while arranging, drag the corner of a widget to make it small, medium or large, as on iOS. Every widget has all three sizes (the clock shows the UTC and local times from medium, the checklist more items). A long press on a widget no longer starts the system's own link drag, and a dragged widget makes room by where the widget itself is.","No more pop-up notes that only repeat a setting you just changed (Airplane Mode, push notifications, Hoppie ACARS, a small PFD on the Map, automatic block times, the cabin's chime, views and text size, the chart beside the Map, the checklist type, what a finger does on the Scratch Pad, stars, repeat, inverted bank or pitch). Notes that something failed or was not allowed stay.","Settings: on a phone the list no longer shows the last section you opened in blue, or the last row you tapped in grey.","Download: after the first tap on Clear plan, “Tap again to clear” shows in white on the red button (the words were red on red).","Charts: a chart no longer zooms out smaller than the window; Fit size is the smallest, zooming in is as before.","Map: on a phone the pinned charts strip lies on the tab bar, the full width, instead of floating above it (on an iPhone home-screen app too, where the strip and the map's buttons kept a 20 px gap).","Charts: when an airport has no charts, the note now names every State whose AIP the EFB reads, and Settings › About › Data sources lists all of their eAIPs.","Charts: AIP charts from the States' eAIPs hold up better when a site is slow or briefly down, and charts from a list opened before an amendment still open after it.","Map › ⋯ › Taxi route: type the taxi clearance (“A, B2, hold short 05L”) and the route is drawn on the airport layout, with the hold-short point and every runway crossing.","Logbook: Duty and rest, the maximum flight duty period and the rest after it under EASA ORO.FTL or FAA Part 117, with your flight time against the 28-day and yearly limits.","Logbook: Recency, your take-offs and landings in the last 90 days, at night and for each type, and when each lapses.","Map › Weather › Model weather: Convection, where thunderstorms can grow (GFS surface CAPE, less where capped by CIN)."]],["Nov 25, 2026",["Map › Profile › Wx: tap the profile for the weather at that point and altitude: wind and head- or tailwind, temperature and ISA deviation, turbulence, icing, cloud, the ground and any SIGMET.","Map › Profile: Wx lays the weather along the route over the profile: SIGMET areas from base to top, cloud, icing and turbulence (GFS model guidance), and the head- or tailwind at each level.","Calendar: VATSIM events show as one entry a day; it lists that day's events by time and region, and opens each to its airports.","Calendar: VATSIM Events, a calendar of VATSIM's own events beside Polaris's; an event's airports open on the Map.","Charts from AIP Malaysia, Sweden, Finland, the Netherlands and Denmark (with the Faroe Islands and Greenland), for signed-in pilots: every chart listed by the country's own eAIP, sorted into departures, arrivals, approaches and the rest."]],["Nov 24, 2026",["Offline pack (Flight plan › Briefing): save the EFB with this flight's charts, procedures, airport data, OFP and the map along the route, so it opens and works without internet.","Icing and Turbulence on the map (Weather › Model weather), at FL100 to FL390: icing from the temperature and cloud water, turbulence from the Ellrod index, both worked out from the GFS model as guidance.","Flight plan › Briefing has a Cruise level card: the levels around the plan's, each with its average wind, temperature and the cruise time and rough fuel compared with the plan, from the nav log's winds (or the GFS model), and the best one for the winds.","Share my flight (Map › ⋯): a link anyone can open to follow your flight on a map, with the route, the track so far, altitude and speed. It ends when you stop it or a few hours after landing.","Set departure, arrival or approach suggests the runway (from the ATIS, else the wind) and the procedure that joins your route, with a button to use it.","Draw on the map (Map › ⋯): lines, pins and text in five colours, kept with your account on all your devices.","On iPhone the strips above an app (the status bar and the row with the UTC clock) take the app’s own colour, and Operations follows the EFB’s day or night. Easier to tap: Weather’s Refresh, Convert’s units, links in text, and the days in a narrow Calendar month (a tap opens the day). Old links to Performance and Loadsheet now say where their numbers went. Music’s buttons stay grey until it has tracks.","Staff: once an administrator adds your pilot ID to you in Operations › Settings › People, Calendar shows your open tasks with a due time (a Staff tasks calendar), and Open in Operations takes you to the task.","Calendar on a wide phone: the search field has its own row again (it was squeezed beside Calendars).","Flight has its own Settings: More › Settings (and the gear in Download) opens the SimBrief account, the base map, the map layers and the ruler inside Flight, with the tab bar, instead of the EFB’s Settings app. All EFB settings is at the foot.","Swiping back from the left edge of an iPhone goes back one page inside an app, as in iOS: from a Settings section to the Settings list, in the App Store from an app’s page to the list it came from and from Partners or Apps to Today, from a mail to the mailbox, from a PIREP to the list, from a Scratch Pad page to the pages, from an ACARS message to the messages and from a chart to the list. From an app’s first page it still goes to the Home Screen.","Map: the VATSIM callsigns no longer flicker when zoomed in among busy traffic (a name keeps its place from one moment to the next), and they keep clear of the Polaris traffic names.","Map: Profile is in the tool column on the left, under Weather. The layers and weather panels are shorter: a line under a switch now only says what is happening (loading, a problem, a live count, or what to do first), and the rows no longer run into each other.","App Store: Polaris Navdata’s Download button works when the EFB opens straight on the App Store (it pointed nowhere and did nothing).","Simulator PC with FSUIPC’s WebSocket Server running but FSUIPC not connected to the simulator (MSFS 2024, say): the EFB now reads the simulator through Polaris Navdata instead of waiting for FSUIPC, so the Backup PFD, GSX and the block times work; FSUIPC still comes first once it reads the simulator.","Map and Backup PFD sounds can be turned off: Alert sounds, in Flight › Settings and Settings › Navigation (the banners still show)."]],["Nov 23, 2026",["Polaris Navdata 1.6. On your iPad, Set departure, Set arrival and the approaches now work for any airport: when the EFB server doesn’t have it yet, your simulator PC reads it from the simulator and sends it, usually within a minute (with Send to my devices on there, and the simulator running). Started with Windows, it no longer opens any window, not even for a moment; and a newer Polaris Navdata you open replaces an older one that is running. GSX’s values now come even when GSX starts after Polaris Navdata (MSFS), and X-Plane 12’s procedures read right at more airports (runways named by true heading, circling approaches, runways the data has no threshold for). Also fixed: your chart pen marks, and the procedures read on the simulator PC, now reach your other devices (the server had been refusing them).","Polaris Navdata 1.5 can send by itself: on your simulator PC, in Ground › Simulator PC, turn on Start Polaris Navdata with Windows and then Send to my devices without the EFB open here. Your iPad then has the Backup PFD, the landing rate, GSX, the block times and your flight’s SIDs, STARs and approaches with no browser open on the PC. It reads the simulator only for a plan you loaded in the last 24 hours (and stamps OUT only near its departure airport), or while a device watches the PFD. The PCs you paired are listed there, on any of your devices, each with Remove.","Polaris Navdata 1.4: choose how it runs on your simulator PC, in Ground › Simulator PC. Off (as before): the EFB starts it and it closes 10 minutes after the EFB. On, Start Polaris Navdata with Windows: it starts when you sign in to Windows, without a window, and keeps running in the background, ready for the EFB (about 0.01 W while it waits). It also looks for the simulator less often while none is running.","MSFS without FSUIPC: with Polaris Navdata 1.3 the Backup PFD, its landing rate, GSX Pro (Ground) and the block times come straight from MSFS 2020 or 2024, as they do from X-Plane 12. If you use FSUIPC, the EFB still reads it first. Polaris Navdata now runs only while the EFB does: open it once, and from then on the EFB on the simulator PC starts it when you tap in it (or with Start, in Ground, Download and Set departure); it closes by itself 10 minutes after the EFB, and reads the simulator only for what the EFB shows. On the iPad, the PFD says when the EFB on the simulator PC isn’t open.","App Store: Polaris Navdata, the program for your simulator PC, is now there to download (Today and Apps › For your simulator PC), always the newest build, with what it does for MSFS and X-Plane 12. When it is open on that PC, the App Store says whether it is up to date.","X-Plane 12: open Polaris Navdata 1.2 on the simulator PC and turn on This PC runs the simulator (Ground), and X-Plane 12.1.1 or later gives the EFB what MSFS does: the Backup PFD with the landing rate at touchdown (on your iPad too), the block times (OUT at the first movement, OFF and ON from X-Plane, IN once parked with the engines off) and, on the Map, the SIDs, STARs and approaches from X-Plane’s own navigation data (Navigraph’s in Custom Data first). Nothing to install in X-Plane, and no FSUIPC.","iPad home-screen app: the tab bar runs to the bottom of the screen. The strip iOS leaves below the page now takes the tab bar’s colour on every screen, the Map included (it was the map’s sea colour, or a grey band), and the EFB’s own home-indicator row under the bar is gone: iOS shows its own there, and the floating button still goes Home","Charts lined up by hand carry over to the next AIRAC cycle only while they are the same drawing: each alignment made by hand (yours, and those shared by Polaris pilots) keeps a print of the page it was made on, and when the cycle changes the new chart is compared with it. A chart that has been redrawn sets the old alignment aside (the EFB says so) and uses its automatic line-up if it has one; a chart that is only amended, or moved a little on the page, keeps the alignment, moved with it"]],["Nov 22, 2026",["Charts line themselves up with the runways too: an aerodrome or ground chart is matched to the runways it draws, whichever way it is turned (runway-up, magnetic north up), and goes on the Map marked “Lined up automatically with the runways” — the aerodrome charts of Hong Kong, Singapore, Heathrow, Gatwick, Oslo and Taoyuan, and most of Shanghai Pudong’s and Beijing’s ground charts. An approach chart also counts the runway it draws as one of its points, so more of them line up (most of Heathrow’s approaches, more of Bergen’s). Japan’s charts and charts that show only part of the airport are lined up by hand as before","Charts line themselves up: a chart that prints latitudes and longitudes along its frame, or enough named fixes and navaids, goes on the Map and shows your aircraft on it without Line up (marked “Lined up automatically”; you can still adjust it). That covers most of AIP ROC’s approach, departure and arrival charts, Hong Kong’s approach charts, Norway’s RNAV departures and arrivals and some UK arrivals. Charts marked NOT TO SCALE, and ones where nothing agrees, are lined up by hand as before","Charts: the official charts of Hong Kong (and Macau), Singapore, the United Kingdom and Norway, from each one’s eAIP, once signed in with vAMSYS: in Charts, the airport sheet, the pin bar and on the Map (Line up to place them), with the source and its effective date under the list","Map: a tap on a chart in the pin bar opens it in Charts (the map button beside it lays it on the Map when it is lined up)","Map: a chart that is not lined up is no longer laid on the Map at a guessed place: it opens in Charts instead","Map: with a chart laid on the Map, the map shows no names of its own under it (places, airports, airways, airspace) and its roads and lines are faded; your own aircraft no longer trails a VATSIM line; Airports: no grabber at the top of the side panel","Documents: the reader has Find (every match marked, ‹ › to step through them), Rotate, a Pen with colours, a highlighter and an eraser, and PDF ↗ to open the file itself","Charts: an FAA chart with a second sheet (CONT.1) shows both sheets together, side by side or one under the other","Documents, OFP and charts: zoom stops at the whole page one way and a close look the other; − and + and a pinch keep the same spot of the same page in view; a pinch on the OFP is smooth; the room around the page stays black in day and night colours","OFP: Find marks the word itself (the mark sat a few letters to the right)","Messages: every message is shown in the same typeface, whether dispatch wrote it or it was sent automatically","Flight: the left column is the same width in Download, Airports, Charts, Documents, Messages and Scratch Pad; the tab bar is a light grey by day; Download no longer shows a red 1 when no plan is loaded","Charts: the categories are named, ordered and coloured as in the airport sheet (STAR, APP, TAXI, SID, REF)","Documents: the OFP’s cover is its own first page, and every Polaris document shows its first page","Map: with a chart laid over in See-through, the Map’s red runway tags are hidden so the chart’s own runway numbers read clearly","Documents › OFP: Rotate turns the document a quarter at a time; every page sits in the middle of the window; the Text button is gone (the text view only comes up if the PDF can’t be loaded)","Map: a chart laid over the Map is always shown whole (Plan view is gone)","Operations messages: the pop-up shows the first two lines, with … when there is more; tap the text to read it all in Messages","Documents › OFP: the OFP is SimBrief’s own PDF, page for page as printed; − and +, a pinch or Ctrl + wheel zoom the whole page, and Find and the pens work on it (Text shows the plan as text)","Charts: an FAA chart printed on two sheets (a STAR’s “CONT.1”) shows once in the list and opens with both pages, in Charts, the full-screen viewer and on the Map","China charts: AIP China’s own charts (CAAC eAIP) for the Chinese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, as Japan’s and the ROC’s; the next AIRAC’s take over at 00:00 Beijing on its date","Charts: Rotate turns the chart a quarter at a time, and each chart remembers how it was turned","Map: the pinned charts sit in the middle of the bottom edge of the Map on an iPad, and slide over when a panel opens on the left","Fixed: going back to the Map while editing the route showed an empty bar beside the tools instead of the Edit route panel","Operations messages (the pink pop-up) fit the screen: smaller on an iPad, and a long line wraps instead of being cut off","Download: switching between Overview, Briefing, Fuel, Route and the rest no longer reloads the page; Route shows the departure and destination at the ends of the route again, airways in bronze and the SID and STAR in teal","Map › Radar: a timeline across the bottom of the Map, with two hours of frames to play, step through or drag along, the colour scale and the frame’s time","Scratch Pad looks like the rest of Flight: the same panels, title bar and teal selection","The staff app is now called Operations","Japan charts: AIP Japan’s own charts (JCAB) for Japanese airports, once signed in with vAMSYS, in the Charts app, the airport sheet, the pin bar and on the Map, with what the ROC’s have: this flight’s charts pinned, Chart buttons in Set departure, arrival and approach, Line up, Draw and Split. Charts with a later AIP date take over on that date","AIP airspace on the Map (Layers › AIP airspace) for China and Japan: restricted, danger and training areas, approach control areas, control zones and the ADIZ from their AIPs, in place of openAIP’s there, with the AIRAC in use under the layer","IFR High and IFR Low cover China and Japan for signed-in pilots: airways (RNAV ones dashed), fixes and navaids from the official AIP data","The airport sheet for Chinese airports adds runways with their declared distances, the ILS and frequencies from AIP China"]],["Nov 21, 2026",["Three-letter airport codes (HKG, NRT…) now work offline too, from the codes kept on this device; and a “Get …” card left on screen closes when you open another app.","FIR boundaries on the Map are now the official ICAO FIRs (Beijing, Shanghai, Guangzhou, Taipei…), labelled with their code and name, instead of VATSIM’s control sectors.","Faster Map: it opens with about half the work it took before and stays smoother while you pan and zoom (it redraws only what changed); the EFB itself starts quicker after the first launch, and airport diagrams are prepared ahead without downloading them.","ROC charts: all 19 airports in AIP ROC, from the CAA eAIP amendment in force (now AMDT 05/26), in the Charts app, the airport sheet, the pin bar and on the Map, with everything the US charts have: this flight’s charts pinned by themselves, Chart buttons in Set departure, arrival and approach, Line up on two fixes, your aircraft on the chart, the pen and Split. The next amendment is picked up on its effective date","Charts for your flight, after Navigraph and ForeFlight: the origin's taxi diagram and SID, the STAR, the approach and the destination's taxi diagram are pinned by themselves at the front of the pin bar, on the Map and in the chart viewer, and follow the plan as you change it. Tap the flight number for its settings","A route strip along the top of the Map: origin and runway, SID, route, STAR, approach with its minimums, destination. Tap a part to change it","Set departure, arrival and approach list what joins your route first; the airport sheet and the Charts app put this flight's charts first and mark them","Minimums with the approach, in Set approach and the Flight panel: the same value as the Backup PFD's, and written beside the final approach segment on the Map","Line up a chart on two fixes: in the chart viewer tap Line up, tap a fix you can read on the chart and pick its name, then a second one; or Two fixes from Adjust on the Map. It is shared with Polaris pilots, and any lined-up chart now shows your aircraft in the full-screen viewer too","Charts that follow the flight: the approach chart is offered on descent, and after landing the destination's taxi diagram comes up by itself","Draw on charts: Draw in the chart viewer (an Apple Pencil draws any time), with colours, a highlighter, an eraser and Undo. Your marks are kept on the EFB server for your other devices, and show on the Map wherever the chart is laid over it","Split: on an iPad held sideways the chart sits beside the Map","Set departure, Set arrival and Set approach in the Map, after the charts apps (approaches with their transitions and the missed approach): the procedures for your runway first, then the others, each with its transition and runway, its legs and limits, and Add to route; every one drawn on the map in its own colour with its name. They come from your own simulator through Polaris Navdata on the simulator PC, and reach your iPad through the EFB server","Backup PFD, checked on a whole flight: the track and the flight path marker no longer lean off by the magnetic variation, the pitch ladder stays clear of the HSI, a new target altitude clears the old alert, no ALT DEVIATION chime descending on the approach, the ground on synthetic vision reaches the bottom of the screen at the gate","Cabin, checked on a whole flight: right after touchdown it shows the arrival (not the departure runway), a long hold short of the runway stays taxiing, the descent holds through level-offs, the timeline gives the departure and arrival times, the globe is only turned off when the globe itself is slow, and the destination\u2019s name stays readable over the flat map"]],["Nov 20, 2026",["Backup PFD on the simulator PC: steady data from FSUIPC with the aircraft standing still (no more NO DATA at the gate), and it asks again by itself if data stops","Polaris Sound over Bluetooth (from the website), in the Dynamic Island: the Bluetooth button in Cabin pairs, then the island becomes the player for the Music app\u2019s tracks","Cabin, redrawn after airlines\u2019 own screens: the destination over the curve of the earth, the route on a globe with one card of numbers (compass, landing time, more under its handle), a quiet journey line along the bottom, a view switcher, stars; the control-tower view on the ground with VATSIM traffic, a welcome at boarding, the Polaris network turning on the globe, three text sizes","Cabin, redesigned after airlines\u2019 seatback maps: the earth from space (NASA Blue Marble, city lights at night), the journey timeline along the bottom, window and cockpit views, Now over, a world clock and the destination\u2019s time and weather; the views follow the flight","Backup PFD › synthetic vision: the ground ahead behind the attitude, from the terrain tiles (red at or above you, yellow within 1,000 ft below), a flight path marker, and runways with their numbers on the approach (PFD settings to turn it off)","Map › 3D: the ground in relief with the flight plan as a curtain up to its planned altitudes, your aircraft live from the simulator (Me: chase view), VATSIM traffic at altitude, and Preview to fly along the plan","Logbook › a PIREP › 3D: the flight over the ground in relief, as a curtain up to the altitude flown, with the aircraft on top; Follow becomes a chase view (⤢ for a larger map)","Flight Plan › Overview › VATSIM: what goes in the flight plan, File on VATSIM (myVATSIM’s form filled in from the plan) and copy buttons for the route and the ICAO flight plan","Flight Plan › Briefing: the whole route on one page: airport weather, SIGMETs along the route (and whether they touch the cruise level), winds and temperatures at cruise, important NOTAMs, the highest ground near the route, and fuel","Logbook › Statistics: the last 90 days and recency (3 landings), totals, hours per month, landing rates, and the aircraft, routes and airports you fly most","Checklists › Read aloud: the EFB reads each challenge and waits: tap Checked, or answer by voice (where the browser can listen)","Map: VATSIM traffic shows a trail of the last 5 minutes; with the simulator connected, a heavier aircraft close ahead on your track gives a wake turbulence caution (PFD settings to turn it off)","Map › layers › Terrain hazard: ground at or above your altitude in red, within 1,000 ft below in yellow (your aircraft’s altitude from the simulator, or one you set)","Map › Profile: the ground along your route against the plan’s altitudes, with your aircraft and where its vertical speed takes it; “Ahead” shows the next 80 NM","Terrain alerts: “Terrain ahead” and “Terrain, pull up” from the next minute of your flight path against the ground, on the Map and the Backup PFD (a backup to the aircraft’s own EGPWS; quiet near runways)","Map: with the simulator connected (Ground on the simulator PC), your aircraft moves on the Map, the airport diagrams and a chart laid over the Map 15 times a second, with a speed vector and, zoomed in, at its real size; ME follows it","Runway callouts on the Map and the Backup PFD: “Approaching runway 05L” before you enter or cross one, “On runway 05L, 9,000 feet remaining” when lined up, and “Approaching runway” on final; a runway closed by a NOTAM is said so","Nearest airports: NRST on the Map and the Backup PFD lists the nearest airports for your type with distance, bearing, time, longest runway and weather; Direct sets a diversion that the Map draws and the PFD steers to","NOTAMs: Flight Plan › NOTAMs shows the plan’s NOTAMs by airport and kind, important ones first (runway closed, ILS out of service), with their validity; closed runways are crossed out on the Map, and a NOTAM with a place can be shown on the Map","Logbook: play a flight back from its PIREP: the aircraft moves along the track with a cursor on the profile, the time, altitude, ground speed and distance, at 10× to 240×","Runway numbers on the airport diagrams are shown with two digits (05L)"]],["Nov 19, 2026",["Backup PFD: an HSI with your flight plan’s course and cross-track (next waypoint, distance, time, distance to destination), VATSIM traffic around you with relative altitude, wind with head and cross components and OAT","Backup PFD: V1, VR, V2 and VLS, VAPP from Performance on the speed tape, an overspeed band (VMO / MMO by type), a target altitude with 1,000 ft-to-go and deviation alerts, minimums (baro or radio) with spoken callouts","Backup PFD: night colours after sunset at the aircraft, a small PFD on the Map (PFD button), and the touchdown rate and G of each landing (also filled in when you save Block times to the logbook)","Backup PFD: a new app in the App Store shows a standby primary flight display live from the simulator (attitude with bank scale and slip, flight path marker, speed and altitude tapes, vertical speed, heading and track, baro and radio altitude) on your iPad, phone or the simulator PC, with the delay shown and a red cross when data stops","Ground: refuelling shows the fuel on board against the plan’s block fuel; boarding, deboarding and refuelling show the time left and when they’ll be done, with a warning when boarding will run past STD","Ground: a Turnaround timeline of when each GSX service was called, started and finished, against STD and OUT; it is kept with the flight and shows in the Logbook with the PIREP","Ground: cargo in kg (or lb) as well as per cent, and a note when the simulator PC has another flight plan loaded","Loadsheet: when GSX finishes boarding, the passengers it boarded go into the Loadsheet (with a Use GSX button if you changed them)","Ground on the Home Screen and in the Dynamic Island while GSX is at work: boarding count, fuel per cent and the time each will be done","Home Screen: apps from the App Store that had no place (Ground, Fenix EFB) now appear on it","Ground: a new app shows GSX Pro’s boarding, refuelling, catering, pushback, de-icing and deboarding live, on your iPad as well as on the simulator PC (with FSUIPC7 and its WebSocket Server), with a notification when boarding, refuelling, catering or deboarding is done","Block times: with Ground set up on the simulator PC, OUT, OFF, ON and IN are stamped for you (GSX pushback, takeoff, touchdown, GSX deboarding) and show on all your devices for the same flight plan"]],["Nov 18, 2026",["Calculator: Convert is now a calculator with conversion built in (weight, fuel by density, length, speed, vertical speed, pressure, temperature, volume), with history and the reference tables","Mail: the Crew Mobile welcome when you land in another country now arrives in Mail, and the Messages app is gone (earlier texts moved to Mail)","Map: zoomed in to an airport, VATSIM aircraft are drawn to their real size from the filed type","Map: much smoother pans and pinches, above all on the IFR and VFR charts: labels fade in and out instead of being placed again at every frame, FIR boundaries are drawn by the map engine, and the IFR, VFR, airport and model-weather layers load new areas once the map stops moving","Map: VATSIM traffic stays smooth zoomed out to the whole world","Admin: for Polaris staff, the staff admin (Mail, Live, Inbox, Pilots) is now an app in the App Store, with its own staff sign-in","Weather: your saved airports and units follow you to every device you sign in on","Notifications: once you check in, you get a notice when the weather at your destination or the plan’s alternate gets worse (IFR or LIFR, thunderstorms, freezing precipitation, heavy snow, hail, squalls) and when it is back to VFR or MVFR","Calendar: a Polaris Events calendar shows the airline’s group events from vAMSYS, with their routes, airports, aircraft and points","Fenix EFB: a new app in the App Store opens the Fenix A320’s EFB from your simulator PC","Map: a newly loaded flight plan’s airport diagrams are prepared straight away","The 海岸航空 theme and partner page have been taken out for now","Map: airport diagrams of Polaris’s network (now including CYYZ, VHHH, RJTT, RCTP, ZBAA, ZSPD, WSSS, EGLL, LSZH and ENGM), your flight plan and your saved Weather airports are prepared ahead, so they open without the long first wait","Weather: the Moon’s lit side reaches the terminator as it should (a gibbous Moon no longer looks like a half Moon), and it sits clear of the Map button","Fixed: cloud layer labels close together no longer overlap; they move along the line and sit on a dark backing","Weather: the Moon tile shows the whole Moon, larger, with its night side faintly lit by the Earth, as on the iPhone","Fixed: the weather widget’s sky no longer jumps about while the Home Screen is being edited","Map: VATSIM aircraft on the ground are shown in tan, as in ForeFlight; airborne traffic stays blue and Polaris flights amber","Weather: smoother 3D clouds, without the fine grain over a cloudy sky","Weather: changing airport cross-fades the sky: the old sky (its stars, Moon and clouds) fades out as the new one fades in, whether you swipe, tap a dot or pick from the list","Weather: turning to the next airport follows your finger, with the next page coming in beside it and the sky cross-fading; let go past a third, or flick, to turn","Weather: while you fly a Polaris flight, the list starts with the weather at the airport nearest your aircraft, with its distance, and follows you as you fly; add airports by name or city too (e.g. “Narita”, “Tokyo”), not only by code","Weather: the airport cards in the list show each airport’s moving sky; add any airport by its ICAO or IATA code from the field under the list; the “…” menu has Edit List (remove and reorder your airports), °C or °F, and Units for wind, pressure, visibility and cloud height (the Home Screen widget follows °C or °F)","Weather fixes: a swipe from the very edge of the screen turns to the next or previous airport instead of leaving for the Home Screen; the page gives a small bounce at the first and last airport; arrow keys switch airports on a keyboard; the map’s Weather button moves up clear of the radar bar; weather layers the map button turned on go back off when you leave the map","Weather on iPhone: swipe left or right to go to the next airport, drag the airport list down to close it, and a slimmer bottom bar","Weather: a map button opens the Map on the airport shown with radar, METARs and SIGMETs on, and a Weather button there leads back; on the iPhone the bottom bar has the map button, a dot for each airport and a list button for all airports","Home Screen: the weather widget shows the Weather app’s sky for its airport: colours that follow the conditions and the Sun (night, dawn, dusk, day), with twinkling stars, tonight’s Moon, the Sun’s glow, clouds as the METAR reports them, rain, snow, fog and lightning"]],["Nov 17, 2026",["Weather: the sky follows the Sun at the airport: night, dawn and dusk with a warm horizon, sunrise and sunset, golden hour and day; stars fade out at first light and clouds catch the colour of the low Sun","Weather: the clouds drawn follow the METAR (few, scattered, broken, overcast), so a partly cloudy night has clouds and a clear day has none; thin cloud near the Moon glows with its light","Weather: new Sun and Moon tiles: sunrise and sunset with the Sun’s path through the day, first and last light, and tonight’s Moon with its phase, illumination, moonrise, moonset and the next full moon","Weather: clearer words: “Mostly clear”, “Partly cloudy”, “Mostly cloudy”, “Overcast”, and “light rain showers” or “thunderstorm with rain”; the ceiling tile names the lowest layer and its height","Weather: the METAR card says when the report was made and how old it is, and a report older than 75 minutes is flagged at the top; today’s high and low take in the temperature now, with a dot for it on today’s bar","Weather: the METAR decoder reads reports that start with METAR or SPECI, shows the station, uses the runway you enter, and draws the sky of the decoded report","Fixed in Weather: calm wind no longer shows a 000° direction; flight category, runway and note text are easier to read on every sky; the hourly list’s Now matches the METAR","Weather: the Moon is NASA’s real lunar surface, in tonight’s phase and turned the way it stands in the sky at the airport shown; it sets below the horizon too","Weather: 3D sky on devices with WebGL: volumetric clouds lit by the Sun or Moon and drifting with the wind, rain and snow in depth, rolling fog, lightning inside the clouds; older devices keep the 2D sky","Weather: the sky moves now, as on iOS: stars and tonight’s Moon, the Sun, drifting clouds, rain that follows the METAR intensity and wind, lightning, snow and fog","Mail: writing to other pilots’ online flights has been removed; messages go to Polaris staff only, and older conversations between pilots can be read but not answered","Calendar: a new app with Day, Week, Month and Year views of your bookings, the flight plan and your own events, all in UTC","Messages: a welcome text from your crew phone plan when you land in another country","App Store: Today has featured stories, and a new Partners tab shows our partner airline and the services the EFB works with","Fixed: a load exactly at MTOW or MLW no longer shows as over the limit (Overload of 0 kg) in the Loadsheet and Performance","Flight: a chart laid over the map from Flight shows a Back to Flight button","Weather: with no flight loaded, the Polaris base shows its live METAR again, and retries soon when the weather service is slow","Weather in the iOS 18 style: a sky that follows the conditions, airports as sky cards, a large temperature, and tiles for wind with the runway rose, visibility, ceiling, pressure and more; the hourly table, 7-day list, cloud layers, METAR and TAF are all still there","Fixed: the METAR decoder’s result no longer disappears when a forecast finishes loading","Flight types: a coloured tag next to the flight number shows what kind of Polaris flight it is (international or domestic, flagship, training, delivery, extra callsign), with SFRA for Washington National; in the Roster, the calendar widget, Dispatch, Flight Plan and Flight","Charts: pick a category first (APT, SID, STAR, APP or REF), then the charts in it show as larger cards in the category’s colour; a search still looks through every category","Flight: a new app for the preflight, step by step: Import Plan, OFP, Loadsheet, Takeoff, Descent and Charts. A step bar under each app moves back and forth, the plan moves on to the OFP when it loads, and Flight picks up where you left off","App Store: new pilots start with Roster, Mail, Map, Flight, Dispatch and Clock and add the rest from the App Store; your apps follow you to every device. Apps you already use stay where they are","Dispatch: the paste or upload card now stays hidden until fetching from SimBrief fails, or you tap “Paste or upload a plan instead”"]],["Nov 16, 2026",["Map: SIGMET, AIRMET and CWA areas no longer slow the map down when many are active","Kneeboard: swipe a page left to delete it or right to star it; starred pages stay at the top","Fixed: the EFB server now accepts the EFB’s sends, so Kneeboard sync, Mail messages, push sign-up and alarms reach it","Kneeboard moves: the New Page sheet springs up (swipe it down to close), pages slide in and out, filled boxes light up, strokes fade when undone or erased, night paper fades in, and the holding picture turns to the new course","Kneeboard: lined and grid paper and forms for a clearance (CRAFT), ATIS, takeoff and landing, holding, fuel and position log and PIREP; type or write with the OFP pens, on day or night paper; forms fill from the flight plan, the ATIS and Performance; pages sync to all your devices and only you can read them","Display: the brightness slider now goes brighter to the right, like the iPad’s","iPhone: swiping back in a Settings section returns to the Settings list","Home Screen: drag widgets, and remove apps or widgets with the minus badge (bring them back in Settings › Home Screen)","The floating Home button slides out of the way of cards, buttons and text","Map: pinch-zoom holds the spot under your fingers still and no longer slides or jumps when the fingers lift","Two-finger ruler on the map: hold two fingers still to measure distance and magnetic course each way (nm or km in Settings › Map)","Clock in the iOS 18 style: pick your own world clocks (with a day and night map on iPad), Alarms that also arrive as push notifications, an analog stopwatch, timer recents and labels","Mail search keeps the keyboard up when new mail arrives","Holding a widget no longer opens the browser’s link menu","Arrange the Home Screen: touch and hold an app, then drag it, including into and out of the Dock","Passcode keys respond the moment you touch them, so fast typing no longer drops digits","Mail in the iOS 18 style: Search, blue unread dots, sender circles and a bottom toolbar","Do Not Disturb now also holds push notifications, by hand or while your flight is airborne; flight briefings still come through"]],["Nov 15, 2026",["Roster with check-in and flight briefings, push notifications, and the flown track in the Logbook","Mail: write to Polaris staff or to a Polaris flight that is online (up to 20 messages a day); messages between pilots are private","Sign in with vAMSYS, iPad-style lock screen, and Settings in the iOS 18 style","Polaris Mail: notices from Polaris staff, with alerts in the Dynamic Island","VATSIM traffic on the map","Airport diagram labels no longer cover taxiway letters","Settings redesigned, with software update, notifications, connection and VATSIM status"]],
   ["Nov 14, 2026",["Map fixes: steadier selection, follow mode, international airport codes, automatic retries","海岸航空 theme"]]];
 const updNewer=(a,b)=>!!a&&!!b&&a!==b&&(a>b||(b.slice(0,2)==="12"&&a.slice(0,2)==="01"));
 async function updCheck(force){if(UPD.busy||!EFB_BUILD||!/^https?:/.test(location.protocol))return;if(!force&&Date.now()-UPD.at<600000)return;UPD.busy=true;if(cur==="prefs")render();
@@ -7161,7 +7281,7 @@ const notiGet=()=>Object.assign({mail:true,sound:false,upd:true},store.get("noti
 const notiSet=(k,v)=>{const n=notiGet();n[k]=v;store.set("noti",n)};
 let stAC=null;
 /* a soft two-note chime, made on the spot (no sound file) */
-function stChime(){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;stAC=stAC||new AC();const c=stAC,t=c.currentTime;if(c.state==="suspended")c.resume();
+function stChime(){stAC=getAudioCtx();if(!stAC)return;const c=stAC,t=c.currentTime;
   [[880,0],[1318.5,.14]].forEach(([f,d])=>{const o=c.createOscillator(),g=c.createGain();o.type="sine";o.frequency.value=f;g.gain.setValueAtTime(0,t+d);g.gain.linearRampToValueAtTime(.18,t+d+.02);g.gain.exponentialRampToValueAtTime(.0001,t+d+.55);o.connect(g).connect(c.destination);o.start(t+d);o.stop(t+d+.6)})}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-noti-mail],[data-noti-sound],[data-noti-upd],[data-noti-test]");if(!b)return;
   if(b.dataset.notiTest!=null){stChime();return}
@@ -7472,9 +7592,16 @@ html.a11y-rm .ck-ss{animation-timing-function:steps(60,end)}
 const AUTH={tok:store.get("auth",null),msg:"",locked:false,entry:"",busy:false,hiddenAt:0};
 const authSrv=()=>String(vam.url||EFB_HOST_SERVER||"").replace(/\/+$/,"");
 const authOn=()=>!!(AUTH.tok&&AUTH.tok.t&&AUTH.tok.exp>Date.now());
+/* Dec 2026 (P2): a sign-in belongs to the EFB server that issued it (AUTH.tok.srv, kept with it at sign-in): the token
+   rides only on requests to that server, so an EFB server address changed afterwards (by hand, or by someone at an
+   unlocked EFB) never receives it; changing the address signs the pilot out first. A sign-in kept from before this
+   has no server on it: it is bound to the server in use the first time it is used (DEFAULT_SRV when none is set). */
+const DEFAULT_SRV="https://efb-api.koz8738.com";
+function authTokSrv(){if(!AUTH.tok)return "";if(!AUTH.tok.srv){AUTH.tok={...AUTH.tok,srv:authSrv()||DEFAULT_SRV};try{store.set("auth",AUTH.tok)}catch(e){}}return AUTH.tok.srv}
+const authBound=()=>authOn()&&!!authSrv()&&authTokSrv()===authSrv();
 const authB64=s=>{s=String(s).replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";return decodeURIComponent(escape(atob(s)))};
 function authParse(t){try{const p=JSON.parse(authB64(String(t).split(".")[1]));return p&&p.u&&p.exp?{t,u:p.u,n:p.n||"",r:p.r||"",c:p.c||"",exp:p.exp}:null}catch(e){return null}}
-function authApply(){if(!authOn())return;vam.user=AUTH.tok.u;if(!vam.url&&EFB_HOST_SERVER)vam.url=EFB_HOST_SERVER;store.set("vam",vam);
+function authApply(){if(!authOn())return;authTokSrv();vam.user=AUTH.tok.u;if(!vam.url&&EFB_HOST_SERVER)vam.url=EFB_HOST_SERVER;store.set("vam",vam);
   if(AUTH.tok.c&&!String(store.get("vatsimCid","")).trim())store.set("vatsimCid",AUTH.tok.c)}
 
 /* Dec 2026: a sign-in comes back only to the EFB that started it. authStart keeps a one-time nonce in this tab
@@ -7496,15 +7623,35 @@ function authNTake(n){let ok=false;
   if(m&&authNTake(m[2])){const p=authParse(m[1]);if(p&&p.exp>Date.now())setTimeout(()=>authTry(p),0);else AUTH.msg="That sign-in didn’t work. Please try again."}}}
 function authTry(p){const srv=authSrv();if(!srv){AUTH.msg="That sign-in didn’t work. Please try again.";authShow();return}
   fetch(srv+"/auth/me",{headers:{Authorization:"Bearer "+p.t},cache:"no-store"}).then(r=>{
-    if(!r.ok){AUTH.msg="That sign-in didn’t work. Please try again.";authShow();return}
-    authAccept(p)})
+    if(!r.ok){AUTH.msg=r.status>=500?"The EFB server didn’t answer just now. Please try again in a moment.":"That sign-in didn’t work. Please try again.";authShow();return}
+    authAccept({...p,srv})})
   .catch(()=>{AUTH.msg="Couldn’t reach the EFB server to finish signing in. Check the connection and try again.";authShow()})}
+/* Dec 2026 (P1): a sign-in that ends on this device (Settings › Sign out, Forgot passcode, another pilot signing in,
+   or the server saying it has ended) ends everything it opened here, best-effort and never throwing:
+   - the Backup PFD's link to the relay (BP.pub / BP.sub) closes and is not opened again until someone signs in;
+   - this device's push subscription is let go of here (so nothing more reaches this device for that pilot) and its
+     endpoint is sent with the sign-out (push/unsub, then /auth/logout), so the server drops it too;
+   - the server's sign-in ends (/auth/logout), with the ended token itself (the EFB has already forgotten it). */
+function authEnd(t,srv0){const srv=String(srv0||authSrv()||"").replace(/\/+$/,"");
+  try{if(typeof bpStop==="function")bpStop()}catch(e){}
+  const subP=(async()=>{try{if(typeof pushCan!=="function"||!pushCan())return"";
+    const reg=await navigator.serviceWorker.getRegistration("./"),sub=reg&&await reg.pushManager.getSubscription();if(!sub)return"";
+    const ep=sub.endpoint;await sub.unsubscribe().catch(()=>{});return ep}catch(e){return""}})();
+  try{if(store.get("push",false)===true){store.set("push",false);if(typeof PUSH!=="undefined"&&PUSH)PUSH.state="off"}}catch(e){}
+  return subP.then(async ep=>{if(!srv||!t)return;const h={Authorization:"Bearer "+t,"Content-Type":"application/json"};
+    if(ep)await fetch(srv+"/api/efb/push/unsub",{method:"POST",headers:h,body:JSON.stringify({endpoint:ep})}).catch(()=>{});
+    await fetch(srv+"/auth/logout",{method:"POST",headers:h,body:JSON.stringify(ep?{endpoint:ep}:{})}).catch(()=>{})}).catch(()=>{})}
 /* a sign-in taken: another pilot signed in here is signed out first (as Settings › Sign out does), so nothing of
-   theirs (mail, bookings, the plan's sync) carries over to this pilot */
-function authAccept(p){if(AUTH.tok&&AUTH.tok.u&&AUTH.tok.u!==p.u){const srv=authSrv(),t=AUTH.tok.t;
-    if(srv&&t)fetch(srv+"/auth/logout",{method:"POST",headers:{Authorization:"Bearer "+t}}).catch(()=>{});
+   theirs (mail, bookings, the plan's sync, the passcode they set) carries over to this pilot */
+function authAccept(p){{const L=store.get("lock",{})||{};
+    /* a passcode set by another pilot (Dec 2026: each passcode carries its pilot, u) is never this pilot's lock;
+       one from before that, with no pilot on it, is kept only when the same pilot signs in again */
+    if(L.h){const mine=L.u?L.u===p.u:!!(AUTH.tok&&AUTH.tok.u===p.u);store.set("lock",mine?{...L,u:p.u}:{...L,h:"",len:0,u:""})}}
+  if(AUTH.tok&&AUTH.tok.u&&AUTH.tok.u!==p.u){
     if(typeof SYN!=="undefined"){clearTimeout(SYN.t);SYN.want={}}authForget()}
-  AUTH.tok=p;store.set("auth",p);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);
+  AUTH.tok={...p,srv:String(p.srv||authSrv()||DEFAULT_SRV).replace(/\/+$/,"")};store.set("auth",AUTH.tok);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);
+  /* Dec 2026 (P2): a pilot ID with fewer than 4 digits is no passcode: the pilot chooses one now (lockNow) */
+  setTimeout(()=>{try{if(typeof lockNeedsSet==="function"&&lockNeedsSet())lockNow()}catch(e){}},450);
   /* the plan's sync sees the new pilot at once (a pull: see synPull), before anything typed here could be sent */
   setTimeout(()=>{try{if(typeof synPull==="function")synPull(true)}catch(e){}},200);if(cur==="prefs")render()}
 
@@ -7513,18 +7660,36 @@ const AUTH_PATHS=/^\/(api\/efb\/(mail|pilot|bookings|ovgeo|pm|pm\/online|pm\/sta
 {const _f=window.fetch.bind(window);window.fetch=function(input,init){
   const url=typeof input==="string"?input:input&&input.url,srv=authSrv();
   if(!url||!srv||!authOn()||url.indexOf(srv+"/")!==0||!AUTH_PATHS.test(url.slice(srv.length)))return _f(input,init);
+  /* Dec 2026 (P2): never to a server other than the one that issued the sign-in */
+  if(authTokSrv()!==srv)return _f(input,init);
   const o={...(init||{})},h=new Headers(o.headers||(typeof input!=="string"&&input.headers)||{}),own=h.has("Authorization");if(!own)h.set("Authorization","Bearer "+AUTH.tok.t);o.headers=h;
-  return _f(input,o).then(r=>{if(r.status===401&&!own&&!/\/auth\/logout/.test(url))authLost("Your sign-in has ended. Please sign in again with vAMSYS.");return r})}}
+  return _f(input,o).then(r=>{if(r.status===401&&!own&&!/\/auth\/logout/.test(url)){const m="Your sign-in has ended. Please sign in again with vAMSYS.";
+    if(/^\/auth\/me(\?|$)/.test(url.slice(srv.length)))authLost(m);else authCheck(m)}return r})}}
+/* Dec 2026 (P1): only the server's own "not signed in" ends a sign-in. A 401 from any other request is checked with
+   /auth/me first (with the same token): its 401 signs the pilot out; a 503 (the server's store had a moment), another
+   5xx or no answer at all keeps the pilot signed in, as being offline does. */
+function authCheck(msg){if(!AUTH.tok||authCheck.busy)return;const srv=authTokSrv(),t=AUTH.tok.t;if(!srv||!t)return;authCheck.busy=1;
+  fetch(srv+"/auth/me",{headers:{Authorization:"Bearer "+t},cache:"no-store"})
+    .then(r=>{if(r.status===401&&AUTH.tok&&AUTH.tok.t===t)authLost(msg)}).catch(()=>{}).then(()=>{authCheck.busy=0})}
 
 /* nothing personal is asked for before sign-in */
 {const _ml=mailLoad;mailLoad=function(){if(!authOn())return;return _ml.apply(this,arguments)}}
 
-function authForget(){AUTH.tok=null;store.set("auth",null);vam.user="";store.set("vam",vam);mapPlanReset(true);
-  for(const k of Object.keys(vamData))delete vamData[k];MAIL.list=null;MAIL.sel=null;try{store.set("mailSeen",null)}catch(e){}}
+/* the pilot's data leaves this device. Dec 2026 (P1): so does what is the pilot's own and would lock out or speak for
+   the next pilot here: the passcode they set (the next one starts from their own pilot ID digits; the lock's on / off
+   and "require after" stay, they are the device's), the VATSIM CID, the Hoppie logon and callsign and the Hoppie
+   messages; and the sign-in's own links (Backup PFD relay, push subscription, the server's sign-in: authEnd) */
+function authForget(){const was=AUTH.tok;AUTH.tok=null;store.set("auth",null);vam.user="";store.set("vam",vam);mapPlanReset(true);
+  for(const k of Object.keys(vamData))delete vamData[k];MAIL.list=null;MAIL.sel=null;try{store.set("mailSeen",null)}catch(e){}
+  try{const L=store.get("lock",{})||{};if(L.h||L.len||L.u)store.set("lock",{...L,h:"",len:0,u:""})}catch(e){}
+  for(const k of ["vatsimCid","hopLogon","hopCs"])try{store.set(k,"")}catch(e){}
+  try{if(typeof MSG!=="undefined"&&MSG){MSG.hop=[];store.set("msgHop",[]);if(MSG.seeded){delete MSG.seeded.hop;store.set("msgSeeded",MSG.seeded)}if(MSG.err)MSG.err.hop="";MSG.hopAt=0;store.set("msgHopAt",0)}}catch(e){}
+  /* Dec 2026 (P2): the lock's wrong-try count and a passcode being chosen go too (the next sign-in starts afresh) */
+  try{store.set("lockTry",null)}catch(e){}AUTH.setup=null;
+  authEnd(was&&was.t,was&&was.srv)}
 function authLost(msg){if(!AUTH.tok)return;authForget();AUTH.msg=msg||"";AUTH.locked=false;authShow()}
-function authSignOut(){const srv=authSrv(),t=AUTH.tok&&AUTH.tok.t;
-  if(srv&&t)fetch(srv+"/auth/logout",{method:"POST"}).catch(()=>{});
-  setTimeout(()=>{authForget();AUTH.msg="You’re signed out.";authShow();if(cur==="prefs")render()},30)}
+/* the server's sign-in ends with the rest (authForget › authEnd) */
+function authSignOut(){setTimeout(()=>{authForget();AUTH.msg="You’re signed out.";authShow();if(cur==="prefs")render()},30)}
 /* SHA-256 (hex) of a short ASCII text, without waiting: the sign-in page has to open within the tap that asks for it */
 function authSha(m){const K=[1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];
   const H=[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225],b=[];for(let i=0;i<m.length;i++)b.push(m.charCodeAt(i)&255);const l=b.length*8;b.push(128);while(b.length%64!==56)b.push(0);
@@ -7554,16 +7719,42 @@ function authPairGo(){const pr=AUTH.pair;if(!pr)return;
   const {id,srv}=pr;
   const poll=()=>{if(!AUTH.pair||AUTH.pair.id!==id)return;if(Date.now()-AUTH.pair.t>300000){AUTH.pair=null;AUTH.msg="Sign-in timed out. Please try again.";authShow();return}
     fetch(srv+"/auth/pair?id="+id,{cache:"no-store"}).then(r=>r.status===200?r.json():null).then(j=>{
-      if(j&&j.token){const p=authParse(j.token);AUTH.pair=null;if(p)authAccept(p);else{AUTH.msg="That sign-in didn’t work. Please try again.";authShow()}}
+      if(j&&j.token){const p=authParse(j.token);AUTH.pair=null;if(p)authAccept({...p,srv});else{AUTH.msg="That sign-in didn’t work. Please try again.";authShow()}}
       else setTimeout(poll,2000)}).catch(()=>setTimeout(poll,3000))};
   setTimeout(poll,2500)}
 
 /* ---------- lock screen ---------- */
-const lockGet=()=>({on:true,h:"",len:0,after:"open",...(store.get("lock",{})||{})});
+/* Dec 2026 (P1): a passcode carries the pilot who set it (u); another pilot's is never asked for here */
+const lockGet=()=>{const L={on:true,h:"",len:0,after:"open",...(store.get("lock",{})||{})};if(L.h&&L.u&&!(AUTH.tok&&AUTH.tok.u===L.u)){L.h="";L.len=0}return L};
 const lockDefault=()=>String((AUTH.tok&&AUTH.tok.u)||"").replace(/\D/g,"");
 async function lockHash(code){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("pefb-lock:"+((AUTH.tok&&AUTH.tok.u)||"")+":"+code));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}
 const lockLen=()=>{const L=lockGet();return L.h?L.len:lockDefault().length};
 const lockActive=()=>{const L=lockGet();return authOn()&&L.on&&lockLen()>=4};
+/* Dec 2026 (P2): a pilot ID with fewer than 4 digits (PAW12) is no passcode. The lock used to switch itself off for
+   such a pilot; now the lock screen asks them to choose a 4-digit passcode instead (AUTH.setup, entered twice). Pilots
+   whose ID has 4 digits or more, and anyone with their own passcode, are not asked. */
+const lockNeedsSet=()=>{const L=lockGet();return authOn()&&L.on!==false&&!L.h&&lockDefault().length<4};
+const lockPadLen=()=>AUTH.setup?4:lockLen();
+/* Dec 2026 (P2): wrong passcodes one after another make the keypad wait before the next try: 2 s after the 3rd,
+   5 s after the 4th, 15 s after the 5th, 30 s after each one after that. Kept across a reload (pefb:lockTry), cleared
+   by the right passcode or by signing in again. */
+const LOCK_WAIT=n=>n<3?0:n===3?2000:n===4?5000:n===5?15000:30000;
+const lockTry=()=>{const t=store.get("lockTry",null);return t&&typeof t==="object"?{n:+t.n||0,until:+t.until||0}:{n:0,until:0}};
+/* a clock set back cannot make the wait longer than the longest one: such a wait starts again from now, and ends */
+const lockWaitLeft=()=>{const t=lockTry(),left=t.until-Date.now();if(left>30000){try{store.set("lockTry",{n:t.n,until:Date.now()+30000})}catch(e){}return 30000}return Math.max(0,left)};
+function lockTitle(){if(AUTH.setup)return AUTH.setup.first?"Enter it again":AUTH.setup.miss?"They didn’t match · choose a passcode":"Choose a 4-digit passcode";
+  const s=Math.ceil(lockWaitLeft()/1000);return s>0?`Try again in ${s} s`:"Enter Passcode"}
+function lockWaitShow(){clearTimeout(lockWaitShow._t);const left=lockWaitLeft(),ep=document.querySelector("#auth .au-ep"),k=document.querySelector("#auth .au-keys");
+  if(ep)ep.textContent=lockTitle();if(k)k.classList.toggle("au-wait",left>0);
+  if(left>0&&AUTH.locked)lockWaitShow._t=setTimeout(lockWaitShow,Math.min(1000,left%1000||1000))}
+/* Dec 2026 (P2): while the lock screen is up, the EFB behind it is out of reach: inert (no focus, taps, find in page or
+   selection) and hidden from screen readers; given back when it is unlocked */
+function lockInert(){const on=!!(AUTH.locked&&authOn());try{screenEl.inert=on;screenEl.toggleAttribute("inert",on);if(on)screenEl.setAttribute("aria-hidden","true");else screenEl.removeAttribute("aria-hidden")}catch(e){}}
+/* Tab goes round the lock screen's own buttons only */
+function lockTab(back){const el=document.getElementById("auth");if(!el)return;
+  const L=[...el.querySelectorAll("button,[tabindex],a[href],input")].filter(x=>!x.disabled&&!x.hidden&&x.tabIndex>=0&&x.getClientRects().length&&!x.closest(".au-cover.up,.au-panel:not(.on)"));
+  if(!L.length){try{document.activeElement&&document.activeElement.blur&&document.activeElement.blur()}catch(e){}return}
+  const i=L.indexOf(document.activeElement),n=i<0?(back?L.length-1:0):(i+(back?-1:1)+L.length)%L.length;try{L[n].focus()}catch(e){}}
 async function lockCheck(code){const L=lockGet();return L.h?(await lockHash(code))===L.h:code===lockDefault()}
 
 /* ---------- the overlay (sign-in or lock) ---------- */
@@ -7584,13 +7775,16 @@ function authPanel(){const pilot=AUTH.tok;
       <p class="au-note">You’ll sign in on vAMSYS and come straight back. The EFB never sees your vAMSYS password.</p>
       ${srv?`<a class="au-link" href="${esc(srv)}/privacy" target="_blank" rel="noopener">Privacy policy</a>`:`<label class="au-srv">EFB server<input type="url" id="auSrv" placeholder="https://efb-api.example.com"><button data-auth="srv">Save</button></label>`}
     </div>`}
-  const n=lockLen(),dots=Array.from({length:n},(_,i)=>`<i class="${i<AUTH.entry.length?"on":""}"></i>`).join("");
+  const n=lockPadLen(),dots=Array.from({length:n},(_,i)=>`<i class="${i<AUTH.entry.length?"on":""}"></i>`).join("");
+  /* Dec 2026 (P2): while the passcode is the pilot ID's digits, the pilot ID is not shown right above the keypad */
+  const own=!!lockGet().h,nm=pilot.n||(own?pilot.u:"Polaris pilot"),wait=lockWaitLeft()>0;
   const keys=["1","2","3","4","5","6","7","8","9","","0","del"].map(k=>k===""?"<span></span>":k==="del"?`<button class="au-k au-del" data-key="del" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M21 5H8l-6 7 6 7h13a1 1 0 001-1V6a1 1 0 00-1-1zM11 9l6 6M17 9l-6 6"/></svg></button>`:`<button class="au-k" data-key="${k}">${k}</button>`).join("");
-  const ini=(pilot.n||pilot.u).split(/\s+/).map(w=>w[0]).join("").slice(0,2).toUpperCase();
-  return `<div class="au-pad" role="dialog" aria-modal="true" aria-label="Enter passcode"><div class="au-who"><span class="au-av">${esc(ini)}</span><b>${esc(pilot.n||pilot.u)}</b><small>${esc(pilot.u)}${pilot.r?" · "+esc(pilot.r):""}</small></div>
-      <p class="au-ep">Enter Passcode</p><div class="au-dots${AUTH.bad?" au-bad":""}" aria-label="${AUTH.entry.length} of ${n} digits">${dots}</div>
-      <div class="au-keys">${keys}</div>
-      <div class="au-pf"><button class="au-forgot" data-auth="forgot">Forgot passcode?</button><button class="au-forgot" data-auth="cover">Cancel</button></div></div>`}
+  const ini=nm.split(/\s+/).map(w=>w[0]).join("").slice(0,2).toUpperCase();
+  const sub=(own?[pilot.u,pilot.r]:[pilot.r]).filter(Boolean).map(esc).join(" · ");
+  return `<div class="au-pad" role="dialog" aria-modal="true" aria-label="${AUTH.setup?"Choose a passcode":"Enter passcode"}"><div class="au-who"><span class="au-av">${esc(ini)}</span><b>${esc(nm)}</b>${sub?`<small>${sub}</small>`:""}</div>
+      <p class="au-ep" role="status">${esc(lockTitle())}</p><div class="au-dots${AUTH.bad?" au-bad":""}" aria-label="${AUTH.entry.length} of ${n} digits">${dots}</div>
+      <div class="au-keys${wait?" au-wait":""}">${keys}</div>
+      <div class="au-pf">${AUTH.setup?`<button class="au-forgot" data-auth="signout">Sign out</button>`:`<button class="au-forgot" data-auth="forgot">Forgot passcode?</button>`}<button class="au-forgot" data-auth="cover">Cancel</button></div></div>`}
 function authHtml(){const t=new Date(),open=AUTH.stage==="pad",signin=!authOn();
   const wifi='<svg viewBox="0 0 24 24"><path d="M2 8.5a15 15 0 0120 0M5 12a10 10 0 0114 0M8.5 15.5a5 5 0 017 0"/><circle cx="12" cy="19" r="1.4"/></svg>';
   const bat=AUTH.batt?`<span class="au-bat">${Math.round(AUTH.batt.level*100)} %<i><b style="width:${Math.round(AUTH.batt.level*100)}%"></b></i></span>`:"";
@@ -7606,30 +7800,47 @@ function authHtml(){const t=new Date(),open=AUTH.stage==="pad",signin=!authOn();
   <div class="au-panel${open?" on":""}">${authPanel()}</div>`}
 function authShow(){let el=document.getElementById("auth");
   const need=!authOn()||AUTH.locked;
+  lockInert();
   if(!need){if(el){el.classList.add("au-out");setTimeout(()=>{el.remove();document.documentElement.classList.remove("au-open")},420)}return}
   if(!authOn()&&(AUTH.msg||AUTH.pair))AUTH.stage="pad";
   if(!el){el=document.createElement("div");el.id="auth";document.body.appendChild(el)}
-  el.classList.remove("au-out");el.className=authOn()?"is-lock":"is-sign";el.innerHTML=authHtml();document.documentElement.classList.add("au-open")}
+  el.classList.remove("au-out");el.className=authOn()?"is-lock":"is-sign";el.innerHTML=authHtml();document.documentElement.classList.add("au-open");
+  if(AUTH.locked&&lockWaitLeft()>0)lockWaitShow()}
 /* slide the cover up to the keypad (or sign-in card), and back down after a while with nothing typed */
 function authStage(st){AUTH.stage=st;const c=document.querySelector("#auth .au-cover"),p=document.querySelector("#auth .au-panel");
   if(!c||!p){authShow();return}c.classList.toggle("up",st==="pad");p.classList.toggle("on",st==="pad");
   clearTimeout(AUTH.idle);if(st==="pad"&&authOn())AUTH.idle=setTimeout(()=>{if(AUTH.locked&&!AUTH.entry)authStage("cover")},30000)}
 /* typing the passcode only touches the dots (redrawing the whole screen replayed its entrance animation on every key) */
-function lockDots(){const d=document.querySelector("#auth .au-dots");if(!d){authShow();return}const n=lockLen();
+function lockDots(){const d=document.querySelector("#auth .au-dots");if(!d){authShow();return}const n=lockPadLen();
+  {const ep=document.querySelector("#auth .au-ep");if(ep)ep.textContent=lockTitle()}
   d.innerHTML=Array.from({length:n},(_,i)=>`<i class="${i<AUTH.entry.length?"on":""}"></i>`).join("");
   d.setAttribute("aria-label",AUTH.entry.length+" of "+n+" digits");
   d.classList.remove("au-bad");if(AUTH.bad){void d.offsetWidth;d.classList.add("au-bad")}}
-function lockNow(){if(!lockActive())return;AUTH.locked=true;AUTH.entry="";AUTH.bad=false;AUTH.stage="cover";authShow()}
-async function lockKey(k){if(!AUTH.locked||AUTH.busy)return;const n=lockLen();
+function lockNow(){
+  if(lockNeedsSet()){if(AUTH.locked&&AUTH.setup)return;AUTH.setup={first:"",miss:false};AUTH.locked=true;AUTH.entry="";AUTH.bad=false;AUTH.stage="pad";authShow();return}
+  if(!lockActive())return;AUTH.setup=null;AUTH.locked=true;AUTH.entry="";AUTH.bad=false;AUTH.stage="cover";authShow()}
+async function lockKey(k){if(!AUTH.locked||AUTH.busy)return;
+  /* still waiting after wrong tries: no key counts */
+  if(!AUTH.setup&&lockWaitLeft()>0){AUTH.entry="";lockWaitShow();return}const n=lockPadLen();
   if(k==="del")AUTH.entry=AUTH.entry.slice(0,-1);else if(/^\d$/.test(k)&&AUTH.entry.length<n)AUTH.entry+=k;
   AUTH.bad=false;lockDots();
-  if(AUTH.entry.length===n){AUTH.busy=true;const ok=await lockCheck(AUTH.entry);AUTH.busy=false;
-    if(ok){AUTH.locked=false;AUTH.entry="";authShow();authVerify()}
-    else{AUTH.bad=true;AUTH.entry="";lockDots();try{navigator.vibrate&&navigator.vibrate([40,40,40])}catch(e){}setTimeout(()=>{AUTH.bad=false;if(AUTH.locked)lockDots()},500)}}}
+  if(AUTH.entry.length===n){if(AUTH.setup){await lockSetupKey();return}
+    AUTH.busy=true;let ok=false;try{ok=await lockCheck(AUTH.entry)}finally{AUTH.busy=false}
+    if(ok){store.set("lockTry",null);AUTH.locked=false;AUTH.entry="";authShow();authVerify()}
+    else{const t=lockTry(),m=t.n+1,w=LOCK_WAIT(m);store.set("lockTry",{n:m,until:w?Date.now()+w:0});
+      AUTH.bad=true;AUTH.entry="";lockDots();try{navigator.vibrate&&navigator.vibrate([40,40,40])}catch(e){}setTimeout(()=>{AUTH.bad=false;if(AUTH.locked)lockDots()},500);if(w)lockWaitShow()}}}
+/* choosing a passcode (a pilot ID too short to be one): typed twice, then it is the passcode and the EFB opens */
+async function lockSetupKey(){const st=AUTH.setup,code=AUTH.entry;AUTH.entry="";
+  if(!st.first){st.first=code;st.miss=false;lockDots();return}
+  if(code!==st.first){st.first="";st.miss=true;AUTH.bad=true;lockDots();try{navigator.vibrate&&navigator.vibrate([40,40,40])}catch(e){}setTimeout(()=>{AUTH.bad=false;if(AUTH.locked)lockDots()},500);return}
+  AUTH.busy=true;try{const L=lockGet();store.set("lock",{...L,on:true,h:await lockHash(code),len:code.length,u:(AUTH.tok&&AUTH.tok.u)||""})}finally{AUTH.busy=false}
+  AUTH.setup=null;AUTH.locked=false;store.set("lockTry",null);authShow();toast("Passcode set. Change it any time in Settings.");authVerify()}
 
 /* still signed in? (staff can sign a pilot out; offline is fine) */
-function authVerify(){const srv=authSrv();if(!authOn()||!srv||!navigator.onLine)return;
-  fetch(srv+"/auth/me",{cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{if(j&&j.pilot&&AUTH.tok){const p=j.pilot;
+/* Dec 2026 (P1): a 503 (the server's store had a moment) or any 5xx is no answer: still signed in, asked again in a
+   minute; only a 401 from /auth/me signs the pilot out (the fetch wrapper above) */
+function authVerify(){const srv=authSrv();if(!authOn()||!srv||!navigator.onLine)return;clearTimeout(authVerify._t);
+  fetch(srv+"/auth/me",{cache:"no-store"}).then(r=>{if(r.status>=500){authVerify._t=setTimeout(authVerify,60000);return null}return r.ok?r.json():null}).then(j=>{if(j&&j.pilot&&AUTH.tok){const p=j.pilot;
     if(p.name!==AUTH.tok.n||p.rank!==AUTH.tok.r||p.vatsim!==AUTH.tok.c){AUTH.tok={...AUTH.tok,n:p.name,r:p.rank,c:p.vatsim};store.set("auth",AUTH.tok);authApply()}}}).catch(()=>{})}
 
 /* keypad keys count the moment a finger lands, like the iPad's own keypad. A click waits for the finger to lift, and iOS
@@ -7645,10 +7856,20 @@ document.addEventListener("click",e=>{const b=e.target.closest("#auth [data-auth
   if(a==="start")authStart();
   else if(a==="go")authPairGo();
   else if(a==="cancel"){AUTH.pair=null;authShow()}
-  else if(a==="forgot"){{const srv=authSrv();if(srv&&authOn())fetch(srv+"/auth/logout",{method:"POST"}).catch(()=>{})}store.set("lock",{...lockGet(),h:"",len:0});AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
-  else if(a==="srv"){const v=($("#auSrv").value||"").trim();if(!/^https:\/\//i.test(v)){toast("Enter the server address starting with https://");return}vam.url=v.replace(/\/+$/,"");store.set("vam",vam);AUTH.msg="";authShow()}});
-document.addEventListener("keydown",e=>{const el=document.getElementById("auth");if(el&&AUTH.stage!=="pad"&&/^(\d|Enter| |ArrowUp)$/.test(e.key)){authStage("pad");if(!/^\d$/.test(e.key)){e.preventDefault();return}}
-  if(!AUTH.locked)return;if(/^\d$/.test(e.key)){lockKey(e.key);e.preventDefault()}else if(e.key==="Backspace"){lockKey("del");e.preventDefault()}},true);
+  else if(a==="forgot"){AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
+  else if(a==="signout"){AUTH.locked=false;authForget();AUTH.msg="You’re signed out.";authShow()}
+  else if(a==="srv"){const v=($("#auSrv").value||"").trim();if(!/^https:\/\//i.test(v)){toast("Enter the server address starting with https://");return}const nu=v.replace(/\/+$/,"");
+    /* Dec 2026 (P2): a sign-in kept here is ended before the server changes (it belongs to the old one) */
+    if(AUTH.tok&&nu!==authSrv()){AUTH.locked=false;authForget()}vam.url=nu;store.set("vam",vam);AUTH.msg="";authShow()}});
+/* Dec 2026 (P2): while locked, the keyboard reaches nothing behind the lock screen: Tab goes round the lock screen's
+   own buttons, select-all, copy and cut do nothing, and no key gets through to the EFB's own shortcuts */
+window.addEventListener("keydown",e=>{if(!AUTH.locked||!authOn())return;
+  if(e.key==="Tab"){e.preventDefault();e.stopPropagation();lockTab(e.shiftKey);return}
+  if((e.ctrlKey||e.metaKey)&&/^[acx]$/i.test(e.key)){e.preventDefault();e.stopPropagation()}},true);
+for(const ev of ["copy","cut"])document.addEventListener(ev,e=>{if(AUTH.locked&&authOn()){e.preventDefault();e.stopPropagation()}},true);
+document.addEventListener("keydown",e=>{const el=document.getElementById("auth");if(el&&AUTH.stage!=="pad"&&/^(\d|Enter| |ArrowUp)$/.test(e.key)){authStage("pad");if(!/^\d$/.test(e.key)){e.preventDefault();if(AUTH.locked)e.stopPropagation();return}}
+  if(!AUTH.locked)return;if(/^\d$/.test(e.key)){lockKey(e.key);e.preventDefault()}else if(e.key==="Backspace"){lockKey("del");e.preventDefault()}
+  if(authOn()&&e.key!=="Tab")e.stopPropagation()},true);
 document.addEventListener("visibilitychange",()=>{const L=lockGet();
   if(document.hidden){AUTH.hiddenAt=Date.now();return}
   if(L.after!=="open"&&AUTH.hiddenAt&&Date.now()-AUTH.hiddenAt>(+L.after)*60000)lockNow();
@@ -7669,10 +7890,10 @@ function authSettingsHtml(H){const p=AUTH.tok,L=lockGet();
   const lockRows=[H.r("Require passcode","",H.sw("data-lockon",L.on,"Require passcode"))];
   if(L.on){lockRows.push(...LOCK_AFTER.map(([k,l])=>H.pick("data-lockafter",k,L.after===k,l)));
     if(AUTH.chg)lockRows.push(inp("lkNew","New passcode","4 to 8 digits"),inp("lkNew2","Again","Repeat it"),H.act('data-auth2="lksave"',"Save passcode"),H.act('data-auth2="lkcancel"',"Cancel"));
-    else{lockRows.push(H.act('data-auth2="lkchg"',"Change passcode"));if(L.h)lockRows.push(H.act('data-auth2="lkreset"',"Use my pilot ID digits again"))}}
+    else{lockRows.push(H.act('data-auth2="lkchg"',L.h||lockDefault().length>=4?"Change passcode":"Choose a passcode"));if(L.h&&lockDefault().length>=4)lockRows.push(H.act('data-auth2="lkreset"',"Use my pilot ID digits again"))}}
   return H.grp("Polaris pilot",[H.r("Pilot ID","",H.val(`<b class="mono">${esc(p.u)}</b>`)),H.r("Name","",H.val(esc(p.n||"—"))),H.r("Rank","",H.val(esc(p.r||"—"))),H.r("VATSIM CID","",H.val(esc(p.c||"Not on your vAMSYS account")))],
       `Signed in with vAMSYS until ${esc(until)}. The EFB keeps no password; your account is protected by vAMSYS.`)
-    +H.grp("Lock screen",lockRows,L.on?(L.h?"Your own passcode is set on this device.":`The passcode is the digits of your pilot ID (${esc(lockDefault())}). Change it to something only you know.`):"Anyone with this device can open the EFB.")
+    +H.grp("Lock screen",lockRows,L.on?(L.h?"Your own passcode is set on this device.":lockDefault().length<4?"Your pilot ID is too short to be a passcode: choose one, or the lock screen asks you for one the next time the EFB opens.":`The passcode is the digits of your pilot ID (${esc(lockDefault())}). Change it to something only you know.`):"Anyone with this device can open the EFB.")
     +H.grp("EFB server",[`<label class="st-r st-in"><span class="st-l">Address</span><input type="text" inputmode="url" id="vamUrl" value="${esc(vam.url)}" autocomplete="off" spellcheck="false"></label>`,H.act('data-auth2="srv"',"Save address")],"The Polaris EFB server. It also serves charts, airport layouts and weather.")
     +H.grp("",[H.act('data-auth2="out"',"Sign out",true)],"Signing out ends this device’s sign-in. Your flight plan and logbook on this device stay.")}
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-auth2],[data-lockon],[data-lockafter]");if(!b||cur!=="prefs")return;const L=lockGet();
@@ -7683,12 +7904,15 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-auth
   else if(a==="out"){if(confirm("Sign out of the Polaris EFB on this device?"))authSignOut()}
   else if(a==="lkchg"){AUTH.chg=true;render();setTimeout(()=>{const i=$("#lkNew");if(i)i.focus()},50)}
   else if(a==="lkcancel"){AUTH.chg=false;render()}
-  else if(a==="lkreset"){store.set("lock",{...L,h:"",len:0});toast("Passcode is your pilot ID digits again");render()}
+  else if(a==="lkreset"){if(lockDefault().length<4)return;store.set("lock",{...L,h:"",len:0,u:""});toast("Passcode is your pilot ID digits again");render()}
   else if(a==="lksave"){const v=($("#lkNew").value||"").trim(),v2=($("#lkNew2").value||"").trim();
     if(!/^\d{4,8}$/.test(v)){toast("Use 4 to 8 digits");return}if(v!==v2){toast("The two passcodes don’t match");return}
     if(v===lockDefault()){toast("Pick something other than your pilot ID digits");return}
-    store.set("lock",{...L,h:await lockHash(v),len:v.length});AUTH.chg=false;toast("Passcode changed");render()}
-  else if(a==="srv"){const v=($("#vamUrl").value||"").trim();if(!/^https:\/\//i.test(v)){toast("Enter the server address starting with https://");return}vam.url=v.replace(/\/+$/,"");store.set("vam",vam);toast("Saved");render()}});
+    store.set("lock",{...L,h:await lockHash(v),len:v.length,u:(AUTH.tok&&AUTH.tok.u)||""});AUTH.chg=false;toast("Passcode changed");render()}
+  else if(a==="srv"){const v=($("#vamUrl").value||"").trim();if(!/^https:\/\//i.test(v)){toast("Enter the server address starting with https://");return}const nu=v.replace(/\/+$/,"");
+    /* Dec 2026 (P2): the sign-in belongs to the server that issued it: a new address signs the pilot out first */
+    if(nu!==authSrv()&&AUTH.tok){if(!confirm("Changing the EFB server signs you out on this device. Change it and sign out?"))return;authForget();AUTH.msg="Sign in again with vAMSYS on the new EFB server."}
+    vam.url=nu;store.set("vam",vam);toast("Saved");if(!authOn())authShow();render()}});
 
 document.head.insertAdjacentHTML("beforeend",`<style>
 html.au-open body{overflow:hidden}
@@ -7743,6 +7967,7 @@ html.au-sa .au-sb{display:none}html.au-sa .au-home{display:none}html.au-open,htm
 .au-k{width:78px;height:78px;border-radius:50%;border:0;background:rgba(255,255,255,.16);color:#fff;font:400 32px var(--f-os);cursor:pointer;display:grid;place-items:center;transition:background .3s ease-out;-webkit-tap-highlight-color:transparent}
 .au-k:active,.au-k.pr{background:rgba(255,255,255,.42);transition:none}.au-keys,.au-k{touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}.au-del{background:transparent}.au-del svg{width:30px;height:30px;fill:none;stroke:#fff;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
 .au-forgot{border:0;background:none;color:rgba(255,255,255,.75);font:14px var(--f-os);cursor:pointer}
+.au-keys.au-wait .au-k{opacity:.35;pointer-events:none}
 @media (max-height:700px){.au-keys{grid-template-columns:repeat(3,64px);gap:12px 20px}.au-k{width:64px;height:64px;font-size:27px}}
 @media (max-width:600px){.au-brand img{width:78vw}.au-sbd{display:none}.au-utc{top:36px}}
 @media (prefers-reduced-motion:reduce){.au-in,.au-bad,.au-tap{animation:none}#auth,.au-cover,.au-panel{transition:none}}
@@ -7877,8 +8102,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden&&pushOn()&
 if("serviceWorker" in navigator)navigator.serviceWorker.addEventListener("message",e=>{const d=e.data||{};
   if(d.type==="efb-push"){if(d.cat==="mail"){try{mailLoad(true)}catch(x){}}else if(d.cat==="brief"&&typeof rsLoad==="function")rsLoad(true)}
   else if(d.type==="efb-open"&&d.url){const id=String(d.url).replace(/^#/,"");if(APPS[id])location.hash=d.url}});
-/* sign out: this device stops getting the pilot's notifications */
-{const _so=authSignOut;authSignOut=function(){if(pushOn())pushDisable(true);return _so.apply(this,arguments)}}
+/* sign out: this device stops getting the pilot's notifications (authForget › authEnd: here and on the server) */
 /* Settings › Notifications */
 function pushSettingsHtml(H){const {grp,r,sw,act}=H,on=pushOn(),cats=pushCats(),why=pushWhy();
   const perm="Notification" in window?Notification.permission:"default";
@@ -7937,18 +8161,19 @@ function rsWx(icao){if(!icao||!vam.url)return;const w=RS.wx[icao];if(w&&(w.loadi
   RS.wx[icao]={...(w||{}),loading:true,at:Date.now()};RS.atis[icao]=RS.atis[icao]||{};
   Promise.allSettled([vamGet("/api/efb/airport?icao="+icao,20000),vamGet("/api/efb/atis?icao="+icao,15000)]).then(([a,t])=>{
     RS.wx[icao]={at:Date.now(),metar:a.status==="fulfilled"?a.value&&a.value.metar:w&&w.metar,taf:a.status==="fulfilled"?a.value&&a.value.taf:w&&w.taf,err:a.status==="rejected"?a.reason.message:null};
-    if(t.status==="fulfilled")RS.atis[icao]={vatsim:t.value.vatsim||[],real:(t.value.real||[]).filter(x=>x&&x.datis)}})
-    .finally(()=>{if(cur==="simbrief")render()})}
+    /* Dec 2026 (P1): the server's real-world ATIS comes as text (datisReal); datis is the older name, still read */
+    if(t.status==="fulfilled")RS.atis[icao]={vatsim:t.value.vatsim||[],real:(t.value.real||[]).filter(x=>x&&(x.text||x.datis))}})
+    .finally(()=>{if(cur==="simbrief")renderSoon()})}
 /* datalink offered by VATSIM controllers (DCL/PDC, CPDLC through Hoppie), from their public info lines */
 const DL={list:null,at:0,loading:false,err:null};
 function dlLoad(){if(!vam.url||DL.loading||Date.now()-DL.at<60000)return;DL.loading=true;
-  vamGet("/api/efb/datalink",15000).then(j=>{DL.list=j.stations||[];DL.err=null}).catch(e=>{DL.err=e.message}).finally(()=>{DL.loading=false;DL.at=Date.now();if(cur==="messages")render()})}
+  vamGet("/api/efb/datalink",15000).then(j=>{DL.list=j.stations||[];DL.err=null}).catch(e=>{DL.err=e.message}).finally(()=>{DL.loading=false;DL.at=Date.now();if(cur==="messages")renderSoon()})}
 /* stations of one airport: callsign prefix is the ICAO code, or (US, Pacific, Canada) the three letters after K/P/C */
 function dlAt(icao){icao=String(icao||"").toUpperCase();const pre=new Set([icao]);if(/^[KPC][A-Z0-9]{3}$/.test(icao))pre.add(icao.slice(1));
   return (DL.list||[]).filter(x=>pre.has(x.cs.split("_")[0])||x.code===icao)}
 const RS_CAT={VFR:"c-green",MVFR:"c-blue",IFR:"c-red",LIFR:"c-red"};
 function rsWxHtml(icao,label){const w=RS.wx[icao]||{},a=RS.atis[icao]||{};rsWx(icao);
-  const atis=(a.vatsim||[]).map(x=>`<div class="rs-atis"><b>VATSIM ${esc(x.cs)}${x.code?" · "+esc(x.code):""}</b><span>${esc(x.f||"")}</span><p>${esc(x.text||"")}</p></div>`).join("")+(a.real||[]).slice(0,1).map(x=>`<div class="rs-atis"><b>Real-world ATIS${x.code?" · "+esc(x.code):""}</b><p>${esc(x.datis)}</p></div>`).join("");
+  const atis=(a.vatsim||[]).map(x=>`<div class="rs-atis"><b>VATSIM ${esc(x.cs)}${x.code?" · "+esc(x.code):""}</b><span>${esc(x.f||"")}</span><p>${esc(x.text||"")}</p></div>`).join("")+(a.real||[]).slice(0,1).map(x=>`<div class="rs-atis"><b>Real-world ATIS${x.code?" · "+esc(x.code):""}</b><p>${esc(x.text||x.datis)}</p></div>`).join("");
   return `<div class="rs-wx"><div class="rs-wxh"><span class="eyebrow">${label}</span><b>${esc(icao)}</b>${w.metar&&w.metar.cat?`<span class="pill ${RS_CAT[w.metar.cat]||""}">${esc(w.metar.cat)}</span>`:""}</div>
     ${w.metar?`<p class="rs-raw">${esc(w.metar.raw)}</p>`:`<p class="note">${w.loading||!w.at?"Loading weather…":esc(w.err||"No current METAR.")}</p>`}
     ${w.taf&&w.taf.raw?`<details class="rs-taf"><summary>TAF</summary><p class="rs-raw">${esc(w.taf.raw)}</p></details>`:""}${atis}</div>`}
@@ -7992,7 +8217,7 @@ const LT={sel:null,data:{},err:{},loading:{},map:null,mapFor:null};
   const h=_v.apply(this,arguments),pr=((vamState("pilot").data||{}).pireps)||[];let i=0;
   return h.replace(/<div class="lgrow">/g,m=>{const r=pr[i++];return r&&r.id!=null?`<div class="lgrow lt-go" role="button" tabindex="0" data-pirep="${esc(String(r.id))}" aria-label="Show the flight ${esc(r.flight||"")}">`:m})}}
 function ltLoad(id){if(LT.loading[id]||LT.data[id])return;LT.loading[id]=true;LT.err[id]=null;
-  vamGet("/api/efb/pirep?id="+encodeURIComponent(id),25000).then(j=>{LT.data[id]=j}).catch(e=>{LT.err[id]=e.message}).finally(()=>{LT.loading[id]=false;if(cur==="logbook")render()})}
+  vamGet("/api/efb/pirep?id="+encodeURIComponent(id),25000).then(j=>{LT.data[id]=j}).catch(e=>{LT.err[id]=e.message}).finally(()=>{LT.loading[id]=false;if(cur==="logbook")renderSoon()})}
 const ltNm=(a,b)=>{const R=3440.065,r=Math.PI/180,dLa=(b[0]-a[0])*r,dLo=(b[1]-a[1])*r,x=Math.sin(dLa/2)**2+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dLo/2)**2;return 2*R*Math.asin(Math.min(1,Math.sqrt(x)))};
 /* longitudes made continuous, so a flight across 180° draws as one line */
 function ltUnwrap(pts){let off=0,prev=null;return pts.map(p=>{let lon=p[1]+off;if(prev!=null){while(lon-prev>180){off-=360;lon-=360}while(lon-prev<-180){off+=360;lon+=360}}prev=lon;return [p[0],lon]})}
@@ -8231,7 +8456,8 @@ const ZMAX=18;
 const TS=256;
 function mpx(lat,lon,z){const W=TS*Math.pow(2,z);const s=Math.sin(Math.max(-85,Math.min(85,lat))*Math.PI/180);return[(lon+180)/360*W,(0.5-Math.log((1+s)/(1-s))/(4*Math.PI))*W]}
 function munpx(x,y,z){const W=TS*Math.pow(2,z);const n=Math.PI-2*Math.PI*y/W;return[180/Math.PI*Math.atan(Math.sinh(n)),x/W*360-180]}
-/* world base map: Natural Earth via world-atlas, loaded as a script module */
+/* world base map: Natural Earth via world-atlas. Dec 2026 (P2): read as the JSON file it is (fetch), no longer as a
+   script module from jsDelivr's +esm (that ran a third party's JavaScript here just to read TopoJSON) */
 const GEO={lo:null,hi:null,loading:false,err:null};
 const bbox=pts=>{let a=1e9,b=-1e9,c=1e9,d=-1e9;for(const q of pts){if(q[0]<a)a=q[0];if(q[0]>b)b=q[0];if(q[1]<c)c=q[1];if(q[1]>d)d=q[1]}return[a,c,b,d]};
 function decodeTopo(t){const [sx,sy]=t.transform.scale,[tx,ty]=t.transform.translate;
@@ -8240,9 +8466,12 @@ function decodeTopo(t){const [sx,sy]=t.transform.scale,[tx,ty]=t.transform.trans
   const land=[];t.objects.land.geometries.forEach(g=>(g.type==="Polygon"?[g.arcs]:g.arcs).forEach(pl=>pl.forEach(r=>{const q=ring(r);land.push({p:q,b:bbox(q)})})));
   const use=new Map();t.objects.countries.geometries.forEach(g=>(g.type==="Polygon"?[g.arcs]:(g.arcs||[])).forEach(pl=>pl.forEach(r=>r.forEach(i=>{const k=i<0?~i:i;use.set(k,(use.get(k)||0)+1)}))));
   const bord=[];use.forEach((n,k)=>{if(n>1)bord.push({p:arcs[k],b:bbox(arcs[k])})});return{land,bord}}
-async function loadGeo(){if(GEO.loading||GEO.lo||(GEO.err&&Date.now()-GEO.at<GEO.wait))return;GEO.loading=true;GEO.err=null;const rq=GEO.fails?"?r="+GEO.fails:"";
-  try{const a=await import("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json/+esm"+rq);GEO.lo=decodeTopo(a.default);if(cur==="map")mapSched();
-    const b=await import("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json/+esm");GEO.hi=decodeTopo(b.default)}
+const GEO_URL="https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/";
+async function geoJson(name){const r=await fetch(GEO_URL+name,{credentials:"omit",referrerPolicy:"no-referrer"});if(!r.ok)throw new Error("HTTP "+r.status);const j=await r.json();
+  if(!j||j.type!=="Topology"||!j.objects||!j.arcs||!j.transform)throw new Error("not TopoJSON");return j}
+async function loadGeo(){if(GEO.loading||GEO.lo||(GEO.err&&Date.now()-GEO.at<GEO.wait))return;GEO.loading=true;GEO.err=null;
+  try{GEO.lo=decodeTopo(await geoJson("countries-110m.json"));if(cur==="map")mapSched();
+    GEO.hi=decodeTopo(await geoJson("countries-50m.json"))}
   catch(e){if(!GEO.lo){GEO.err="The world map couldn’t load. Check the connection.";GEO.at=Date.now();GEO.fails=(GEO.fails||0)+1;GEO.wait=Math.min(300000,30000*Math.pow(2,GEO.fails-1))}}
   GEO.loading=false;if(cur==="map"){mapSched();updMapNote()}}
 /* airspace: the official FIR boundaries, from the EFB server (openAIP, CC BY-NC 4.0; gaps: VATSpy Data Project, CC BY-SA 4.0) */
@@ -8789,7 +9018,11 @@ function tick(){const d=new Date();
   $("#sbDate").textContent=d.toLocaleDateString("en-US",{weekday:"short",day:"numeric",month:"short"});
   $("#utc").textContent=pad(d.getUTCHours())+":"+pad(d.getUTCMinutes())+":"+pad(d.getUTCSeconds());
   tickHome();cdCheck();if(cur==="timer")updateTimer();if(cur==="map")mapLoadAll()}
-function render(){
+/* Dec 2026 (P1): answers that come in from the network (mail, charts, ATIS, datalink, logbook, calendar...) redraw on
+   the next frame, once however many arrive together, and not at all while the EFB is hidden (the frame waits for it);
+   render() stays synchronous for taps that read the page straight after */
+function renderSoon(){if(renderSoon.q)return;renderSoon.q=requestAnimationFrame(()=>{renderSoon.q=0;render()})}
+function render(){if(renderSoon.q){cancelAnimationFrame(renderSoon.q);renderSoon.q=0}
   renderHome();
   if(cur){const sc=[...document.querySelectorAll("#view .side,#view .detail")].map(e=>e.scrollTop);$("#view").innerHTML=V[cur]();document.querySelectorAll("#view .side,#view .detail").forEach((e,i)=>{if(sc[i])e.scrollTop=sc[i]});if(cur==="timer")updateTimer();
     if(cur==="map"){mapBind();requestAnimationFrame(()=>{drawMap();updMapNote();mapInfo()});mapLoadAll()}
@@ -8802,7 +9035,8 @@ function setOrigin(o){const s=screenEl.getBoundingClientRect();o=o||{x:s.width/2
 function route(){
   let h=location.hash.slice(1);if(h==="taxi"){location.replace("#map");return}if(h==="perf"||h==="descent"){toast("Performance is no longer an app: its numbers are in the Scratch Pad forms and the checklists");location.replace("#kneeboard");return}if(h==="load"){DL3.sel="plan";ofpTab="fuel";store.set("ofpTab","fuel");toast("Loadsheet is no longer an app: the weights are in Download › Fuel & weights");location.replace("#simbrief");return}if(h==="_navlog"||h==="_oooi")h=h.slice(1);if(h==="navlog"||h==="oooi"){ofpTab=h;store.set("ofpTab",h);location.replace("#ofp");return}
   if(h==="flight"){location.replace("#"+ftLast());return}if(h==="ofp"){DL3.sel="plan";location.replace("#simbrief");return}if(h==="roster"){DL3.sel="plan";if(RS.ci){ofpTab="ci";store.set("ofpTab","ci")}location.replace("#simbrief");return}
-  const next=(APPS[h]||isFl(h))&&typeof V[h]==="function"?h:null;const prev=cur;
+  /* Dec 2026 (P2): only the apps' own names (#constructor, #toString, #__proto__ are no app) */
+  const next=(Object.hasOwn(APPS,h)&&APPS[h]||isFl(h))&&Object.hasOwn(V,h)&&typeof V[h]==="function"?h:null;const prev=cur;
   if(next===prev){render();return}
   cur=next;pendingDel=null;pendingReset=null;if(prev==="map"&&next!=="map")try{mapRoOff(true)}catch(e){}
   if(next){
@@ -8852,6 +9086,11 @@ const ACDB={
 };
 function acType(){const c=S(O().ac.icaocode).toUpperCase();if(/^A35/.test(c))return"A359";return"A21N"}
 function AC(){return ACDB[acType()]}
+  /* Dec 2026 (P1): the types the performance and balance sums are modelled for: the A321neo, the A320 family (A319,
+     A320, A319neo, A320neo) and the A350. Any other type (a B738, an A321ceo...) used to get the A321neo's V speeds
+     without a word: now its speeds, thrust, distances and trim are left for the pilot to enter (res.unmodeled). A plan
+     with no type at all is taken as the A321neo, as before. */
+  function acModeled(){const c=S(O().ac.icaocode).toUpperCase();return !c||/^(A21N|A35\w|A319|A320|A19N|A20N)$/.test(c)}
 const KGLB=2.20462;const toKg=v=>O().unit==="LB"?v/KGLB:v;const fromKg=v=>O().unit==="LB"?v*KGLB:v;
 const ft=m=>m*3.28084,mtr=f=>f/3.28084;
 
@@ -8867,7 +9106,7 @@ function brg(a,b){const r=Math.PI/180,y=Math.sin((b[0]-a[0])*r)*Math.cos(b[1]*r)
 function osmRunways(icao){const out={};const tx=TX.data[icao];
   if(tx&&tx.runways)tx.runways.filter(r=>!r.area&&!r.stopway&&r.ref&&r.pts.length>1).forEach(r=>{const a=r.pts[0],b=r.pts[r.pts.length-1];const L=Math.round(ft(hav(a,b))/10)*10;const ends=r.ref.split("/");
     if(ends.length===2){const h=brg(a,b);const lo=+ends[0].replace(/\D/g,"")*10;const fwd=Math.abs(((h-lo+540)%360)-180)<90;const e0=fwd?ends[0]:ends[1],e1=fwd?ends[1]:ends[0];
-      if(!out[e0])out[e0]={len:L,hdg:Math.round(fwd?h:(h+180)%360),src:"OpenStreetMap"};if(!out[e1])out[e1]={len:L,hdg:Math.round(fwd?(h+180)%360:h),src:"OpenStreetMap"}}});
+      if(!out[e0])out[e0]={len:L,hdg:Math.round(fwd?h:(h+180)%360),src:"OpenStreetMap",tru:true};if(!out[e1])out[e1]={len:L,hdg:Math.round(fwd?(h+180)%360:h),src:"OpenStreetMap",tru:true}}});
   return out}
 /* Dec 2026: SimBrief's TLR gives runway lengths in the unit the pilot chose in SimBrief (feet, or metres since
    SimBrief 2024.36), and says nowhere which. The EFB works in feet, so a TLR in metres is turned into feet once:
@@ -8890,7 +9129,9 @@ function runwaysFor(icao,kind){const out={};
   if(tl&&S((tl.conditions||{}).airport_icao).toUpperCase()===icao){let rs=tl.runway;if(rs&&!Array.isArray(rs))rs=[rs];rs=(rs||[]).filter(r=>r&&typeof r==="object");
     const met=tlrMetres(rs,known);
     rs.forEach(r=>{const id=S(r.identifier);if(!id)return;
-      const L=kind==="to"?(N(r.length_tora)||N(r.length)):(N(r.length_lda)||N(r.length));if(L)out[id]={len:met?Math.round(ft(L)):L,hdg:N(r.magnetic_course)||rwyHdg(id),src:"SimBrief",tlrM:met}})}
+      const L=kind==="to"?(N(r.length_tora)||N(r.length)):(N(r.length_lda)||N(r.length));if(!L)return;const tc=N(r.true_course),o={len:met?Math.round(ft(L)):L,hdg:N(r.magnetic_course)||rwyHdg(id),src:"SimBrief",tlrM:met};
+      /* Dec 2026 (P1): SimBrief's true course, when it gives one, for the wind (METAR winds are true) */
+      if(tc!=null&&tc>0){o.hdgT=tc;o.tru=true}out[id]=o})}
   if(db)Object.keys(db).forEach(id=>{if(!out[id])out[id]={len:db[id][0],hdg:db[id][1],src:"database"}});
   Object.keys(osm).forEach(id=>{if(!out[id])out[id]=osm[id]});
   return out}
@@ -8940,21 +9181,39 @@ function ld321(c,brake,conf,wT,spd5,altK,tw5,tmp10,slope,nRev,auto){const f=LD32
 const RCC=[[6,"DRY"],[5,"GOOD"],[4,"GOOD/MED"],[3,"MED"],[2,"MED/POOR"],[1,"POOR"]];
 function metarCC(m){if(!m)return 6;const w=m.wx.filter(x=>!/^VC/.test(x)).join(" ");if(/FZ/.test(w))return 2;if(/SN|PL|GS|GR/.test(w))return 3;if(/RA|DZ|TS|SH/.test(w))return 5;return 6}
 function pfApt(k){const x=O();return k==="DEP"?x.o:k==="ALTN"?x.a:x.d}
+  /* the QNH as the METAR gives it: 29.92 (inHg) or 1013 (hPa) */
+  function qnhTxt(st,k){if(!st||st.qnh==null||st.qnh==="")return"";if(st.qnhIn!=null&&Math.round(st.qnhIn*33.8639)===+st.qnh)return(+st.qnhIn).toFixed(2);
+    try{const m=pfMetar(k);if(m&&m.alt&&m.alt.u==="A"&&m.alt.hpa===+st.qnh)return m.alt.inhg.toFixed(2)}catch(e){}return String(st.qnh)}
+  /* Dec 2026 (P1): magnetic variation (east +) at one of the plan's airports: the airport data's (as the Airports card and
+     the wind rose use), else the plan's own (true less magnetic track of the navlog's legs nearest the airport); null
+     when neither knows */
+  function pfVar(icao,k){try{const a=typeof AS!=="undefined"&&AS&&AS.data&&AS.data[icao]&&AS.data[icao].airport,md=a&&String(a.magdec||"").match(/^(\d+(?:\.\d+)?)\s*([EW])$/i);
+      if(md)return(+md[1])*(md[2].toUpperCase()==="E"?1:-1)}catch(e){}
+    if(k!=="DEP"&&k!=="DEST")return null;let F=(ofp.navlog||{}).fix||[];if(!Array.isArray(F))F=[F];if(k==="DEST")F=F.slice().reverse();
+    for(const f of F.slice(0,4)){const t=N(f&&f.track_true),m=N(f&&f.track_mag);if(t!=null&&m!=null){const d=((t-m)%360+540)%360-180;if(Math.abs(d)<=60)return d}}
+    return null}
+  /* the runway's true heading, for the METAR's true wind: SimBrief's true course or OpenStreetMap's (true), else the
+     magnetic heading (SimBrief's, the table's, the runway number's) with the variation */
+  function pfHdgT(r,hdg,icao,k){if(r&&r.hdgT!=null)return r.hdgT;if(r&&r.tru)return hdg;const v=pfVar(icao,k);return v==null?hdg:((hdg+v)%360+360)%360}
 function pfMetar(k){const a=wxFor(O()).find(a=>a[1]===k);return a?decodeMetar(a[3]):null}
-function pfApply(st,k){const m=pfMetar(k);if(!m)return false;if(m.wind){st.wd=m.wind.dir==null?0:m.wind.dir;st.ws=m.wind.spd;st.gust=m.wind.gust||0}if(m.temp!=null)st.oat=m.temp;if(m.alt)st.qnh=m.alt.hpa;st.cc=metarCC(m);return true}
+/* Dec 2026 (P1): a variable wind (VRB) keeps no direction (wd null: no component is worked out from it; it was taken as
+   000, i.e. from the north); the QNH keeps the METAR's inHg (qnhIn) when the METAR gives it in inHg */
+function pfApply(st,k){const m=pfMetar(k);if(!m)return false;if(m.wind){st.wd=m.wind.dir==null?null:m.wind.dir;st.ws=m.wind.spd;st.gust=m.wind.gust||0}if(m.temp!=null)st.oat=m.temp;
+  if(m.alt){st.qnh=m.alt.hpa;if(m.alt.u==="A")st.qnhIn=m.alt.inhg;else delete st.qnhIn}st.cc=metarCC(m);return true}
 function pfState(){const x=O(),key="pf:"+x.id;let s=store.get(key,null);
   if(!s){s={mode:"to",to:{apt:"DEP",rwy:S(x.o.plan_rwy),cc:6,wd:0,ws:0,gust:0,oat:15,qnh:1013,flaps:"1+F",ai:"OFF",packs:"ON",len:null},
     ld:{apt:"DEST",rwy:S(x.d.plan_rwy),cc:6,wd:0,ws:0,gust:0,oat:15,qnh:1013,flaps:"FULL",abk:"MED",rev:"ON",al:"OFF",ai:"OFF",len:null}};
     pfApply(s.to,"DEP");pfApply(s.ld,"DEST");store.set(key,s)}return s}
 function pfSave(s){store.set("pf:"+O().id,s)}
 function pfCalc(){const s=pfState(),m=s.mode,st=s[m],ac=AC(),apt=pfApt(st.apt),icao=S(apt.icao_code).toUpperCase();const rws=runwaysFor(icao,m);
-  const r=rws[st.rwy]||{};const len=st.len||r.len||null;const hdg=r.hdg||rwyHdg(st.rwy)||0;
+  const r=rws[st.rwy]||{};const len=st.len||r.len||null;const hdg=r.hdg||rwyHdg(st.rwy)||0,hdgT=pfHdgT(r,hdg,icao,st.apt);
   const elev=N(apt.elevation)||0,pa=elev+(1013.25-(st.qnh||1013))*27,isa=15-1.98*pa/1000;
-  const c=components(st.wd||0,st.ws||0,hdg);const hw=c.hw,xw=c.xw;
+  /* true wind against the true runway heading; a variable wind (no direction) gives no component */
+  const vrb=st.wd==null&&!!st.ws,c=st.wd==null||!st.ws?{hw:0,xw:0}:components(st.wd,st.ws,hdgT);const hw=c.hw,xw=c.xw;
   /* the weights: the final loadsheet's once GSX has boarded the flight (wtGsx: the same figures as Download › Fuel &
      weights and the server's loadsheet, not the balance model's own sum), else the balance model's as before */
   const L=ldCalc(),F=wtGsx();const wKg=F?toKg(m==="to"?F.tow:F.law):m==="to"?L.tow:L.lw;
-  const res={m,st,ac,icao,rws,len,hdg,elev,pa,isa,hw,xw,w:wKg,src:r.src||(st.len?"manual":null)};
+  const res={m,st,ac,icao,rws,len,hdg,hdgT,vrb,elev,pa,isa,hw,xw,w:wKg,tcg:L&&L.tcg,src:r.src||(st.len?"manual":null)};
   if(m==="ld"&&ac===ACDB.A21N){const vls=Math.round(ac.vref*Math.sqrt(wKg/ac.ldRef)*(st.flaps==="3"?1.04:1));
     /* APPR COR (FCTM/QRH method): highest of 5 kt with A/THR, 5 kt with ice accretion, 1/3 of the headwind plus the
        gust increment (gust less steady wind, as in the A350 branch); max 15 kt; at least 5 kt in crosswind above 20 kt.
@@ -8987,6 +9246,8 @@ function pfCalc(){const s=pfState(),m=s.mode,st=s[m],ac=AC(),apt=pfApt(st.apt),i
     const v1=Math.max(vr-vLow,Math.min(vr,Math.round(vr-vLow*(1-spare)-(st.cc<6?3:0))));
     res.toga=toga;res.flex=flex;res.todr=tdr;res.asdr=asdr;res.v1=v1;res.vr=vr;res.v2=v2;res.ths=thsTxt(L.tcg);
     res.ok=len==null?null:st.cc===1?"no":tdr>len||asdr>len?"no":need>len*0.98?"marg":"ok";res.over=Math.round(res.w)>ac.mtow}
+  if(!acModeled()){res.unmodeled=S(O().ac.icaocode).toUpperCase();res.model="Not modelled: "+res.unmodeled+" (enter by hand)";
+    for(const k of ["v1","vr","v2","vls","vapp","cor","flex","toga","todr","asdr","ldr","f115","ths","tcg","xwMax","xwOver","over"])res[k]=null;res.ok=null}
   return res}
 
 document.addEventListener("click",async e=>{
@@ -9022,7 +9283,7 @@ document.addEventListener("click",async e=>{
   if(t.dataset.ctab){clockTab=t.dataset.ctab;store.set("clockTab",clockTab);if(swRaf){cancelAnimationFrame(swRaf);swRaf=0}render();return}
   if(t.id==="swStart"){if(tmr.start){tmr.acc+=Date.now()-tmr.start;tmr.start=null}else tmr.start=Date.now();store.set("timer",tmr);render();return}
   if(t.id==="swLap"){if(tmr.start){tmr.laps.push(swMs())}else{tmr={start:null,acc:0,laps:[]}}store.set("timer",tmr);render();return}
-  if(t.dataset.preset||t.id==="cdStart"){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume&&actx.resume()}catch(e){}
+  if(t.dataset.preset||t.id==="cdStart"){actx=getAudioCtx();
     const dur=t.dataset.preset?+t.dataset.preset:cd.dur;if(!(dur>0)){toast("Set a time first");return}cd={dur:t.dataset.preset?cd.dur:dur,total:dur,end:Date.now()+dur*1000,remain:null};store.set("cd",cd);render();return}
   if(t.id==="cdPause"){if(cd.end!=null){cd.remain=cdLeft();cd.end=null}else{cd.end=Date.now()+cd.remain*1000;cd.remain=null}store.set("cd",cd);render();return}
   if(t.id==="cdCancel"){cd={dur:cd.dur,end:null,remain:null};store.set("cd",cd);render();return}
@@ -9052,6 +9313,8 @@ document.addEventListener("click",async e=>{
   if(t.dataset.ml){const k=t.dataset.ml;ML[k]=!ML[k];store.set("mapL",ML);if(k==="tiles")MAP.tileFail=false;t.setAttribute("aria-pressed",String(ML[k]));if(MAP.sel&&((k==="traffic"&&MAP.sel.t==="ac")||(k==="sig"&&MAP.sel.t==="sig"))){MAP.sel=null;mapInfo()}mapLoadAll();drawMap();updMapNote();return}
   if(t.id==="mapX"){MAP.sel=null;mapInfo();drawMap();return}
   if(t.id==="vamSave"){const u=$("#vamUrl").value.trim(),n=$("#vamUser").value.trim();if(!/^https:\/\//i.test(u)){toast("Enter the server address starting with https://");return}if(!n){toast("Enter your vAMSYS username");return}
+    /* Dec 2026 (P2): a new server address signs the pilot out first (the sign-in belongs to the old server) */
+    if(u.replace(/\/+$/,"")!==authSrv()&&AUTH.tok){authForget();AUTH.msg="Sign in again with vAMSYS on the new EFB server.";authShow()}
     vam={url:u,user:n};store.set("vam",vam);vamTest="Testing…";render();
     try{const j=await vamGet("/api/efb/pilot?username="+encodeURIComponent(n));vamData["pilot:"+n]={at:Date.now(),data:j,err:null};vamTest="Connected · "+((j.pilot&&(j.pilot.name||j.pilot.username))||n)+((j.pilot&&j.pilot.rank)?" · "+j.pilot.rank:"")}
     catch(err){vamTest="Couldn’t connect: "+err.message}if(cur==="prefs")render();return}
@@ -9161,7 +9424,13 @@ document.addEventListener("paste",e=>{if(e.target.id!=="sbPaste")return;setTimeo
     if(!r.classList.contains("pwa-ios")||!document.querySelector(".screen.in-app")){if(last){r.style.removeProperty("background");document.body.style.removeProperty("background");last=""}return}
     const ftS=document.querySelector(".screen.ft-on.in-app"),ftC=ftS&&getComputedStyle(ftS).getPropertyValue("--ft-bg").trim(),cs=ftC?[ftC]:[.04,.27,.5,.73,.96].map(f=>colourAt(f*innerWidth)),bg=cs.every(c=>c===cs[0])?cs[0]:"linear-gradient(90deg,"+cs.join(",")+")";
     if(bg!==last){if(ftC){r.style.setProperty("background",bg,"important");document.body.style.setProperty("background",bg,"important")}else{r.style.background=bg;document.body.style.removeProperty("background")}last=bg}}
-  setInterval(()=>{if(!document.hidden)paint()},800);addEventListener("hashchange",()=>setTimeout(paint,120));
+  /* Dec 2026 (P1): sampled when something can change it (another app, a resize or turn: fit, the theme, coming back to
+     the front) and otherwise every 2.5 s while on screen; it ran every 0.8 s (five elementFromPoint and style reads) */
+  let pq=0;const paintSoon=()=>{if(pq)return;pq=requestAnimationFrame(()=>{pq=0;if(!document.hidden)paint()})};
+  setInterval(()=>{if(!document.hidden)paint()},2500);addEventListener("hashchange",()=>setTimeout(paint,120));
+  try{new MutationObserver(paintSoon).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme","class"]})}catch(e){}
+  try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>setTimeout(paint,60))}catch(e){}
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)setTimeout(paint,60)});
   fit();addEventListener("resize",fit);addEventListener("pageshow",fit);addEventListener("orientationchange",()=>setTimeout(fit,250));
   if(window.visualViewport)visualViewport.addEventListener("resize",fit);
   /* after the keyboard closes iOS can leave the page panned; put it back */
@@ -9490,11 +9759,13 @@ function kbFill(p,quiet,noWait){const say=m=>{if(!quiet)toast(m)};const x=O(),f=
   if(p.tpl==="craft"){set("c",S(x.d.icao_code));set("r",S(x.g.route));const ia=N(x.g.initial_altitude);set("a",ia?(ia>=18000?"FL"+Math.round(ia/100):fmt(ia)):"");set("crz",ia?"FL"+Math.round(ia/100):"");set("dep",S(x.o.plan_rwy)?"RWY "+S(x.o.plan_rwy):"")}
   else if(p.tpl==="fuel"){p.rows=x.fixes.filter(q=>S(q.ident)).slice(0,60).map(q=>({w:S(q.ident),t:hhmm(N(q.time_total)),f:N(q.fuel_plan_onboard)}))}
   else if(p.tpl==="told"){try{const s=pfState(),m0=s.mode;s.mode="to";pfSave(s);let T=null,L=null;try{T=pfCalc()}catch(e){}s.mode="ld";pfSave(s);try{L=pfCalc()}catch(e){}s.mode=m0;pfSave(s);
-      const to=s.to||{},ld=s.ld||{},w=st=>st.ws?pad3(st.wd||0)+"/"+pad(st.ws)+(st.gust?"G"+st.gust:""):"";
-      set("trwy",to.rwy);set("tfl",to.flaps);set("toat",to.oat!=null?to.oat+"°":"");set("tqnh",to.qnh);set("twind",w(to));
-      if(T){set("tthr",T.flex!=null?"FLEX "+T.flex+"°":"TOGA");set("v1",T.v1);set("vr",T.vr);set("v2",T.v2);set("ttow",T.w?fmt(fromKg(T.w))+" "+x.unit:"");set("tdist",T.todr?fmt(T.todr)+" / "+(T.len?fmt(T.len):"—"):"")}
-      set("lrwy",ld.rwy);set("lfl",ld.flaps);set("lab",ld.abk);set("lqnh",ld.qnh);set("lwind",w(ld));
-      if(L){set("vls",L.vls);set("vapp",L.vapp);set("ldr",L.ldr?fmt(L.ldr):"");set("lda",L.len?fmt(L.len):"");set("llw",L.w?fmt(fromKg(L.w))+" "+x.unit:"")}}catch(e){}}
+      const to=s.to||{},ld=s.ld||{},w=st=>st.ws?(st.wd==null?"VRB":pad3(st.wd))+"/"+pad(st.ws)+(st.gust?"G"+st.gust:""):"";
+      set("trwy",to.rwy);set("tfl",to.flaps);set("toat",to.oat!=null?to.oat+"°":"");set("tqnh",qnhTxt(to,to.apt));set("twind",w(to));
+      /* an aircraft the sums are not modelled for: speeds, thrust, trim and distances are the pilot's to enter */
+      if((T&&T.unmodeled)||(L&&L.unmodeled))say("No performance model for "+((T||L).unmodeled)+": enter the speeds, thrust and trim by hand");
+      if(T&&!T.unmodeled){set("tthr",T.flex!=null?"FLEX "+T.flex+"°":"TOGA");set("v1",T.v1);set("vr",T.vr);set("v2",T.v2);set("ttrim",T.ths?T.ths+(T.tcg!=null?" · CG "+T.tcg.toFixed(1)+" %":""):"");set("ttow",T.w?fmt(fromKg(T.w))+" "+x.unit:"");set("tdist",T.todr?fmt(T.todr)+" / "+(T.len?fmt(T.len):"—"):"")}
+      set("lrwy",ld.rwy);set("lfl",ld.flaps);set("lab",ld.abk);set("lqnh",qnhTxt(ld,ld.apt));set("lwind",w(ld));
+      if(L&&!L.unmodeled){set("vls",L.vls);set("vapp",L.vapp);set("ldr",L.ldr?fmt(L.ldr):"");set("lda",L.len?fmt(L.len):"");set("llw",L.w?fmt(fromKg(L.w))+" "+x.unit:"")}}catch(e){}}
   else if(p.tpl==="pirep"){set("ua","UA");set("tm",kbNow());set("tp",S(x.ac.icaocode||x.ac.icao_code))}
   else if(p.tpl==="atis"){const ap=String(f.apt||"").trim().toUpperCase()||S(x.o.icao_code)||"";if(!ap){toast("Type the airport first");return false}set("apt",ap);
     const d=AT.data[ap];if(!d&&!noWait&&vam.url&&!AT.err[ap]){atLoad(ap);say("Loading the ATIS for "+ap+"…");
@@ -11935,7 +12206,9 @@ window.addEventListener("resize",()=>apPlace());window.addEventListener("hashcha
 if("serviceWorker" in navigator)navigator.serviceWorker.addEventListener("message",e=>{const d=e.data||{};
   if(d.type==="efb-push"&&/messages/.test(String(d.url||""))){msAocLoad(true);setTimeout(()=>msAocLoad(true),22000)}});
 setTimeout(apUi,1800);
-setInterval(()=>{try{apUi();apFlush()}catch(e){}},30000);
+/* Dec 2026 (P2): not while the EFB is hidden (at once when it is shown again), nor with no one signed in and nothing shown */
+setInterval(()=>{if(document.hidden||!(typeof authOn==="function"&&authOn())&&!document.getElementById("apRoot"))return;try{apUi();apFlush()}catch(e){}},30000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)setTimeout(()=>{try{apUi();apFlush()}catch(e){}},600)});
 window.addEventListener("online",()=>apFlush());
 document.head.insertAdjacentHTML("beforeend",`<style>
 #apRoot.ap{position:absolute;right:0;bottom:0;z-index:2000;width:min(810px,62%);min-width:min(560px,100%);min-height:210px;max-height:60%;display:flex;flex-direction:column;
@@ -12809,7 +13082,7 @@ function asState(){if(ASX.st)return ASX.st;let s=store.get("appsInst",null);
   ASX.st=s;return s}
 const asOk=id=>asHas(id);
 const asHas=id=>!APPS[id]||id[0]==="_"||AS_CORE.includes(id)||asState().list.includes(id);
-function asSet(list,fromServer,upd){const s=asState();s.list=[...new Set([...list.filter(id=>APPS[id]),...AS_CORE])];s.upd=fromServer?upd:Date.now();delete s.first;store.set("appsInst",s);const rc=store.get("recents",null);if(Array.isArray(rc))store.set("recents",rc.filter(id=>s.list.includes(id)||!APPS[id]));if(!fromServer)asSyncSoon()}
+function asSet(list,fromServer,upd){const s=asState();s.list=[...new Set([...list.filter(id=>typeof id==="string"&&Object.hasOwn(APPS,id)&&APPS[id]),...AS_CORE])];s.upd=fromServer?upd:Date.now();delete s.first;store.set("appsInst",s);const rc=store.get("recents",null);if(Array.isArray(rc))store.set("recents",rc.filter(id=>s.list.includes(id)||!APPS[id]));if(!fromServer)asSyncSoon()}
 
 /* the Home Screen shows only installed apps; an iPhone with few apps keeps them on one page */
 /* every App Store app has a place on the Home Screen: one that no module placed itself (Ground, Fenix EFB, Admin…)
@@ -13302,7 +13575,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)alPull()})
 window.addEventListener("online",()=>alPull(true));
 window.addEventListener("hashchange",()=>alPull());
 /* ring: here while the EFB is open (the push may also show) */
-function ckAudio(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume&&actx.resume()}catch(e){}}
+function ckAudio(){actx=getAudioCtx()}
 function ckRing(r){if(CK.ring)return;CK.ring=r;let n=0;clearInterval(CK.ringT);beep();try{navigator.vibrate&&navigator.vibrate([400,200,400])}catch(e){}
   CK.ringT=setInterval(()=>{if(++n>40){ckRingStop(true);return}beep()},1500);ckRingDraw()}
 function ckRingDraw(){let el=document.getElementById("ckRing");const r=CK.ring;if(!r){if(el)el.remove();return}
@@ -13692,7 +13965,7 @@ function calEvLoad(){const srv=(typeof vam!=="undefined"&&vam.url)||(typeof EFB_
   /* signed in: the company calendar for this pilot (and the callsign this EFB flies, for a crew's entries); signed out: the public events */
   const cs=typeof msCs==="function"?msCs():"",url=signed?authSrv()+"/api/efb/cal"+(cs?"?cs="+encodeURIComponent(cs):""):srv.replace(/\/+$/,"")+"/api/site/events";
   fetch(url,{cache:"no-cache"}).then(r=>r.ok?r.json():Promise.reject(r.status)).then(j=>{if(signed){CALEV.list=j.vamsys||[];CALEV.pol=j.items||[];if(j.tasks!==undefined){CALEV.tasks=Array.isArray(j.tasks)?j.tasks:null;CALEV.tdept=j.dept||"";store.set("calTasks",CALEV.tasks?{t:CALEV.tasks,d:CALEV.tdept}:null)}}else{CALEV.list=[].concat(j.current||[],j.past||[]);CALEV.pol=null;CALEV.tasks=null}CALEV.at=Date.now();store.set("calPol",CALEV.pol)})
-    .catch(()=>{CALEV.at=Date.now()-25*60000}).finally(()=>{CALEV.busy=false;if(cur==="calendar")render()})}
+    .catch(()=>{CALEV.at=Date.now()-25*60000}).finally(()=>{CALEV.busy=false;if(cur==="calendar")renderSoon()})}
 /* an event description (vAMSYS text, may hold HTML) as plain text. Parsed by DOMParser, an inert document: a <div> made
    with createElement still loads <img src onerror=…> and runs the handler on this page */
 const calTxt=h=>{const d=new DOMParser().parseFromString(String(h||""),"text/html");return((d.body&&d.body.textContent)||"").replace(/\s+/g," ").trim()};
@@ -13924,7 +14197,7 @@ V.fenix=()=>{const h=fxHost(),url=fxUrl(),local=h&&fxLocal(h);
   const form=`<form class="fx-form" id="fxForm"><label class="fx-f"><span>Simulator PC address</span><input name="a" value="${esc(FX.addr)}" placeholder="192.168.1.151 or localhost" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <label class="fx-f fx-p"><span>Port</span><input name="p" value="${esc(FX.port)}" inputmode="numeric" maxlength="5"></label><button class="fx-btn" type="submit">Save</button></form>`;
   const how=`<details class="fx-how"${h?"":" open"}><summary>Finding your PC's address</summary><ol><li>On the simulator PC, open Command Prompt and type <code>ipconfig</code>.</li><li>Use the <b>IPv4 Address</b> of the network adapter (for example 192.168.1.151), not the Default Gateway.</li><li>The iPad or iPhone has to be on the same Wi-Fi as the PC, with Microsoft Flight Simulator and the Fenix A320 running.</li><li>If it does not open, allow port 8083 through Windows Firewall on the PC.</li></ol></details>`;
-  if(local)return `<div class="fx fx-in"><div class="fx-bar">${form}<a class="fx-btn ghost" href="${esc(url)}" target="_blank" rel="noopener">Open in a window ↗</a></div><iframe class="fx-frame" src="${esc(url)}" title="Fenix EFB" allow="fullscreen"></iframe></div>`;
+  if(local)return `<div class="fx fx-in"><div class="fx-bar">${form}<a class="fx-btn ghost" href="${esc(url)}" target="_blank" rel="noopener">Open in a window ↗</a></div><iframe class="fx-frame" src="${esc(url)}" title="Fenix EFB" allow="fullscreen" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer"></iframe></div>`;
   return `<div class="fx"><div class="fx-card"><div class="fx-hd"><span class="fx-ic" style="background:${APPS.fenix.bg};color:${APPS.fenix.fg}"><svg viewBox="0 0 24 24">${APPS.fenix.g}</svg></span><div><b>Fenix EFB</b><small>${h?esc(url):"Enter your simulator PC's address"}</small></div></div>
     ${form}${h?`<a class="fx-open" href="${esc(url)}" target="_blank" rel="noopener">Open Fenix EFB ↗</a>
     <p class="fx-note">It opens in its own window: a secure page like this EFB is not allowed to show a plain http page from your home network inside it. In Safari, Share › Add to Home Screen gives the Fenix EFB its own full-screen icon.</p>`:""}${how}</div></div>`};
@@ -13961,6 +14234,8 @@ if(typeof AS_CAT!=="undefined"&&!AS_CAT.some(c=>c[0]==="staff"))AS_CAT.push(["st
 if(typeof AS_INFO!=="undefined")AS_INFO.admin={c:"staff",s:"For Polaris staff: mail, live flights, inbox, pilots",d:"Polaris Operations, the staff pages, inside the EFB: write notices to pilots, watch Polaris flights live, answer pilots' messages and see who has signed in. It needs a staff sign-in (Cloudflare Access), separate from your pilot sign-in.",f:["Mail, Live, Inbox and Pilots","Staff sign-in through Cloudflare Access","Stays open while you use other apps"]};
 const ADM={st:"",fr:null,t:0,ro:null};
 const admBase=()=>{let b="";try{b=authSrv()}catch(e){}return (b||"https://efb-api.koz8738.com").replace(/\/+$/,"")};
+/* Dec 2026 (P2): a message is the admin's only when it comes from the admin frame and from the admin's own site */
+const admFrom=e=>{try{return !!(e&&ADM.fr&&e.source===ADM.fr.contentWindow&&e.origin===new URL(admBase()).origin)}catch(x){return false}};
 const admBack=()=>location.origin+location.pathname+"#admin";
 function admFrame(){if(ADM.fr&&ADM.fr.isConnected)return ADM.fr;const v=$("#view");if(!v||!v.parentElement)return null;
   const f=document.createElement("iframe");f.id="admFrame";f.title="Polaris Operations";f.className="adm-frame";f.hidden=true;v.parentElement.appendChild(f);ADM.fr=f;
@@ -14622,18 +14897,22 @@ const bpWsUrl=(role,t)=>authSrv().replace(/^http/i,"ws")+"/api/efb/pfd/ws?role="
 async function bpPubSync(){const want=bpLocal()&&typeof authOn==="function"&&authOn();
   if(!want){const w=BP.pub;BP.pub=null;BP.subs=0;if(w)try{w.close()}catch(e){}bpReadSync();return}
   if(BP.pub||BP.pubBusy)return;BP.pubBusy=1;
-  try{const w=new WebSocket(bpWsUrl("pub",await bpTicket()));BP.pub=w;let pi=0;
+  try{const tk=await bpTicket();if(!authOn())return;const w=new WebSocket(bpWsUrl("pub",tk));BP.pub=w;let pi=0;
     w.onopen=()=>{pi=setInterval(()=>{if(w.readyState===1)w.send(JSON.stringify({ping:Math.round(performance.now())}))},4000);if(store.get("bpDivAt",0))nrDvSend()};
     w.onmessage=e=>{let j;try{j=JSON.parse(e.data)}catch(_){return}if(j.dv!==undefined){nrDvIn(j);return}if(j.subs!=null){BP.subs=j.subs;bpReadSync();bpHud()}if(j.pong!=null)BP.pubRtt=performance.now()-j.pong};
     w.onclose=e=>{clearInterval(pi);if(BP.pub!==w)return;BP.pub=null;BP.subs=0;bpReadSync();setTimeout(bpPubSync,e.code===4000?60000:5000)}}
   catch(e){setTimeout(bpPubSync,15000)}finally{BP.pubBusy=0}}
 function bpPubSend(f){const w=BP.pub;if(!w||w.readyState!==1||!BP.subs)return;try{const o=Object.assign({l:BP.pubRtt!=null?Math.round(BP.pubRtt/2):null},f);delete o._r;w.send(JSON.stringify(o))}catch(e){}}
 setInterval(()=>{if(bpLocal()&&!BP.pub)bpPubSync()},20000);
+/* Dec 2026 (P1): the sign-in ended (authForget › authEnd): both links close now, and stay closed (bpPubSync and
+   bpSubSync open one only for a signed-in pilot); their onclose sees they are no longer BP's and does not reconnect */
+function bpStop(){for(const k of ["pub","sub"]){const w=BP[k];BP[k]=null;if(w)try{w.close(1000,"signed out")}catch(e){}}
+  clearTimeout(BP.subClose);BP.subClose=0;BP.subs=0;BP.pubThere=null;BP.rtt=null;BP.pubRtt=null;try{bpReadSync()}catch(e){}try{bpHud()}catch(e){}}
 /* a device watching: connected while a PFD is on screen (and a little after, for a quick look elsewhere) */
 async function bpSubSync(){const want=bpWant()&&!bpLocal()&&typeof authOn==="function"&&authOn()&&!document.hidden;
   if(!want){if(BP.sub&&!BP.subClose)BP.subClose=setTimeout(()=>{BP.subClose=0;const w=BP.sub;BP.sub=null;if(w)try{w.close()}catch(e){}},8000);return}
   clearTimeout(BP.subClose);BP.subClose=0;if(BP.sub||BP.subBusy)return;BP.subBusy=1;
-  try{const w=new WebSocket(bpWsUrl("sub",await bpTicket()));BP.sub=w;let pi=0;
+  try{const tk=await bpTicket();if(!authOn())return;const w=new WebSocket(bpWsUrl("sub",tk));BP.sub=w;let pi=0;
     w.onopen=()=>{const ping=()=>{if(w.readyState===1)w.send(JSON.stringify({ping:Math.round(performance.now())}))};ping();pi=setInterval(ping,2000);bpHud();if(store.get("bpDivAt",0))nrDvSend()};
     w.onmessage=e=>{let j;try{j=JSON.parse(e.data)}catch(_){return}if(j.dv!==undefined){nrDvIn(j);return}
       if(j.pong!=null){const r=performance.now()-j.pong;BP.rtt=BP.rtt==null?r:BP.rtt*.7+r*.3;return}
@@ -14704,7 +14983,7 @@ function bpTfcUpd(f){if(!BP.set.tcas||!f||f.la==null||typeof VS==="undefined"){B
 
 /* ---------- alerts: target altitude and minimums, with a chime and the spoken callout ---------- */
 let bpAc=null;
-function bpChime(hi){try{bpAc=bpAc||new (window.AudioContext||window.webkitAudioContext)();const t=bpAc.currentTime;[0,.18].forEach((d,i)=>{const o=bpAc.createOscillator(),g=bpAc.createGain();o.type="sine";o.frequency.value=hi?(i?880:1175):(i?660:880);
+function bpChime(hi){try{bpAc=getAudioCtx();if(!bpAc)return;const t=bpAc.currentTime;[0,.18].forEach((d,i)=>{const o=bpAc.createOscillator(),g=bpAc.createGain();o.type="sine";o.frequency.value=hi?(i?880:1175):(i?660:880);
   g.gain.setValueAtTime(0,t+d);g.gain.linearRampToValueAtTime(.18,t+d+.02);g.gain.exponentialRampToValueAtTime(.001,t+d+.25);o.connect(g);g.connect(bpAc.destination);o.start(t+d);o.stop(t+d+.3)})}catch(e){}}
 function bpSay(t){if(!BP.set.voice||!window.speechSynthesis)return;try{const u=new SpeechSynthesisUtterance(t);u.rate=1.05;speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}}
 function bpAnn(k,t,col,ms){BP.ann=BP.ann.filter(a=>a.k!==k);if(t)BP.ann.push({k,t,col,until:ms?Date.now()+ms:0})}
@@ -14896,7 +15175,7 @@ function bpDiagHtml(){const f=BP.buf[BP.buf.length-1],r1=v=>v==null?"–":typeof
     ${bpLocal()&&!(xsOn()&&XS.sim==="xp")?`<div class="bpf-inv"><button data-bpinv="b">Invert bank</button><button data-bpinv="p">Invert pitch</button></div>`:""}`}
 /* the settings sheet: target altitude, minimums, V speeds (from the performance sums), night, traffic, callouts, Map inset */
 function bpSheetHtml(){const B=bpBug(),P=bpPerf(),S=BP.set,seg=(k,opts,v)=>`<div class="bpf-seg">${opts.map(o=>`<button data-bpset="${k}:${o[0]}" aria-pressed="${String(v)===String(o[0])}">${o[1]}</button>`).join("")}</div>`;
-  const vs=bpPlan()?(P.v1||P.vls?`${P.v1?`V1 <b>${P.v1}</b> · VR <b>${P.vr}</b> · V2 <b>${P.v2}</b>`:""}${P.v1&&P.vls?"<br>":""}${P.vls?`VLS <b>${P.vls}</b> · VAPP <b>${P.vapp}</b>`:""}`:"Set up Takeoff and Landing in Performance"):"Load a flight plan first";
+  const vs=bpPlan()?(P.v1||P.vls?`${P.v1?`V1 <b>${P.v1}</b> · VR <b>${P.vr}</b> · V2 <b>${P.v2}</b>`:""}${P.v1&&P.vls?"<br>":""}${P.vls?`VLS <b>${P.vls}</b> · VAPP <b>${P.vapp}</b>`:""}`:"Set up Takeoff and Landing in Flight › Scratch Pad › Takeoff &amp; Landing"):"Load a flight plan first";
   return `<div class="bpf-sh-h"><b>PFD settings</b><button data-bpsheet aria-label="Close">Done</button></div>
     <label class="bpf-f"><span>Target altitude</span><input id="bpTgt" inputmode="text" placeholder="e.g. 12000 or FL350" value="${B.alt!=null?esc(bpFt(B.alt).replace(/,/g,"")):""}"${bpPlan()?"":" disabled"}></label>
     <label class="bpf-f"><span>Minimums (ft)</span><input id="bpMin" inputmode="numeric" placeholder="DA / MDA from the chart" value="${B.min!=null?B.min:""}"${bpPlan()?"":" disabled"}></label>
@@ -14920,7 +15199,7 @@ window.addEventListener("hashchange",()=>setTimeout(()=>{bpReadSync();bpSubSync(
 const bpFresh=()=>BP.lastRx&&performance.now()-BP.lastRx<3000&&BP.buf.length&&BP.buf[BP.buf.length-1].la!=null;
 document.addEventListener("visibilitychange",()=>{bpSubSync()});
 /* sound needs a touch first */
-document.addEventListener("pointerdown",e=>{if(!e.target.closest(".bpf,.bpf-inset,.mapwrap"))return;try{bpAc=bpAc||new (window.AudioContext||window.webkitAudioContext)();if(bpAc.state==="suspended")bpAc.resume()}catch(er){}
+document.addEventListener("pointerdown",e=>{if(!e.target.closest(".bpf,.bpf-inset,.mapwrap"))return;try{bpAc=getAudioCtx()}catch(er){}
   /* iPad Safari speaks only after a first utterance inside a touch */
   if(!BP.ttsOk&&window.speechSynthesis){BP.ttsOk=1;try{const u=new SpeechSynthesisUtterance(" ");u.volume=0;speechSynthesis.speak(u)}catch(er){}}},true);
 function bpParseAlt(t){t=String(t||"").trim().toUpperCase().replace(/[, ]/g,"");if(!t)return null;const m=t.match(/^FL?(\d{2,3})$/);if(m)return +m[1]*100;const n=parseInt(t,10);return isFinite(n)&&n>=-1000&&n<=60000?Math.round(n):null}
@@ -15979,7 +16258,7 @@ function m3Stalk(m,la,lo,top){const k=m3Mpp(m,la)*1.2,ring=[m3Off(la,lo,-k,-k),m
 function m3Html(){return `<div class="m3d${M3A.px?" m3-px":""}" id="m3d"><div class="m3-map" id="m3Map"></div>
   <div class="m3-top"><button class="m3-b" data-m3="close" aria-label="Back to the 2D map">2D</button><button class="m3-b" data-m3="pv" aria-pressed="false">▶ Preview</button><button class="m3-b m3-spd" data-m3="spd">${M3.pv.spd}×</button><button class="m3-b" data-m3="me" aria-pressed="${M3.me}">Me</button><button class="m3-b" data-m3="px" aria-pressed="${M3A.px}">Pixel</button></div>
   <div class="m3-info" id="m3Info" hidden></div><div class="m3-note">3D · heights ×1.5 · not for navigation · Terrain: Mapzen / AWS</div></div>`}
-function m3Open(){const w=$("#view .mapwrap");if(!w||M3.open)return;M3.open=true;w.insertAdjacentHTML("beforeend",m3Html());M3.el=$("#m3d");m3Btn();
+function m3Open(){const w=$("#view .mapwrap");if(!w||M3.open)return;M3.open=true;m3TickOn(true);w.insertAdjacentHTML("beforeend",m3Html());M3.el=$("#m3d");m3Btn();
   vecLib().then(lib=>{if(!M3.open||!M3.el)return;const el=M3.el.querySelector("#m3Map"),c=MAP.c||{lat:25,lon:121};
     const m=new lib.Map({container:el,style:vecStyle0(isDark()),center:[c.lon,c.lat],zoom:Math.max(2,(MAP.z||6)-1),pitch:60,maxPitch:80,attributionControl:false});M3.map=m;
     m.on("load",()=>{if(M3.map!==m)return;m3Layers(m);m3Data(true);m3Fly();m3aAdd(m)})}).catch(e=>{toast("3D needs the map engine, which couldn’t load");m3Close()})}
@@ -16018,7 +16297,8 @@ function m3Tick(){if(!M3.open)return;const m=M3.map;if(!m||!m.getSource("m3own")
   if(now-M3.tk>1500){M3.tk=now;const F=[];if(typeof VS!=="undefined"&&VS.list&&typeof ML!=="undefined"&&ML.vatsim){const c=m.getCenter(),el=Math.min(120,Math.max(0,(Date.now()-(VS.t0||Date.now()))/1000));
       for(const p of VS.list){if(Math.abs(p.la-c.lat)>4||Math.abs(bpDA(c.lng,p.lo))>5||p.g<40)continue;const d=p.g*el/3600/60,la=p.la+d*Math.cos(p.h*BP_R),lo=p.lo+d*Math.sin(p.h*BP_R)/Math.max(.05,Math.cos(p.la*BP_R));F.push(m3Plane(m,la,lo,p.h,p.a||0,26,{pol:!!p.pol}))}}
     m.getSource("m3vs").setData({type:"FeatureCollection",features:F})}}
-setInterval(m3Tick,100);
+/* Dec 2026 (P2): the 100 ms tick runs only while 3D is open (m3Open / m3Close); it does nothing while the EFB is hidden */
+function m3TickOn(on){clearInterval(M3.tick);M3.tick=on?setInterval(m3Tick,100):0}
 function m3PvTick(t){const P=M3.pv;if(!P.on||!M3.open){P.raf=0;return}P.raf=requestAnimationFrame(m3PvTick);const m=M3.map,R=m3Route();if(!m||!R||!m.getSource("m3pv"))return;
   const dt=P.last?Math.min(200,t-P.last):0;P.last=t;P.d+=dt/3600000*450*P.spd;if(P.d>=R.len){P.d=R.len;P.on=false;m3Btn()}
   const a=m3At(R,P.d),ah=m3At(R,Math.min(R.len,P.d+4));m.getSource("m3pv").setData(m3aPv(R,a,ah.h,dt/1000)?M3_E:m3Plane(m,a.la,a.lo,ah.h,a.alt,40));
@@ -16027,7 +16307,7 @@ function m3PvTick(t){const P=M3.pv;if(!P.on||!M3.open){P.raf=0;return}P.raf=requ
     if(inf){inf.hidden=false;inf.innerHTML=`<span><small>Next</small><b>${esc(a.next)}</b> ${a.dn.toFixed(0)} NM</span><span><small>Planned</small><b>${a.alt>=18000?"FL"+Math.round(a.alt/100):fmt(Math.round(a.alt/100)*100)+" ft"}</b></span><span><small>Ground</small><b>${g==null?"…":fmt(Math.round(Math.max(0,g)/100)*100)+" ft"}</b></span><span><small>Flown</small><b>${Math.round(a.d)} / ${Math.round(R.len)} NM</b></span>`}}}
 function m3Btn(){const p=document.querySelector('[data-m3="pv"]');if(p){p.setAttribute("aria-pressed",String(M3.pv.on));p.textContent=M3.pv.on?"❚❚ Preview":"▶ Preview"}const me=document.querySelector('[data-m3="me"]');if(me)me.setAttribute("aria-pressed",String(M3.me));const px=document.querySelector('[data-m3="px"]');if(px)px.setAttribute("aria-pressed",String(M3A.px));
   const s=document.querySelector('[data-m3="spd"]');if(s)s.textContent=M3.pv.spd+"×";const b=$("#m3Btn");if(b)b.setAttribute("aria-pressed",String(M3.open))}
-function m3Close(){M3.open=false;M3.pv.on=false;M3A.ot=0;m3aDrop();if(M3.map){try{M3.map.remove()}catch(e){}M3.map=null}if(M3.el){M3.el.remove();M3.el=null}M3.brg=null;m3Btn()}
+function m3Close(){M3.open=false;m3TickOn(false);M3.pv.on=false;M3A.ot=0;m3aDrop();if(M3.map){try{M3.map.remove()}catch(e){}M3.map=null}if(M3.el){M3.el.remove();M3.el=null}M3.brg=null;m3Btn()}
 /* the button on the Map; the 3D view kept across the Map's redraws, closed when leaving the Map */
 function m3Place(){if(cur!=="map"){if(M3.open)m3Close();return}const w=$("#view .mapwrap");if(!w)return;const ctl=w.querySelector(".mapctl");
   if(ctl&&!ctl.querySelector("#m3Btn")){const b=document.createElement("button");b.className="btn";b.id="m3Btn";b.dataset.m3="open";b.setAttribute("aria-label","3D view");b.textContent="3D";ctl.insertBefore(b,ctl.querySelector("#nrBtn")||ctl.querySelector("#bpBtn")||ctl.querySelector("#mapIn"))}
@@ -16078,10 +16358,13 @@ function m3aNew(ty){const T3=M3A.L.THREE,K=m3aKit(ty),AC=K.build(M3A.px),hold=ne
   sh.scale.set(K.LEN,1,K.SPAN);sh.position.set((K.XN+K.XT)/2,.05,0);sh.frustumCulled=false;hold.add(sh);
   if(M3A.ly&&M3A.ly.sc)M3A.ly.sc.add(hold);
   return{ty,px:M3A.px,K,AC,hold,sh,A:{slat:{p:0,v:0},flap:{p:0,v:0},gear:{p:1,v:0},door:{p:0,v:0},gsp:{p:0,v:0},trim:{p:0,v:0}},q:{},vis:false,set:false,la:0,lo:0,agl:0,h:0,p:0,b:0,px0:56}}
-/* freed: the aircraft's own shapes and materials. The textures (livery, lights' glow, shadow) and the shadow's shape are
-   shared by every aircraft of the type and stay, as the type's kit does; the map's WebGL goes when 3D closes. */
+/* freed: the aircraft's own shapes and materials, and (Dec 2026, P2) the GPU copies of their textures (livery, lights'
+   glow, shadow: every texture slot a material has). The textures are canvases kept with the type's kit, so an aircraft
+   of the type that is still shown, or built again, simply uploads them again; the shadow's shape stays. */
+const M3A_TEX=["map","emissiveMap","roughnessMap","metalnessMap","normalMap","alphaMap","aoMap","bumpMap","lightMap","specularMap","displacementMap","envMap","clearcoatMap","clearcoatNormalMap","clearcoatRoughnessMap","sheenColorMap","transmissionMap"];
 function m3aFree(I){if(!I)return;I.hold.removeFromParent();
-  I.hold.traverse(o=>{if(o.geometry&&o.geometry!==M3A.shg)o.geometry.dispose();for(const m of o.material?[].concat(o.material):[])m.dispose()})}
+  I.hold.traverse(o=>{if(o.geometry&&o.geometry!==M3A.shg)o.geometry.dispose();
+    for(const m of o.material?[].concat(o.material):[]){for(const k of M3A_TEX){const t=m[k];if(t&&t.isTexture&&typeof t.dispose==="function")try{t.dispose()}catch(e){}}m.dispose()}})}
 /* a soft shadow on the ground under it (an aircraft seen from above, blurred), so that it does not seem to float */
 function m3aShGeo(T3){return M3A.shg||(M3A.shg=new T3.PlaneGeometry(1,1).rotateX(-Math.PI/2))}
 function m3aShTex(T3){if(M3A.sht)return M3A.sht;const c=document.createElement("canvas");c.width=c.height=128;const g=c.getContext("2d");g.filter="blur(5px)";g.fillStyle="#fff";
@@ -17369,7 +17652,7 @@ function cbMount(){let el=$("#cbMap");if(!el)return;
   if(CB.map){const old=CB.map.getContainer();if(old&&old!==el&&!old.isConnected){el.replaceWith(old);el=old;try{CB.map.resize()}catch(e){}CB.acK=null;CB.lineK=null;
     const pid=bpPlan()?O().id:"";if(CB.laid&&CB.mapPid!==pid){CB.mapPid=pid;try{cbData(true);cbView(false)}catch(e){}}}}
   if(CB.intro&&CB.introBox){const nb=$("#cbIntro");if(nb&&nb!==CB.introBox&&!CB.introBox.isConnected)nb.replaceWith(CB.introBox)}cbAwake(true);cbPaint(true);cbmRender();if(typeof muLoad==="function")muLoad();if(cbIntroDue())cbIntro(true);if(!CB.next)CB.next=Date.now()+15000;if(CB.map&&CB.map.getContainer()===el)return;if(CB.map){try{CB.map.remove()}catch(e){}CB.map=null}CB.laid=false;
-  if(typeof vecLib!=="function")return;cbLib().then(lib=>{if(!el.isConnected||(CB.map&&CB.map.getContainer()===el))return;const P=cbPlanD(),c=P&&P.L.length?P.L[0]:[121,25],st=vecStyle0(true);let v="";try{v=String(lib.getVersion())}catch(e){}
+  if(typeof vecLib!=="function")return;try{vecRelease()}catch(e){}cbLib().then(lib=>{if(!el.isConnected||(CB.map&&CB.map.getContainer()===el))return;const P=cbPlanD(),c=P&&P.L.length?P.L[0]:[121,25],st=vecStyle0(true);let v="";try{v=String(lib.getVersion())}catch(e){}
     CB.globe=/^5\./.test(v);if(CB.globe)st.projection={type:"globe"};CB.proj=CB.globe?"globe":"mercator";
     const m=new lib.Map({container:el,style:st,center:c,zoom:1.6,attributionControl:false,interactive:true,maxPitch:85});CB.map=m;cbNoMap(false);const go=()=>{if(CB.map!==m||m._cbLaid)return;m._cbLaid=1;cbLay(m);cbView(true);if(CB.intro)cbIntroCam()};CB.go=go;m.on("load",go)}).catch(()=>{if(el.isConnected)cbNoMap(true)})}
 /* 14: no map library (offline, blocked) or no WebGL: say so over the stars, the cards and the journey still there */
@@ -17682,7 +17965,7 @@ function cbInfoCard(){const x=O(),tm=ofp.times||{},so=N(tm.sched_out),si=N(tm.sc
     ${A?row("Length",A[1].toFixed(1)+" m",cbK(A[1]*3.28084)+" ft")+row("Wingspan",A[2].toFixed(1)+" m",cbK(A[2]*3.28084)+" ft"):""}${seats?row("Seats",cbK(seats)):""}${A?row("Engines","2",esc(A[3])):""}</div></div></div></section>`}
 /* announcements from the flight deck */
 const CBPA={done:{},ph:null,t:0,ac:null};
-function cbAudio(){try{const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return null;if(!CBPA.ac)CBPA.ac=new AC();if(CBPA.ac.state==="suspended")CBPA.ac.resume().catch(()=>{});return CBPA.ac}catch(e){return null}}
+function cbAudio(){CBPA.ac=getAudioCtx();return CBPA.ac}
 function cbChime(){if(store.get("cbPa",true)===false)return;const c=cbAudio();if(!c||c.state!=="running")return;
   try{const t0=c.currentTime+.03;[[880,0],[698.46,.55]].forEach(([f,d])=>{const o=c.createOscillator(),g=c.createGain();o.type="sine";o.frequency.value=f;
     g.gain.setValueAtTime(0,t0+d);g.gain.linearRampToValueAtTime(.16,t0+d+.015);g.gain.exponentialRampToValueAtTime(.0006,t0+d+1.8);o.connect(g);g.connect(c.destination);o.start(t0+d);o.stop(t0+d+1.9)})}catch(e){}}
@@ -17815,7 +18098,7 @@ document.addEventListener("input",e=>{if(e.target.matches&&e.target.matches("#is
 document.addEventListener("wheel",e=>{const c=e.target.closest&&e.target.closest("#isl .isx-bt .mp-ctl");if(!c)return;const x=cbmBox();if(!x.classList.contains("vol-open")&&!e.target.closest(".mp-volbtn"))return;e.preventDefault();if(e.deltaY)cbmSetVol(Math.round(cbmV()*100-Math.sign(e.deltaY))/100)},{passive:false});
 document.addEventListener("keydown",e=>{if(e.key!=="Escape"||!(CBM.on||CBM.pairing)||!window.islIsOpen||!window.islIsOpen())return;const x=cbmBox();if(x&&x.classList.contains("vol-open"))cbmVol(false);else window.islOpen(false)});
 if(typeof muA!=="undefined"){["play","pause","ended","emptied","loadedmetadata"].forEach(ev=>muA.addEventListener(ev,()=>{if(window.islUpdate)window.islUpdate();cbmRender()}));muA.addEventListener("timeupdate",cbmProg)}
-setInterval(()=>{if((CBM.on||CBM.pairing)&&cbmBox())cbmRender()},500);
+setInterval(()=>{if(!document.hidden&&(CBM.on||CBM.pairing)&&cbmBox())cbmRender()},500);
 document.head.insertAdjacentHTML("beforeend",`<style>
 /* the Bluetooth button in Cabin: a mint oval once connected */
 .cb-bt .bt{display:grid;place-items:center;width:21px;height:21px;border-radius:7px;transition:background-color .25s,width .25s,height .25s}.cb-bt .bt svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
@@ -18070,7 +18353,11 @@ function mwList(){const out=[];const add=c=>{c=S(c).toUpperCase();if(/^[A-Z0-9]{
 function mwTick(){if(MW.busy||!vam.url||document.hidden||(navigator.onLine===false))return;const seen=store.get("layoutWarm",{})||{},now=Date.now();
   const icao=mwList().find(c=>!(typeof TX!=="undefined"&&TX.data[c])&&!(seen[c]&&now-seen[c]<21*864e5));if(!icao)return;
   MW.busy=true;const ctrl=new AbortController();setTimeout(()=>ctrl.abort(),2500);
-  fetch(vam.url.replace(/\/+$/,"")+"/api/efb/airport-layout?icao="+icao+"&warm=1",{signal:ctrl.signal,cache:"no-store"}).then(r=>{seen[icao]=r.ok?Date.now():Date.now()-21*864e5+36e5}).catch(()=>{seen[icao]=Date.now()-21*864e5+36e5}).finally(()=>{try{store.set("layoutWarm",seen)}catch(e){}
+  /* Dec 2026 (P2): kept for 21 days only when the server has the diagram; "ready": false (its build has only started) or
+     any failure asks again in an hour */
+  const later=()=>{seen[icao]=Date.now()-21*864e5+36e5};
+  fetch(vam.url.replace(/\/+$/,"")+"/api/efb/airport-layout?icao="+icao+"&warm=1",{signal:ctrl.signal,cache:"no-store"}).then(async r=>{if(!r.ok){later();return}
+      let j=null;try{j=await r.json()}catch(e){}if(j&&j.ready===false)later();else seen[icao]=Date.now()}).catch(later).finally(()=>{try{store.set("layoutWarm",seen)}catch(e){}
     setTimeout(()=>{MW.busy=false;mwTick()},4000)})}
 setTimeout(mwTick,8000);setInterval(mwTick,60000);
 /* a plan just loaded: its airports first, straight away */
@@ -18619,7 +18906,7 @@ body.cx-split .isl-wrap{left:25%}body.cx-split .cx-sug{left:25%}
 </style>`);
 
 /* start: an address of a page that moved (#roster from a push, an old #perf or #load bookmark) goes where route() sends it */
-(function(){let h=location.hash.slice(1);if(/^(taxi|perf|descent|load|_?navlog|_?oooi|ofp|roster)$/.test(h))setTimeout(route,0);if(h==="flight"){h=ftLast();try{history.replaceState(null,"","#"+h)}catch(e){}}if(APPS[h]||isFl(h)){cur=h;win.hidden=false;screenEl.classList.add("in-app");$("#home").inert=true;appChrome(h);root.style.setProperty("--sbg","var(--bar)")}else root.style.setProperty("--sbg","var(--wp0)");
+(function(){let h=location.hash.slice(1);if(/^(taxi|perf|descent|load|_?navlog|_?oooi|ofp|roster)$/.test(h))setTimeout(route,0);if(h==="flight"){h=ftLast();try{history.replaceState(null,"","#"+h)}catch(e){}}if(Object.hasOwn(APPS,h)&&APPS[h]||isFl(h)){cur=h;win.hidden=false;screenEl.classList.add("in-app");$("#home").inert=true;appChrome(h);root.style.setProperty("--sbg","var(--bar)")}else root.style.setProperty("--sbg","var(--wp0)");
   render();tick();setInterval(tick,1000)})();
 /* ===== The simulator on this PC, through Polaris Navdata =====
    Polaris Navdata reads the simulator on this PC and hands its live values to the EFB on ws://localhost:2050 (NP_PORT),
@@ -18683,7 +18970,9 @@ function xsStop(){clearTimeout(XS.rt);const w=XS.ws,was=XS.up;XS.ws=null;XS.st="
 function xsNeed(force){const w=XS.ws;if(!w||w.readyState!==1)return;const up=xsOn();let fl=false;try{fl=gxPlan()&&gxAuto()&&!gxOo().IN}catch(e){}
   const on=up&&(bpWant()||BP.subs>0||fl),gsx=up&&XS.sim==="msfs",k=on+"|"+gsx;if(!force&&k===XS.sent)return;XS.sent=k;
   try{w.send(JSON.stringify({cmd:"live",on,gsx}))}catch(e){}}
-setInterval(()=>{xsNeed();xsCloudTell()},1000);
+/* Dec 2026 (P2): only while Polaris Navdata is connected. It goes on while the EFB is hidden (a simulator PC flies
+   with the browser minimised): it is what tells Navdata to feed the pilot's other devices (Backup PFD) */
+setInterval(()=>{if(!XS.ws||XS.ws.readyState!==1)return;xsNeed();xsCloudTell()},1000);
 /* this EFB's settings Navdata needs when it sends by itself: stamp the times or not, and MSFS's bank and pitch signs */
 function xsCloudTell(){const w=XS.ws;if(!w||w.readyState!==1||XS.cloud!==true)return;const auto=store.get("gsxOooi",true)!==false,k=auto+"|"+BP.cal.bs+"|"+BP.cal.ps;if(k===XS.cloudTold)return;XS.cloudTold=k;
   try{w.send(JSON.stringify({cmd:"cloud",auto,cal:[BP.cal.bs,BP.cal.ps]}))}catch(e){}}
@@ -18768,7 +19057,8 @@ function nvPaint(force){const k=nvMissing()+"|"+nvStarting()+"|"+!!XS.startAt+"|
   try{nvObsPaint()}catch(e){}
   try{if(cur==="gsx")gxPaint()}catch(e){}try{if(cur==="map"&&NP.kind)npRefresh()}catch(e){}
   if(cur==="simbrief"){const old=document.querySelector(".dl3 .nv-start"),h=nvStartHtml("dl");if(old)old.outerHTML=h;else if(h){const f=document.querySelector(".dl3 .dk-foot");if(f)f.insertAdjacentHTML("beforebegin",h)}}}
-setInterval(()=>nvPaint(),1000);
+/* Dec 2026 (P2): painted only while the EFB is shown (and at once when it is shown again) */
+setInterval(()=>{if(!document.hidden)nvPaint()},1000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)try{nvPaint()}catch(e){}});
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-nvstart]");if(!t)return;e.preventDefault();e.stopPropagation();nvStart()});
 /* the first tap on this PC with Navdata closed starts it (once a page, and only where Navdata 1.3 has been seen) */
 document.addEventListener("pointerdown",e=>{if(XS.autoTried||!nvMissing()||nvStarting()||!store.get("nvLink",false))return;if(e.target.closest&&e.target.closest("[data-nvstart]"))return;XS.autoTried=true;nvStart()},true);
@@ -18890,7 +19180,7 @@ npFromServer = function (ic) {
    device. The admin hides its own Light/Auto/Dark buttons while the EFB sets them. */
 function admThemeNow(){const t=document.documentElement.getAttribute("data-theme");return t==="dark"||t==="light"?t:"auto"}
 function admThemeSend(){const f=ADM.fr;if(!f||!f.contentWindow)return;try{f.contentWindow.postMessage({pmTheme:admThemeNow()},new URL(admBase()).origin)}catch(e){}}
-window.addEventListener("message",e=>{if(ADM.fr&&e.source===ADM.fr.contentWindow&&e.data&&e.data.pmAdmin)admThemeSend()});
+window.addEventListener("message",e=>{if(admFrom(e)&&e.data&&e.data.pmAdmin)admThemeSend()});
 new MutationObserver(admThemeSend).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
 /* iPhone (Nov 2026): the strips above an app take the app's own colour, so the screen reads as one piece. The row the
    island sits in (an app with no title bar) takes the colour just below it; the status bar strip, and the theme colour
@@ -18903,7 +19193,8 @@ new MutationObserver(admThemeSend).observe(document.documentElement,{attributes:
   const rgb=c=>{const m=String(c).match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);return m?[+m[1],+m[2],+m[3]]:null};
   const dark=c=>{const v=rgb(c);if(!v)return false;const L=v.map(x=>{x/=255;return x<=.03928?x/12.92:Math.pow((x+.055)/1.055,2.4)});return .2126*L[0]+.7152*L[1]+.0722*L[2]<.2};
   let admTop="",last="";
-  window.addEventListener("message",e=>{if(typeof ADM!=="undefined"&&ADM.fr&&e.source===ADM.fr.contentWindow&&e.data&&typeof e.data.pmTop==="string"&&rgb(e.data.pmTop)){admTop=e.data.pmTop;run()}});
+  /* Dec 2026 (P2): only from the admin's own site (admFrom: its frame and its origin) */
+  window.addEventListener("message",e=>{if(typeof ADM!=="undefined"&&typeof admFrom==="function"&&admFrom(e)&&e.data&&typeof e.data.pmTop==="string"&&rgb(e.data.pmTop)){admTop=e.data.pmTop;run()}});
   /* the colour most of the width has at height y */
   function below(y){const C=[.12,.5,.88].map(f=>{const e=document.elementFromPoint(f*innerWidth,Math.max(0,Math.min(innerHeight-1,y)));if(!e)return "";
       if(e.id==="admFrame")return admTop||bgOf(e);return bgOf(e)}).filter(Boolean);
@@ -18915,7 +19206,8 @@ new MutationObserver(admThemeSend).observe(document.documentElement,{attributes:
     const c=n&&!bare?bgOf(nav):below((n?n.bottom:win.getBoundingClientRect().top)+3);if(!c)return off();
     const dk=dark(c),k=c+"|"+dk;if(k===last)return;last=k;
     R.style.setProperty("--top-c",c);R.classList.add("top-c");R.classList.toggle("top-dk",dk);if(meta)meta.content=dk?c:base}
-  setInterval(()=>{if(!document.hidden)run()},700);addEventListener("hashchange",()=>setTimeout(run,150));addEventListener("resize",()=>setTimeout(run,150));
+  /* Dec 2026 (P2): only while an app is open (or the colour is still to be taken off) and the EFB is shown */
+  setInterval(()=>{if(!document.hidden&&(last||screenEl.classList.contains("in-app")))run()},700);addEventListener("hashchange",()=>setTimeout(run,150));addEventListener("resize",()=>setTimeout(run,150));
   try{new MutationObserver(()=>setTimeout(run,60)).observe(R,{attributes:true,attributeFilter:["data-theme"]})}catch(e){}
   setTimeout(run,300);})();
 document.head.insertAdjacentHTML("beforeend",`<style>
@@ -18950,7 +19242,7 @@ function calTasksOut(out){if(!CAL.src.tasks||!Array.isArray(CALEV.tasks))return;
 {const _f=authForget;authForget=function(){const r=_f.apply(this,arguments);CALEV.tasks=null;store.set("calTasks",null);return r}}
 /* Open in Operations: the Operations app, told which task (now, or once it has opened) */
 function admGoSend(){const f=typeof ADM!=="undefined"&&ADM.fr;if(!ADM_GO||!f||!f.contentWindow)return false;try{f.contentWindow.postMessage({pmGo:ADM_GO},new URL(admBase()).origin)}catch(e){return false}ADM_GO=null;return true}
-window.addEventListener("message",e=>{if(typeof ADM!=="undefined"&&ADM.fr&&e.source===ADM.fr.contentWindow&&e.data&&e.data.pmAdmin)setTimeout(admGoSend,300)});
+window.addEventListener("message",e=>{if(typeof ADM!=="undefined"&&admFrom(e)&&e.data&&e.data.pmAdmin)setTimeout(admGoSend,300)});
 document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-caltask]");if(!b)return;e.preventDefault();e.stopPropagation();
   if(!asHas("admin")){toast("Get Operations from the App Store to open your tasks");return}
   ADM_GO={task:b.dataset.caltask};CAL.sel=null;location.hash="#admin";setTimeout(admGoSend,600)},true);
@@ -19376,17 +19668,23 @@ function oflTiles(tpl){const out=new Set(),P=(typeof bpRoute==="function"?bpRout
   const x=O();[x.o,x.d,x.a].forEach(a=>{const la=N(a&&a.pos_lat),lo=N(a&&a.pos_long);if(la==null||lo==null)return;for(let z=8;z<=10;z++){const [tx,ty]=oflTile(la,lo,z);for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)add(z,tx+dx,ty+dy)}});
   return[...out].slice(0,700)}
 /* fetch one address and keep it; the EFB's own fetch adds the sign-in where the server wants it */
-async function oflGet(c,u,o){if(OFL.stop)return null;let r=null;try{r=await fetch(u,Object.assign({cache:"no-store"},o||{}))}catch(e){}
+async function oflGet(c,u,o){if(OFL.stop)return null;try{OFL.keep&&OFL.keep.add(new URL(u,location.href).href)}catch(e){}let r=null;
+  /* no answer at all (the connection dropped) while a pack is already saved: stop, and keep that pack as it is */
+  try{r=await fetch(u,Object.assign({cache:"no-store"},o||{}))}catch(e){if(OFL.had&&!OFL.err)OFL.err="The connection dropped while saving the pack."}
   if(!r||!(r.ok||r.type==="opaque")){OFL.fail++;OFL.done++;oflTick();return null}
   let size=0;try{size=r.type==="opaque"?0:(await r.clone().blob()).size}catch(e){}
-  try{await c.put(u,r.clone());OFL.bytes+=size}catch(e){OFL.fail++;if(/quota/i.test(String(e&&e.name)+String(e&&e.message)))OFL.err="The device has no more room for the pack."}
+  try{await c.put(u,r.clone());OFL.bytes+=size}catch(e){OFL.fail++;if(/quota/i.test(String(e&&e.name)+String(e&&e.message)))OFL.err="The device has no more room for the pack."+(OFL.had?" The saved pack is kept: delete it first to make room for this one.":"")}
   OFL.done++;oflTick();return r}
 async function oflPool(c,list){OFL.total+=list.length;oflTick(true);let i=0;const out=new Array(list.length);
   await Promise.all([0,1,2,3,4].map(async()=>{while(i<list.length&&!OFL.stop&&!OFL.err){const k=i++,q=list[k];out[k]=await oflGet(c,q.u,q.o)}}));return out}
 async function oflRun(){if(OFL.busy||!oflCan())return;if(!navigator.onLine){toast("Connect to the internet to save the pack");return}
-  Object.assign(OFL,{busy:true,stop:false,done:0,total:0,bytes:0,fail:0,err:""});oflTick(true);
+  Object.assign(OFL,{busy:true,stop:false,done:0,total:0,bytes:0,fail:0,err:"",keep:new Set(),had:false});oflTick(true);
   const x=O(),apts=oflApts(),B=String(vam.url||"").replace(/\/+$/,""),A=authSrv(),n={charts:0,tiles:0};
-  try{await oflSw();await caches.delete(OFL_C);const c=await caches.open(OFL_C);
+  /* Dec 2026 (P1): the pack already saved stays whole until the new one is complete. The new pack is written over it
+     (the same address replaces its own copy, never leaving it without one); only once every file is in are the old
+     pack's files this one does not list let go of. A dropped connection, Stop or a full device midway leaves the old
+     pack as it was (and what the new one already has); with no pack before, the half-saved one goes as before. */
+  try{await oflSw();OFL.had=!!OFL.st&&await caches.has(OFL_C).catch(()=>false);if(!OFL.had)await caches.delete(OFL_C);const c=await caches.open(OFL_C);
     /* 1: the EFB itself, the libraries, and the flight's data lists */
     const app=(document.querySelector('script[src*="app-"]')||{}).src,L=[{u:oflScope()},{u:app},{u:new URL("manifest.webmanifest",location.href).href},{u:new URL("apple-touch-icon.png",location.href).href},
       {u:"https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"},{u:"https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"},
@@ -19407,11 +19705,22 @@ async function oflRun(){if(OFL.busy||!oflCan())return;if(!navigator.onLine){toas
           ["Noto Sans Regular","Noto Sans Bold"].forEach(f=>["0-255","256-511","512-767","8192-8447"].forEach(g=>L2.push({u:OFM+"/fonts/"+encodeURIComponent(f)+"/"+g+".pbf"})))}catch(e){}}}
     await oflPool(c,L2);
     if(OFL.stop)throw new Error("stopped");if(OFL.err)throw new Error(OFL.err);
+    /* complete: the old pack's own files (another flight's charts, tiles, an older script) go now */
+    try{for(const k of await c.keys())if(!OFL.keep.has(k.url))await c.delete(k)}catch(e){}
     OFL.st={id:x.id,fl:x.flight,apts,at:Date.now(),n:OFL.done-OFL.fail,fail:OFL.fail,bytes:OFL.bytes,charts:n.charts,tiles:n.tiles,app};store.set("offPack",OFL.st);
     try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
     oflTell(true);toast("Offline pack saved: "+oflMB(OFL.bytes))}
-  catch(e){const stopped=OFL.stop;try{await caches.delete(OFL_C)}catch(er){}OFL.st=null;store.set("offPack",null);if(!stopped)OFL.err=e.message||"The pack could not be saved";else OFL.err=""}
-  finally{OFL.busy=false;OFL.stop=false;oflEst();oflTick(true)}}
+  catch(e){const stopped=OFL.stop;if(!OFL.had){try{await caches.delete(OFL_C)}catch(er){}OFL.st=null;store.set("offPack",null)}
+    if(!stopped)OFL.err=(e.message||"The pack could not be saved")+(OFL.had&&!/saved pack is kept/.test(e.message||"")?" The pack saved before is still there.":"");else OFL.err=""}
+  finally{OFL.busy=false;OFL.stop=false;OFL.keep=null;oflEst();oflTick(true)}}
+/* Dec 2026 (P2): signed out, what of the offline pack only a signed-in pilot could fetch (licensed charts and their
+   PDFs, procedures: AUTH_PATHS on the EFB server) leaves this device with the pilot; the rest of the pack (the EFB
+   itself, the map along the route, public airport data, the OFP) stays for the next sign-in */
+const oflGated=(u,srv)=>{try{const x=new URL(u),p=x.pathname+x.search;if(srv&&String(u).indexOf(srv+"/")===0)return AUTH_PATHS.test(String(u).slice(srv.length));
+  return (x.hostname==="efb-api.koz8738.com"||(srv&&x.origin===new URL(srv).origin))&&AUTH_PATHS.test(p)}catch(e){return false}};
+async function oflAuthPurge(srv){let n=0;try{if(typeof caches==="undefined"||!(await caches.has(OFL_C)))return 0;const c=await caches.open(OFL_C);
+  for(const k of await c.keys())if(oflGated(k.url,srv)){await c.delete(k);n++}}catch(e){}return n}
+{const _f=authForget;authForget=function(){const srv=(AUTH.tok&&AUTH.tok.srv)||authSrv();const r=_f.apply(this,arguments);if(OFL.busy)OFL.stop=true;oflAuthPurge(srv);return r}}
 async function oflDelete(){try{await caches.delete(OFL_C)}catch(e){}oflTell(false);OFL.st=null;store.set("offPack",null);OFL.err="";oflEst();oflTick(true);toast("Offline pack deleted")}
 function oflEst(){try{if(navigator.storage&&navigator.storage.estimate)navigator.storage.estimate().then(e=>{OFL.est=e;oflTick(true)}).catch(()=>{})}catch(e){}}
 function oflTick(now){const t=Date.now();if(!now&&t-OFL.t<250)return;OFL.t=t;const el=$("#brOff");if(el)el.innerHTML=oflHtml()}
@@ -19453,7 +19762,7 @@ var VEV={list:null,at:0,busy:false};
 function vevLoad(){if(!VEV)return;const srv=(typeof authSrv==="function"&&authSrv())||(typeof vam!=="undefined"&&vam.url)||(typeof EFB_HOST_SERVER!=="undefined"&&EFB_HOST_SERVER)||"";
   if(!srv||VEV.busy||Date.now()-VEV.at<30*60000)return;VEV.busy=true;
   fetch(String(srv).replace(/\/+$/,"")+"/api/efb/vatsim-events",{cache:"no-cache"}).then(r=>r.ok?r.json():Promise.reject(r.status)).then(j=>{VEV.list=Array.isArray(j.events)?j.events:[];VEV.at=Date.now()})
-    .catch(()=>{VEV.at=Date.now()-25*60000}).finally(()=>{VEV.busy=false;if(cur==="calendar")render()})}
+    .catch(()=>{VEV.at=Date.now()-25*60000}).finally(()=>{VEV.busy=false;if(cur==="calendar")renderSoon()})}
 /* one entry a day for all of them ("23 VATSIM events"), so the day and week grids stay readable; its sheet lists the
    day's events by start time, filtered by VATSIM region, and opens one to its airports and page (Nov 2026) */
 const VEV_REG=[["","All"],["APAC","Asia-Pacific"],["EMEA","Europe, Middle East, Africa"],["AMAS","Americas"]];
@@ -20131,11 +20440,16 @@ document.head.insertAdjacentHTML("beforeend",`<style>
  .screen.ft-on[data-app="map"] .mapwrap.pin-on>.mapnote{bottom:calc(var(--pinh,0px) + 8px)!important}
 }
 </style>`);
-{let pfRaf=0;const pfRo=window.ResizeObserver?new ResizeObserver(()=>pfSync()):null;
+/* Dec 2026 (P2): the observers watch one map and one strip at a time: a node replaced (the page built again) or gone
+   is let go of, and both stop when the Map closes (mapRoOff), so old pages are not kept alive by them */
+{let pfRaf=0,pfW=null,pfB=null;const pfRo=window.ResizeObserver?new ResizeObserver(()=>pfSync()):null;
  const pfMo=window.MutationObserver?new MutationObserver(()=>pfSync()):null;
- function pfSync(){cancelAnimationFrame(pfRaf);pfRaf=requestAnimationFrame(()=>{const w=document.querySelector(".mapwrap");if(!w)return;const b=w.querySelector("#pinBar");
-   if(!w._pf&&pfMo){w._pf=1;try{pfMo.observe(w,{attributes:true,attributeFilter:["class"]})}catch(e){}}
-   if(b&&!b._pf&&pfRo){b._pf=1;try{pfRo.observe(b)}catch(e){}}
+ function pfOff(){cancelAnimationFrame(pfRaf);pfRaf=0;try{if(pfMo)pfMo.disconnect()}catch(e){}try{if(pfRo)pfRo.disconnect()}catch(e){}pfW=pfB=null}
+ {const _o=mapRoOff;mapRoOff=function(leave){const r=_o.apply(this,arguments);if(leave)pfOff();return r}}
+ function pfSync(){cancelAnimationFrame(pfRaf);pfRaf=requestAnimationFrame(()=>{const w=document.querySelector(".mapwrap");
+   if(!w){if(pfW||pfB)pfOff();return}const b=w.querySelector("#pinBar");
+   if(pfW!==w&&pfMo){try{if(pfW)pfMo.disconnect();pfMo.observe(w,{attributes:true,attributeFilter:["class"]})}catch(e){}pfW=w}
+   if(pfB!==b&&pfRo){try{if(pfB)pfRo.unobserve(pfB);if(b)pfRo.observe(b)}catch(e){}pfB=b||null}
    const h=b&&!b.hidden&&b.offsetParent?b.offsetHeight:0;w.classList.toggle("pin-on",h>0);w.style.setProperty("--pinh",h+"px");
    /* the Profile button sits above the strip by where the strip is, which moves with the radar timeline */
    try{if(typeof cxGeom==="function")cxGeom()}catch(e){}})}
@@ -20563,13 +20877,13 @@ function phoSheetSync(){const U=PHO.up;if(!U)return;const go=document.querySelec
   if(cx)cx.disabled=U.busy;document.querySelectorAll("[data-phorm]").forEach(b=>{const x=U.items.find(y=>y.id===b.dataset.phorm);b.disabled=U.busy||!x||x.st==="done"})}
 function phoClose(){const U=PHO.up;if(!U||U.busy)return;U.items.forEach(x=>{if(x.url)try{URL.revokeObjectURL(x.url)}catch(e){}});PHO.up=null;render()}
 function phoSend(x,onp){return new Promise((res,rej)=>{const srv=phoSrv(),tok=AUTH.tok&&AUTH.tok.t;
-  if(!srv||!tok||!authOn()){rej(Object.assign(new Error("Sign in with vAMSYS to upload"),{stop:true}));return}
+  if(!srv||!tok||!authOn()||!authBound()){rej(Object.assign(new Error("Sign in with vAMSYS to upload"),{stop:true}));return}
   const ext=x.p.full.type==="image/webp"?".webp":".jpg",fd=new FormData();fd.append("photo",x.p.full,"photo"+ext);fd.append("thumb",x.p.thumb,"thumb"+ext);fd.append("cap",String(x.cap||"").trim().slice(0,200));
   const q=new XMLHttpRequest();q.open("POST",srv+"/api/efb/photos");q.setRequestHeader("Authorization","Bearer "+tok);q.timeout=180000;
   q.upload.onprogress=e=>{if(e.lengthComputable)onp(Math.min(.99,e.loaded/e.total))};
   q.onload=()=>{let j={};try{j=JSON.parse(q.responseText)}catch(e){}
     if(q.status>=200&&q.status<300&&j.photo){res(j.photo);return}
-    if(q.status===401){authLost("Your sign-in has ended. Please sign in again with vAMSYS.");rej(Object.assign(new Error("Signed out"),{stop:true}));return}
+    if(q.status===401){authCheck("Your sign-in has ended. Please sign in again with vAMSYS.");rej(Object.assign(new Error("Signed out"),{stop:true}));return}
     rej(Object.assign(new Error(j.error||"The upload didn’t work ("+q.status+")"),{stop:q.status===429||q.status===503||q.status===507}))};
   q.onerror=()=>rej(new Error("Couldn’t reach the EFB server. Check the connection and try again."));
   q.ontimeout=()=>rej(new Error("The upload took too long. Try again on a better connection."));

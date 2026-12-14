@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include "../camera/body_pose_provider.hpp"
+#include "../camera/motion_camera.hpp"
 #include "../camera/mount_config.hpp"
 #include "../camera/probe.hpp"
 #include "../camera/view_cascades.hpp"
@@ -642,6 +643,11 @@ polaris_cam::LinkMapping& process_cast_link() noexcept {
   static auto* const mapping = new polaris_cam::LinkMapping;
   return *mapping;
 }
+// The motion-control block (motion_link.hpp, motion_camera.hpp), mapped once on the same terms.
+polaris_cam::motion::MotionMapping& process_motion_link() noexcept {
+  static auto* const mapping = new polaris_cam::motion::MotionMapping;
+  return *mapping;
+}
 // A worker started again after an exception (TaxiCameraStart) reuses these
 // threads rather than starting second copies.
 std::atomic<bool> cast_pump_started{}, watchdog_started{};
@@ -893,6 +899,13 @@ DWORD run_impl() {
         cast_pump_started = false;
     }
     log_status(status, "Polaris Cam " POLARIS_CAM_VERSION " link opened.");
+    if (auto& motion_link = process_motion_link(); motion_link.open()) {
+      polaris_cam::motion::bridge_block.store(motion_link.get(), std::memory_order_release);
+      polaris_cam::motion::bridge_heartbeat(GetTickCount64());
+      // Its own thread and its own SimConnect connection, asleep until a window asks.
+      polaris_cam::motion::start_motion_camera();
+      log_status(status, "Polaris Cam motion control link opened.");
+    }
   } else
     log_status(status, "Polaris Cam link unavailable; broadcast pictures are off.");
   // The Windows companion owns mount settings for native sessions.
@@ -1134,6 +1147,7 @@ DWORD run_impl() {
     control.refresh(mailbox);
     const auto now = GetTickCount64();
     worker_heartbeat_ms.store(now, std::memory_order_release);
+    polaris_cam::motion::bridge_heartbeat(now);
     if (auto* link = cast_link.get()) {
       // A window in the middle of a write is read on the next pass; one that
       // stopped altogether is off.

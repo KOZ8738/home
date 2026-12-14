@@ -37,8 +37,11 @@ using std::min;
 #include <cwchar>
 #include <optional>
 #include <string>
+#include <vector>
 #include "../shared/broadcast_link.hpp"
+#include "../shared/motion_link.hpp"
 #include "../shared/version.hpp"
+#include "motion_take.hpp"
 #include "remote_stream.hpp"
 #include "replay_buffer.hpp"
 #include "replay_choice.hpp"
@@ -240,6 +243,13 @@ replay::ReplayBuffer replay_buffer;
 remote::RemoteStream remote_stream;
 // Polaris Navdata's door to the replay, on 127.0.0.1.
 replay::ReplayServer replay_server{replay_buffer};
+// Motion control's feasibility test (motion_take.hpp): the block shared with
+// the bridge, and the take, started from the window's system menu.
+motion::MotionMapping motion_link;
+motion::MotionTake motion_take;
+constexpr UINT IdMotionTake = 0x1230;       // a system-menu command: the low four bits are Windows'
+constexpr UINT MotionResult = WM_APP + 21;  // a take has ended: its summary is shown
+void motion_tick(std::uint64_t now);
 
 template <typename T>
 void drop(T*& object) noexcept {
@@ -1147,6 +1157,7 @@ void tick() {
     write_link();
   if (app.remote_dirty_ms && now - app.remote_dirty_ms >= 800)
     apply_remote();
+  motion_tick(now);
   const bool present_bridge = bridge_present(now);
   if (link && present_bridge) {
     // The aircraft path and message, read whole. A read during the bridge's
@@ -2399,6 +2410,268 @@ LRESULT CALLBACK output_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
       return DefWindowProcW(window, message, wparam, lparam);
   }
 }
+// --- motion control's feasibility test ----------------------------------------------
+// The ini's [motion], written with its defaults the first time so that it can
+// be found and changed: the start is the mount of a camera of the window's
+// (0 the one selected); the move in seconds, the end as the start moved
+// (metres along the aircraft's right, up, forward) and turned (degrees of
+// pitch, yaw, roll) and zoomed (the fov divided by it), in and out eased or
+// not, the holds before and after; the .mp4's pictures a second and its
+// height (never more than the game window has); the turns the take measures
+// with before it records (degrees; 0: not that one); the pictures waited
+// after each pose (0: as measured); the ground's distance below the
+// aircraft's reference point when known (for Blender); whether the checklist
+// is shown first; and MSFS's UserCfg.opt, when it is not where it usually is.
+struct MotionIni {
+  const wchar_t* key;
+  const wchar_t* value;
+};
+constexpr MotionIni MotionDefaults[]{{L"camera", L"0"}, {L"seconds", L"5"},   {L"move", L"0,0,3"}, {L"turn", L"0,0,0"},
+                                     {L"zoom", L"1"},   {L"ease", L"1"},      {L"lead", L"1"},     {L"tail", L"1"},
+                                     {L"fps", L"30"},   {L"height", L"1080"}, {L"slate", L"3"},    {L"slate_pitch", L"2"},
+                                     {L"settle", L"0"}, {L"ground", L""},     {L"confirm", L"1"},  {L"usercfg", L""}};
+std::wstring motion_value(const wchar_t* key) {
+  const auto path = ini_path();
+  wchar_t text[MAX_PATH + 1]{};
+  if (!GetPrivateProfileStringW(L"motion", key, L"\x1", text, MAX_PATH, path.c_str()) || std::wcscmp(text, L"\x1") == 0) {
+    for (const auto& entry : MotionDefaults)
+      if (std::wcscmp(entry.key, key) == 0) {
+        WritePrivateProfileStringW(L"motion", key, entry.value, path.c_str());
+        return entry.value;
+      }
+    return {};
+  }
+  return text;
+}
+// Numbers separated by commas; false unless there are `count` of them.
+bool motion_numbers(const wchar_t* key, double* out, unsigned count) {
+  const auto text = motion_value(key);
+  const wchar_t* at = text.c_str();
+  for (unsigned i = 0; i < count; ++i) {
+    wchar_t* end = nullptr;
+    out[i] = std::wcstod(at, &end);
+    if (end == at || !std::isfinite(out[i]))
+      return false;
+    at = end;
+    while (*at == L' ')
+      ++at;
+    if (i + 1 < count) {
+      if (*at != L',')
+        return false;
+      ++at;
+    }
+  }
+  return *at == 0;
+}
+std::wstring motion_folder() {
+  if (const DWORD length = GetEnvironmentVariableW(L"POLARIS_CAM_SETTINGS", nullptr, 0); length > 1) {
+    const auto ini = ini_path();
+    return ini.substr(0, ini.find_last_of(L'\\')) + L"\\motion";
+  }
+  wchar_t folder[MAX_PATH]{};
+  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, nullptr, SHGFP_TYPE_CURRENT, folder)))
+    return {};
+  return std::wstring(folder) + L"\\Polaris Cam\\motion";
+}
+void motion_message(const std::wstring& text, UINT icon = MB_ICONWARNING) {
+  MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制測試", MB_OK | icon);
+}
+// MSFS 2024's own settings file, read and never written: the one given in
+// the ini, or the newer of the Steam and the Microsoft Store editions'.
+motion::SimulatorSettings simulator_settings(std::wstring& path) {
+  std::vector<std::wstring> candidates;
+  if (const auto given = motion_value(L"usercfg"); !given.empty()) {
+    candidates.push_back(given);
+  } else {
+    wchar_t folder[MAX_PATH]{};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, folder)))
+      candidates.push_back(std::wstring(folder) + L"\\Microsoft Flight Simulator 2024\\UserCfg.opt");
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, folder)))
+      candidates.push_back(std::wstring(folder) + L"\\Packages\\Microsoft.Limitless_8wekyb3d8bbwe\\LocalCache\\UserCfg.opt");
+  }
+  path.clear();
+  ULONGLONG newest = 0;
+  for (const auto& candidate : candidates) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(candidate.c_str(), GetFileExInfoStandard, &data) || (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+      continue;
+    const ULONGLONG written = (ULONGLONG{data.ftLastWriteTime.dwHighDateTime} << 32) | data.ftLastWriteTime.dwLowDateTime;
+    if (path.empty() || written > newest) {
+      path = candidate;
+      newest = written;
+    }
+  }
+  if (path.empty())
+    return {};
+  const HANDLE file =
+      CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    return {};
+  std::string text(64 * 1024, '\0');  // the {Video block is the file's first
+  DWORD read = 0;
+  const BOOL ok = ReadFile(file, text.data(), static_cast<DWORD>(text.size()), &read, nullptr);
+  CloseHandle(file);
+  if (!ok)
+    return {};
+  text.resize(read);
+  return motion::parse_simulator_settings(text);
+}
+// What has to be so before a take, and what MSFS's settings file says of it.
+// True when the user wants to go on.
+bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wstring& path) {
+  const bool generated = motion::frame_generation_on(simulator), hdr = simulator.hdr == "1";
+  std::wstring text = L"Polaris Cam 會接管 MSFS 主畫面的鏡頭，錄完還回去。開始前請確認：\n\n";
+  text += L"1. 畫格生成（Frame Generation）要關：";
+  if (!simulator.found)
+    text += L"找不到 MSFS 的設定檔，請自己到「設定 > 一般 > 圖形」確認。";
+  else if (generated)
+    text += L"【還開著】設定檔寫 FrameGeneration " + widen(simulator.frame_generation.c_str(), simulator.frame_generation.size()) +
+            L"。請到「設定 > 一般 > 圖形」關掉 NVIDIA DLSS Frame Generation／FSR Frame Generation 再錄。";
+  else
+    text += L"設定檔寫的是關閉。";
+  text += L"（DLSS 超解析度可以開。）\n";
+  text += L"2. HDR 要關：";
+  text += !simulator.found ? L"請自己確認。\n" : hdr ? L"【還開著】設定檔寫 HDR10 1，擷取到的顏色會不對。\n" : L"設定檔寫的是關閉。\n";
+  text += L"3. 遊戲介面要藏起來：上方工具列收起、名牌／機場標記／提示文字關掉，滑鼠不要放在 MSFS 視窗上。\n";
+  text += L"4. 頭部追蹤（TrackIR／Tobii／VR）關掉；飛機停好不動；MSFS 在駕駛艙或機外視角，不在選單、暫停或下機走動。\n";
+  text += L"5. MSFS 視窗不要最小化，錄影中不要改它的大小。輸出 1080p 需要視窗裡至少有 1920×1080 的畫面。\n\n";
+  text += L"錄影前鏡頭會先左右、上下各擺一下（量延遲和方向），再走路徑。\n";
+  if (!path.empty())
+    text += L"\n設定檔：" + path + L"（MSFS 存設定時才更新）\n";
+  text += generated || hdr ? L"\n還有沒關的項目。仍然要開始嗎？" : L"\n要開始嗎？";
+  return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制測試",
+                     MB_YESNO | (generated || hdr ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+}
+// The system menu's 運動控制測試: a take, or, while one runs, its end.
+void motion_command() {
+  if (motion_take.active()) {
+    if (MessageBoxW(app.main, L"運動控制測試正在錄影，要停下來嗎？（停下來就不會寫檔）", L"Polaris Cam 運動控制測試",
+                    MB_YESNO | MB_ICONQUESTION) == IDYES) {
+      motion_take.cancel();
+      note(L"motion: take stopped by the user");
+    }
+    return;
+  }
+  auto& s = app.settings;
+  double camera = 0, seconds = 0, zoom = 0, ease = 0, lead = 0, tail = 0, fps = 0, height = 0, slate = 0, slate_pitch = 0, settle = 0,
+         confirm = 0, move[3]{}, turn[3]{};
+  if (!motion_numbers(L"camera", &camera, 1) || !motion_numbers(L"seconds", &seconds, 1) || !motion_numbers(L"move", move, 3) ||
+      !motion_numbers(L"turn", turn, 3) || !motion_numbers(L"zoom", &zoom, 1) || !motion_numbers(L"ease", &ease, 1) ||
+      !motion_numbers(L"lead", &lead, 1) || !motion_numbers(L"tail", &tail, 1) || !motion_numbers(L"fps", &fps, 1) ||
+      !motion_numbers(L"height", &height, 1) || !motion_numbers(L"slate", &slate, 1) || !motion_numbers(L"slate_pitch", &slate_pitch, 1) ||
+      !motion_numbers(L"settle", &settle, 1) || !motion_numbers(L"confirm", &confirm, 1)) {
+    motion_message(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n" + ini_path());
+    return;
+  }
+  if (!(zoom > 0)) {
+    motion_message(L"[motion] zoom 要大於 0。");
+    return;
+  }
+  if (!(fps >= 1 && fps <= 1000) || !(height >= 1 && height <= 100000) || !(settle >= 0 && settle <= 100000)) {
+    motion_message(L"[motion] 的 fps、height 或 settle 不對。");
+    return;
+  }
+  const auto* link = app.link.get();
+  if (!link || !bridge_present(GetTickCount64())) {
+    motion_message(L"還沒接上 MSFS：先開 MSFS、進到飛行畫面，等這個視窗顯示已連線再試。");
+    return;
+  }
+  const unsigned feed = camera >= 1 && camera <= Feeds ? static_cast<unsigned>(camera) - 1 : app.selected;
+  motion::TakeSettings take;
+  take.fps = static_cast<unsigned>(fps);
+  take.height = static_cast<unsigned>(height);
+  take.seconds = seconds;
+  take.lead_seconds = lead;
+  take.tail_seconds = tail;
+  take.ease = ease != 0 ? motion::ease_in_out : motion::ease_linear;
+  take.slate_yaw = slate;
+  take.slate_pitch = slate_pitch;
+  take.settle = static_cast<unsigned>(settle);
+  const auto& m = s.mounts[feed];
+  const double from[motion::PoseValues]{m[0], m[1], m[2], m[3], m[4], 0, m[5]};
+  std::copy(std::begin(from), std::end(from), take.from);
+  std::copy(std::begin(from), std::end(from), take.to);
+  for (unsigned i = 0; i < 3; ++i) {
+    take.to[motion::pose_right + i] += move[i];
+    take.to[motion::pose_pitch + i] += turn[i];
+  }
+  take.to[motion::pose_yaw] = motion::wrap180(take.to[motion::pose_yaw]);
+  take.to[motion::pose_fov] = from[motion::pose_fov] / zoom;
+  if (const auto ground = motion_value(L"ground"); !ground.empty()) {
+    wchar_t* end = nullptr;
+    const double value = std::wcstod(ground.c_str(), &end);
+    if (end != ground.c_str() && std::isfinite(value))
+      take.ground = value;
+  }
+  take.process = link->status.pid;
+  take.adapter = link->status.adapter;
+  take.has_adapter = take.adapter.LowPart || take.adapter.HighPart;
+  take.folder = motion_folder();
+  take.version = POLARIS_CAM_VERSION;
+  take.simulator = simulator_settings(take.simulator_settings_path);
+  note(L"motion: MSFS settings %ls: FrameGeneration %hs, AntiAliasing %hs, DLSSMode %hs, HDR10 %hs, Windowed %hs, Resolution %hs",
+       take.simulator.found ? take.simulator_settings_path.c_str() : L"(not found)", take.simulator.frame_generation.c_str(),
+       take.simulator.anti_aliasing.c_str(), take.simulator.dlss_mode.c_str(), take.simulator.hdr.c_str(), take.simulator.windowed.c_str(),
+       take.simulator.resolution.c_str());
+  if (confirm != 0 && !motion_checklist(take.simulator, take.simulator_settings_path)) {
+    note(L"motion: not started: the checklist was answered no");
+    return;
+  }
+  if (!motion_link.get())
+    motion_link.open();
+  std::wstring why;
+  if (!motion_take.start(motion_link.get(), take, why)) {
+    motion_message(L"沒有開始：" + why);
+    note(L"motion: not started: %ls", why.c_str());
+    return;
+  }
+  note(
+      L"motion: take from camera %u's mount, %.2f s at %u fps, height %u, from %.2f,%.2f,%.2f pitch %.1f yaw %.1f fov %.1f deg to "
+      L"%.2f,%.2f,%.2f "
+      L"pitch %.1f yaw %.1f roll %.1f fov %.1f deg, slates %.1f and %.1f deg, settle %u",
+      feed + 1, seconds, take.fps, take.height, take.from[0], take.from[1], take.from[2], take.from[3], take.from[4],
+      take.from[6] * 180 / Pi, take.to[0], take.to[1], take.to[2], take.to[3], take.to[4], take.to[5], take.to[6] * 180 / Pi, slate,
+      slate_pitch, take.settle);
+}
+// Each pass: the take's progress in the title, and its end.
+void motion_tick(std::uint64_t) {
+  static std::wstring shown;
+  const auto progress = motion_take.progress();
+  const std::wstring title = progress.empty() ? std::wstring(AppTitle) : std::wstring(AppTitle) + L"  —  " + progress;
+  if (title != shown) {
+    shown = title;
+    SetWindowTextW(app.main, title.c_str());
+  }
+  // Shown from a message of its own: a message box inside tick() would stop it.
+  static bool posted = false;
+  if (!motion_take.result_waiting())
+    posted = false;
+  else if (!posted)
+    posted = PostMessageW(app.main, MotionResult, 0, 0) != FALSE;
+}
+void motion_report() {
+  std::wstring summary, folder;
+  bool ok = false;
+  if (!motion_take.take_result(summary, ok, folder))
+    return;
+  note(L"motion: take %ls", ok ? L"written" : L"failed");
+  for (std::size_t start = 0; start < summary.size();) {
+    const auto end = summary.find(L'\n', start);
+    const auto line = summary.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+    if (!line.empty())
+      note(L"motion: %ls", line.c_str());
+    if (end == std::wstring::npos)
+      break;
+    start = end + 1;
+  }
+  if (!ok) {
+    motion_message(L"運動控制測試沒有完成：" + summary);
+    return;
+  }
+  if (MessageBoxW(app.main, summary.c_str(), L"Polaris Cam 運動控制測試", MB_YESNO | MB_ICONINFORMATION) == IDYES)
+    ShellExecuteW(app.main, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {
     case WM_COMMAND:
@@ -2490,6 +2763,15 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       SetFocus(window);
       return 0;
     }
+    case WM_SYSCOMMAND:
+      if ((wparam & 0xFFF0) == IdMotionTake) {
+        motion_command();
+        return 0;
+      }
+      return DefWindowProcW(window, message, wparam, lparam);
+    case MotionResult:
+      motion_report();
+      return 0;
     case WM_CLOSE:
       DestroyWindow(window);
       return 0;
@@ -2616,6 +2898,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   }
   note(L"Polaris Cam " POLARIS_CAM_VERSION_WIDE L" (Taxi Cam " TAXI_CAM_VERSION_WIDE L")");
   note(app.link.open() ? L"link: open" : L"link: unavailable");
+  note(motion_link.open() ? L"motion link: open" : L"motion link: unavailable");
   app.frame_event = CreateEventW(nullptr, FALSE, FALSE, FrameEventName);
   load_settings();
 
@@ -2643,6 +2926,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   if (!app.main)
     return 1;
   dark_frame(app.main);
+  if (HMENU menu = GetSystemMenu(app.main, FALSE)) {
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, IdMotionTake, L"運動控制測試（錄一段推軌）");
+  }
   app.panel_brush = CreateSolidBrush(look::Panel);
   app.card_brush = CreateSolidBrush(look::Card);
   app.input_brush = CreateSolidBrush(look::Input);

@@ -169,6 +169,47 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   %LOCALAPPDATA%\Taxi Cam\bridge.log
 
 
+七、運動控制測試（可行性測試）
+------------------------------
+讓 MSFS 主畫面的鏡頭照路徑一張走一步，Polaris Cam 擷取 MSFS 視窗錄成 MP4，
+並把每一張的鏡頭位置寫成記錄檔，匯進 Blender 後兩邊的攝影機一致（合成用）。
+這是測試功能，一次錄一段直線推軌。
+
+開始前：
+- 畫格生成（Frame Generation）要關：設定 > 一般 > 圖形，NVIDIA DLSS Frame Generation／FSR Frame Generation 選關閉。
+  DLSS 超解析度（DLSS Super Resolution）可以開。HDR 要關。
+- 遊戲介面藏起來：上方工具列收起，名牌、機場標記、提示文字關掉，滑鼠移出 MSFS 視窗。
+- TrackIR／Tobii／VR 關掉。飛機停好（停機煞車），在駕駛艙或機外視角，不在選單、暫停、下機走動。
+- 另一個鏡頭外掛（例如 ChasePlane）先停用它的鏡頭。
+- MSFS 視窗裡的畫面至少要 1920×1080 才有 1080p（視窗比較小就錄比較小）；視窗越大（例如用
+  NVIDIA DSR 開到 3840×2160）縮成 1080p 的畫質越好。錄影中不要最小化、不要改視窗大小。
+
+步驟：
+1. taxi-cam.exe 按 Connect，polaris-cam.exe 顯示已連上。
+2. 在 polaris-cam.exe 選一顆鏡頭、調好位置：這顆鏡頭的位置就是推軌的起點（不用打開直播模式）。
+3. 點 polaris-cam.exe 標題列最左邊的圖示，選「運動控制測試（錄一段推軌）」。
+   先跳出檢查清單（它會讀 MSFS 的設定檔，告訴你畫格生成和 HDR 是不是關著），按「是」開始。
+4. 鏡頭先左右、上下各擺一下（量延遲和方向），再走路徑。進度在標題列；再選一次同一個選單可以停下來。
+5. 結束後跳出結果：延遲幾張、FOV 是哪一種角、方向有沒有驗到、畫格生成是不是關著。
+   檔案在 %LOCALAPPDATA%\Polaris Cam\motion：take-日期-時間.mp4 / .csv / .json。
+6. Blender：Scripting 開啟 polaris_cam_motion_import.py（在原始碼的 tools/polaris-cam/blender），Run Script，
+   選那個 .json。會建立攝影機（每張一個關鍵影格）、背景影片、地面和一個橘色測試方塊。
+   把方塊放到畫面裡地上的標線旁，拖時間軸：方塊應該黏在地上不滑動。
+
+路徑在 %APPDATA%\Polaris Cam\polaris-cam.ini 的 [motion]（第一次錄之後會出現）：
+  seconds=5        移動幾秒        move=0,0,3   終點相對起點：右、上、前（公尺）
+  turn=0,0,0       終點多轉：俯仰、航向、側傾（度）      zoom=1   終點的變焦倍數
+  lead=1 tail=1    前後各停幾秒    fps=30  height=1080   輸出
+  settle=0         每個位置等幾張才擷取（0＝照量到的）；懷疑有拖影時調大
+  ground=          地面在飛機基準點下方幾公尺（空白＝用 MSFS 回報的離地高度）
+
+限制：
+- 不是即時錄影：每個位置都等畫面穩定才擷取一張，所以場景裡自己會動的東西（雲、車、人、旗子）
+  在影片裡會比實際快，也不會有動態模糊。飛機要停著。
+- 用的是 MSFS SDK 標示為 beta 的 Camera API，模擬器更新後可能要改。
+- 錄影時 MSFS 的鏡頭被 Polaris Cam 接管，結束（或 polaris-cam.exe 關掉）後還回去。
+
+
 授權
 ----
 Polaris Cam 是 Taxi Cam 1.4.2 的修改版。

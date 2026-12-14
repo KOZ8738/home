@@ -96,17 +96,18 @@ if wants companion; then
 fi
 if wants viewer; then
   "$WINDRES" -I "$OUT/generated" -I "$ROOT/src/viewer" -i "$ROOT/src/viewer/viewer.rc" -O coff -o "$OUT/obj/viewer.res.o"
-  "$CXX" "${COMMON[@]}" -municode -mwindows "$ROOT/src/viewer/viewer.cpp" "$ROOT/src/viewer/remote_stream.cpp" \
+  "$CXX" "${COMMON[@]}" -municode -mwindows "$ROOT/src/viewer/viewer.cpp" "$ROOT/src/viewer/remote_stream.cpp" "$ROOT/src/viewer/motion_take.cpp" \
+    "$ROOT/src/viewer/window_capture.cpp" \
     "$ROOT/src/viewer/h264_encoder.cpp" "${REPLAY[@]/#/$ROOT/}" "$OUT/obj/viewer.res.o" -ld3d11 -ldxgi -ldxguid -lcomctl32 -lshell32 \
     -lole32 -loleaut32 -lgdi32 -lwinhttp -lwindowscodecs -lcrypt32 -ldwmapi -luxtheme -lgdiplus "${MEDIA[@]}" -lws2_32 -lbcrypt \
-    "${LINK[@]}" -o "$OUT/polaris-cam.exe"
+    -lwinmm -lruntimeobject "${LINK[@]}" -o "$OUT/polaris-cam.exe"
   echo "built polaris-cam.exe"
 fi
 if wants selftest; then
   objects src/graphics/broadcast_output.cpp
   # shellcheck disable=SC2046
-  "$CXX" "${COMMON[@]}" -municode "$ROOT/test/selftest.cpp" $(paths src/graphics/broadcast_output.cpp) "${LIBS[@]}" "${LINK[@]}" \
-    -o "$OUT/polaris-cam-selftest.exe"
+  "$CXX" "${COMMON[@]}" -municode "$ROOT/test/selftest.cpp" "$ROOT/test/motion_selftest.cpp" $(paths src/graphics/broadcast_output.cpp) \
+    "${LIBS[@]}" -ld3d11 -lmfuuid -lole32 "${LINK[@]}" -o "$OUT/polaris-cam-selftest.exe"
   echo "built polaris-cam-selftest.exe"
 fi
 if wants remotetest; then

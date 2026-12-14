@@ -1,0 +1,80 @@
+// Polaris Cam: motion control, one take of the feasibility test (運動控制測試).
+// Copyright (C) 2026 Polaris. GPL-3.0-only, like the Taxi Cam sources it is built with.
+//
+// A take, on a thread of its own from start to files:
+//
+// 1. It captures the simulator's game window (window_capture.hpp) and asks
+//    the bridge for the simulator's main camera (motion_link.hpp).
+// 2. Before it records, it finds out how this simulator answers, with the
+//    camera standing at the path's start:
+//    - a turn to the right, a turn up and a step to the right, each given and
+//      taken back: after how many pictures the window shows a new pose (the
+//      latency) and after how many more the picture stands still again (what
+//      DLSS or TAA gathers over frames);
+//    - which way each of them moved the picture, and by how many pixels: the
+//      field and the signs SimConnect's camera takes a pose in
+//      (motion_link.hpp, Convention), set right for the take when they are
+//      the other way round, and which angle MSFS's fov is;
+//    - how many pictures the window shows for each frame the simulator
+//      draws: more than one means frame generation is on.
+// 3. For each picture of the path: the pose is given; the take waits until
+//    the simulator's camera, read back, has it, and until `settle` pictures
+//    have come since (the measured ones, or [motion] settle); the next
+//    picture is the one. It is made the .mp4's size (the area mean, in
+//    linear light) and given to an H.264 encoder of the take's own.
+// 4. The camera goes back to the simulator; the files are written beside each
+//    other in %LOCALAPPDATA%\Polaris Cam\motion: take-<date>-<time>.mp4,
+//    .csv (one line per picture of the .mp4) and .json (the take, what was
+//    measured, the level frame), which polaris_cam_motion_import.py reads
+//    into Blender.
+//
+// The simulator's time runs on while a pose settles: what moves by itself in
+// the scene (clouds, traffic, people) moves faster in the .mp4 than it did.
+#pragma once
+#include <windows.h>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include "../shared/motion_link.hpp"
+#include "motion_plan.hpp"
+
+namespace polaris_cam::motion {
+enum class TakeState { idle, running, done, failed };
+
+class MotionTake {
+ public:
+  MotionTake();
+  ~MotionTake();
+  MotionTake(const MotionTake&) = delete;
+  MotionTake& operator=(const MotionTake&) = delete;
+
+  // A take on `block` (the window's mapping). False, and why, when it cannot start.
+  bool start(Block* block, const TakeSettings& settings, std::wstring& why);
+  // Stops it: nothing is written, the camera goes back.
+  void cancel() noexcept;
+  bool active() const noexcept;
+  // While active: e.g. "運動控制：錄影中 120 / 210".
+  std::wstring progress() const;
+  // A take has ended and take_result has not been asked yet.
+  bool result_waiting() const;
+  // Once after a take has ended: what it found (ok false: it failed), and the folder.
+  bool take_result(std::wstring& summary, bool& ok, std::wstring& folder);
+
+ private:
+  struct Work;
+  void run();
+  void say(const std::wstring& text);
+
+  Block* block_ = nullptr;
+  TakeSettings settings_;
+  Path path_;
+  std::atomic<TakeState> state_{TakeState::idle};
+  std::atomic<bool> cancel_{false};
+  std::thread thread_;
+  mutable std::mutex mutex_;
+  std::wstring progress_, summary_;
+  bool reported_ = true;
+};
+}  // namespace polaris_cam::motion

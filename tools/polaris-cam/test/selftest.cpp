@@ -16,6 +16,19 @@
 //       window's --check must read to expected.txt, again for each size asked
 //       for. Ends early once a file expected.txt.stop exists. Exit code 0 when
 //       a window asked for pictures and read them.
+//       With --motion it stands in for the simulator's main view too, for the
+//       window's 運動控制測試 (motion_selftest.hpp): a game window that draws
+//       from the camera it is given, and the bridge's camera session. What
+//       each camera given really was goes to <expected.txt>.truth.csv.
+//         --motion-size WxH  --motion-popup  --motion-fps N  --motion-latency N
+//         --motion-accumulate N  --motion-generated  --motion-variant 0|1|2
+//         --motion-no-world  --motion-no-echo  --motion-acquired N
+//   polaris-cam-selftest --check-take <take.json> <truth.csv>
+//       A take the window recorded against that truth: picture N of the .mp4
+//       shows the camera of line N of the .csv, and the line says where the
+//       camera really was.
+//   polaris-cam-selftest --dump-picture <take.mp4> <n> <out.bmp>
+//       Picture n of a take as a grey .bmp, for test/verify_motion_import.py.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -33,6 +46,7 @@
 #include "../src/shared/broadcast_link.hpp"
 #include "../src/viewer/replay_choice.hpp"
 #include "../src/viewer/waiting_status.hpp"
+#include "motion_selftest.hpp"
 
 namespace {
 using taxi_camera::BroadcastOutput;
@@ -714,6 +728,7 @@ int verify(bool hardware) {
   verify_waiting_status();
   verify_replay_cameras();
   verify_sent_size();
+  failures += polaris_cam::motion_test::verify();
   Gpu gpu;
   if (!gpu.open(hardware, true)) {
     std::printf("FAIL  no Direct3D 12 device\n");
@@ -976,7 +991,7 @@ std::vector<std::uint32_t> test_picture(UINT width, UINT pane, unsigned feed, un
   return pixels;
 }
 
-int serve(int seconds, const wchar_t* expected_path, bool hardware) {
+int serve(int seconds, const wchar_t* expected_path, bool hardware, const polaris_cam::motion_test::StandInOptions* motion) {
   Gpu gpu;
   LinkMapping mapping;
   if (!gpu.open(hardware, false) || !mapping.open()) {
@@ -1002,6 +1017,11 @@ int serve(int seconds, const wchar_t* expected_path, bool hardware) {
   const auto pid = GetCurrentProcessId();
   const auto started = GetTickCount64(), deadline = started + static_cast<std::uint64_t>(seconds) * 1000;
   std::printf("standing in for the bridge for %d s\n", seconds);
+  polaris_cam::motion_test::StandIn simulator;
+  if (motion && !simulator.start(*motion, true, gpu.luid)) {
+    std::printf("FAIL  the stand-in for the simulator's main view did not start\n");
+    return 1;
+  }
   std::wstring stop_path = expected_path ? std::wstring(expected_path) + L".stop" : std::wstring();
   std::uint64_t stop_checked = 0;
   for (;;) {
@@ -1145,8 +1165,12 @@ int serve(int seconds, const wchar_t* expected_path, bool hardware) {
                 cameras[feed].read ? ", read by a window" : "");
     read = read || cameras[feed].read;
   }
-  expect(asked, "a window asked for the broadcast");
-  expect(read, "a window read pictures");
+  if (motion) {
+    simulator.stop();
+  } else {
+    expect(asked, "a window asked for the broadcast");
+    expect(read, "a window read pictures");
+  }
   return failures ? 1 : 0;
 }
 }  // namespace
@@ -1158,8 +1182,47 @@ int wmain(int argc, wchar_t** argv) {
     hardware = hardware || std::wcscmp(argv[i], L"--hardware") == 0;
   if (argc >= 2 && std::wcscmp(argv[1], L"--verify") == 0)
     return verify(hardware);
-  if (argc >= 4 && std::wcscmp(argv[1], L"--serve") == 0)
-    return serve(_wtoi(argv[2]), argv[3], hardware);
-  std::printf("usage: polaris-cam-selftest --verify [--hardware] | --serve <seconds> <expected.txt> [--hardware]\n");
+  if (argc >= 4 && std::wcscmp(argv[1], L"--check-take") == 0) {
+    const int failed = polaris_cam::motion_test::check_take(argv[2], argv[3]);
+    std::printf("%s\n", failed ? "FAILED" : "all passed");
+    return failed ? 1 : 0;
+  }
+  if (argc >= 5 && std::wcscmp(argv[1], L"--dump-picture") == 0)
+    return polaris_cam::motion_test::dump_picture(argv[2], static_cast<unsigned>(_wtoi(argv[3])), argv[4]);
+  if (argc >= 4 && std::wcscmp(argv[1], L"--serve") == 0) {
+    polaris_cam::motion_test::StandInOptions motion;
+    bool with_motion = false;
+    for (int i = 4; i < argc; ++i) {
+      const auto is = [&](const wchar_t* name) { return std::wcscmp(argv[i], name) == 0; };
+      const auto number = [&] { return i + 1 < argc ? static_cast<unsigned>(_wtoi(argv[++i])) : 0u; };
+      if (is(L"--motion"))
+        with_motion = true;
+      else if (is(L"--motion-size") && i + 1 < argc)
+        std::swscanf(argv[++i], L"%ux%u", &motion.width, &motion.height);
+      else if (is(L"--motion-popup"))
+        motion.popup = true;
+      else if (is(L"--motion-fps"))
+        motion.fps = number();
+      else if (is(L"--motion-latency"))
+        motion.latency = number();
+      else if (is(L"--motion-accumulate"))
+        motion.accumulate = number();
+      else if (is(L"--motion-generated"))
+        motion.generated = true;
+      else if (is(L"--motion-variant"))
+        motion.variant = number();
+      else if (is(L"--motion-no-world"))
+        motion.no_world = true;
+      else if (is(L"--motion-no-echo"))
+        motion.no_echo = true;
+      else if (is(L"--motion-acquired"))
+        motion.acquired = number();
+    }
+    motion.truth_path = std::wstring(argv[3]) + L".truth.csv";
+    return serve(_wtoi(argv[2]), argv[3], hardware, with_motion ? &motion : nullptr);
+  }
+  std::printf(
+      "usage: polaris-cam-selftest --verify [--hardware] | --serve <seconds> <expected.txt> [--hardware] [--motion ...] | --check-take "
+      "<take.json> <truth.csv> | --dump-picture <take.mp4> <n> <out.bmp>\n");
   return 2;
 }

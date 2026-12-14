@@ -32,6 +32,7 @@ cockpit displays then. With the broadcast off it behaves as Taxi Cam does.
 | `src/viewer/` (new) | `polaris-cam.exe`, the window: settings, a 2×2 preview, an output window per camera (each remembers where it was), camera positions with presets the user can replace per aircraft. Direct3D 11, copies only. |
 | `src/viewer/remote_stream.hpp`, `.cpp`, `h264_encoder.hpp`, `.cpp` (new) | The cameras sent to the website's back office ("後台監看") over one WebSocket to its relay: as H.264 from the graphics card's own encoder (Media Foundation), fitted into 960×540, 1280×720 or 1920×1080 as the window chooses (後台畫質), or as JPEG of at most 960×540 where there is none; only while someone there watches. With no link, the automatic mode: as the pilot Polaris Navdata on the PC is paired as (its key from `%LOCALAPPDATA%\Polaris Navdata\cloud.json`, under the Windows user's DPAPI, buys a one-use ticket at `POST /api/nav/ticket` for `/live/cam/pilot/ws`); a link may be the Broadcast one or a pilot's own (`/live/cam/p/<pilot>/<token>`). |
 | `src/viewer/replay_buffer.hpp`, `.cpp`, `mp4_muxer.hpp`, `.cpp`, `replay_server.hpp`, `.cpp` (new); `remote_stream.hpp`, `.cpp`, `viewer.cpp` | The instant replay (Black Box Theater, phase 1): the last 60 s of the replay cameras' H.264 (the back office's encoder, kept open for it while the broadcast is on), each picture stamped on Windows' QueryPerformanceCounter in microseconds, the clock Node's `process.hrtime` reads too; at most 128 MB, let go a whole group of pictures at a time. Polaris Navdata asks for a clip around the touchdown on `127.0.0.1:2051` (`GET /replay/status`, `POST /replay/clip`), with the token Polaris Cam writes at each start to `%LOCALAPPDATA%\Polaris Cam\replay.json`; a request with an `Origin` (a web page's) or another `Host` is refused. The clip is written as an `.mp4` (no library: `ftyp`, `moov`, `mdat`, the real picture times) to `%LOCALAPPDATA%\Polaris Cam\replays`, the last 20 kept. Settings in the ini's `[replay]`; its camera chosen in the window (落地重播, `replay_choice.hpp`: the first ticked one when it is not ticked), and `GET /replay/status` says which, for Navdata to cut. |
+| `src/shared/motion_link.hpp`, `src/camera/motion_camera.hpp`, `src/viewer/motion_take.hpp`, `.cpp`, `motion_analysis.hpp`, `motion_plan.hpp`, `window_capture.hpp`, `.cpp`, `blender/polaris_cam_motion_import.py` (new); `bridge_main.cpp`, `viewer.cpp` | Motion control, a feasibility test (運動控制測試, in the window's system menu): the simulator's own main view moved along a path one step per picture, recorded from its game window into an `.mp4` with the pose of every picture beside it, for Blender. See "Motion control" below. |
 | `src/app/companion.cpp`, `app.rc`, `src/bridge/bridge.rc` | The title and file descriptions say it is the Polaris Cam build; the updater is off; Report a bug, What's new and the GitHub link are left out, as they lead to Taxi Cam's own public tracker and notes (a report there asks for a zip of the user's logs and profiles). |
 | `src/app/launcher.hpp` | The bridge's entry point is read from the export table of the image MSFS has loaded (`loaded_export_rva`), not from the DLL now on disk at that path, which may have been replaced since. |
 | `src/bridge/crash_evidence.hpp` | The arm-time copy of the simulator's code around the renderer fault reads the image's headers and sections only where VirtualQuery shows them readable, region by region (a guard or no-access page is skipped), and is written once per simulator build. |
@@ -78,8 +79,64 @@ real capture manager, and `scene_runtime::service` has to bring each snapshot to
 it. Its `--serve` mode stands in for the window in Polaris Navdata's `test_replay_flight.js`
 (`POLARIS_CAM_REPLAY_TEST_EXE`).
 
+Motion control without a simulator: `polaris-cam-selftest.exe --verify` covers its arithmetic and the bridge's camera
+session against a stand-in for SimConnect. `--serve <seconds> <expected.txt> --hardware --motion` is a stand-in for the
+simulator's main view too (a game window that draws a room from the camera it was last given, a chosen number of frames
+late and averaged over a chosen number of frames, as DLSS or TAA would; `--motion-variant` for a simulator that takes the
+pose the other way round); the real window's 運動控制測試 records it, and `--check-take <take.json> <truth.csv>` then
+decodes the `.mp4` and checks that picture N shows the camera of line N (a number the stand-in draws into each picture)
+and that the line is where the stand-in's camera really was. `test/verify_motion_import.py`, in Blender, imports such a
+take and compares where Blender's camera puts three discs on the stand-in's wall with where they are in the video
+(pictures from `--dump-picture`): within a pixel.
+
 What none of them can show is the part inside the simulator: the views at this size, their cost, and how long it runs.
 That is tested by flying.
+
+## Motion control
+
+A feasibility test, for filming the simulator as the background of a scene rendered in Blender with a moving camera.
+運動控制測試 in the window's system menu (the icon at the left of the title bar) records one take.
+
+- The bridge has a SimConnect connection of its own for it (`motion_camera.hpp`; SimConnect's Camera API, beta in the
+  SDK: `SimConnect_CameraAcquire`, `SimConnect_CameraSet` in the aircraft's referential, `SimConnect_CameraGet`), open
+  only while a take runs. The window says which pose it wants next and the bridge when it gave it, in a block of their
+  own (`Local\PolarisCam.Motion.2`, `motion_link.hpp`); the broadcast's block is unchanged.
+- The window captures the simulator's game window with Windows Graphics Capture (`window_capture.hpp`; no pointer, no
+  border), so the picture is the main view's own, with DLSS and the user's settings.
+- Before recording it turns the camera 3° right, 2° up and moves it 1 m right, each given and taken back, and reads
+  from the pictures and from the simulator's read-back: after how many pictures a new pose shows (the latency), after
+  how many the picture stands still again (DLSS's or TAA's accumulation), which way and in which field the simulator
+  takes each angle (Asobo confirmed Heading and Bank are the wrong way round in `SimConnect_CameraSet`; a take corrects
+  whichever way this simulator has them), which angle its fov is, and whether frame generation is on (pictures shown
+  against frames drawn; MSFS's `UserCfg.opt` is read before the take as well).
+- Then, for each picture of the path: the pose is given, the take waits until the simulator's read-back has it and
+  that many pictures have come, and takes the next one: the 16:9 middle of the game window, made the `.mp4`'s size as
+  the mean of the area in linear light (a 3840×2160 window gives a supersampled 1920×1080). The path advances one step
+  per recorded picture, so the simulator's frame rate and latency only make a take slower; what moves by itself in
+  the scene moves faster in the `.mp4`.
+
+`%LOCALAPPDATA%\Polaris Cam\motion\take-<date>-<time>` gets three files:
+
+- `.mp4`: H.264 at about 40 Mbit/s for 1920×1080, every picture exactly 1/fps long.
+- `.csv`: line N is picture N. `frame`, `phase` (lead, move, tail); the camera in the level frame Blender gets (origin
+  the aircraft's reference point at the first picture, Z up, Y the aircraft's heading along the ground, X its right):
+  `x_m`, `y_m`, `z_m`, `heading_deg` (right of Y +), `pitch_deg` (up +), `bank_deg` (clockwise seen from behind +),
+  `fov_rad` (as MSFS has it); the same pose against the aircraft (`right_m` ... `mount_roll_deg`); `step`,
+  `waited_pictures`, `sim_frames`, `still` (how much the picture still differed from the one before it when it was
+  taken), `confirmed`, `retries`, `set_us`, `picture_us`; and the simulator's own read-back of the camera in the world,
+  in the same frame (`rb_*`).
+- `.json` (`"format": "polaris-cam-motion"`, `"format_version": 2`): the picture's size, `view` (the game window and
+  the part of it recorded), the path, what was measured (`response`, `fov`, `convention`, `readback`,
+  `frame_generation`), MSFS's settings, the level frame and the ground's distance below it.
+
+`blender/polaris_cam_motion_import.py` (Blender 4.2 or later; tested on 5.2) makes the camera from them: a key on
+every frame, the lens from MSFS's fov and the part recorded, the `.mp4` behind it and in the compositor, the ground
+plane and a test cube.
+
+`[motion]` in `polaris-cam.ini` (written with its defaults at the first take): `camera` (the start is that camera's
+mount; 0 the selected one), `seconds`, `move` (right, up, forward in metres), `turn` (pitch, yaw, roll in degrees),
+`zoom`, `ease`, `lead`, `tail`, `fps`, `height`, `slate`, `slate_pitch` (the turns measured with; 0 none), `settle`
+(pictures waited after each pose; 0 as measured), `ground`, `confirm` (the checklist before a take), `usercfg`.
 
 ## How a picture travels
 
@@ -160,6 +217,11 @@ four bytes of the old message): the window never reads half of one and half of t
   cameras kept, and Polaris Navdata 1.9.0 cuts those (its `instant-replay.json` `cam` and `black-box.json` `cams` no
   longer needed; when given, used while Polaris Cam keeps them). The camera card is a row taller; the window's least
   height is kept within the monitor's work area.
+- 0.3.4: motion control's feasibility test (運動控制測試, "Motion control" above): the simulator's main view moved one
+  step per picture through SimConnect's Camera API, recorded from its game window with Windows Graphics Capture, with
+  the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
+  changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
+  block of its own.
 
 Known limit: this build keeps Taxi Cam's own names for its folder (`%LOCALAPPDATA%\Taxi Cam`), its panel-marks package
 in the Community folder (`taxi-cam-panel-marks`) and its `exe.xml` entry ("Taxi Cam"). With an official Taxi Cam

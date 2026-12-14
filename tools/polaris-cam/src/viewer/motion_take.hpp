@@ -22,6 +22,10 @@
 //    have come since (the measured ones, or [motion] settle); the next
 //    picture is the one. It is made the .mp4's size (the area mean, in
 //    linear light) and given to an H.264 encoder of the take's own.
+//    The path's ends are a camera's mount and what [motion] adds to it, or
+//    two views of the simulator's own camera, read when the user marked them
+//    (TakeSettings::marks) and given back as they were read. A take that
+//    loses the camera (another add-on's, a menu's) stops and says so.
 // 4. The camera goes back to the simulator; the files are written beside each
 //    other in %LOCALAPPDATA%\Polaris Cam\motion: take-<date>-<time>.mp4,
 //    .csv (one line per picture of the .mp4) and .json (the take, what was

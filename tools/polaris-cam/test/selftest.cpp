@@ -23,6 +23,7 @@
 //         --motion-size WxH  --motion-popup  --motion-fps N  --motion-latency N
 //         --motion-accumulate N  --motion-generated  --motion-variant 0|1|2
 //         --motion-no-world  --motion-no-echo  --motion-acquired N
+//         --motion-look-refused  --motion-steal N
 //   polaris-cam-selftest --check-take <take.json> <truth.csv>
 //       A take the window recorded against that truth: picture N of the .mp4
 //       shows the camera of line N of the .csv, and the line says where the
@@ -1217,6 +1218,10 @@ int wmain(int argc, wchar_t** argv) {
         motion.no_echo = true;
       else if (is(L"--motion-acquired"))
         motion.acquired = number();
+      else if (is(L"--motion-look-refused"))
+        motion.look_refused = true;
+      else if (is(L"--motion-steal"))
+        motion.steal = number();
     }
     motion.truth_path = std::wstring(argv[3]) + L".truth.csv";
     return serve(_wtoi(argv[2]), argv[3], hardware, with_motion ? &motion : nullptr);

@@ -87,7 +87,10 @@ pose the other way round); the real window's 運動控制測試 records it, and 
 decodes the `.mp4` and checks that picture N shows the camera of line N (a number the stand-in draws into each picture)
 and that the line is where the stand-in's camera really was. `test/verify_motion_import.py`, in Blender, imports such a
 take and compares where Blender's camera puts three discs on the stand-in's wall with where they are in the video
-(pictures from `--dump-picture`): within a pixel.
+(pictures from `--dump-picture`): within a pixel. The stand-in's user has a view of their own while nobody holds the
+camera (the game window's message `WM_APP + 1`, wParam 0 to 2, moves it), for 記下起點 and 記下終點; `--check-take` then
+also checks that the take's ends are those views. `--motion-look-refused` is a simulator that tells its camera only to
+who holds it, `--motion-steal N` one where another add-on takes the camera after N poses.
 
 What none of them can show is the part inside the simulator: the views at this size, their cost, and how long it runs.
 That is tested by flying.
@@ -100,7 +103,7 @@ A feasibility test, for filming the simulator as the background of a scene rende
 - The bridge has a SimConnect connection of its own for it (`motion_camera.hpp`; SimConnect's Camera API, beta in the
   SDK: `SimConnect_CameraAcquire`, `SimConnect_CameraSet` in the aircraft's referential, `SimConnect_CameraGet`), open
   only while a take runs. The window says which pose it wants next and the bridge when it gave it, in a block of their
-  own (`Local\PolarisCam.Motion.2`, `motion_link.hpp`); the broadcast's block is unchanged.
+  own (`Local\PolarisCam.Motion.3`, `motion_link.hpp`); the broadcast's block is unchanged.
 - The window captures the simulator's game window with Windows Graphics Capture (`window_capture.hpp`; no pointer, no
   border), so the picture is the main view's own, with DLSS and the user's settings.
 - Before recording it turns the camera 3° right, 2° up and moves it 1 m right, each given and taken back, and reads
@@ -114,6 +117,22 @@ A feasibility test, for filming the simulator as the background of a scene rende
   the mean of the area in linear light (a 3840×2160 window gives a supersampled 1920×1080). The path advances one step
   per recorded picture, so the simulator's frame rate and latency only make a take slower; what moves by itself in
   the scene moves faster in the `.mp4`.
+
+- The path's ends are a camera's mount moved by `[motion] move`, `turn` and `zoom`, or two views of the simulator's own
+  (0.3.5): the user frames each end in MSFS with a camera of MSFS's, and 記下起點 and 記下終點 in the system menu read
+  where that camera is (`[motion] start`, `end`, `path=marks`). The read is a session with the bridge that only looks
+  (`Request.look`: `SimConnect_CameraGet`, the camera neither asked for nor moved). The SDK says both that CameraGet
+  answers "regardless of whether [the camera] has been acquired or not" and that it raises an exception "unless the
+  camera has not been acquired"; when nothing is read, the camera is asked for, read and given back at once. The ends
+  are kept as SimConnect's own numbers and given back as they were read (`pose_of`), so they stand where they stood
+  whatever the take finds out about the convention; what it finds only changes what the log calls them. A take then
+  checks itself: when the user's view still stands on an end just before it (the end, right after 記下終點), the
+  take's own picture of that end is held against the picture the user had (`marks.end_picture` in the `.json`), and
+  the simulator's read-back in the world against the one kept with each mark.
+- Other add-ons that take the camera: the checklist before a take looks for ChasePlane's programs (`ChasePlane for
+  MSFS2024.exe`, `CP MSFS Bridge.exe`) and asks for its camera to be turned off. A take that loses the camera
+  (`SIMCONNECT_RECV_CAMERA_STATUS`: another add-on's, the simulator's own for a menu or a pause, or disabled by the
+  user) stops there, writes nothing and says which it was.
 
 `%LOCALAPPDATA%\Polaris Cam\motion\take-<date>-<time>` gets three files:
 
@@ -136,7 +155,9 @@ plane and a test cube.
 `[motion]` in `polaris-cam.ini` (written with its defaults at the first take): `camera` (the start is that camera's
 mount; 0 the selected one), `seconds`, `move` (right, up, forward in metres), `turn` (pitch, yaw, roll in degrees),
 `zoom`, `ease`, `lead`, `tail`, `fps`, `height`, `slate`, `slate_pitch` (the turns measured with; 0 none), `settle`
-(pictures waited after each pose; 0 as measured), `ground`, `confirm` (the checklist before a take), `usercfg`.
+(pictures waited after each pose; 0 as measured), `ground`, `confirm` (the checklist before a take), `usercfg`, `path`
+(`mount` or `marks`), `start`, `end` (a marked view: SimConnect's position, Pbh and fov on the aircraft) and
+`start_world`, `end_world` (latitude, longitude, altitude the simulator gave with it).
 
 ## How a picture travels
 
@@ -222,6 +243,9 @@ four bytes of the old message): the window never reads half of one and half of t
   the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
   changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
   block of its own.
+- 0.3.5: motion control: a path between two views of the simulator's own camera (記下起點, 記下終點 in the system menu;
+  "Motion control" above), ChasePlane looked for before a take, and a take that loses the camera stops and says who
+  took it. The motion block is `Local\PolarisCam.Motion.3` (`Request.look`). A roll goes the short way round, as the yaw.
 
 Known limit: this build keeps Taxi Cam's own names for its folder (`%LOCALAPPDATA%\Taxi Cam`), its panel-marks package
 in the Community folder (`taxi-cam-panel-marks`) and its `exe.xml` entry ("Taxi Cam"). With an official Taxi Cam

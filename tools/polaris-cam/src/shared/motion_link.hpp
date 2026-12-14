@@ -31,9 +31,9 @@ namespace polaris_cam::motion {
 // A block of its own, beside Link.4: the window and the broadcast keep their
 // layout, and a window that finds no motion block (or one no bridge writes)
 // knows the bridge in the simulator is one without motion control.
-inline constexpr wchar_t MotionLinkName[] = L"Local\\PolarisCam.Motion.2";
+inline constexpr wchar_t MotionLinkName[] = L"Local\\PolarisCam.Motion.3";
 inline constexpr std::uint32_t MotionMagic = 0x544F4D50;  // "PMOT"
-inline constexpr std::uint32_t MotionVersion = 2;
+inline constexpr std::uint32_t MotionVersion = 3;
 // right, up, forward in metres from the aircraft's reference point; pitch
 // (up +), yaw (right +) and roll (clockwise as seen from behind the camera,
 // its right side down, +) in degrees, all against the aircraft; fov in
@@ -76,6 +76,11 @@ struct Request {
   LONG serial;
   std::uint32_t session;  // 0: none. While one is asked for, the bridge holds the simulator's camera
   std::uint32_t step;     // 0: none yet. Each new number: give `pose`
+  // 1: this session only reads the simulator's camera (where the user's own
+  // view is, for a path's start and end); the camera is not asked for and no
+  // pose is given.
+  std::uint32_t look;
+  std::uint32_t reserved;
   Convention convention;
   double pose[PoseValues];
   std::uint64_t heartbeat_ms;  // the window's GetTickCount64; older than ControlStaleMs lets the camera go
@@ -212,8 +217,8 @@ struct Path {
 inline std::uint32_t path_pictures(const Path& p) noexcept {
   return p.lead + p.steps + p.tail;
 }
-// The pose of the take's picture `index` (0 the first). The yaw goes the
-// short way round; the fov is the float MSFS's views are given.
+// The pose of the take's picture `index` (0 the first). The yaw and the roll
+// go the short way round; the fov is the float MSFS's views are given.
 inline void pose_at(const Path& p, std::uint32_t index, double* out, std::uint32_t& phase) noexcept {
   const std::uint32_t move_end = p.lead + p.steps;
   if (index < p.lead) {
@@ -224,6 +229,7 @@ inline void pose_at(const Path& p, std::uint32_t index, double* out, std::uint32
     for (unsigned i = 0; i < PoseValues; ++i)
       out[i] = p.from[i] + (p.to[i] - p.from[i]) * t;
     out[pose_yaw] = wrap180(p.from[pose_yaw] + wrap180(p.to[pose_yaw] - p.from[pose_yaw]) * t);
+    out[pose_roll] = wrap180(p.from[pose_roll] + wrap180(p.to[pose_roll] - p.from[pose_roll]) * t);
     phase = phase_move;
   } else {
     std::memcpy(out, p.to, sizeof(p.to));
@@ -268,6 +274,21 @@ inline CameraData camera_data(const double* pose, const Convention& c) noexcept 
   data.pbh[3 - yaw] = static_cast<float>(pose[pose_roll] * c.sign_roll);
   data.fov = pose[pose_fov];
   return data;
+}
+// And back: the pose a camera read on the aircraft (SimConnect_CameraGet in
+// the aircraft's referential) is, when the simulator tells it as it takes
+// one. camera_data(pose_of(d, c), c) is d again, whatever c: a camera read and
+// given back as it was read stands where it stood, and what a take finds out
+// about c only changes what the log calls that place.
+inline void pose_of(const CameraData& data, const Convention& c, double* pose) noexcept {
+  const unsigned yaw = c.yaw_field == 2 ? 2 : 1;
+  pose[pose_right] = data.position[0] * c.sign_x;
+  pose[pose_up] = data.position[1];
+  pose[pose_forward] = data.position[2];
+  pose[pose_pitch] = double{data.pbh[0]} * c.sign_pitch;
+  pose[pose_yaw] = wrap180(double{data.pbh[yaw]} * c.sign_yaw);
+  pose[pose_roll] = wrap180(double{data.pbh[3 - yaw]} * c.sign_roll);
+  pose[pose_fov] = data.fov;
 }
 // Whether the simulator's camera, read back on the aircraft, is the one given.
 inline bool same_camera(const CameraData& given, const CameraData& read) noexcept {

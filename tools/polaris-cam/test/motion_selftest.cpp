@@ -42,6 +42,13 @@ constexpr double Pi = 3.14159265358979323846, Radians = Pi / 180.0;
 // --- a simulator's camera and SimConnect, for the bridge's session -----------------
 // What the stand-in's simulator answers through the functions of Api. One of
 // it: SimConnect's functions take no pointer to whose they are.
+// The views the stand-in's user can have (the game window's message
+// UserViewMessage, wParam which): the one it starts with, and two to mark a
+// path's start and end with.
+constexpr UINT UserViewMessage = WM_APP + 1;
+constexpr double UserPoses[3][PoseValues]{{0.5, 2.0, -15.0, -3.0, 20.0, 0.0, 0.9},
+                                          {-3.0, 2.5, -14.0, 4.0, 6.0, 0.0, 0.80},
+                                          {2.5, 3.5, -8.0, 6.0, -4.0, 1.5, 0.62}};
 struct FakeSim {
   std::mutex mutex;
   // How it is made (StandInOptions).
@@ -52,8 +59,13 @@ struct FakeSim {
   // LATITUDE, LONGITUDE and ALTITUDE give (the aircraft's right, up, forward).
   double origin[3]{0.0, 0.9, -1.2};
   Aircraft aircraft{25.0777, 121.2328, 33.5, -0.6, 0.4, 52.0, 1.8, 0.0, 1.0};
-  // The camera the user had, and gets back.
+  // The camera the user has while nobody else does, and gets back: one of
+  // UserPoses (the game window's message UserViewMessage chooses).
   double user_pose[PoseValues]{0.5, 2.0, -15.0, -3.0, 20.0, 0.0, 0.9};
+  // A camera not asked for is not told either (the SDK's other reading).
+  bool look_refused = false;
+  // After this many cameras given, another add-on takes the camera; 0: never.
+  std::uint64_t steal_after = 0;
 
   bool open = false, frames_wanted = false, status_wanted = false, each_second = false;
   HANDLE event = nullptr;
@@ -81,8 +93,26 @@ struct FakeSim {
     packet = 0;
     truth.clear();
     variant = 0;
-    no_world = no_echo = fail_open = false;
+    no_world = no_echo = fail_open = look_refused = false;
+    steal_after = 0;
     acquire_answer = camera_acquired;
+    const double first[PoseValues]{0.5, 2.0, -15.0, -3.0, 20.0, 0.0, 0.9};
+    std::copy(first, first + PoseValues, user_pose);
+  }
+  // A pose as this simulator tells a camera on the aircraft: true_pose's way back.
+  CameraData data_of(const double* pose) const {
+    const double sign_x = variant == 1 ? 1 : -1, sign_pitch = variant == 2 ? 1 : -1, sign_yaw = variant == 2 ? -1 : 1;
+    const unsigned yaw_field = variant == 1 ? 2 : 1;
+    CameraData data{};
+    data.position[0] = (pose[pose_right] - origin[0]) * sign_x;
+    data.position[1] = pose[pose_up] - origin[1];
+    data.position[2] = pose[pose_forward] - origin[2];
+    data.position_referential = data.rotation_referential = ReferentialAircraft;
+    data.pbh[0] = static_cast<float>(pose[pose_pitch] * sign_pitch);
+    data.pbh[yaw_field] = static_cast<float>(pose[pose_yaw] * sign_yaw);
+    data.pbh[3 - yaw_field] = static_cast<float>(pose[pose_roll]);
+    data.fov = pose[pose_fov];
+    return data;
   }
   // The pose (motion_link.hpp's: against the aircraft at the point PLANE
   // LATITUDE gives) a camera given to this simulator is.
@@ -298,6 +328,12 @@ HRESULT WINAPI fake_set(HANDLE, CameraData data, DWORD mask) {
   truth.set = s.sets;
   s.true_pose(data, truth.pose);
   s.truth.push_back(truth);
+  if (s.steal_after && s.sets == s.steal_after) {
+    // Another add-on asks for the camera and gets it.
+    s.acquired = s.has_set = false;
+    s.acquire_answer = camera_acquired_by_other;
+    s.push_status();
+  }
   return S_OK;
 }
 HRESULT WINAPI fake_get(HANDLE, DWORD referential) {
@@ -307,6 +343,10 @@ HRESULT WINAPI fake_get(HANDLE, DWORD referential) {
   double pose[PoseValues];
   unsigned code = 0;
   s.shown(pose, code);
+  if (!s.acquired && s.look_refused) {
+    s.push_exception(46, s.packet);
+    return S_OK;
+  }
   if (referential == ReferentialWorld) {
     if (s.no_world) {
       s.push_exception(46, s.packet);
@@ -316,8 +356,9 @@ HRESULT WINAPI fake_get(HANDLE, DWORD referential) {
     s.push(40, &data, sizeof(data));
     return S_OK;
   }
-  CameraData data = s.set;
-  if (!(s.acquired && s.has_set) || s.no_echo) {
+  // The camera given, as it was given; before one is, the user's own.
+  CameraData data = s.acquired && s.has_set ? s.set : s.data_of(pose);
+  if (s.no_echo) {
     data = {};
     data.position_referential = data.rotation_referential = ReferentialAircraft;
     data.fov = pose[pose_fov];
@@ -433,6 +474,36 @@ void verify_path() {
   read.pbh[1] += 0.05f;
   expect(!same_camera(camera_data(p, Convention{}), read), "a twentieth of a degree off: not the same");
   expect(CameraMaskAllRotation == 0x0B, "position, rotation and fov are set, not the target");
+  {
+    // A camera read from the simulator, named with any convention and given
+    // back with the same one, is the camera read.
+    CameraData was{};
+    was.position[0] = -3.25;
+    was.position[1] = 1.5;
+    was.position[2] = -12.75;
+    was.position_referential = was.rotation_referential = ReferentialAircraft;
+    was.pbh[0] = -4.5f;
+    was.pbh[1] = 350.f;
+    was.pbh[2] = 1.25f;
+    was.fov = 0.75;
+    bool same = true;
+    for (unsigned n = 0; n < 16; ++n) {
+      Convention c;
+      c.sign_x = n & 1 ? 1 : -1;
+      c.sign_pitch = n & 2 ? 1 : -1;
+      c.sign_yaw = n & 4 ? 1 : -1;
+      c.yaw_field = n & 8 ? 2 : 1;
+      double named_pose[PoseValues];
+      pose_of(was, c, named_pose);
+      same = same && valid_pose(named_pose) && same_camera(was, camera_data(named_pose, c));
+    }
+    expect(same, "a camera read from the simulator is given back as it was read, whatever the convention");
+    double named_pose[PoseValues];
+    pose_of(was, Convention{}, named_pose);
+    expect(close_to(named_pose[pose_right], 3.25) && close_to(named_pose[pose_pitch], 4.5) && close_to(named_pose[pose_yaw], -10) &&
+               close_to(named_pose[pose_roll], 1.25) && close_to(named_pose[pose_fov], 0.75),
+           "and named as the default convention has it: x to the left, pitch down +, the yaw in Bank, a turn off");
+  }
 
   Block block{};
   write_request(block, [](motion::Request& r) {
@@ -667,6 +738,7 @@ void verify_session() {
     write_request(block, [&](motion::Request& r) {
       r.session = session_id;
       r.step = step;
+      r.look = 0;
       r.convention = convention;
       std::copy(p, p + PoseValues, r.pose);
       r.heartbeat_ms = now;
@@ -769,6 +841,73 @@ void verify_session() {
          "a camera given without having it: the simulator's refusal is counted");
   ask(0, 0, pose);
   session.service(block, ++now);
+  // A session that only looks: the camera is read where the user has it,
+  // and neither asked for nor moved nor given back.
+  {
+    {
+      const std::lock_guard lock(fake.mutex);
+      fake.no_world = false;
+      fake.acquire_answer = camera_acquired;
+    }
+    const auto before_acquires = fake.acquires, before_releases = fake.releases;
+    const auto before_sets = fake.sets;
+    write_request(block, [&](motion::Request& r) {
+      r.session = 21;
+      r.step = 1;
+      r.look = 1;
+      r.heartbeat_ms = now;
+    });
+    session.service(block, ++now);
+    for (unsigned i = 0; i < 3; ++i) {
+      {
+        const std::lock_guard lock(fake.mutex);
+        fake.frame(60.f);
+      }
+      session.service(block, ++now);
+      session.service(block, ++now);
+    }
+    read_status(block, status);
+    const CameraData users = fake.data_of(fake.user_pose);
+    expect(status.state == bridge_open && status.session == 21 && fake.acquires == before_acquires && fake.sets == before_sets &&
+               status.applied_step == 0,
+           "a session that only looks: the camera is not asked for, and no pose is given");
+    expect(status.on_aircraft.count >= 2 && same_camera(users, status.on_aircraft.data) && status.in_world.count >= 2 &&
+               status.in_world.data.position_referential == ReferentialWorld,
+           "the user's own camera is read, on the aircraft and in the world");
+    double named_pose[PoseValues];
+    pose_of(status.on_aircraft.data, Convention{}, named_pose);
+    expect(close_to(named_pose[pose_right] + fake.origin[0], fake.user_pose[pose_right], 1e-6) &&
+               close_to(named_pose[pose_yaw], fake.user_pose[pose_yaw], 1e-5) && close_to(named_pose[pose_fov], fake.user_pose[pose_fov]),
+           "and is the pose the user's view has");
+    ask(0, 0, pose);
+    session.service(block, ++now);
+    expect(fake.releases == before_releases && fake.closes >= 1, "its end: the connection closed, nothing given back that was not taken");
+  }
+  // Another add-on takes the camera in the middle of a take.
+  {
+    {
+      const std::lock_guard lock(fake.mutex);
+      fake.steal_after = fake.sets + 2;
+    }
+    ask(23, 0, pose);
+    session.service(block, ++now);
+    session.service(block, ++now);
+    ask(23, 1, pose);
+    session.service(block, ++now);
+    session.service(block, ++now);
+    read_status(block, status);
+    expect(status.acquired == camera_acquired, "a take's first pose: the camera is still ours");
+    ask(23, 2, pose);
+    session.service(block, ++now);
+    session.service(block, ++now);
+    read_status(block, status);
+    expect(status.acquired == camera_acquired_by_other, "another add-on takes the camera: the window is told at once");
+    ask(0, 0, pose);
+    session.service(block, ++now);
+    const std::lock_guard lock(fake.mutex);
+    fake.steal_after = 0;
+    fake.acquire_answer = camera_acquired;
+  }
   {
     const std::lock_guard lock(fake.mutex);
     fake.fail_open = true;
@@ -1083,6 +1222,29 @@ int check_take(const std::wstring& json_path, const std::wstring& truth_path) {
       mean_length, residual, worst_angle, worst_fov);
   expect(residual <= 0.003, "the log's path is the path the camera really went (3 mm)");
   expect(worst_angle <= 0.02 && worst_fov <= 1e-6, "with its angles (0.02 degrees) and its fov");
+  if (const auto marks_at = json.find("\"marks\":"); marks_at != std::string::npos && !lines.empty()) {
+    // A path between two of the user's views: its ends are those views.
+    const auto end_off = [&](const Line& line, const double* user) {
+      const auto found = truth.find(line.step & 0xFFFF);
+      if (found == truth.end())
+        return 1e9;
+      double worst = 0;
+      for (unsigned i = 0; i < PoseValues; ++i)
+        worst =
+            std::max(worst, std::abs(i == pose_yaw || i == pose_roll ? wrap180(found->second[i] - user[i]) : found->second[i] - user[i]));
+      return worst;
+    };
+    const double start_off = end_off(lines.front(), UserPoses[1]), finish_off = end_off(lines.back(), UserPoses[2]);
+    std::printf("      marks: the take's first camera is %.6f off the view marked as its start, its last %.6f off the end's\n", start_off,
+                finish_off);
+    expect(start_off <= 1e-4 && finish_off <= 1e-4, "the path's ends are the two views the user marked (0.1 mm, 0.0001 degrees)");
+    const std::string view = json_text(json, "view_before", marks_at);
+    const bool pictured = json_true(json.substr(json.find("\"end_picture\":", marks_at), 120), "same");
+    std::printf("      marks: the view before the take was at: %s; the end's picture the same as that view: %s\n", view.c_str(),
+                pictured ? "yes" : "no");
+    if (view == "end")
+      expect(pictured, "and the take's last picture is the view the user had left on the end");
+  }
   const bool offset_applied = json_true(json, "offset_applied");
   if (offset_applied)
     expect(mean_length <= 0.003, "and it is where the camera really was: the simulator's own reference point is taken in");
@@ -1258,6 +1420,12 @@ struct Drawn {
 LRESULT CALLBACK game_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
   if (message == WM_CLOSE)
     return 0;
+  if (message == UserViewMessage && wparam < std::size(UserPoses)) {
+    auto& fake = sim();
+    const std::lock_guard lock(fake.mutex);
+    std::copy(UserPoses[wparam], UserPoses[wparam] + PoseValues, fake.user_pose);
+    return 0;
+  }
   return DefWindowProcW(window, message, wparam, lparam);
 }
 template <typename T>
@@ -1495,6 +1663,8 @@ bool StandIn::start(const StandInOptions& options, bool has_adapter, LUID adapte
   fake.no_world = options.no_world;
   fake.no_echo = options.no_echo;
   fake.acquire_answer = options.acquired;
+  fake.look_refused = options.look_refused;
+  fake.steal_after = options.steal;
   impl_->options = options;
   impl_->has_adapter = has_adapter;
   impl_->adapter = adapter;

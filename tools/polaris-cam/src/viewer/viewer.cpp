@@ -28,6 +28,7 @@ using std::min;
 #include <dxgi1_2.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <tlhelp32.h>
 #include <wincrypt.h>
 #include <algorithm>
 #include <array>
@@ -249,6 +250,9 @@ motion::MotionMapping motion_link;
 motion::MotionTake motion_take;
 constexpr UINT IdMotionTake = 0x1230;       // a system-menu command: the low four bits are Windows'
 constexpr UINT MotionResult = WM_APP + 21;  // a take has ended: its summary is shown
+// The path's ends from the simulator's own view, and back to a camera's mount.
+constexpr UINT IdMotionStart = 0x1240, IdMotionEnd = 0x1250, IdMotionMount = 0x1260;
+constexpr UINT MotionMarked = WM_APP + 22;  // the simulator's camera has been read (or could not be)
 void motion_tick(std::uint64_t now);
 
 template <typename T>
@@ -2417,7 +2421,10 @@ LRESULT CALLBACK output_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 // (metres along the aircraft's right, up, forward) and turned (degrees of
 // pitch, yaw, roll) and zoomed (the fov divided by it), in and out eased or
 // not, the holds before and after; the .mp4's pictures a second and its
-// height (never more than the game window has); the turns the take measures
+// height (never more than the game window has); which path (mount: from a
+// camera's mount by move, turn and zoom; marks: between start and end, the
+// simulator's own camera as it was read when 記下起點 and 記下終點 were chosen,
+// SimConnect's numbers, with where it said they were in the world); the turns the take measures
 // with before it records (degrees; 0: not that one); the pictures waited
 // after each pose (0: as measured); the ground's distance below the
 // aircraft's reference point when known (for Blender); whether the checklist
@@ -2426,10 +2433,11 @@ struct MotionIni {
   const wchar_t* key;
   const wchar_t* value;
 };
-constexpr MotionIni MotionDefaults[]{{L"camera", L"0"}, {L"seconds", L"5"},   {L"move", L"0,0,3"}, {L"turn", L"0,0,0"},
-                                     {L"zoom", L"1"},   {L"ease", L"1"},      {L"lead", L"1"},     {L"tail", L"1"},
-                                     {L"fps", L"30"},   {L"height", L"1080"}, {L"slate", L"3"},    {L"slate_pitch", L"2"},
-                                     {L"settle", L"0"}, {L"ground", L""},     {L"confirm", L"1"},  {L"usercfg", L""}};
+constexpr MotionIni MotionDefaults[]{
+    {L"camera", L"0"}, {L"seconds", L"5"},    {L"move", L"0,0,3"}, {L"turn", L"0,0,0"},  {L"zoom", L"1"},     {L"ease", L"1"},
+    {L"lead", L"1"},   {L"tail", L"1"},       {L"fps", L"30"},     {L"height", L"1080"}, {L"slate", L"3"},    {L"slate_pitch", L"2"},
+    {L"settle", L"0"}, {L"ground", L""},      {L"confirm", L"1"},  {L"usercfg", L""},    {L"path", L"mount"}, {L"start", L""},
+    {L"end", L""},     {L"start_world", L""}, {L"end_world", L""}};
 std::wstring motion_value(const wchar_t* key) {
   const auto path = ini_path();
   wchar_t text[MAX_PATH + 1]{};
@@ -2516,11 +2524,37 @@ motion::SimulatorSettings simulator_settings(std::wstring& path) {
   text.resize(read);
   return motion::parse_simulator_settings(text);
 }
+// Other add-ons that take the simulator's camera, by their programs running
+// now: ChasePlane (its manager, "ChasePlane for MSFS2024.exe", and the bridge
+// MSFS starts with it, "CP MSFS Bridge.exe"). Empty: none found. Its part
+// inside the simulator cannot be seen from here; the programs come with it.
+std::wstring camera_addons() {
+  std::wstring found;
+  const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE)
+    return found;
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+    std::wstring name = entry.szExeFile, lower = name;
+    for (wchar_t& c : lower)
+      c = static_cast<wchar_t>(std::towlower(c));
+    if (lower.find(L"chaseplane") == std::wstring::npos && lower != L"cp msfs bridge.exe")
+      continue;
+    if (found.find(name) == std::wstring::npos)
+      found += (found.empty() ? L"" : L"、") + name;
+  }
+  CloseHandle(snapshot);
+  return found.empty() ? found : L"ChasePlane（" + found + L"）";
+}
 // What has to be so before a take, and what MSFS's settings file says of it.
 // True when the user wants to go on.
-bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wstring& path) {
-  const bool generated = motion::frame_generation_on(simulator), hdr = simulator.hdr == "1";
-  std::wstring text = L"Polaris Cam 會接管 MSFS 主畫面的鏡頭，錄完還回去。開始前請確認：\n\n";
+bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wstring& path, const std::wstring& addons, bool marks) {
+  const bool generated = motion::frame_generation_on(simulator), hdr = simulator.hdr == "1", other = !addons.empty();
+  std::wstring text = L"Polaris Cam 會接管 MSFS 主畫面的鏡頭，錄完還回去。\n";
+  text += marks ? L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。記完終點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
+                : L"路徑：從選的那顆 Cam 鏡頭的位置出發，照 [motion] move／turn／zoom 走。\n";
+  text += L"開始前請確認：\n\n";
   text += L"1. 畫格生成（Frame Generation）要關：";
   if (!simulator.found)
     text += L"找不到 MSFS 的設定檔，請自己到「設定 > 一般 > 圖形」確認。";
@@ -2534,16 +2568,235 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
   text += !simulator.found ? L"請自己確認。\n" : hdr ? L"【還開著】設定檔寫 HDR10 1，擷取到的顏色會不對。\n" : L"設定檔寫的是關閉。\n";
   text += L"3. 遊戲介面要藏起來：上方工具列收起、名牌／機場標記／提示文字關掉，滑鼠不要放在 MSFS 視窗上。\n";
   text += L"4. 頭部追蹤（TrackIR／Tobii／VR）關掉；飛機停好不動；MSFS 在駕駛艙或機外視角，不在選單、暫停或下機走動。\n";
-  text += L"5. MSFS 視窗不要最小化，錄影中不要改它的大小。輸出 1080p 需要視窗裡至少有 1920×1080 的畫面。\n\n";
+  text += L"5. MSFS 視窗不要最小化，錄影中不要改它的大小。輸出 1080p 需要視窗裡至少有 1920×1080 的畫面。\n";
+  text += L"6. 別的鏡頭外掛要先停用：";
+  text += other ? L"【偵測到 " + addons +
+                      L" 正在執行】它也會控制 MSFS 的鏡頭，兩邊會搶。請先停用它的鏡頭（或把它關掉）再錄；"
+                      L"錄影中鏡頭被拿走的話，Cam 會停下來並說明原因。\n\n"
+                : L"沒有偵測到 ChasePlane。\n\n";
   text += L"錄影前鏡頭會先左右、上下各擺一下（量延遲和方向），再走路徑。\n";
   if (!path.empty())
     text += L"\n設定檔：" + path + L"（MSFS 存設定時才更新）\n";
-  text += generated || hdr ? L"\n還有沒關的項目。仍然要開始嗎？" : L"\n要開始嗎？";
+  text += generated || hdr || other ? L"\n還有沒關的項目。仍然要開始嗎？" : L"\n要開始嗎？";
   return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制測試",
-                     MB_YESNO | (generated || hdr ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+                     MB_YESNO | (generated || hdr || other ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+}
+// --- the path's ends from the simulator's own view -----------------------------------
+// 記下起點 and 記下終點: the user frames each end in MSFS with a camera of
+// MSFS's own, and the window reads where that camera is: a session with the
+// bridge that only looks (SimConnect_CameraGet; the camera is not asked
+// for). The SDK says both that CameraGet answers "regardless of whether [the
+// camera] has been acquired or not" and that it raises an exception "unless
+// the camera has not been acquired": so when nothing is read, the camera is
+// asked for, read and given back at once.
+struct MotionMark {
+  unsigned which = 0;  // 1: the start, 2: the end; 0: nothing is being read
+  unsigned stage = 0;  // 1: looking; 2: with the camera asked for
+  std::uint32_t session = 0;
+  std::uint64_t began_ms = 0, beat_ms = 0, acquired_at = 0;
+  bool seen_acquired = false;
+  // What came of it, until MotionMarked is handled.
+  bool done = false, ok = false, taken = false, world_ok = false;
+  motion::CameraData data{}, world{};
+  std::wstring why;
+} motion_mark;
+void motion_mark_write(bool live) {
+  auto* block = motion_link.get();
+  if (!block)
+    return;
+  motion::write_request(*block, [&](motion::Request& request) {
+    request.session = live ? motion_mark.session : 0;
+    request.step = 0;
+    request.look = live && motion_mark.stage == 1 ? 1 : 0;
+    request.reserved = 0;
+    request.heartbeat_ms = live ? GetTickCount64() : 0;
+  });
+  motion_mark.beat_ms = GetTickCount64();
+}
+void motion_mark_stage(unsigned stage, std::uint64_t now) {
+  auto& m = motion_mark;
+  m.stage = stage;
+  m.session = ((m.session ? m.session + 2 : static_cast<std::uint32_t>(now)) & 0x7fffffffu) | 1u;
+  m.began_ms = now;
+  m.seen_acquired = false;
+  m.acquired_at = 0;
+  motion_mark_write(true);
+}
+void motion_mark_end(bool ok, const std::wstring& why) {
+  auto& m = motion_mark;
+  motion_mark_write(false);
+  m.ok = ok;
+  m.why = why;
+  m.done = true;
+  m.stage = 0;
+  PostMessageW(app.main, MotionMarked, 0, 0);
+}
+void motion_mark_command(unsigned which) {
+  auto& m = motion_mark;
+  if (motion_take.active()) {
+    motion_message(L"正在錄影，錄完再記。");
+    return;
+  }
+  if (m.stage || m.done)
+    return;
+  if (!motion_link.get())
+    motion_link.open();
+  auto* block = motion_link.get();
+  const auto now = GetTickCount64();
+  if (!app.link.get() || !bridge_present(now) || !block || !fresh_heartbeat(block->bridge_heartbeat_ms, now, 4000) ||
+      block->status.version != motion::MotionVersion) {
+    motion_message(
+        L"還沒接上 MSFS（或 MSFS 裡的 Polaris Cam 是舊版）：先開 MSFS、進到飛行畫面，等這個視窗顯示已連線再試。\n"
+        L"剛換新版的話，MSFS 要整個關掉重開。");
+    return;
+  }
+  m = {};
+  m.which = which;
+  motion_mark_stage(1, now);
+  note(L"motion: reading the simulator's camera for the path's %ls", which == 1 ? L"start" : L"end");
+}
+// Each pass while a camera is being read.
+void motion_mark_tick(std::uint64_t now) {
+  auto& m = motion_mark;
+  auto* block = motion_link.get();
+  if (!m.stage || !block)
+    return;
+  if (now - m.beat_ms >= 100)
+    motion_mark_write(true);
+  if (!fresh_heartbeat(block->bridge_heartbeat_ms, now, 4000)) {
+    motion_mark_end(false, L"MSFS 裡的 Polaris Cam 不見了（MSFS 關了？）。");
+    return;
+  }
+  motion::Status s;
+  const bool ours = motion::read_status(*block, s) && s.session == m.session;
+  const auto waited = now - m.began_ms;
+  if (ours && s.state == motion::bridge_failed) {
+    motion_mark_end(false, L"MSFS 裡的 Polaris Cam 連不上 SimConnect：" + widen(s.error, sizeof(s.error)));
+    return;
+  }
+  const bool open = ours && s.state == motion::bridge_open;
+  const auto keep = [&] {
+    m.data = s.on_aircraft.data;
+    m.world = s.in_world.data;
+    m.world_ok = s.in_world.count != 0 && s.in_world.data.position_referential == motion::ReferentialWorld;
+  };
+  if (m.stage == 1) {
+    // A few answers, so that the one kept is of a camera standing; the
+    // world's with it when it comes.
+    if (open && s.on_aircraft.count >= 3 && (s.in_world.count || waited > 1200)) {
+      keep();
+      motion_mark_end(true, {});
+    } else if (waited > 1500) {
+      note(L"motion: the camera was not read without being asked for (%llu answers, %u refused, last code %u): asking for it",
+           open ? static_cast<unsigned long long>(s.on_aircraft.count) : 0ull, open ? s.camera_exceptions : 0u,
+           open ? s.last_exception : 0u);
+      motion_mark_stage(2, now);
+    }
+    return;
+  }
+  // With the camera asked for: read once the simulator says it is ours (or
+  // says nothing at all), and a few answers have come since.
+  const bool acquired = open && (s.status_packets ? s.acquired == motion::camera_acquired && !s.game_controlled : waited > 1500);
+  if (acquired && !m.seen_acquired) {
+    m.seen_acquired = true;
+    m.acquired_at = s.on_aircraft.count;
+  }
+  if (m.seen_acquired && s.on_aircraft.count >= m.acquired_at + 3 && (s.in_world.count || waited > 2500)) {
+    keep();
+    m.taken = true;
+    motion_mark_end(true, {});
+  } else if (waited > 6000) {
+    motion_mark_end(
+        false, !open                                            ? L"MSFS 裡的 Polaris Cam 沒有回應。"
+               : s.game_controlled                              ? L"MSFS 自己拿著鏡頭（選單、暫停或過場動畫）。回到飛行畫面再試。"
+               : s.acquired == motion::camera_acquired_by_other ? L"另一個外掛拿著 MSFS 的鏡頭（ChasePlane 之類）。先停用它的鏡頭再試。"
+               : s.acquired == motion::camera_user_disabled     ? L"MSFS 把外掛鏡頭關掉了：在鏡頭面板（Camera）裡把 add-on camera 打開。"
+               : m.seen_acquired ? L"MSFS 把鏡頭交出來了，但沒有回報鏡頭的位置。"
+                                 : L"MSFS 沒有回報鏡頭的位置，也沒有把鏡頭交出來（在第一人稱／下機走動的視角拿不到）。");
+  }
+}
+// An end as the ini keeps it: SimConnect's own numbers on the aircraft
+// (position, Pbh, fov), and where it said that was in the world.
+bool motion_marked(const wchar_t* key, motion::CameraData& data, double* world, bool& world_ok) {
+  double v[7];
+  if (!motion_numbers(key, v, 7))
+    return false;
+  data = {};
+  for (unsigned i = 0; i < 3; ++i) {
+    data.position[i] = v[i];
+    data.pbh[i] = static_cast<float>(v[3 + i]);
+  }
+  data.fov = v[6];
+  data.position_referential = data.rotation_referential = motion::ReferentialAircraft;
+  world_ok = motion_numbers((std::wstring(key) + L"_world").c_str(), world, 3);
+  return true;
+}
+void motion_mark_report() {
+  auto& m = motion_mark;
+  if (!m.done)
+    return;
+  const unsigned which = m.which;
+  const wchar_t* name = which == 1 ? L"起點" : L"終點";
+  const wchar_t* key = which == 1 ? L"start" : L"end";
+  const MotionMark got = m;
+  m = {};
+  std::wstring why = got.why;
+  if (!got.ok || !motion::mark_usable(got.data, why)) {
+    note(L"motion: %ls not marked: %ls", key, why.c_str());
+    motion_message(std::wstring(L"沒有記下") + name + L"：" + why);
+    return;
+  }
+  const auto& d = got.data;
+  wchar_t text[512];
+  std::swprintf(text, 512, L"%.6f,%.6f,%.6f,%.9g,%.9g,%.9g,%.9f", d.position[0], d.position[1], d.position[2], double{d.pbh[0]},
+                double{d.pbh[1]}, double{d.pbh[2]}, d.fov);
+  const auto path = ini_path();
+  WritePrivateProfileStringW(L"motion", key, text, path.c_str());
+  if (got.world_ok)
+    std::swprintf(text, 512, L"%.9f,%.9f,%.4f", got.world.position[0], got.world.position[1], got.world.position[2]);
+  else
+    text[0] = 0;
+  WritePrivateProfileStringW(L"motion", (std::wstring(key) + L"_world").c_str(), text, path.c_str());
+  motion::CameraData other{};
+  double other_world[3]{};
+  bool other_world_ok = false;
+  const bool both = motion_marked(which == 1 ? L"end" : L"start", other, other_world, other_world_ok);
+  if (both)
+    WritePrivateProfileStringW(L"motion", L"path", L"marks", path.c_str());
+  note(L"motion: %ls marked%ls: position %.3f, %.3f, %.3f m, Pbh %.3f, %.3f, %.3f deg, fov %.3f deg%ls%ls", key,
+       got.taken ? L" (with the camera asked for)" : L"", d.position[0], d.position[1], d.position[2], double{d.pbh[0]}, double{d.pbh[1]},
+       double{d.pbh[2]}, d.fov * 180 / Pi, got.world_ok ? L", the world's with it" : L", no world's", both ? L"; path=marks" : L"");
+  double confirm = 1;
+  if (motion_numbers(L"confirm", &confirm, 1) && confirm == 0)
+    return;
+  std::wstring say = std::wstring(L"已記下") + name + L"（MSFS 現在的畫面）。\n\n";
+  std::swprintf(text, 512,
+                L"MSFS 回報的鏡頭（相對飛機，MSFS 的原始數字）：\n位置 %.2f, %.2f, %.2f m\n角度 %.2f, %.2f, %.2f°　FOV %.1f°\n\n",
+                d.position[0], d.position[1], d.position[2], double{d.pbh[0]}, double{d.pbh[1]}, double{d.pbh[2]}, d.fov * 180 / Pi);
+  say += text;
+  if (got.taken)
+    say +=
+        L"注意：這個 MSFS 要先接管鏡頭才讀得到位置，剛才接管了一下又還回去。如果畫面跳了一下，讀到的可能不是你取的景；"
+        L"錄完看結果裡「取景重現」那一行。\n\n";
+  say += both         ? L"起點和終點都有了：選「運動控制測試（錄一段運鏡）」就會在兩點之間跑。\n"
+                        L"終點記完之後不要再動 MSFS 的鏡頭，直接開始錄，Cam 會比對畫面有沒有重現。"
+         : which == 1 ? L"接著把 MSFS 的鏡頭移到終點，選「運動控制：記下終點（MSFS 現在的畫面）」。"
+                      : L"還沒有起點：把 MSFS 的鏡頭移到起點，選「運動控制：記下起點（MSFS 現在的畫面）」。";
+  motion_message(say, MB_ICONINFORMATION);
+}
+// Back to a path from a camera's mount; the marks stay in the ini.
+void motion_mount_command() {
+  WritePrivateProfileStringW(L"motion", L"path", L"mount", ini_path().c_str());
+  note(L"motion: path=mount");
+  motion_message(
+      L"改回從選的那顆 Cam 鏡頭的位置出發，照 [motion] move／turn／zoom "
+      L"走。\n（記下的起點和終點還留著；再記一次任何一個，就會改回用取景。）",
+      MB_ICONINFORMATION);
 }
 // The system menu's 運動控制測試: a take, or, while one runs, its end.
 void motion_command() {
+  if (motion_mark.stage || motion_mark.done)
+    return;
   if (motion_take.active()) {
     if (MessageBoxW(app.main, L"運動控制測試正在錄影，要停下來嗎？（停下來就不會寫檔）", L"Polaris Cam 運動控制測試",
                     MB_YESNO | MB_ICONQUESTION) == IDYES) {
@@ -2597,6 +2850,19 @@ void motion_command() {
   }
   take.to[motion::pose_yaw] = motion::wrap180(take.to[motion::pose_yaw]);
   take.to[motion::pose_fov] = from[motion::pose_fov] / zoom;
+  if (motion_value(L"path") == L"marks") {
+    if (!motion_marked(L"start", take.from_data, take.from_world, take.from_world_ok) ||
+        !motion_marked(L"end", take.to_data, take.to_world, take.to_world_ok)) {
+      motion_message(
+          L"[motion] path=marks，但起點或終點還沒有記下（或讀不懂）。\n"
+          L"在 MSFS 把鏡頭移到起點，選「運動控制：記下起點」；再移到終點，選「運動控制：記下終點」。\n"
+          L"要改回從 Cam 鏡頭出發，選「運動控制：改回從 Cam 鏡頭出發」。");
+      return;
+    }
+    take.marks = true;
+  }
+  take.camera_addons = camera_addons();
+  note(L"motion: camera add-ons running: %ls", take.camera_addons.empty() ? L"none found" : take.camera_addons.c_str());
   if (const auto ground = motion_value(L"ground"); !ground.empty()) {
     wchar_t* end = nullptr;
     const double value = std::wcstod(ground.c_str(), &end);
@@ -2613,7 +2879,7 @@ void motion_command() {
        take.simulator.found ? take.simulator_settings_path.c_str() : L"(not found)", take.simulator.frame_generation.c_str(),
        take.simulator.anti_aliasing.c_str(), take.simulator.dlss_mode.c_str(), take.simulator.hdr.c_str(), take.simulator.windowed.c_str(),
        take.simulator.resolution.c_str());
-  if (confirm != 0 && !motion_checklist(take.simulator, take.simulator_settings_path)) {
+  if (confirm != 0 && !motion_checklist(take.simulator, take.simulator_settings_path, take.camera_addons, take.marks)) {
     note(L"motion: not started: the checklist was answered no");
     return;
   }
@@ -2625,6 +2891,13 @@ void motion_command() {
     note(L"motion: not started: %ls", why.c_str());
     return;
   }
+  if (take.marks) {
+    note(
+        L"motion: take between the marked start and end (the simulator's own camera), %.2f s at %u fps, height %u, slates %.1f and %.1f "
+        L"deg, settle %u",
+        seconds, take.fps, take.height, slate, slate_pitch, take.settle);
+    return;
+  }
   note(
       L"motion: take from camera %u's mount, %.2f s at %u fps, height %u, from %.2f,%.2f,%.2f pitch %.1f yaw %.1f fov %.1f deg to "
       L"%.2f,%.2f,%.2f "
@@ -2634,9 +2907,10 @@ void motion_command() {
       slate_pitch, take.settle);
 }
 // Each pass: the take's progress in the title, and its end.
-void motion_tick(std::uint64_t) {
+void motion_tick(std::uint64_t now) {
+  motion_mark_tick(now);
   static std::wstring shown;
-  const auto progress = motion_take.progress();
+  const auto progress = motion_mark.stage ? std::wstring(L"運動控制：讀 MSFS 的鏡頭") : motion_take.progress();
   const std::wstring title = progress.empty() ? std::wstring(AppTitle) : std::wstring(AppTitle) + L"  —  " + progress;
   if (title != shown) {
     shown = title;
@@ -2768,9 +3042,20 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         motion_command();
         return 0;
       }
+      if ((wparam & 0xFFF0) == IdMotionStart || (wparam & 0xFFF0) == IdMotionEnd) {
+        motion_mark_command((wparam & 0xFFF0) == IdMotionStart ? 1 : 2);
+        return 0;
+      }
+      if ((wparam & 0xFFF0) == IdMotionMount) {
+        motion_mount_command();
+        return 0;
+      }
       return DefWindowProcW(window, message, wparam, lparam);
     case MotionResult:
       motion_report();
+      return 0;
+    case MotionMarked:
+      motion_mark_report();
       return 0;
     case WM_CLOSE:
       DestroyWindow(window);
@@ -2928,7 +3213,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   dark_frame(app.main);
   if (HMENU menu = GetSystemMenu(app.main, FALSE)) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, IdMotionTake, L"運動控制測試（錄一段推軌）");
+    AppendMenuW(menu, MF_STRING, IdMotionStart, L"運動控制：記下起點（MSFS 現在的畫面）");
+    AppendMenuW(menu, MF_STRING, IdMotionEnd, L"運動控制：記下終點（MSFS 現在的畫面）");
+    AppendMenuW(menu, MF_STRING, IdMotionTake, L"運動控制測試（錄一段運鏡）");
+    AppendMenuW(menu, MF_STRING, IdMotionMount, L"運動控制：改回從 Cam 鏡頭出發");
   }
   app.panel_brush = CreateSolidBrush(look::Panel);
   app.card_brush = CreateSolidBrush(look::Card);

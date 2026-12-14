@@ -90,7 +90,48 @@ struct TakeSettings {
   std::string version;  // Polaris Cam's
   SimulatorSettings simulator;
   std::wstring simulator_settings_path;
+  // The path's ends read from the simulator's own camera, where the user had
+  // put the view (the window's 記下起點 and 記下終點), as SimConnect told them
+  // on the aircraft. from and to are then not used: the ends are these
+  // cameras, given back as they were read.
+  bool marks = false;
+  CameraData from_data{}, to_data{};
+  // Where the simulator said those cameras were in the world (latitude and
+  // longitude in degrees, altitude in metres), when it said.
+  bool from_world_ok = false, to_world_ok = false;
+  double from_world[3]{}, to_world[3]{};
+  // Other add-ons that take the simulator's camera, found running (ChasePlane).
+  std::wstring camera_addons;
 };
+// A camera read from the simulator can be a path's end: on the aircraft, and
+// a pose a take can give.
+inline bool mark_usable(const CameraData& data, std::wstring& why) {
+  wchar_t text[256];
+  if (data.position_referential != ReferentialAircraft || data.rotation_referential != ReferentialAircraft) {
+    std::swprintf(text, 256, L"MSFS 回報的鏡頭不是相對飛機的（位置的基準 %u、角度的基準 %u），這一版還不會用。", data.position_referential,
+                  data.rotation_referential);
+    why = text;
+    return false;
+  }
+  // A camera at the reference point itself, looking straight ahead: the
+  // simulator answered and told nothing.
+  if (data.position[0] == 0 && data.position[1] == 0 && data.position[2] == 0 && data.pbh[0] == 0 && data.pbh[1] == 0 && data.pbh[2] == 0) {
+    why = L"MSFS 回報的鏡頭位置和角度全是 0：這個版本的 MSFS 沒有把鏡頭的位置告訴外掛，沒辦法用取景當起點／終點。";
+    return false;
+  }
+  double pose[PoseValues];
+  pose_of(data, Convention{}, pose);
+  if (!valid_pose(pose)) {
+    std::swprintf(text, 256,
+                  L"MSFS 回報的鏡頭超出範圍（位置 %.2f, %.2f, %.2f m，角度 %.2f, %.2f, %.2f°，FOV %.2f°）。\n"
+                  L"可以用的範圍：離飛機 ±200 m、俯仰 ±89°、FOV 2.9°–88.8°。",
+                  data.position[0], data.position[1], data.position[2], double{data.pbh[0]}, double{data.pbh[1]}, double{data.pbh[2]},
+                  data.fov * 180 / 3.14159265358979323846);
+    why = text;
+    return false;
+  }
+  return true;
+}
 inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
   path = {};
   if (s.fps < 10 || s.fps > 60) {
@@ -105,7 +146,24 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
     why = L"[motion] 的秒數不對。";
     return false;
   }
-  if (!valid_pose(s.from) || !valid_pose(s.to)) {
+  double from[PoseValues], to[PoseValues];
+  std::copy(std::begin(s.from), std::end(s.from), from);
+  std::copy(std::begin(s.to), std::end(s.to), to);
+  if (s.marks) {
+    if (!mark_usable(s.from_data, why)) {
+      why = L"起點：" + why;
+      return false;
+    }
+    if (!mark_usable(s.to_data, why)) {
+      why = L"終點：" + why;
+      return false;
+    }
+    // As the convention is taken to be before a take has measured it; the
+    // take names them again with what it finds (motion_take.cpp).
+    pose_of(s.from_data, Convention{}, from);
+    pose_of(s.to_data, Convention{}, to);
+  }
+  if (!valid_pose(from) || !valid_pose(to)) {
     why = L"起點或終點超出範圍（位置 ±200 m、俯仰 ±89°、航向 ±180°、側傾 ±180°、FOV 2.9°–88.8°）。";
     return false;
   }
@@ -123,8 +181,8 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
   path.lead = pictures(s.lead_seconds);
   path.tail = pictures(s.tail_seconds);
   path.ease = s.ease;
-  std::copy(std::begin(s.from), std::end(s.from), path.from);
-  std::copy(std::begin(s.to), std::end(s.to), path.to);
+  std::copy(std::begin(from), std::end(from), path.from);
+  std::copy(std::begin(to), std::end(to), path.to);
   if (path_pictures(path) > MaximumTakePictures) {
     wchar_t text[96];
     std::swprintf(text, 96, L"太長：一次最多 %u 張（現在 %u 張）。", MaximumTakePictures, path_pictures(path));

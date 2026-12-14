@@ -15,7 +15,9 @@ int verify();
 // against without one: a game window of this process that draws a room from
 // the camera it was last given, and the bridge's own camera session
 // (motion_camera.hpp) on the motion block, talking to a SimConnect of the
-// stand-in's that keeps that camera.
+// stand-in's that keeps that camera. Its user has a view of their own while
+// nobody holds the camera: the game window's message WM_APP + 1 (wParam 0, 1
+// or 2) moves it, for a path's start and end to be marked from.
 struct StandInOptions {
   unsigned width = 1280, height = 720;  // the game window's client area
   bool popup = false;                   // no title bar or frame
@@ -31,6 +33,8 @@ struct StandInOptions {
   bool no_world = false;    // the camera is not read back in the world's referential
   bool no_echo = false;     // nor, as it was given, on the aircraft
   unsigned acquired = 1;    // what the simulator answers a request for its camera with (Acquired)
+  bool look_refused = false;  // the camera is not told while it is not this client's
+  unsigned steal = 0;         // after this many cameras given, another add-on takes the camera; 0: never
   std::wstring truth_path;  // written when it stops: the pose each camera given really was
 };
 class StandIn {

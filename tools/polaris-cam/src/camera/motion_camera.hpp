@@ -1,7 +1,8 @@
 // Polaris Cam: motion control, the bridge's hand on the simulator's main camera.
 // Copyright (C) 2026 Polaris. GPL-3.0-only, like the Taxi Cam sources it is built into.
 //
-// While a window asks for a session (motion_link.hpp, Request), a connection
+// While a window asks for a session (motion_link.hpp, Request; one that only
+// looks reads the camera and neither takes nor moves it), a connection
 // of its own to the simulator's SimConnect (not Taxi Cam's telemetry one,
 // which never touches the camera) acquires the add-on camera and gives it
 // each pose the window asks for, with SimConnect_CameraSet in the aircraft's
@@ -146,6 +147,7 @@ class CameraSession {
     if (request_.session != wanted_) {
       end(true);
       wanted_ = request_.session;
+      look_ = request_.look != 0;
       s_ = {};
       s_.version = MotionVersion;
       s_.session = wanted_;
@@ -156,11 +158,11 @@ class CameraSession {
     if (s_.state != bridge_open)
       return;
     bool changed = receive(now_ms);
-    if (s_.state == bridge_open && request_.step && request_.step != s_.applied_step) {
+    if (s_.state == bridge_open && !look_ && request_.step && request_.step != s_.applied_step) {
       give(request_);
       changed = true;
     }
-    if (s_.state == bridge_open && s_.acquired == camera_not_acquired && now_ms - acquire_ms_ >= 1000) {
+    if (s_.state == bridge_open && !look_ && s_.acquired == camera_not_acquired && now_ms - acquire_ms_ >= 1000) {
       // Free, and not ours: asked for again (a menu or another add-on had it).
       acquire_ms_ = now_ms;
       camera_call(api_.camera_acquire(session_, "Polaris Cam"));
@@ -252,11 +254,15 @@ class CameraSession {
     }
     if (api_.camera_subscribe_status)
       camera_call(api_.camera_subscribe_status(session_));
-    hr = api_.camera_acquire(session_, "Polaris Cam");
-    camera_call(hr);
-    if (FAILED(hr)) {
-      fail("SimConnect_CameraAcquire failed", hr);
-      return;
+    // A session that only looks leaves the camera with whoever has it.
+    if (!look_) {
+      hr = api_.camera_acquire(session_, "Polaris Cam");
+      camera_call(hr);
+      if (FAILED(hr)) {
+        fail("SimConnect_CameraAcquire failed", hr);
+        return;
+      }
+      asked_ = true;
     }
     if (api_.camera_get_status)
       camera_call(api_.camera_get_status(session_));
@@ -268,8 +274,9 @@ class CameraSession {
   void end(bool release) noexcept {
     if (!session_)
       return;
-    if (release)
+    if (release && asked_)
       api_.camera_release(session_, "");
+    asked_ = false;
     api_.close(session_);
     session_ = nullptr;
   }
@@ -390,6 +397,8 @@ class CameraSession {
   HANDLE session_ = nullptr;
   Request request_{};
   std::uint32_t wanted_ = 0;
+  bool look_ = false;   // the session asked for only reads the camera
+  bool asked_ = false;  // the camera was asked for (and is given back)
   Status s_{};
   std::uint64_t acquire_ms_ = 0, readback_ms_ = 0;
   DWORD frame_packet_ = 0;

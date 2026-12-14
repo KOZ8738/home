@@ -113,7 +113,7 @@ struct MotionTake::Work {
   MotionTake& take;
   Block* block;
   const TakeSettings& settings;
-  const Path& path;
+  Path path;  // the take's; its ends named again when they were read from the simulator (repath)
 
   WindowCapture capture;
   ID3D11Texture2D* staging = nullptr;
@@ -126,6 +126,8 @@ struct MotionTake::Work {
   bool border_removed = false, cursor_removed = false, every_picture = false;
 
   std::uint32_t session = 0, step = 0;
+  bool looking = false;  // the session asked for only reads the camera
+  bool holding = false;  // the simulator gave its camera: losing it ends the take
   double pose[PoseValues]{};
   Convention convention;
   CameraData sent{};
@@ -161,6 +163,14 @@ struct MotionTake::Work {
   bool frames_counted = false;
   std::uint32_t acquired = NoValue, game_controlled = 0, status_packets = 0;
 
+  // A path between two of the user's own views (settings.marks): where the
+  // view stood just before the take, and what it showed.
+  enum ViewBefore : unsigned { view_unknown, view_elsewhere, view_at_start, view_at_end };
+  unsigned view_before = view_unknown;
+  bool user_view_ok = false;
+  Look user_view, first_look, last_look;
+  CameraData view_read{};
+
   std::vector<Row> rows;
   struct Encoded {
     std::vector<unsigned char> data;
@@ -183,6 +193,8 @@ struct MotionTake::Work {
     write_request(*block, [&](Request& request) {
       request.session = live ? session : 0;
       request.step = live ? step : 0;
+      request.look = live && looking ? 1 : 0;
+      request.reserved = 0;
       request.convention = convention;
       std::memcpy(request.pose, pose, sizeof(pose));
       request.heartbeat_ms = live ? GetTickCount64() : 0;
@@ -190,6 +202,70 @@ struct MotionTake::Work {
     beat_ms = GetTickCount64();
   }
   void nap() const { Sleep(1); }
+  // Who may have taken the camera, when the window found one running.
+  std::wstring addon_hint() const {
+    return settings.camera_addons.empty() ? std::wstring()
+                                          : L"\n偵測到 " + settings.camera_addons + L" 正在執行：先停用它的鏡頭（或把它關掉）再錄。";
+  }
+  // The path's ends when they were read from the simulator's own camera: what
+  // those two cameras are called with the convention as it is known now. The
+  // cameras given stay the ones read (motion_link.hpp, pose_of).
+  void repath() {
+    if (!settings.marks)
+      return;
+    pose_of(settings.from_data, convention, path.from);
+    pose_of(settings.to_data, convention, path.to);
+    if (!valid_pose(path.from) || !valid_pose(path.to))
+      throw Stop{L"起點或終點照這個 MSFS 的方向慣例算出來超出範圍（俯仰超過 ±89°？）。換一個取景再記一次。"};
+  }
+  // The path's first pose, after the convention changed.
+  void restart(double* start) {
+    repath();
+    std::uint32_t phase = 0;
+    pose_at(path, 0, start, phase);
+  }
+  static bool near_camera(const CameraData& a, const CameraData& b) noexcept {
+    for (unsigned i = 0; i < 3; ++i)
+      if (!(std::abs(a.position[i] - b.position[i]) <= 0.01) || !(std::abs(wrap180(double{a.pbh[i]} - double{b.pbh[i]})) <= 0.05))
+        return false;
+    return std::abs(a.fov - b.fov) <= 5e-4;
+  }
+  // Before the camera is taken, for a path between two of the user's views:
+  // where the view is now, and what it shows. When it still stands on one of
+  // the ends (the end, when the take is started right after the end was
+  // marked), that picture is what the end looked like to the user, to hold
+  // the take's own picture of it against.
+  void look_first() {
+    take.say(L"運動控制：看 MSFS 現在的鏡頭");
+    session = (static_cast<std::uint32_t>(GetTickCount64()) & 0x7fffffffu) | 1u;
+    step = 0;
+    looking = true;
+    write(true);
+    picture_ms = GetTickCount64();
+    const auto began = GetTickCount64();
+    bool read = false;
+    while (GetTickCount64() - began < 1500) {
+      follow();
+      CapturedPicture p;
+      if (picture(p)) {
+        see(p, user_view, nullptr);
+        user_view_ok = true;
+        // A picture taken after the camera was read: both are of one moment.
+        if (read)
+          break;
+      } else {
+        nap();
+      }
+      if (!read && status.session == session && status.state == bridge_open && status.on_aircraft.count >= 2) {
+        read = true;
+        view_read = status.on_aircraft.data;
+        view_before = near_camera(view_read, settings.to_data)     ? view_at_end
+                      : near_camera(view_read, settings.from_data) ? view_at_start
+                                                                   : view_elsewhere;
+      }
+    }
+    looking = false;
+  }
   // A pose for the simulator's camera.
   void send(const double* next) {
     std::copy(next, next + PoseValues, pose);
@@ -216,6 +292,18 @@ struct MotionTake::Work {
     status = s;
     if (s.state == bridge_failed)
       throw Stop{L"MSFS 裡的 Polaris Cam 拿不到主畫面鏡頭：" + widen(s.error)};
+    // The camera was ours and is not any more: the pictures from here on are
+    // somebody else's view, so the take ends here and says who took it.
+    if (holding && s.status_packets) {
+      if (s.game_controlled)
+        throw Stop{L"錄到一半，MSFS 自己把鏡頭拿回去了（選單、暫停、過場動畫，或切換了視角）。這一段沒有寫檔；回到飛行畫面後重錄。"};
+      if (s.acquired == camera_acquired_by_other)
+        throw Stop{L"錄到一半，鏡頭被另一個外掛拿走了。這一段沒有寫檔。" + addon_hint()};
+      if (s.acquired == camera_user_disabled)
+        throw Stop{L"錄到一半，MSFS 把外掛鏡頭關掉了（鏡頭面板裡的 add-on camera 被關掉）。這一段沒有寫檔。"};
+      if (s.acquired != camera_acquired)
+        throw Stop{wformat(L"錄到一半，MSFS 把鏡頭收回去了（狀態 %u）。這一段沒有寫檔。", s.acquired) + addon_hint()};
+    }
     if (!step)
       return;
     if (!given.acked && s.applied_step == step) {
@@ -234,7 +322,8 @@ struct MotionTake::Work {
     // The simulator did not take the pose: it is given again, a few times.
     if (given.acked && confirm && !given.confirmed && qpc_us() - given.set_us > 1500000) {
       if (retries >= 3)
-        throw Stop{L"MSFS 的鏡頭沒有到指定的位置（送了 4 次）。MSFS 是不是在選單、暫停，或鏡頭被別的外掛拿走了？"};
+        throw Stop{L"MSFS 的鏡頭沒有到指定的位置（送了 4 次）：有別的東西在動鏡頭。MSFS 是不是在選單、暫停，或鏡頭被別的外掛拿走了？" +
+                   addon_hint()};
       const unsigned again = retries + 1;
       double same[PoseValues];
       std::copy(pose, pose + PoseValues, same);
@@ -457,9 +546,11 @@ struct MotionTake::Work {
     if (!encoder.open(es))
       throw Stop{L"H.264 編碼器開不起來：" + encoder.last_error()};
     encoder_name = encoder.description();
+    if (settings.marks)
+      look_first();
     // The bridge and the simulator's camera.
     take.say(L"運動控制：向 MSFS 要主畫面鏡頭");
-    session = (static_cast<std::uint32_t>(GetTickCount64()) & 0x7fffffffu) | 1u;
+    session = ((session ? session + 2 : static_cast<std::uint32_t>(GetTickCount64())) & 0x7fffffffu) | 1u;
     step = 0;
     write(true);
     picture_ms = GetTickCount64();
@@ -484,7 +575,7 @@ struct MotionTake::Work {
         if (status.game_controlled)
           throw Stop{L"MSFS 自己拿著鏡頭不放（選單、暫停或過場動畫）。回到飛行畫面再試一次。"};
         if (status.acquired == camera_acquired_by_other)
-          throw Stop{L"另一個外掛拿著 MSFS 的鏡頭不放（ChasePlane 之類）。先把它的鏡頭關掉再試。"};
+          throw Stop{L"另一個外掛拿著 MSFS 的鏡頭不放（ChasePlane 之類）。先把它的鏡頭關掉再試。" + addon_hint()};
         throw Stop{wformat(
             L"MSFS 沒有把主畫面鏡頭交出來（狀態 %u，SimConnect 拒絕了 %u 次，最後一次代碼 %u）。在第一人稱／下機走動的視角拿不到鏡頭，"
             L"請切到駕駛艙或機外視角再試。",
@@ -495,13 +586,13 @@ struct MotionTake::Work {
     acquired = status.acquired;
     game_controlled = status.game_controlled;
     status_packets = status.status_packets;
+    holding = true;
   }
 
   void measure() {
     take.say(L"運動控制：鏡頭到起點");
     double start[PoseValues];
-    std::uint32_t phase = 0;
-    pose_at(path, 0, start, phase);
+    restart(start);
     stand(8);
     arrival = watch(start, MostWatched).response;
     // Does the simulator's camera, read back, say what it was given?
@@ -552,6 +643,7 @@ struct MotionTake::Work {
         const Slate first = yaw;
         yaw_field_tried = true;
         convention.yaw_field = 3 - convention.yaw_field;
+        restart(start);
         watch(start, QuietWatched);
         yaw = {};
         yaw.name = "yaw";
@@ -560,6 +652,7 @@ struct MotionTake::Work {
           yaw_field_changed = true;
         } else {
           convention.yaw_field = 3 - convention.yaw_field;
+          restart(start);
           watch(start, QuietWatched);
           yaw = first;
         }
@@ -570,6 +663,7 @@ struct MotionTake::Work {
         if (yaw.fov.reversed) {
           yaw_reversed = true;
           convention.sign_yaw = -convention.sign_yaw;
+          restart(start);
           watch(start, QuietWatched);
         }
       }
@@ -585,6 +679,7 @@ struct MotionTake::Work {
         if (pitch.fov.reversed) {
           pitch_reversed = true;
           convention.sign_pitch = -convention.sign_pitch;
+          restart(start);
           watch(start, QuietWatched);
         }
       }
@@ -640,6 +735,7 @@ struct MotionTake::Work {
       }
       if (x_reversed) {
         convention.sign_x = -convention.sign_x;
+        restart(start);
         watch(start, QuietWatched);
       }
       // Which field of the world's read-back is the true heading.
@@ -726,6 +822,10 @@ struct MotionTake::Work {
           have_previous = true;
         }
       }
+      if (n == 0)
+        first_look = look;
+      if (n + 1 == pictures)
+        last_look = look;
       row.step = step;
       row.retries = retries;
       row.waited = count;
@@ -877,6 +977,50 @@ std::wstring MotionTake::Work::write_files() {
   const double ground = std::isfinite(settings.ground) ? settings.ground : reference->aircraft.above_ground;
   const bool ground_known = std::isfinite(ground) && (std::isfinite(settings.ground) || (ground > 0.01 && ground < 100));
 
+  // A path between two of the user's views: is each end, as the take's
+  // camera showed it, the view that was marked? By the picture, when the
+  // user's view still stood on an end just before the take; and by where the
+  // simulator said the camera was in the world, then and now.
+  struct Reproduced {
+    bool tried = false, measured = false, ok = false;
+    double difference = 0, dx = 0, dy = 0, qx = 0, qy = 0;
+  };
+  const auto reproduce = [&](const Look& of_take) {
+    Reproduced r;
+    if (!user_view_ok || of_take.thumb.empty())
+      return r;
+    r.tried = true;
+    r.difference = difference(user_view, of_take);
+    const bool across = band_shift(user_view.band, of_take.band, r.dx, r.qx);
+    const bool down = band_shift(user_view.side, of_take.side, r.dy, r.qy);
+    r.measured = across && down;
+    r.ok = r.measured && std::abs(r.dx) <= 2 && std::abs(r.dy) <= 2 && r.qx >= 0.8 && r.qy >= 0.8;
+    return r;
+  };
+  Reproduced same_start, same_end;
+  double world_start = -1, world_end = -1;  // metres between the camera marked and the take's; -1: not known
+  if (settings.marks) {
+    if (view_before != view_at_end)
+      same_start = reproduce(first_look);
+    if (view_before != view_at_start)
+      same_end = reproduce(last_look);
+    const auto world_off = [&](bool ok, const double* marked, std::size_t line) {
+      CameraData at{};
+      at.position[0] = marked[0];
+      at.position[1] = marked[1];
+      at.position[2] = marked[2];
+      at.position_referential = at.rotation_referential = ReferentialWorld;
+      LevelCamera was;
+      if (!ok || line >= count || !lines[line].read_ok || !level_readback(level, at, 2, was))
+        return -1.0;
+      const double* now = lines[line].read.position;
+      return std::sqrt((now[0] - was.position[0]) * (now[0] - was.position[0]) + (now[1] - was.position[1]) * (now[1] - was.position[1]) +
+                       (now[2] - was.position[2]) * (now[2] - was.position[2]));
+    };
+    world_start = world_off(settings.from_world_ok, settings.from_world, 0);
+    world_end = world_off(settings.to_world_ok, settings.to_world, count ? count - 1 : 0);
+  }
+
   // The log: line N is picture N of the .mp4.
   std::string csv =
       "frame,phase,x_m,y_m,z_m,heading_deg,pitch_deg,bank_deg,fov_rad,right_m,up_m,forward_m,mount_pitch_deg,mount_yaw_deg,mount_roll_deg,"
@@ -983,6 +1127,25 @@ std::wstring MotionTake::Work::write_files() {
       acquired, game_controlled, status_packets, status.exceptions, status.camera_exceptions, status.last_exception,
       static_cast<unsigned long long>(status.sets), truth(confirm), truth(confirm_tried), camera_json(confirm_given).c_str(),
       camera_json(confirm_read).c_str());
+  if (settings.marks) {
+    const auto reproduced_json = [](const Reproduced& r) {
+      return r.tried ? format("{\"measured\": %s, \"same\": %s, \"difference\": %.3f, \"shift_px\": [%.2f, %.2f], \"match\": [%.3f, %.3f]}",
+                              truth(r.measured), truth(r.ok), r.difference, r.dx, r.dy, r.qx, r.qy)
+                     : std::string("null");
+    };
+    json += format(
+        "  \"marks\": {\"from\": %s,\n    \"to\": %s,\n    \"view_before\": \"%s\", \"view_read\": %s,\n    \"start_picture\": %s, "
+        "\"end_picture\": %s, \"start_world_off_m\": %s, \"end_world_off_m\": %s},\n",
+        camera_json(settings.from_data).c_str(), camera_json(settings.to_data).c_str(),
+        view_before == view_at_end      ? "end"
+        : view_before == view_at_start  ? "start"
+        : view_before == view_elsewhere ? "elsewhere"
+                                        : "unknown",
+        view_before == view_unknown ? "null" : camera_json(view_read).c_str(), reproduced_json(same_start).c_str(),
+        reproduced_json(same_end).c_str(), world_start >= 0 ? number(world_start, 4).c_str() : "null",
+        world_end >= 0 ? number(world_end, 4).c_str() : "null");
+  }
+  json += format("  \"camera_addons\": \"%s\",\n", escape(utf8(settings.camera_addons)).c_str());
   json += format(
       "  \"readback\": {\"lines\": %zu, \"agrees\": %s, \"position_agrees\": %s, \"angles_agree\": %s, \"heading_field\": %u, "
       "\"position_offset_m\": [%.4f, %.4f, %.4f], \"position_residual_m\": %.4f, "
@@ -1019,6 +1182,36 @@ std::wstring MotionTake::Work::write_files() {
       wformat(L"錄好了：%zu 張（%.2f 秒），%u×%u，檔名 %ls.mp4 / .csv / .json\n擷取 MSFS 視窗 %u×%u 的中間 %u×%u，縮成 %u×%u。\n\n", count,
               count / static_cast<double>(settings.fps), out_width, out_height, base.c_str(), view_width, view_height, crop.width,
               crop.height, out_width, out_height);
+  if (settings.marks) {
+    text += L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。\n";
+    // The end the user's view still stood on, or, not known which, the one
+    // whose picture fits.
+    const bool at_end = view_before == view_at_end, at_start = view_before == view_at_start;
+    const Reproduced& r = at_end ? same_end : at_start ? same_start : same_end.ok || !same_start.ok ? same_end : same_start;
+    const wchar_t* which = &r == &same_end ? L"終點" : L"起點";
+    if ((at_end || at_start) && r.tried && r.ok)
+      text += wformat(L"取景重現：錄影前 MSFS 的畫面還停在%ls的取景上，Cam 跑到%ls時畫面和它一致（差 %.1f、%.1f px）。\n", which, which,
+                      r.dx, r.dy);
+    else if ((at_end || at_start) && r.tried)
+      text += wformat(
+          L"注意：錄影前 MSFS 的畫面還停在%ls的取景上，但 Cam 跑到%ls時畫面和它不一樣（%ls）。取景沒有重現，這份先不要拿去合成，把 .json "
+          L"傳回來看。\n",
+          which, which, r.measured ? wformat(L"差 %.1f、%.1f px，相似度 %.2f、%.2f", r.dx, r.dy, r.qx, r.qy).c_str() : L"兩張對不起來");
+    else if (r.tried && r.ok)
+      text += wformat(L"取景重現：錄影前 MSFS 的畫面和 Cam 跑到%ls時一致（差 %.1f、%.1f px）；讀不到錄影前的鏡頭位置，只比了畫面。\n",
+                      which, r.dx, r.dy);
+    else
+      text += view_before == view_elsewhere
+                  ? L"取景重現：沒有驗（錄影前 MSFS 的畫面不在起點或終點的取景上）。記下終點後不要動鏡頭、直接開始錄，Cam 就會比對。\n"
+                  : L"取景重現：沒有驗到（讀不到錄影前的鏡頭位置，畫面也對不上起點或終點）。記下終點後不要動鏡頭、直接開始錄，再看一次。\n";
+    if (world_start >= 0 || world_end >= 0) {
+      const double worst = std::max(world_start, world_end);
+      text += wformat(L"MSFS 回報的鏡頭位置（世界座標）和記下時比：起點差 %ls、終點差 %ls%ls。\n",
+                      world_start >= 0 ? wformat(L"%.1f cm", world_start * 100).c_str() : L"（沒有）",
+                      world_end >= 0 ? wformat(L"%.1f cm", world_end * 100).c_str() : L"（沒有）",
+                      worst > 0.05 ? L"。注意：差超過 5 cm，飛機在記下之後動過，或取景沒有重現" : L"");
+    }
+  }
   if (response_measured) {
     text += wformat(L"延遲：送出新位置後第 %u", latency_least);
     if (latency_most != latency_least)
@@ -1200,6 +1393,7 @@ void MotionTake::run() {
       work.measure();
       work.record();
       // The camera back to the simulator before the files take their time.
+      work.holding = false;
       work.write(false);
       work.capture.close();
       text = work.write_files();

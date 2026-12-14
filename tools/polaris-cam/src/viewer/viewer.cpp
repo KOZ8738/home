@@ -2551,19 +2551,18 @@ std::wstring camera_addons() {
 // What has to be so before a take, and what MSFS's settings file says of it.
 // True when the user wants to go on.
 bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wstring& path, const std::wstring& addons, bool marks) {
-  const bool generated = motion::frame_generation_on(simulator), hdr = simulator.hdr == "1", other = !addons.empty();
+  // Frame Generation is refused before this dialog (hard stop). Checklist only
+  // restates that it is off when the settings file was found.
+  const bool hdr = simulator.hdr == "1", other = !addons.empty();
   std::wstring text = L"Polaris Cam 會接管 MSFS 主畫面的鏡頭，錄完還回去。\n";
   text += marks ? L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。記完終點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
                 : L"路徑：從選的那顆 Cam 鏡頭的位置出發，照 [motion] move／turn／zoom 走。\n";
   text += L"開始前請確認：\n\n";
-  text += L"1. 畫格生成（Frame Generation）要關：";
+  text += L"1. 畫格生成（Frame Generation）：";
   if (!simulator.found)
-    text += L"找不到 MSFS 的設定檔，請自己到「設定 > 一般 > 圖形」確認。";
-  else if (generated)
-    text += L"【還開著】設定檔寫 FrameGeneration " + widen(simulator.frame_generation.c_str(), simulator.frame_generation.size()) +
-            L"。請到「設定 > 一般 > 圖形」關掉 NVIDIA DLSS Frame Generation／FSR Frame Generation 再錄。";
+    text += L"找不到 MSFS 的設定檔，請自己到「設定 > 一般 > 圖形」確認是關的。";
   else
-    text += L"設定檔寫的是關閉。";
+    text += L"設定檔寫的是關閉（開著時 Cam 會直接拒絕開始）。";
   text += L"（DLSS 超解析度可以開。）\n";
   text += L"2. HDR 要關：";
   text += !simulator.found ? L"請自己確認。\n" : hdr ? L"【還開著】設定檔寫 HDR10 1，擷取到的顏色會不對。\n" : L"設定檔寫的是關閉。\n";
@@ -2578,9 +2577,9 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
   text += L"錄影前鏡頭會先左右、上下各擺一下（量延遲和方向），再走路徑。\n";
   if (!path.empty())
     text += L"\n設定檔：" + path + L"（MSFS 存設定時才更新）\n";
-  text += generated || hdr || other ? L"\n還有沒關的項目。仍然要開始嗎？" : L"\n要開始嗎？";
+  text += hdr || other ? L"\n還有沒關的項目。仍然要開始嗎？" : L"\n要開始嗎？";
   return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制測試",
-                     MB_YESNO | (generated || hdr || other ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+                     MB_YESNO | (hdr || other ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
 }
 // --- the path's ends from the simulator's own view -----------------------------------
 // 記下起點 and 記下終點: the user frames each end in MSFS with a camera of
@@ -2882,6 +2881,18 @@ void motion_command() {
        take.simulator.found ? take.simulator_settings_path.c_str() : L"(not found)", take.simulator.frame_generation.c_str(),
        take.simulator.anti_aliasing.c_str(), take.simulator.dlss_mode.c_str(), take.simulator.hdr.c_str(), take.simulator.windowed.c_str(),
        take.simulator.resolution.c_str());
+  if (motion::frame_generation_on(take.simulator)) {
+    const auto value = widen(take.simulator.frame_generation.c_str(), take.simulator.frame_generation.size());
+    motion_message(
+        L"畫格生成（Frame Generation）還開著，不能開始錄製。\n\n"
+        L"MSFS 的設定檔寫 FrameGeneration " +
+        value +
+        L"。\n請先到遊戲「設定 > 一般 > 圖形」關掉 NVIDIA DLSS Frame Generation／FSR Frame Generation，"
+        L"存檔後再試。\n（DLSS 超解析度可以開；關掉畫格生成後設定檔會寫 NONE。）\n\n設定檔：\n" +
+        take.simulator_settings_path);
+    note(L"motion: not started: FrameGeneration %ls (refused)", value.c_str());
+    return;
+  }
   if (confirm != 0 && !motion_checklist(take.simulator, take.simulator_settings_path, take.camera_addons, take.marks)) {
     note(L"motion: not started: the checklist was answered no");
     return;

@@ -270,6 +270,11 @@ class RemoteStream {
   // was kept of it let go. buffer has to outlive this, or be set to null first.
   void set_replay(replay::ReplayBuffer* buffer, unsigned mask);
   unsigned replay_mask() const noexcept { return replay_mask_.load(); }
+  // Motion control's take: no remote or replay H.264 while true (encoders close;
+  // the NVENC session is free for the take). False again restores ordinary
+  // capture on the next pictures. Does not change set_replay's mask.
+  void set_encoding_held(bool held) noexcept;
+  bool encoding_held() const noexcept { return encoding_held_.load(); }
   // Each pass of the window: the copies the GPU has made since, read without
   // waiting for the camera's next picture (which at 5 fps is 200 ms away).
   void poll(ID3D11Device* device, ID3D11DeviceContext* context);
@@ -411,6 +416,7 @@ class RemoteStream {
   std::atomic<bool> stop_{false};
   std::atomic<bool> encoders_stop_{false};  // the encoders' own: they outlive the connection while the replay needs them
   std::atomic<unsigned> replay_mask_{0};
+  std::atomic<bool> encoding_held_{false};  // motion take: no remote/replay encode
   std::atomic<std::uint64_t> heard_ms_{0};
   std::atomic<bool> auto_{false};
   std::atomic<unsigned> tickets_{0};

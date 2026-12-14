@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Polaris. GPL-3.0-only, like the Taxi Cam sources it is built with.
 #include "window_capture.hpp"
 #include <dwmapi.h>
+#ifndef DWMWA_CLOAKED
+#define DWMWA_CLOAKED 14
+#endif
 #include <dxgi1_2.h>
 #include <inspectable.h>
 #include <roapi.h>
@@ -193,7 +196,9 @@ bool WindowCapture::open(HWND window, bool has_adapter, LUID adapter, std::wstri
   capture::IDirect3D11CaptureFramePoolStatics2* pools = nullptr;
   hr = factory(L"Windows.Graphics.Capture.Direct3D11CaptureFramePool", &pools);
   if (SUCCEEDED(hr))
-    hr = pools->CreateFreeThreaded(s.winrt_device, ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized, 3, s.size,
+    // Five buffers: the take holds one while it copies to staging, and encode
+    // can take longer than a few presents; three overflowed under load.
+    hr = pools->CreateFreeThreaded(s.winrt_device, ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized, 5, s.size,
                                    &s.pool);
   drop(pools);
   if (SUCCEEDED(hr))
@@ -267,7 +272,7 @@ bool WindowCapture::next(CapturedPicture& out) {
   if (size.Width != s.size.Width || size.Height != s.size.Height) {
     s.size = size;
     if (size.Width >= 16 && size.Height >= 16)
-      s.pool->Recreate(s.winrt_device, ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized, 3, size);
+      s.pool->Recreate(s.winrt_device, ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized, 5, size);
   }
   return true;
 }
@@ -276,18 +281,29 @@ bool WindowCapture::client(unsigned width, unsigned height, D3D11_BOX& box) cons
   const HWND window = impl_->window;
   RECT client_area{}, frame{};
   POINT corner{};
+  BOOL cloaked = FALSE;
   if (!window || !IsWindow(window) || IsIconic(window) || !GetClientRect(window, &client_area) || client_area.right <= 0 ||
       client_area.bottom <= 0 || FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) ||
       !ClientToScreen(window, &corner))
     return false;
-  const unsigned left = corner.x > frame.left ? static_cast<unsigned>(corner.x - frame.left) : 0;
-  const unsigned top = corner.y > frame.top ? static_cast<unsigned>(corner.y - frame.top) : 0;
-  if (left >= width || top >= height)
+  // Cloaked (UWP / another desktop): capture still exists but is not the game view.
+  if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
     return false;
-  box.left = left;
-  box.top = top;
-  box.right = left + std::min(width - left, static_cast<unsigned>(client_area.right));
-  box.bottom = top + std::min(height - top, static_cast<unsigned>(client_area.bottom));
+  const long frame_w = frame.right - frame.left, frame_h = frame.bottom - frame.top;
+  if (frame_w <= 0 || frame_h <= 0)
+    return false;
+  // When the yellow capture border is present, ContentSize is larger than the
+  // DWM extended frame; the border sits outside the frame, roughly centred.
+  const long border_x = std::max(0L, (static_cast<long>(width) - frame_w) / 2);
+  const long border_y = std::max(0L, (static_cast<long>(height) - frame_h) / 2);
+  const long left = border_x + std::max(0L, corner.x - frame.left);
+  const long top = border_y + std::max(0L, corner.y - frame.top);
+  if (left >= static_cast<long>(width) || top >= static_cast<long>(height))
+    return false;
+  box.left = static_cast<UINT>(left);
+  box.top = static_cast<UINT>(top);
+  box.right = static_cast<UINT>(left + std::min(static_cast<long>(width) - left, static_cast<long>(client_area.right)));
+  box.bottom = static_cast<UINT>(top + std::min(static_cast<long>(height) - top, static_cast<long>(client_area.bottom)));
   box.front = 0;
   box.back = 1;
   return box.right > box.left && box.bottom > box.top;

@@ -1542,6 +1542,8 @@ bool RemoteStream::network_h264_locked(unsigned cam) const {
   return codecs_[cam] == Codec::h264 && state_.load() == State::connected && watchers_.load() > 0 && !unwatched_;
 }
 bool RemoteStream::h264_needed_locked(unsigned cam) const {
+  if (encoding_held_.load())
+    return false;
   return network_h264_locked(cam) || (codecs_[cam] == Codec::h264 && replay_on(cam) && replay_);
 }
 
@@ -1833,13 +1835,19 @@ bool RemoteStream::sending() const noexcept {
 }
 // Sent, or (H.264 only) kept for the replay.
 bool RemoteStream::capturing_locked(unsigned cam) const {
+  if (encoding_held_.load())
+    return false;
   return sending() || (replay_on(cam) && replay_ && options_.prefer_h264 && codecs_[cam] == Codec::h264);
 }
 bool RemoteStream::wants_frame(unsigned cam, std::uint64_t now) {
-  if (cam >= Cams || (!sending() && !replay_on(cam)))
+  if (cam >= Cams || encoding_held_.load() || (!sending() && !replay_on(cam)))
     return false;
   std::lock_guard lock(mutex_);
   return capturing_locked(cam) && wants_locked(cam, now);
+}
+void RemoteStream::set_encoding_held(bool held) noexcept {
+  encoding_held_.store(held);
+  wake_.notify_all();  // open encoders see h264_needed_locked false and close
 }
 
 bool RemoteStream::submit_bgra(unsigned cam,

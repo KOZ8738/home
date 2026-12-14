@@ -314,7 +314,9 @@ bool mux_mp4(const std::vector<MuxFrame>& frames, std::vector<unsigned char>& ou
       sps = frame_sps;
       pps = frame_pps;
     } else if ((!frame_sps.empty() && frame_sps != sps) || (!frame_pps.empty() && frame_pps != pps)) {
-      break;  // another encoder session: the clip ends before it
+      // A new encoder session mid-clip: truncating would leave the .mp4 shorter
+      // than the caller's log. Fail so the take can refuse to write a mismatch.
+      return fail("encoder parameter sets changed mid-clip");
     }
     const std::size_t before = mdat.size();
     for (const auto& unit : units) {

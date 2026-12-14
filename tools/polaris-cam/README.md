@@ -243,6 +243,11 @@ four bytes of the old message): the window never reads half of one and half of t
   the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
   changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
   block of its own.
+- 0.3.6: motion-control take fixes from review: each recorded picture waits until the capture is still (or aborts);
+  H.264 is drained and frame counts must match the log; SPS changes fail the take; camera status accepts both BOOL
+  packings; ABOVE_GROUND/INTERACTION flags are disabled; roll sign is verified; WGC client crop accounts for the yellow
+  border and cloak; remote/replay encoding is held during a take; the capture pool is deeper and releases before encode;
+  right-step sign uses camera yaw.
 - 0.3.5: motion control: a path between two views of the simulator's own camera (記下起點, 記下終點 in the system menu;
   "Motion control" above), ChasePlane looked for before a take, and a take that loses the camera stops and says who
   took it. The motion block is `Local\PolarisCam.Motion.3` (`Request.look`). A roll goes the short way round, as the yaw.

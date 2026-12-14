@@ -80,8 +80,8 @@ struct TakeSettings {
   double lead_seconds = 1, tail_seconds = 1;
   double from[PoseValues]{}, to[PoseValues]{};
   std::uint32_t ease = ease_in_out;
-  double slate_yaw = 3, slate_pitch = 2;                     // degrees, the turns the take measures with before it records; 0: not that one
-  unsigned settle = 0;                                       // pictures waited after each pose; 0: as measured
+  double slate_yaw = 3, slate_pitch = 2, slate_roll = 3;  // degrees; 0: skip that slate (roll verifies sign_roll)
+  unsigned settle = 0;                                    // pictures waited after each pose; 0: as measured
   double ground = std::numeric_limits<double>::quiet_NaN();  // metres below the reference point; not given: as SimConnect says
   DWORD process = 0;                                         // the simulator's
   bool has_adapter = false;
@@ -168,8 +168,8 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
     return false;
   }
   if (!std::isfinite(s.slate_yaw) || std::abs(s.slate_yaw) > MaximumSlate || !std::isfinite(s.slate_pitch) ||
-      std::abs(s.slate_pitch) > MaximumSlate) {
-    why = L"[motion] slate 和 slate_pitch 要在 -20 到 20 度之間。";
+      std::abs(s.slate_pitch) > MaximumSlate || !std::isfinite(s.slate_roll) || std::abs(s.slate_roll) > MaximumSlate) {
+    why = L"[motion] slate、slate_pitch、slate_roll 要在 -20 到 20 度之間。";
     return false;
   }
   if (s.settle > MaximumSettle) {

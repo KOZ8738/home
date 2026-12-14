@@ -2436,6 +2436,7 @@ struct MotionIni {
 constexpr MotionIni MotionDefaults[]{
     {L"camera", L"0"}, {L"seconds", L"5"},    {L"move", L"0,0,3"}, {L"turn", L"0,0,0"},  {L"zoom", L"1"},     {L"ease", L"1"},
     {L"lead", L"1"},   {L"tail", L"1"},       {L"fps", L"30"},     {L"height", L"1080"}, {L"slate", L"3"},    {L"slate_pitch", L"2"},
+    {L"slate_roll", L"3"},
     {L"settle", L"0"}, {L"ground", L""},      {L"confirm", L"1"},  {L"usercfg", L""},    {L"path", L"mount"}, {L"start", L""},
     {L"end", L""},     {L"start_world", L""}, {L"end_world", L""}};
 std::wstring motion_value(const wchar_t* key) {
@@ -2571,8 +2572,8 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
   text += L"5. MSFS 視窗不要最小化，錄影中不要改它的大小。輸出 1080p 需要視窗裡至少有 1920×1080 的畫面。\n";
   text += L"6. 別的鏡頭外掛要先停用：";
   text += other ? L"【偵測到 " + addons +
-                      L" 正在執行】它也會控制 MSFS 的鏡頭，兩邊會搶。請先停用它的鏡頭（或把它關掉）再錄；"
-                      L"錄影中鏡頭被拿走的話，Cam 會停下來並說明原因。\n\n"
+                      L" 正在執行】它也會控制 MSFS 的鏡頭，甚至只搶畫面、SimConnect 狀態仍顯示正常。請先停用它的鏡頭（或把它關掉）再錄；"
+                      L"錄影中鏡頭被拿走、或畫面一直不跟著姿勢靜止的話，Cam 會停下來並說明原因。\n\n"
                 : L"沒有偵測到 ChasePlane。\n\n";
   text += L"錄影前鏡頭會先左右、上下各擺一下（量延遲和方向），再走路徑。\n";
   if (!path.empty())
@@ -2806,13 +2807,14 @@ void motion_command() {
     return;
   }
   auto& s = app.settings;
-  double camera = 0, seconds = 0, zoom = 0, ease = 0, lead = 0, tail = 0, fps = 0, height = 0, slate = 0, slate_pitch = 0, settle = 0,
+  double camera = 0, seconds = 0, zoom = 0, ease = 0, lead = 0, tail = 0, fps = 0, height = 0, slate = 0, slate_pitch = 0, slate_roll = 0,
+         settle = 0,
          confirm = 0, move[3]{}, turn[3]{};
   if (!motion_numbers(L"camera", &camera, 1) || !motion_numbers(L"seconds", &seconds, 1) || !motion_numbers(L"move", move, 3) ||
       !motion_numbers(L"turn", turn, 3) || !motion_numbers(L"zoom", &zoom, 1) || !motion_numbers(L"ease", &ease, 1) ||
       !motion_numbers(L"lead", &lead, 1) || !motion_numbers(L"tail", &tail, 1) || !motion_numbers(L"fps", &fps, 1) ||
       !motion_numbers(L"height", &height, 1) || !motion_numbers(L"slate", &slate, 1) || !motion_numbers(L"slate_pitch", &slate_pitch, 1) ||
-      !motion_numbers(L"settle", &settle, 1) || !motion_numbers(L"confirm", &confirm, 1)) {
+      !motion_numbers(L"slate_roll", &slate_roll, 1) || !motion_numbers(L"settle", &settle, 1) || !motion_numbers(L"confirm", &confirm, 1)) {
     motion_message(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n" + ini_path());
     return;
   }
@@ -2839,6 +2841,7 @@ void motion_command() {
   take.ease = ease != 0 ? motion::ease_in_out : motion::ease_linear;
   take.slate_yaw = slate;
   take.slate_pitch = slate_pitch;
+  take.slate_roll = slate_roll;
   take.settle = static_cast<unsigned>(settle);
   const auto& m = s.mounts[feed];
   const double from[motion::PoseValues]{m[0], m[1], m[2], m[3], m[4], 0, m[5]};
@@ -2886,16 +2889,20 @@ void motion_command() {
   if (!motion_link.get())
     motion_link.open();
   std::wstring why;
+  // Free NVENC / GPU encode sessions used by remote + 落地重播 for the take.
+  remote_stream.set_encoding_held(true);
+  note(L"motion: remote and replay encoding held for the take");
   if (!motion_take.start(motion_link.get(), take, why)) {
+    remote_stream.set_encoding_held(false);
     motion_message(L"沒有開始：" + why);
     note(L"motion: not started: %ls", why.c_str());
     return;
   }
   if (take.marks) {
     note(
-        L"motion: take between the marked start and end (the simulator's own camera), %.2f s at %u fps, height %u, slates %.1f and %.1f "
+        L"motion: take between the marked start and end (the simulator's own camera), %.2f s at %u fps, height %u, slates %.1f/%.1f/%.1f "
         L"deg, settle %u",
-        seconds, take.fps, take.height, slate, slate_pitch, take.settle);
+        seconds, take.fps, take.height, slate, slate_pitch, slate_roll, take.settle);
     return;
   }
   note(
@@ -2928,6 +2935,8 @@ void motion_report() {
   bool ok = false;
   if (!motion_take.take_result(summary, ok, folder))
     return;
+  remote_stream.set_encoding_held(false);
+  note(L"motion: remote and replay encoding restored");
   note(L"motion: take %ls", ok ? L"written" : L"failed");
   for (std::size_t start = 0; start < summary.size();) {
     const auto end = summary.find(L'\n', start);

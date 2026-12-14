@@ -81,12 +81,18 @@ class H264Encoder {
   // One picture of the open size. What the encoder has finished (usually this
   // picture) is added to out. False when the encoder failed (a hardware error,
   // or it stopped answering): it is then closed and of no further use.
+  // When the encoder does not take the picture (MF_E_NOTACCEPTING) after short
+  // retries, false as well: the caller must not pretend a frame was made.
   bool encode_bgra(const unsigned char* bgra,
                    unsigned in_width,
                    unsigned in_height,
                    std::size_t stride,
                    std::uint64_t time_ms,
                    std::vector<EncodedFrame>& out);
+  // After the last encode_bgra: end the stream and take every picture still
+  // waiting (the asynchronous MFT keeps one or two). False on a hardware error.
+  // close() without drain drops those.
+  bool drain(std::vector<EncodedFrame>& out);
   // The NV12 the last picture became (Y rows, then UV rows), read back: for the test.
   bool last_nv12(std::vector<unsigned char>& out);
 

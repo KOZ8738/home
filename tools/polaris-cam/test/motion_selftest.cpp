@@ -380,6 +380,12 @@ HRESULT WINAPI fake_subscribe_status(HANDLE) {
   s.status_wanted = true;
   return S_OK;
 }
+HRESULT WINAPI fake_disable_flag(HANDLE, DWORD) {
+  auto& s = sim();
+  const std::lock_guard lock(s.mutex);
+  ++s.packet;
+  return S_OK;
+}
 Api fake_api() {
   Api api;
   api.open = fake_open;
@@ -395,6 +401,7 @@ Api fake_api() {
   api.camera_get = fake_get;
   api.camera_get_status = fake_get_status;
   api.camera_subscribe_status = fake_subscribe_status;
+  api.camera_disable_flag = fake_disable_flag;
   return api;
 }
 
@@ -813,7 +820,7 @@ void verify_session() {
   session.service(block, now);
   read_status(block, status);
   expect(fake.releases == 1 && fake.closes == 1 && !fake.acquired && status.state == bridge_idle && status.session == 0 && !session.busy(),
-         "a window silent for two seconds: the camera goes back and the connection is closed");
+         "a window silent past MotionStaleMs: the camera goes back and the connection is closed");
   // A new session after it, and its end when the window lets go.
   ask(8, 0, pose);
   session.service(block, now);

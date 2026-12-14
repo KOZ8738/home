@@ -831,14 +831,31 @@ bool H264Encoder::encode_bgra(const unsigned char* bgra,
       if (SUCCEEDED(status)) {
         --s.need_input;
         taken = true;
-      } else if (status != MF_E_NOTACCEPTING) {
+      } else if (status == MF_E_NOTACCEPTING) {
+        // Drain what is stuck, then try once more; silent drops misalign the log.
+        for (int round = 0; ok && round < 32; ++round) {
+          const int handled = s.pump(2, out);
+          ok = handled >= 0;
+          if (handled <= 0)
+            break;
+        }
+        if (ok && s.need_input) {
+          status = s.mft->ProcessInput(s.input_id, sample, 0);
+          if (SUCCEEDED(status)) {
+            --s.need_input;
+            taken = true;
+          }
+        }
+        if (ok && !taken)
+          ok = s.fail(L"encoder: not accepting pictures (MF_E_NOTACCEPTING)", MF_E_NOTACCEPTING);
+      } else {
         ok = s.fail(L"encoder: input", status);
       }
     }
     if (ok && taken) {
       // This picture's output, which at low latency comes within a few milliseconds.
       const std::size_t before = out.size();
-      const double wait_until = now_ms() + 40;
+      const double wait_until = now_ms() + 80;
       while (ok && out.size() == before && now_ms() < wait_until)
         ok = s.pump(wait_until - now_ms(), out) >= 0;
     }
@@ -860,7 +877,9 @@ bool H264Encoder::encode_bgra(const unsigned char* bgra,
         if (out.size() == before && s.stats.outputs == outputs)
           break;  // needs more input
       }
-    } else if (status != MF_E_NOTACCEPTING) {
+    } else if (status == MF_E_NOTACCEPTING) {
+      ok = s.fail(L"encoder: not accepting pictures (MF_E_NOTACCEPTING)", MF_E_NOTACCEPTING);
+    } else {
       ok = s.fail(L"encoder: input", status);
     }
   }
@@ -876,6 +895,52 @@ bool H264Encoder::encode_bgra(const unsigned char* bgra,
   const double took = now_ms() - began;
   s.stats.call_ms_total += took;
   s.stats.call_ms_max = std::max(s.stats.call_ms_max, took);
+  if (!ok || s.fatal) {
+    const std::wstring why = s.error;
+    close();
+    s.error = why;
+    return false;
+  }
+  return true;
+}
+
+bool H264Encoder::drain(std::vector<EncodedFrame>& out) {
+  auto& s = *impl_;
+  if (!s.open || s.fatal)
+    return false;
+  if (!s.mft)
+    return true;
+  HRESULT status = s.mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+  if (FAILED(status))
+    return s.fail(L"encoder: end of stream", status);
+  bool ok = true;
+  if (s.async) {
+    const double give_up = now_ms() + 1000;
+    while (ok && now_ms() < give_up) {
+      const int handled = s.pump(10, out);
+      ok = handled >= 0;
+      if (handled == 0 && !s.need_input) {
+        // No more events shortly: try ProcessOutput directly once more via pump.
+        const std::size_t before = out.size();
+        for (int round = 0; ok && round < 8; ++round) {
+          const int again = s.pump(5, out);
+          ok = again >= 0;
+          if (again <= 0)
+            break;
+        }
+        if (out.size() == before)
+          break;
+      }
+    }
+  } else {
+    for (int round = 0; ok && round < 16; ++round) {
+      const std::size_t before = out.size();
+      const auto outputs = s.stats.outputs;
+      ok = s.take_output(out);
+      if (out.size() == before && s.stats.outputs == outputs)
+        break;
+    }
+  }
   if (!ok || s.fatal) {
     const std::wstring why = s.error;
     close();

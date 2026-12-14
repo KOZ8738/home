@@ -147,9 +147,10 @@ struct MotionTake::Work {
 
   // What was found before recording.
   Response arrival;
-  Slate slates[3];  // yaw, pitch, a step to the right
-  bool yaw_field_tried = false, yaw_field_changed = false, yaw_reversed = false, pitch_reversed = false, x_reversed = false;
-  bool yaw_verified = false, pitch_verified = false, x_verified = false;
+  Slate slates[4];  // yaw, pitch, a step to the right, roll
+  bool yaw_field_tried = false, yaw_field_changed = false, yaw_reversed = false, pitch_reversed = false, x_reversed = false,
+       roll_reversed = false;
+  bool yaw_verified = false, pitch_verified = false, x_verified = false, roll_verified = false;
   const char* x_by = "none";
   double x_step = 0;  // metres to the right the simulator said the camera went for 1 m asked
   unsigned fov_axis = fov_axes;
@@ -357,21 +358,25 @@ struct MotionTake::Work {
 
   // --- a picture's pixels ----------------------------------------------------------
   // The recorded part of a picture: its look, and (when asked) the .mp4's pixels.
-  void see(const CapturedPicture& p, Look& look, std::vector<unsigned char>* pixels) {
+  // The WGC frame is released as soon as the GPU copy is queued so the pool
+  // can take new presents while Map / encode run.
+  void see(CapturedPicture& p, Look& look, std::vector<unsigned char>* pixels) {
     D3D11_BOX box{};
     if (!capture.client(p.width, p.height, box))
-      throw Stop{L"MSFS 的視窗不見了或被最小化了。"};
+      throw Stop{L"MSFS 的視窗不見了、被最小化了，或被系統隱藏（cloak）了。"};
     if (box.right - box.left != view_width || box.bottom - box.top != view_height)
-      throw Stop{L"MSFS 的視窗大小在錄影中變了，這份沒有寫檔。"};
+      throw Stop{L"MSFS 的視窗大小在錄影中變了（或標題列／邊框和擷取對不上），這份沒有寫檔。請固定視窗大小後重錄。"};
     box.left += crop.x;
     box.top += crop.y;
     box.right = box.left + crop.width;
     box.bottom = box.top + crop.height;
     capture.context()->CopySubresourceRegion(staging, 0, 0, 0, 0, p.texture, 0, &box);
+    capture.release();
+    p.texture = nullptr;
     D3D11_MAPPED_SUBRESOURCE mapped{};
     const HRESULT hr = capture.context()->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
     if (FAILED(hr))
-      throw Stop{wformat(L"畫面讀不回來（0x%08lX）。", static_cast<unsigned long>(hr))};
+      throw Stop{wformat(L"畫面讀不回來（0x%08lX）。顯示記憶體不夠或裝置重設了？", static_cast<unsigned long>(hr))};
     const auto* data = static_cast<const unsigned char*>(mapped.pData);
     look_at(data, crop.width, crop.height, mapped.RowPitch, look);
     if (pixels)
@@ -632,9 +637,11 @@ struct MotionTake::Work {
     Slate& yaw = slates[0];
     Slate& pitch = slates[1];
     Slate& right = slates[2];
+    Slate& roll = slates[3];
     yaw.name = "yaw";
     pitch.name = "pitch";
     right.name = "right";
+    roll.name = "roll";
     if (settings.slate_yaw != 0) {
       slate(yaw, start, pose_yaw, settings.slate_yaw, false);
       // The picture did not go sideways as a turn would: the yaw may be in the
@@ -728,10 +735,14 @@ struct MotionTake::Work {
         }
       }
       if (!x_verified && right.shift_ok && std::abs(right.shift) >= 1.5) {
-        // A step to the right moves everything in the picture to the left.
+        // A step to aircraft-right: looking forward (yaw ≈ 0) the picture moves
+        // left; looking aft (yaw ≈ ±180) it moves right. Without that, a take
+        // that starts facing backwards flips sign_x the wrong way.
         x_verified = true;
         x_by = "picture";
-        x_reversed = right.shift * asked_step > 0;
+        const double facing = std::cos(start[pose_yaw] * 3.14159265358979323846 / 180.0);
+        const double expect = facing >= 0 ? -1.0 : 1.0;  // screen shift / asked_step when sign_x is right
+        x_reversed = right.shift * asked_step * expect < 0;
       }
       if (x_reversed) {
         convention.sign_x = -convention.sign_x;
@@ -745,6 +756,43 @@ struct MotionTake::Work {
                      two = std::abs(wrap180(status.in_world.data.pbh[2] - expected));
         heading_field = std::min(one, two) > 3 ? 0 : one < two ? 1 : 2;
       }
+    }
+    if (settings.slate_roll != 0) {
+      // Positive roll = camera right side down. Verify sign_roll from the
+      // picture (Pbh read-back uses the same convention we wrote, so it cannot
+      // tell a flipped sign apart).
+      roll.planned = true;
+      roll.amount = settings.slate_roll;
+      double turned[PoseValues];
+      std::copy(start, start + PoseValues, turned);
+      turned[pose_roll] = wrap180(turned[pose_roll] + roll.amount);
+      if (!valid_pose(turned)) {
+        turned[pose_roll] = wrap180(start[pose_roll] - roll.amount);
+        roll.amount = -roll.amount;
+      }
+      const Look before = rest;
+      const Watched there = watch(turned, MostWatched);
+      const Watched back = watch(start, MostWatched);
+      roll.there = there.response;
+      roll.back = back.response;
+      roll.there_ms = there.first_ms;
+      roll.back_ms = back.first_ms;
+      roll.done = true;
+      double sense = 0, quality = 0;
+      if (there.response.changed && roll_sense(before, there.last, sense, quality)) {
+        roll.shift_ok = true;
+        roll.shift = sense;
+        roll.quality = quality;
+        roll_verified = true;
+        // Correct sign_roll: sense and amount share a sign (right goes down).
+        if (sense * roll.amount < 0) {
+          roll_reversed = true;
+          convention.sign_roll = -convention.sign_roll;
+          restart(start);
+          watch(start, QuietWatched);
+        }
+      }
+      (void)back;
     }
     // The latency and the settling, from every turn that showed.
     std::vector<unsigned> firsts, stills;
@@ -782,45 +830,95 @@ struct MotionTake::Work {
     watch(start, QuietWatched);
   }
 
+  void collect_encoded(std::vector<remote::EncodedFrame>& out) {
+    for (auto& frame : out) {
+      const auto found = by_time.find(frame.time_ms);
+      if (found == by_time.end())
+        continue;
+      encoded.push_back({std::move(frame.data), frame.key, found->second});
+      by_time.erase(found);  // each pose maps to one bitstream picture
+    }
+  }
   void record() {
     const std::uint32_t pictures = path_pictures(path);
     std::vector<unsigned char> pixels;
     rows.reserve(pictures);
+    // Quiet like judge_response: a few consecutive still pictures after settle.
+    const double quiet = 2 * noise + 0.05;
+    constexpr unsigned StillNeed = 3;
+    constexpr unsigned ExtraMost = 90;
+    constexpr unsigned GrabRetries = 2;
     for (std::uint32_t n = 0; n < pictures; ++n) {
       take.say(wformat(L"運動控制：錄影中 %u / %u", n + 1, pictures));
       Row row;
       row.index = n;
       pose_at(path, n, row.pose, row.phase);
       retries = 0;
-      send(row.pose);
-      std::uint32_t at = step;
+      unsigned grab = 0;
+      Look look;
       unsigned count = 0;
-      Look previous, look;
-      bool have_previous = false;
-      for (;;) {
-        follow();
-        if (step != at) {
-          at = step;
-          count = 0;
-          have_previous = false;
-        }
-        CapturedPicture p;
-        if (!after(p)) {
-          nap();
-          continue;
-        }
-        ++count;
-        const bool there = !confirm || (given.confirmed && p.time_us > given.confirm_us);
-        if (count >= settle && there) {
+      bool accepted = false;
+      for (; !accepted; ++grab) {
+        if (grab > GrabRetries)
+          throw Stop{wformat(
+              L"第 %u 張：等了多輪畫面仍不靜止（DLSS／TAA／雲／畫格生成，或鏡頭被別的外掛搶畫面）。這份沒有寫檔。", n + 1)};
+        if (grab)
+          take.say(wformat(L"運動控制：第 %u 張畫面不靜止，重抓（%u）", n + 1, grab));
+        send(row.pose);
+        std::uint32_t at = step;
+        count = 0;
+        unsigned still_run = 0;
+        Look previous;
+        bool have_previous = false;
+        for (;;) {
+          follow();
+          if (step != at) {
+            at = step;
+            count = 0;
+            still_run = 0;
+            have_previous = false;
+          }
+          CapturedPicture p;
+          if (!after(p)) {
+            nap();
+            continue;
+          }
+          ++count;
+          const bool there = !confirm || (given.confirmed && p.time_us > given.confirm_us);
+          if (!there) {
+            nap();
+            continue;
+          }
+          if (count < settle) {
+            if (count + 1 >= settle) {
+              see(p, previous, nullptr);
+              have_previous = true;
+              still_run = 0;
+            }
+            continue;
+          }
+          // Past settle: always take pixels so a quiet run can be encoded as-is.
           see(p, look, &pixels);
-          row.still = have_previous ? difference(look, previous) : -1;
           row.picture_us = p.time_us;
-          break;
-        }
-        if (count + 1 >= settle) {
-          see(p, previous, nullptr);
+          if (have_previous) {
+            const double delta = difference(look, previous);
+            row.still = delta;
+            still_run = delta <= quiet ? still_run + 1 : 0;
+          } else {
+            row.still = -1;
+            still_run = 0;
+          }
+          previous = look;
           have_previous = true;
+          if (still_run >= StillNeed) {
+            accepted = true;
+            break;
+          }
+          if (count >= settle + ExtraMost)
+            break;
         }
+        if (!accepted)
+          ++retries;
       }
       if (n == 0)
         first_look = look;
@@ -840,17 +938,29 @@ struct MotionTake::Work {
       rows.push_back(row);
       const auto time_ms = static_cast<std::uint64_t>(std::llround(n * 1000.0 / settings.fps));
       by_time[time_ms] = index;
+      write(true);  // do not let MotionStaleMs drop the camera during encode
       std::vector<remote::EncodedFrame> out;
       if (!encoder.encode_bgra(pixels.data(), out_width, out_height, std::size_t{out_width} * 4, time_ms, out)) {
         ++encode_failures;
         encoder_error = encoder.last_error();
         throw Stop{L"H.264 編碼器壞了：" + encoder_error};
       }
-      for (auto& frame : out)
-        if (const auto found = by_time.find(frame.time_ms); found != by_time.end())
-          encoded.push_back({std::move(frame.data), frame.key, found->second});
+      collect_encoded(out);
+      write(true);
     }
+    std::vector<remote::EncodedFrame> tail;
+    if (!encoder.drain(tail)) {
+      encoder_error = encoder.last_error();
+      throw Stop{L"H.264 編碼器收尾失敗：" + encoder_error};
+    }
+    collect_encoded(tail);
     encoder.close();
+    if (encoded.size() != rows.size())
+      throw Stop{wformat(L"編碼張數（%zu）和記錄列（%zu）對不上：有畫面沒編進去或編碼器掉張。這份沒有寫檔。", encoded.size(),
+                         rows.size())};
+    for (std::size_t i = 0; i < encoded.size(); ++i)
+      if (encoded[i].row != i)
+        throw Stop{wformat(L"編碼順序錯了（第 %zu 張對到記錄列 %zu）。這份沒有寫檔。", i, encoded[i].row)};
   }
 
   std::wstring write_files();
@@ -901,11 +1011,12 @@ std::wstring MotionTake::Work::write_files() {
   std::vector<unsigned char> mp4;
   replay::MuxResult muxed;
   std::string mux_error;
-  if (!replay::mux_mp4(frames, mp4, &muxed, &mux_error) || !replay::write_file_atomic(stem + L".mp4", mp4.data(), mp4.size()))
-    throw Stop{L"MP4 寫不出來：" + widen(mux_error)};
-  // mux_mp4 ends a clip where the encoder's parameter sets change: the log
-  // has as many lines as the .mp4 has pictures.
-  const std::size_t count = std::min(encoded.size(), muxed.samples);
+  if (!replay::mux_mp4(frames, mp4, &muxed, &mux_error))
+    throw Stop{L"MP4 做不出來：" + widen(mux_error)};
+  if (muxed.samples != encoded.size())
+    throw Stop{wformat(L"MP4 樣品數（%zu）和編碼張數（%zu）對不上。這份沒有寫檔。", muxed.samples, encoded.size())};
+  const std::size_t count = encoded.size();
+  // .mp4 stays in memory until .csv and .json are ready: one commit of three files.
 
   // Each line's camera: as given, and as the simulator read it back in the
   // world (its heading in Pbh's field `field`).
@@ -1052,8 +1163,6 @@ std::wstring MotionTake::Work::write_files() {
     retried += row.retries ? 1 : 0;
     waited_most = std::max(waited_most, row.waited);
   }
-  if (!replay::write_file_atomic(stem + L".csv", csv.data(), csv.size()))
-    throw Stop{L"記錄檔寫不出來：" + stem + L".csv"};
   const double still_median = median(stills), still_most_seen = stills.empty() ? 0 : *std::max_element(stills.begin(), stills.end());
 
   // The take, for Blender and for a report.
@@ -1103,7 +1212,7 @@ std::wstring MotionTake::Work::write_files() {
       noise, noise_most);
   json += "    \"arrival\": " + response_json(arrival, 0) + ",\n";
   json += "    \"yaw\": " + slate_json(slates[0]) + ",\n    \"pitch\": " + slate_json(slates[1]) +
-          ",\n    \"right\": " + slate_json(slates[2]) + "},\n";
+          ",\n    \"right\": " + slate_json(slates[2]) + ",\n    \"roll\": " + slate_json(slates[3]) + "},\n";
   json += format(
       "  \"recorded\": {\"still_median\": %.4f, \"still_most\": %.4f, \"waited_pictures_most\": %u, \"unconfirmed\": %u, \"given_again\": "
       "%u, "
@@ -1117,10 +1226,10 @@ std::wstring MotionTake::Work::write_files() {
       "%s, "
       "\"yaw_field_changed\": %s, \"yaw_reversed\": %s, \"pitch_verified\": %s, \"pitch_reversed\": %s, \"x_verified\": %s, \"x_by\": "
       "\"%s\", "
-      "\"x_reversed\": %s, \"x_step\": %.4f, \"roll_verified\": false, \"world_heading_field\": %u},\n",
+      "\"x_reversed\": %s, \"x_step\": %.4f, \"roll_verified\": %s, \"roll_reversed\": %s, \"world_heading_field\": %u},\n",
       convention.sign_x, convention.sign_pitch, convention.sign_yaw, convention.sign_roll, convention.yaw_field, truth(yaw_verified),
       truth(yaw_field_changed), truth(yaw_reversed), truth(pitch_verified), truth(pitch_reversed), truth(x_verified), x_by,
-      truth(x_reversed), x_step, heading_field);
+      truth(x_reversed), x_step, truth(roll_verified), truth(roll_reversed), heading_field);
   json += format(
       "  \"camera\": {\"acquired\": %u, \"game_controlled\": %u, \"status_packets\": %u, \"exceptions\": %u, \"camera_exceptions\": %u, "
       "\"last_exception\": %u, \"sets\": %llu, \"confirm\": %s, \"confirm_tried\": %s,\n    \"given\": %s,\n    \"read\": %s},\n",
@@ -1174,8 +1283,18 @@ std::wstring MotionTake::Work::write_files() {
   json += format("  \"aircraft_moved\": {\"max_m\": %.4f, \"max_deg\": %.4f, \"on_ground\": %s},\n", moved_m, moved_deg,
                  truth(reference->aircraft.on_ground != 0));
   json += "  \"encoder\": \"" + escape(utf8(encoder_name)) + "\"\n}\n";
-  if (!replay::write_file_atomic(stem + L".json", json.data(), json.size()))
-    throw Stop{L"take 的 .json 寫不出來。"};
+  // All three names together: if any write fails, remove what landed so a
+  // half take is never left beside a complete one.
+  const auto forget = [&] {
+    DeleteFileW((stem + L".mp4").c_str());
+    DeleteFileW((stem + L".csv").c_str());
+    DeleteFileW((stem + L".json").c_str());
+  };
+  if (!replay::write_file_atomic(stem + L".mp4", mp4.data(), mp4.size()) || !replay::write_file_atomic(stem + L".csv", csv.data(), csv.size()) ||
+      !replay::write_file_atomic(stem + L".json", json.data(), json.size())) {
+    forget();
+    throw Stop{L"檔案寫不完全（磁碟滿了？），.mp4／.csv／.json 都沒有留下半成品。"};
+  }
 
   // What the window says.
   std::wstring text =
@@ -1221,14 +1340,12 @@ std::wstring MotionTake::Work::write_files() {
       text += wformat(L"畫面到第 %u 張之後才完全不再變（DLSS／TAA 的累積）。", still_most);
     else
       text += L"畫面一直在變，量不出什麼時候靜止（雲、動畫，或底片顆粒）。";
-    if (settle > latency_most)
-      text += wformat(L"\n每個位置等 %u 張才擷取%ls，所以影片第 N 張和記錄檔第 N 行是同一個位置。\n", settle,
-                      settings.settle ? L"（[motion] settle 指定）" : L"");
-    else
-      text += wformat(L"\n注意：每個位置只等 %u 張就擷取（[motion] settle 指定），比量到的延遲還短，畫面會落後記錄檔。這份不要拿去合成。\n",
-                      settle);
+    text += wformat(
+        L"\n每個位置至少等 %u 張，並確認連續幾張畫面已靜止才擷取%ls；不靜止會延長或重抓，始終不靜止則中止。影片第 N 張和記錄檔第 N "
+        L"行是同一個位置。\n",
+        settle, settings.settle ? L"（[motion] settle 指定下限）" : L"");
   } else {
-    text += wformat(L"延遲：沒有量（拍板都關了）。每個位置等 %u 張才擷取。\n", settle);
+    text += wformat(L"延遲：沒有量（拍板都關了）。每個位置至少等 %u 張，並確認畫面靜止才擷取。\n", settle);
   }
   if (confirm)
     text += unconfirmed || retried ? wformat(L"讀回確認：%u 張沒有確認到位、%u 張重送過。\n", unconfirmed, retried)
@@ -1255,6 +1372,8 @@ std::wstring MotionTake::Work::write_files() {
     fixes += L"俯仰正負號反過來；";
   if (x_reversed)
     fixes += L"左右位置正負號反過來；";
+  if (roll_reversed)
+    fixes += L"側傾正負號反過來；";
   std::wstring unverified;
   if (settings.slate_yaw == 0 || !yaw_verified)
     unverified += L"航向 ";
@@ -1279,16 +1398,21 @@ std::wstring MotionTake::Work::write_files() {
         residual, heading_off, pitch_off, bank_off);
   } else
     text += L"MSFS 沒有讀回世界座標的鏡頭位置，記錄檔照送出的位置寫（沒有第二份可以對）。\n";
-  if (generated_measured)
+  if (generated_set)
+    text += L"注意：MSFS 的設定檔寫著畫格生成是開的（FrameGeneration " + widen(settings.simulator.frame_generation) +
+            L"）。請關掉再錄；開著時畫面與記錄容易對不齊。\n";
+  else if (generated_measured)
     text += wformat(L"注意：畫格生成看起來是開的（視窗每秒 %.0f 張、MSFS 每秒只畫 %.0f 張）。關掉 Frame Generation 再錄。\n", captured_fps,
                     simulator_fps);
-  else if (generated_set && ratio == 0)
-    text += L"注意：MSFS 的設定檔寫著畫格生成是開的（FrameGeneration " + widen(settings.simulator.frame_generation) +
-            L"），這次量不到實際張數。關掉再錄。\n";
-  else if (ratio > 0)
-    text += wformat(L"畫格生成：關著（視窗每秒 %.0f 張、MSFS 每秒畫 %.0f 張）。\n", captured_fps, simulator_fps);
+  else if (ratio > 0 && every_picture)
+    text += wformat(L"畫格生成：關著（視窗每秒 %.0f 張、MSFS 每秒畫 %.0f 張；每張 present 都有擷取）。\n", captured_fps, simulator_fps);
+  else if (ratio > 0 && !every_picture)
+    text += wformat(
+        L"畫格生成：比值看起來正常（視窗每秒 %.0f、MSFS 每秒 %.0f），但此 Windows 擷取有約 60 fps 上限，無法單靠比值排除畫格生成；請以設定檔為準"
+        L"。\n",
+        captured_fps, simulator_fps);
   else
-    text += L"畫格生成：量不到（MSFS 沒有回報它畫了幾張），請自己確認是關的。\n";
+    text += L"畫格生成：量不到（MSFS 沒有回報幀數，或擷取被 VSync／60 fps 上限限制），請自己確認是關的。\n";
   if (settings.simulator.hdr == "1")
     text += L"注意：MSFS 的 HDR10 是開的，擷取到的顏色會不對。關掉 HDR 再錄。\n";
   if (stills.size() > 2 && still_most_seen > std::max(4 * noise + 0.3, 3 * still_median + 0.3))

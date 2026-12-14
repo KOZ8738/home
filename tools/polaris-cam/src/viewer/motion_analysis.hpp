@@ -88,6 +88,34 @@ inline double median(std::vector<double> values) noexcept {
   std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2), values.end());
   return values[values.size() / 2];
 }
+// Sense of a roll in the picture: right-half luma centre-of-mass row minus the
+// left half's, after − before. Positive roll (camera right side down) moves
+// the right half down relative to the left → sense > 0 when the sign matches.
+inline bool roll_sense(const Look& before, const Look& after, double& sense, double& quality) noexcept {
+  sense = 0;
+  quality = 0;
+  if (before.thumb_width < 4 || before.thumb_height < 2 || before.thumb.size() != after.thumb.size() ||
+      before.thumb_width != after.thumb_width || before.thumb_height != after.thumb_height || !before.samples)
+    return false;
+  const auto com_y = [](const Look& look, unsigned x0, unsigned x1) {
+    double mass = 0, y_mass = 0;
+    for (unsigned ty = 0; ty < look.thumb_height; ++ty) {
+      const std::uint32_t* row = look.thumb.data() + std::size_t{ty} * look.thumb_width;
+      for (unsigned tx = x0; tx < x1; ++tx) {
+        const double m = row[tx];
+        mass += m;
+        y_mass += m * ty;
+      }
+    }
+    return mass > 0 ? y_mass / mass : look.thumb_height * 0.5;
+  };
+  const unsigned mid = before.thumb_width / 2;
+  const double d_left = com_y(after, 0, mid) - com_y(before, 0, mid);
+  const double d_right = com_y(after, mid, before.thumb_width) - com_y(before, mid, before.thumb_width);
+  sense = d_right - d_left;
+  quality = std::min(1.0, std::abs(sense) / 2.0);
+  return std::abs(sense) >= 0.12;
+}
 
 // --- how the pictures answer a new pose ---------------------------------------------
 // The pictures that came after a pose was given, in order: each one's

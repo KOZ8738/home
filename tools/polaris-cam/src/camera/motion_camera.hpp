@@ -45,7 +45,10 @@ inline void bridge_heartbeat(std::uint64_t now_ms) noexcept {
     block->bridge_heartbeat_ms = now_ms;
 }
 // A window that stopped writing has let the camera go.
-inline constexpr std::uint64_t MotionStaleMs = 2000;
+// The window's heartbeat: long enough for one heavy encode (4K read-back +
+// H.264) without the bridge releasing the camera mid-picture. The take also
+// refreshes the heartbeat around each encode.
+inline constexpr std::uint64_t MotionStaleMs = 8000;
 
 // SimConnect's client, as the simulator ships it (SimConnect_internal.dll).
 struct Api {
@@ -63,7 +66,12 @@ struct Api {
   HRESULT(WINAPI* camera_get)(HANDLE, DWORD) = nullptr;
   HRESULT(WINAPI* camera_get_status)(HANDLE) = nullptr;        // optional
   HRESULT(WINAPI* camera_subscribe_status)(HANDLE) = nullptr;  // optional
+  HRESULT(WINAPI* camera_enable_flag)(HANDLE, DWORD) = nullptr;   // optional
+  HRESULT(WINAPI* camera_disable_flag)(HANDLE, DWORD) = nullptr;  // optional
 };
+// SIMCONNECT_CAMERA_FLAG: leave both off so MSFS does not lift the camera
+// above the ground/buildings or enable click interactions while we drive it.
+inline constexpr DWORD CameraFlagInteraction = 0x01, CameraFlagAboveGround = 0x02;
 // The simulator's own client: already in the process (Taxi Cam's telemetry
 // loaded it), or from beside the simulator's image.
 inline bool load_simconnect(Api& api) noexcept {
@@ -94,6 +102,8 @@ inline bool load_simconnect(Api& api) noexcept {
   api.camera_get_status = reinterpret_cast<decltype(api.camera_get_status)>(reinterpret_cast<void*>(find("SimConnect_CameraGetStatus")));
   api.camera_subscribe_status =
       reinterpret_cast<decltype(api.camera_subscribe_status)>(reinterpret_cast<void*>(find("SimConnect_SubscribeToCameraStatusUpdate")));
+  api.camera_enable_flag = reinterpret_cast<decltype(api.camera_enable_flag)>(reinterpret_cast<void*>(find("SimConnect_CameraEnableFlag")));
+  api.camera_disable_flag = reinterpret_cast<decltype(api.camera_disable_flag)>(reinterpret_cast<void*>(find("SimConnect_CameraDisableFlag")));
   return api.open && api.close && api.dispatch && api.define && api.request && api.subscribe && api.camera_acquire && api.camera_release &&
          api.camera_set && api.camera_get;
 }
@@ -263,6 +273,11 @@ class CameraSession {
         return;
       }
       asked_ = true;
+      // Default flags can lift the camera above the ground near terrain, or
+      // let the sim steal the view for interactions: turn both off while we
+      // hold the camera (SimConnect_CameraDisableFlag, after acquire).
+      if (api_.camera_disable_flag)
+        camera_call(api_.camera_disable_flag(session_, CameraFlagInteraction | CameraFlagAboveGround));
     }
     if (api_.camera_get_status)
       camera_call(api_.camera_get_status(session_));
@@ -376,9 +391,17 @@ class CameraSession {
         to.qpc_us = qpc_us();
         to.id = id;
         ++to.count;
-      } else if (camera_id(id) && bytes == 20) {
+      } else if (camera_id(id) && bytes >= 16 && bytes <= 24) {
+        // SIMCONNECT_RECV_CAMERA_STATUS: dwSize/version/id (12) + acquiredState
+        // (DWORD) + bGameControlled. MSVC BOOL is 4 bytes (total 20); a packed
+        // bool is 1 byte (total 17). Accept both so status is not ignored.
         s_.acquired = head[3];
-        s_.game_controlled = head[4];
+        if (bytes >= 20)
+          s_.game_controlled = head[4] ? 1u : 0u;
+        else if (bytes >= 17)
+          s_.game_controlled = body[16] ? 1u : 0u;
+        else
+          s_.game_controlled = 0;
         s_.status_id = id;
         ++s_.status_packets;
       } else if (id > RecvObjectData || id == 5 || id == 6) {

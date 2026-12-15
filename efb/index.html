@@ -2,6 +2,8 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}body{margin:0;font:14px system-ui}img{max-width:100%}[hidden]{display:none!important}/* touch screens (an iPad too): fields at 16px, or Safari zooms in on them and the fixed shell clips */
 @media (pointer:coarse){input[type=text],input[type=number],input[type=time],input[type=url],input[type=search],input[type=email],input[type=password],textarea,select{font-size:16px!important}}
 </style>
+<script>/* iPhone / iPad Home Screen web app: html.pwa-ios before the first paint (the same test as fit() in the app, which keeps it up to date) */
+(function(){try{var n=navigator,ios=/iPhone|iPod|iPad/.test(n.userAgent)||(/Mac/.test(n.platform||"")&&n.maxTouchPoints>1),sa=n.standalone===true||(window.matchMedia&&matchMedia("(display-mode: standalone)").matches);if(ios&&sa)document.documentElement.classList.add("pwa-ios")}catch(e){}})();</script>
 <title>Polaris Airways EFB</title>
 <meta name="theme-color" content="#1A6772">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -10,8 +12,8 @@
 <meta name="apple-mobile-web-app-title" content="Polaris EFB">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="efb-build" content="1213.1840">
-<link rel="preload" href="app-1213.1840.js" as="script">
+<meta name="efb-build" content="1213.2005">
+<link rel="preload" href="app-1213.2005.js" as="script">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preconnect" href="https://efb-api.koz8738.com" crossorigin>
@@ -112,18 +114,22 @@ button,input,select,textarea{font:inherit;color:inherit}
 .desk,.ipad{height:100%}
 .screen{position:relative;width:100%;height:100%;overflow:hidden;container-type:size;container-name:screen;background:var(--wp0)}
 .cam,.homebutton{display:none}
+/* the desktop's iPad frame (a fine pointer and a big window). Dec 2026: every desk-frame rule (here and below, and the
+   Map's in the app) is kept out of the iPhone / iPad Home Screen app, html.pwa-ios: an iPad with a Magic Keyboard,
+   trackpad or mouse can match (pointer:fine) too and lost the Dynamic Island's clearance. :where() adds no specificity,
+   so on a desktop these rules win and lose exactly as before. */
 @media (pointer:fine) and (min-width:1100px) and (min-height:760px){
-  body{background:var(--desk)}
-  body::before{background:var(--desk)}
-  .desk{display:grid;place-items:center;padding:24px}
-  .ipad{height:auto;position:relative;padding:30px 72px;background:#1C1E20;border-radius:46px;box-shadow:0 0 0 2px #3A3D41,0 0 0 3px #111,0 30px 70px rgba(0,0,0,.35)}
-  .screen{width:min(1180px,calc(100vw - 200px),calc((100vh - 110px) * 4 / 3));height:auto;aspect-ratio:4/3;border-radius:6px}
-  .cam{display:block;position:absolute;left:32px;top:50%;width:9px;height:9px;margin-top:-4px;border-radius:50%;background:#2B3034;box-shadow:inset 0 0 0 2px #23272A}
-  .homebutton{display:block;position:absolute;right:16px;top:50%;width:42px;height:42px;margin-top:-21px;border-radius:50%;border:2px solid #3E4246;background:#17191B;cursor:pointer}
-  .homebutton:active{background:#0E0F10}
-  .homeind{display:none!important}
-  .screen{--sbh:26px}
-  .statusbar{display:flex!important}
+  :where(html:not(.pwa-ios)) body{background:var(--desk)}
+  :where(html:not(.pwa-ios)) body::before{background:var(--desk)}
+  :where(html:not(.pwa-ios)) .desk{display:grid;place-items:center;padding:24px}
+  :where(html:not(.pwa-ios)) .ipad{height:auto;position:relative;padding:30px 72px;background:#1C1E20;border-radius:46px;box-shadow:0 0 0 2px #3A3D41,0 0 0 3px #111,0 30px 70px rgba(0,0,0,.35)}
+  :where(html:not(.pwa-ios)) .screen{width:min(1180px,calc(100vw - 200px),calc((100vh - 110px) * 4 / 3));height:auto;aspect-ratio:4/3;border-radius:6px}
+  :where(html:not(.pwa-ios)) .cam{display:block;position:absolute;left:32px;top:50%;width:9px;height:9px;margin-top:-4px;border-radius:50%;background:#2B3034;box-shadow:inset 0 0 0 2px #23272A}
+  :where(html:not(.pwa-ios)) .homebutton{display:block;position:absolute;right:16px;top:50%;width:42px;height:42px;margin-top:-21px;border-radius:50%;border:2px solid #3E4246;background:#17191B;cursor:pointer}
+  :where(html:not(.pwa-ios)) .homebutton:active{background:#0E0F10}
+  :where(html:not(.pwa-ios)) .homeind{display:none!important}
+  :where(html:not(.pwa-ios)) .screen{--sbh:26px}
+  :where(html:not(.pwa-ios)) .statusbar{display:flex!important}
 }
 
 /* status bar */
@@ -180,13 +186,16 @@ button,input,select,textarea{font:inherit;color:inherit}
 .rem-l li{display:flex;align-items:center;gap:7px;padding:4px 0;border-bottom:.5px solid var(--wg-line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rem-l li:last-child{border-bottom:0}
 .rem-l i{width:12px;height:12px;flex:none;border-radius:50%;border:1.5px solid var(--wg-sub)}
-.w-cal{flex-direction:row;gap:14px}
-.cal-l{width:32%;display:flex;flex-direction:column;min-width:0}
+/* Dec 2026: the left column is 30% (was 32%) and the gap 12 px, so the flight's STD · STA · ETE line fits beside it; the
+   status under the date ("En route · in 1140Z") splits only where dueText leaves a normal space, into two even lines
+   when it has to ("En route ·" / "in 1140Z"), never a time left alone on the second line */
+.w-cal{flex-direction:row;gap:12px}
+.cal-l{width:30%;display:flex;flex-direction:column;min-width:0}
 .cal-d{color:#FF3B30;font-weight:700;font-size:11px;letter-spacing:.04em}
 .cal-n{font-size:46px;font-weight:300;line-height:1.05}
-.cal-due{margin-top:auto;font-size:12px;color:var(--wg-sub);font-weight:500}
+.cal-due{margin-top:auto;font-size:12px;line-height:1.3;color:var(--wg-sub);font-weight:500;text-wrap:balance}
 .cal-r{flex:1;display:flex;flex-direction:column;gap:7px;min-width:0}
-.ev{background:color-mix(in srgb,var(--brand) 13%,transparent);border-left:3px solid var(--brand);border-radius:5px;padding:6px 9px;display:flex;flex-direction:column;gap:1px;min-width:0}
+.ev{background:color-mix(in srgb,var(--brand) 13%,transparent);border-left:3px solid var(--brand);border-radius:5px;padding:6px 8px;display:flex;flex-direction:column;gap:1px;min-width:0}
 .ev b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ev span{font-size:11.5px;color:var(--wg-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ev.alt{background:color-mix(in srgb,var(--bronze) 15%,transparent);border-left-color:var(--bronze)}
@@ -199,12 +208,12 @@ button,input,select,textarea{font:inherit;color:inherit}
 .wx-cond{text-align:right;font-size:12px;display:flex;flex-direction:column;gap:2px;align-items:flex-end}
 .wx-cond b{font-size:13px;font-weight:600}
 .wx-rows{margin-top:auto;display:flex;flex-direction:column;border-top:.5px solid rgba(255,255,255,.35)}
-.wx-row{display:grid;grid-template-columns:40px 46px 1fr auto;gap:8px;align-items:center;padding:5px 0;font-size:12px;border-bottom:.5px solid rgba(255,255,255,.2)}
+.wx-row{display:grid;gap:8px;align-items:center;padding:5px 0;font-size:12px;border-bottom:.5px solid rgba(255,255,255,.2)}
 .wx-row:last-child{border-bottom:0}
 .wx-row .r{opacity:.75;font-size:11px}
 .wx-row .c{display:flex;align-items:center;gap:6px;font-weight:600}
 .wx-row .c i{width:8px;height:8px;border-radius:50%}
-.wx-row .w2{font-family:var(--f-mono);font-size:11.5px;opacity:.9}
+.wx-row .w2{font-family:var(--f-mono);font-size:11.5px;opacity:.9;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ---------- app window (Polaris website design language: Marcellus titles, Jost text, Plex Mono data, white cards, teal headers, bronze eyebrows) ---------- */
 .appwin{position:absolute;inset:0;z-index:4;display:grid;grid-template-rows:var(--sbh) auto minmax(0,1fr) auto;background:var(--bg);font-family:var(--f-ui)}
@@ -696,6 +705,8 @@ i.by-pm,i.by-fo{background:color-mix(in srgb,var(--bronze) 18%,transparent);colo
 /* live checklist push */
 .push{position:absolute;left:50%;top:calc(var(--sbh) + 8px);z-index:9;width:min(420px,calc(100% - 20px));transform:translate(-50%,-140%);opacity:0;display:flex;align-items:center;gap:12px;padding:11px 14px;border:0;border-radius:18px;background:color-mix(in srgb,var(--panel) 90%,transparent);-webkit-backdrop-filter:blur(20px) saturate(1.6);backdrop-filter:blur(20px) saturate(1.6);box-shadow:0 16px 40px -14px rgba(0,0,0,.45),inset 0 0 0 .5px var(--line);text-align:left;cursor:pointer;color:var(--ink);font-family:var(--f-os);transition:transform .45s cubic-bezier(.2,.9,.25,1.1),opacity .3s}
 .push.show{transform:translate(-50%,0);opacity:1}
+/* with the floating Dynamic Island (top --sbh + 9px, 37px tall) the banner comes down below it, not under it */
+.screen.isl-on .push{top:calc(var(--sbh) + 52px)}
 .push-ic{width:38px;height:38px;border-radius:9px;display:grid;place-items:center;flex:none}
 .push-ic svg{width:60%;height:60%;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .push-b{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
@@ -788,10 +799,13 @@ i.by-pm,i.by-fo{background:color-mix(in srgb,var(--bronze) 18%,transparent);colo
 }
 @media (prefers-reduced-motion:reduce){.isl{transition:none}.isl-bars i,.isl-dot{animation:none}}
 @media (pointer:fine) and (min-width:1100px) and (min-height:760px){
-  .isl-wrap:not(.in-safe){top:2px}
-  .isl:not(.open){height:30px;border-radius:15px}
-  .isl-b{width:30px;height:30px}.isl-b .isl-cv{width:21px;height:21px}
-  .isl-c{padding:0 12px 0 8px}.isl-l,.isl-r{font-size:12px}
+  :where(html:not(.pwa-ios)) .isl-wrap:not(.in-safe){top:2px}
+  :where(html:not(.pwa-ios)) .isl:not(.open){height:30px;border-radius:15px}
+  :where(html:not(.pwa-ios)) .isl-b{width:30px;height:30px}:where(html:not(.pwa-ios)) .isl-b .isl-cv{width:21px;height:21px}
+  :where(html:not(.pwa-ios)) .isl-c{padding:0 12px 0 8px}:where(html:not(.pwa-ios)) .isl-l,:where(html:not(.pwa-ios)) .isl-r{font-size:12px}
+  /* the island sits in the status bar here (top 2px, 30px tall), so push banners keep their own place below the bar
+     (as specific as .screen.isl-on .push above, and later) */
+  :where(html:not(.pwa-ios)) .screen.isl-on .push{top:calc(var(--sbh) + 8px)}
 }
 /* radar timeline */
 .radarbar{position:absolute;right:max(12px,env(safe-area-inset-right,0px));bottom:30px;z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px 8px 8px;background:var(--panel);border:1px solid var(--line);border-radius:4px;box-shadow:0 10px 28px -16px var(--shadow);font-family:var(--f-ui);width:250px}
@@ -827,30 +841,25 @@ i.by-pm,i.by-fo{background:color-mix(in srgb,var(--bronze) 18%,transparent);colo
 /* stronger icon labels over the light wallpaper */
 .home .apps .lbl{text-shadow:0 1px 2px rgba(0,0,0,.55),0 0 10px rgba(0,0,0,.35)}
 
-/* iPhone / iPad home-screen web app (see assist.js): the EFB is one fixed layer filling the
-   viewport. --sat / --sab are the status-bar and home-indicator insets still inside that layer.
-   On the Home Screen the status bar and the strip below take the wallpaper's top and bottom edge colours: --wpt / --wpb
-   when a wallpaper preset or the pilot's photo sets them (the app does), else Polaris Dunes' own --wp1 / --wp4. */
-html.pwa-ios{height:100vh!important;overflow:hidden;padding:0!important}
-html.pwa-ios body{position:fixed;top:0;left:0;right:0;bottom:auto;width:100%;height:100vh!important;padding-top:var(--sat,0px);overflow:hidden}
-html.pwa-ios body::before{height:var(--sat,0px)}
-html.pwa-ios:not(.x-in){background:var(--wpb,var(--wp4));background-image:linear-gradient(to bottom,var(--wpt,var(--wp1)) 0 50%,var(--wpb,var(--wp4)) 50% 100%)}
-html.pwa-ios:not(.x-in) body{padding-top:0;background:var(--wpt,var(--wp1));background-image:linear-gradient(to bottom,var(--wpt,var(--wp1)) 0 50%,var(--wpb,var(--wp4)) 50% 100%)}
+/* iPhone / iPad Home Screen web app (html.pwa-ios: set by the script in <head> before the first paint, kept up to date by
+   fit() in the app). Dec 2026: one model, no strip guessing. body is the one full-screen layer and is exactly as tall as
+   the web view: 100vh counts the status bar too on an install with the opaque status bar (WebKit 316008), and 100% (the
+   layout viewport) is short by the top inset on iPadOS 26; the two are never both too tall, so the smaller of them is the
+   web view in every case seen (and if both were short, a strip shows but nothing is cut off). --sat / --sab are the
+   status-bar and home-indicator insets, straight from env(). The lock screen and the chart viewer are appended to body and
+   follow this layer (position:absolute) instead of measuring the viewport again. On the Home Screen the status bar takes
+   the wallpaper's top edge colour (--wpt, else Polaris Dunes' --wp1): body's own background colour tints it. */
+html.pwa-ios{--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);height:min(100vh,calc(100% + env(safe-area-inset-top,0px)));overflow:hidden;padding:0!important}
+html.pwa-ios body{position:fixed;inset:0 0 auto;width:100%;height:min(100vh,calc(100% + env(safe-area-inset-top,0px)));padding-top:var(--sat);overflow:hidden}
+html.pwa-ios body::before{height:var(--sat)}
+html.pwa-ios:not(.x-in) body{padding-top:0;background:var(--wpt,var(--wp1))}
 html.pwa-ios:not(.x-in) body::before{height:0;background:transparent}
-html.pwa-ios:not(.x-in) .screen{--sbh:var(--sat,0px)}
-html.pwa-ios .home .dockwrap{padding-bottom:max(12px,calc(var(--sab,0px) - 12px))}
-html.pwa-ios .appwin{padding-bottom:var(--sab,0px);background:linear-gradient(var(--bg),var(--bg)) top/100% calc(100% - var(--sab,0px)) no-repeat,var(--panel)}
-/* pwa-chin: iOS keeps a strip below the page that shows only the page background. The dock sits
-   right above it, and under a tab bar the strip takes the tab bar's colour so it reads as one bar. */
-html.pwa-chin .home .dockwrap{padding-bottom:4px}
-@media (max-width:640px){
-  html.pwa-chin.x-in.x-tab body{background:var(--panel)}
-  html.pwa-chin .tabbar{background:var(--panel)}
-  html.pwa-chin.x-in.x-clk body{background:var(--ck-bg)}
-}
-/* iPadOS home-screen app: below the page iOS can leave a strip (about one status bar tall) that only
-   ever shows the page background, so give it the colour of what sits at the bottom edge. */
-html.pwa-ios.x-in[data-xapp="map"] body{background:var(--map-water,var(--map-sea))}
+html.pwa-ios:not(.x-in) .screen{--sbh:var(--sat)}
+html.pwa-ios .home .dockwrap{padding-bottom:max(12px,var(--sab))}
+html.pwa-ios .appwin{padding-bottom:var(--sab);background:linear-gradient(var(--bg),var(--bg)) top/100% calc(100% - var(--sab)) no-repeat,var(--panel)}
+/* not inset:0 on the chart viewer: body.cx-split .cvwrap{left:50%} (as specific, injected later) must keep its left */
+html.pwa-ios #auth{position:absolute;bottom:0;height:auto;min-height:0}
+html.pwa-ios .cvwrap{position:absolute}
 /* Map app: the chart runs to the bottom edge under the home indicator (like iPadOS Maps) instead
    of stopping above a solid strip. The indicator floats over the map and the bottom controls are
    lifted by --mb so they stay clear of it. */
@@ -879,7 +888,7 @@ html.pwa-ios .screen[data-app="map"] .mapwrap{--mb:calc(20px + var(--sab,0px))}
 @container screen (max-width:640px){.stats.c3{grid-template-columns:repeat(2,minmax(0,1fr))}}
 /* tablets shown full screen: keep the island clear of the first row of the home screen */
 @container screen (min-width:641px){.screen.isl-on .home{padding-top:calc(var(--sbh) + 50px)}}
-@media (pointer:fine) and (min-width:1100px) and (min-height:760px){.screen.isl-on .home{padding-top:var(--sbh)}}
+@media (pointer:fine) and (min-width:1100px) and (min-height:760px){:where(html:not(.pwa-ios)) .screen.isl-on .home{padding-top:var(--sbh)}}
 /* checklist widget: show whole items only (ones that don't fit drop off instead of being sliced) */
 .rem-l{flex:1;min-height:0;flex-wrap:wrap;align-content:flex-start;overflow:hidden}
 .rem-l li{width:100%}
@@ -919,13 +928,14 @@ html.pwa-ios .screen[data-app="map"] .mapwrap{--mb:calc(20px + var(--sab,0px))}
 .nav .nav-tools{grid-column:1!important;grid-row:1!important;justify-self:center!important;max-width:100%;overflow-x:auto}
 .screen.no-tools .nav{display:none}
 /* the island's row above an app's bar is --isl-pad (Dec 2026: one variable set per case, instead of six padding rules
-   that overrode one another with !important): an iPad 54 px (46 px with no tools, the bar then only the island's row),
-   a phone 52 / 48 px, the desktop preview of the iPad frame 8 px (the island sits inside the status bar there, so no
-   extra row). The Map keeps no bar at all (below). */
+   that overrode one another with !important): an iPad 54 px (50 px with no tools, the bar then only the island's row,
+   4 px clear below the island as on the Home Screen), a phone 52 / 48 px, the desktop preview of the iPad frame 8 px
+   (the island sits inside the status bar there, so no extra row; never in the Home Screen app, html.pwa-ios, even with
+   a trackpad or mouse, where (pointer:fine) can match too). The Map keeps no bar at all (below). */
 .screen.isl-on.in-app .nav{--isl-pad:54px}
-.screen.isl-on.in-app.no-tools .nav{--isl-pad:46px}
+.screen.isl-on.in-app.no-tools .nav{--isl-pad:50px}
 @container screen (max-width:640px){.screen.isl-on.in-app .nav{--isl-pad:52px}.screen.isl-on.in-app.no-tools .nav{--isl-pad:48px}}
-@media (pointer:fine) and (min-width:1100px) and (min-height:760px){.screen.isl-on.in-app .nav,.screen.isl-on.in-app.no-tools .nav{--isl-pad:8px}}
+@media (pointer:fine) and (min-width:1100px) and (min-height:760px){:where(html:not(.pwa-ios)) .screen.isl-on.in-app .nav,:where(html:not(.pwa-ios)) .screen.isl-on.in-app.no-tools .nav{--isl-pad:8px}}
 .screen.isl-on.in-app .nav{display:grid;padding-top:var(--isl-pad)!important}
 .screen.isl-on.in-app.no-tools .nav{padding:var(--isl-pad) 0 0!important;border-bottom:0;background:var(--bg)}
 /* Map runs without the title bar: the map fills the window and the island floats over it */
@@ -958,6 +968,8 @@ html.pwa-ios .screen[data-app="map"] .mapwrap{--mb:calc(20px + var(--sab,0px))}
 .screen[data-app="map"] .mapapt .btn{flex:none;min-height:36px!important;padding:0 11px!important;border:0!important;border-radius:4px!important;background:var(--panel-2)!important;font:600 12.5px var(--f-mono)!important;letter-spacing:.03em}
 .screen[data-app="map"] .mapapt form{display:flex;flex:none;margin:0}
 .screen[data-app="map"] .mapapt input{width:66px!important;min-height:36px!important;padding:0 9px!important;font:500 12.5px var(--f-mono)!important;text-transform:uppercase;border-radius:4px}
+/* touch screens: 16px, or Safari zooms in on the field (the rule at the top of the page; the font shorthand above beat it) */
+@media (pointer:coarse){.screen[data-app="map"] .mapapt input{font-size:16px!important}}
 .screen[data-app="map"] .maplayers{position:absolute;top:var(--mt)!important;right:calc(max(12px,env(safe-area-inset-right,0px)) + 56px)!important;left:auto!important;bottom:auto!important;width:220px;max-width:calc(100% - 80px)!important;display:flex;flex-direction:column;flex-wrap:nowrap!important;gap:0!important;padding:6px 0!important;background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:0 14px 34px -14px var(--shadow);overflow:visible!important;z-index:4}
 .screen[data-app="map"] .maplayers[hidden]{display:none!important}
 .screen[data-app="map"] .maplayers{max-height:calc(100% - var(--mt) - 30px);overflow-y:auto!important}
@@ -974,8 +986,6 @@ html.pwa-ios .screen[data-app="map"] .mapwrap{--mb:calc(20px + var(--sab,0px))}
 .screen[data-app="map"] .radarbar .rb-play{width:32px;height:32px}
 .screen[data-app="map"] .radarbar .rb-mid{width:150px}
 .screen[data-app="map"] .radarbar .rb-leg{display:none}
-.screen[data-app="map"] .mapnote{left:var(--mg)!important;right:auto;bottom:26px!important;max-width:min(460px,calc(100% - 24px))!important;max-height:none!important;font-size:11.5px!important}
-.screen[data-app="map"] .radarbar:not([hidden])~.mapnote{bottom:78px!important}
 .screen[data-app="map"] .mapinfo{bottom:26px!important}
 @container screen (max-width:640px){
   .screen[data-app="map"] .mapwrap{--mt:10px;--mg:8px}
@@ -1040,13 +1050,12 @@ html.pwa-ios .screen[data-app="map"] .mapwrap{--mb:calc(20px + var(--sab,0px))}
   .assheet.full{height:calc(100% - var(--mt) - 6px)}
   .as-t{font-size:21px}
 }
-.assheet:not([hidden])~.mapnote,.assheet:not([hidden])~.radarbar{left:calc(var(--mg) + 392px)!important}
-@container screen (max-width:640px){.assheet:not([hidden])~.mapnote,.assheet:not([hidden])~.radarbar,.assheet:not([hidden])~.mapinfo{display:none!important}}
-@container screen (min-width:641px) and (max-width:1300px){.screen.isl-on[data-app="map"] .mapwrap .ovbar{top:56px!important}}
+.assheet:not([hidden])~.radarbar{left:calc(var(--mg) + 392px)!important}
+@container screen (max-width:640px){.assheet:not([hidden])~.radarbar,.assheet:not([hidden])~.mapinfo{display:none!important}}
 
 @media (prefers-reduced-motion:reduce){.assheet{transition:opacity .15s}}
 
-/* no status note over the map: statuses sit in the layers popover */
+/* no status note over the map: statuses sit in the layers popover (Dec 2026: so the note's old positions are gone too) */
 .screen[data-app="map"] .mapnote{display:none!important}
 .ml-row>span{display:flex;flex-direction:column;gap:2px;min-width:0;padding:7px 0}
 .ml-s{font:400 11.5px/1.3 var(--f-ui);color:var(--label);white-space:normal}
@@ -1070,10 +1079,7 @@ html.pwa-ios .screen[data-app="map"] .mapwrap{--mb:calc(20px + var(--sab,0px))}
 .mapattr-i[aria-expanded="true"]{background:var(--brand);color:#fff;border-color:transparent}
 .mapattr{display:none}
 .mapwrap.attr-open .mapattr{display:block;right:max(8px,env(safe-area-inset-right,0px));bottom:40px;max-width:calc(100% - 16px);font-size:11px;line-height:1.45;padding:7px 10px;border-radius:6px;border:1px solid var(--line);background:var(--panel);z-index:3}
-@container screen (max-width:640px){
-  .screen[data-app="map"] .radarbar{bottom:8px!important}
-  .screen[data-app="map"] .radarbar:not([hidden])~.mapnote{bottom:60px!important}
-}
+@container screen (max-width:640px){.screen[data-app="map"] .radarbar{bottom:8px!important}}
 /* METAR dots */
 .mtd{stroke:var(--map-land);stroke-width:1.3;pointer-events:none}
 .mtd.wx-NA{fill:var(--label);opacity:.7}
@@ -1198,7 +1204,8 @@ svg .mtd{stroke:var(--map-land)!important;stroke-width:1.3}
 .wx-flt em{font-style:normal;opacity:.7;font-weight:500;font-size:10.5px}
 .wx-flt i{width:7px;height:7px;border-radius:50%}
 .wx-cond .wi-ico{margin-bottom:1px}
-.wx-row.ic{grid-template-columns:40px 46px 1fr 22px auto}
+/* the weather widget's rows: role, ICAO, category, sky, then wind and temperature, which shorten (…) rather than run out of the card */
+.wx-row.ic{grid-template-columns:40px 46px 1fr 22px minmax(0,auto)}
 .wx-ri{display:flex;align-items:center;justify-content:center}
 /* Convert reference tables */
 .uct{margin-top:16px}
@@ -1388,11 +1395,11 @@ svg .mtd{stroke:var(--map-land)!important;stroke-width:1.3}
 #wxBtn[aria-expanded="true"]{background:var(--brand);color:#fff}
 /* desktop: the EFB fills the whole window, no iPad frame around it */
 @media (pointer:fine) and (min-width:1100px) and (min-height:760px){
-  .desk{display:block;padding:0;width:100%;height:100%}
-  .ipad{width:100%;height:100%;padding:0;border-radius:0;background:none;box-shadow:none}
-  .screen{width:100%;height:100%;aspect-ratio:auto;border-radius:0}
-  .cam,.homebutton{display:none!important}
-  .homeind{display:flex!important}
+  :where(html:not(.pwa-ios)) .desk{display:block;padding:0;width:100%;height:100%}
+  :where(html:not(.pwa-ios)) .ipad{width:100%;height:100%;padding:0;border-radius:0;background:none;box-shadow:none}
+  :where(html:not(.pwa-ios)) .screen{width:100%;height:100%;aspect-ratio:auto;border-radius:0}
+  :where(html:not(.pwa-ios)) .cam,:where(html:not(.pwa-ios)) .homebutton{display:none!important}
+  :where(html:not(.pwa-ios)) .homeind{display:flex!important}
 }
 
 #ofpClear.warn{border-color:var(--red);color:var(--red)}
@@ -1621,6 +1628,9 @@ div.f{display:flex;flex-direction:column;gap:4px;min-width:0}
   html .as-chv{min-width:44px}
   html .re-awy-ids button,html .re-awy>button{min-height:36px;min-width:44px}
   html #mapX{min-width:36px;min-height:36px}
+  /* Dec 2026: the airport sheet's top buttons, the route editor's row buttons, Download's chips, Weather's refresh pill and
+     the pin bar's tabs */
+  html .as-top .btn,html .re-prow button,html .dl3-chips button,html .pill.wi-rf,html .pin-tab button{min-height:36px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
@@ -1672,6 +1682,6 @@ div.f{display:flex;flex-direction:column;gap:4px;min-width:0}
  </div>
 </div>
 
-<script src="app-1213.1840.js" charset="utf-8"></script>
+<script src="app-1213.2005.js" charset="utf-8"></script>
 
 </body></html>

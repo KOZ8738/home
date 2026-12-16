@@ -100,8 +100,13 @@ struct TakeSettings {
   // longitude in degrees, altitude in metres), when it said.
   bool from_world_ok = false, to_world_ok = false;
   double from_world[3]{}, to_world[3]{};
-  // Other add-ons that take the simulator's camera, found running (ChasePlane).
+  // Other add-ons that take the simulator's camera (ChasePlane), as last scanned.
   std::wstring camera_addons;
+  // How close a read-back has to be, how long to wait, and how many sends.
+  // Defaults a little looser than 0.3.8's 2 mm / 0.01° / 1.5 s / 4 sends.
+  ConfirmMatch confirm_match{0.01, 0.05, 5e-4};
+  unsigned confirm_wait_ms = 3000;
+  unsigned confirm_tries = 8;
 };
 // A camera read from the simulator can be a path's end: on the aircraft, and
 // a pose a take can give.
@@ -174,6 +179,19 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
   }
   if (s.settle > MaximumSettle) {
     why = L"[motion] settle 最多 120。";
+    return false;
+  }
+  if (!(s.confirm_match.position_m > 0) || s.confirm_match.position_m > 1 || !(s.confirm_match.angle_deg > 0) ||
+      s.confirm_match.angle_deg > 5 || !(s.confirm_match.fov > 0) || s.confirm_match.fov > 0.05) {
+    why = L"[motion] confirm_pos、confirm_deg 或 confirm_fov 超出可用範圍。";
+    return false;
+  }
+  if (s.confirm_wait_ms < 500 || s.confirm_wait_ms > 15000) {
+    why = L"[motion] confirm_wait 要在 500 到 15000 毫秒之間。";
+    return false;
+  }
+  if (s.confirm_tries < 2 || s.confirm_tries > 20) {
+    why = L"[motion] confirm_tries 要在 2 到 20 之間。";
     return false;
   }
   const auto pictures = [&](double seconds) { return static_cast<std::uint32_t>(std::llround(seconds * s.fps)); };

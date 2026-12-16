@@ -183,8 +183,12 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   DLSS 超解析度（DLSS Super Resolution）可以開。HDR 要關。
 - 遊戲介面藏起來：上方工具列收起，名牌、機場標記、提示文字關掉，滑鼠移出 MSFS 視窗。
 - TrackIR／Tobii／VR 關掉。飛機停好（停機煞車），在駕駛艙或機外視角，不在選單、暫停、下機走動。
-- 另一個鏡頭外掛（例如 ChasePlane）先停用它的鏡頭。開始前的檢查清單會偵測 ChasePlane 有沒有在執行；
+- 另一個鏡頭外掛（例如 ChasePlane）先停用它的鏡頭。Cam 會在開始前、拿到鏡頭後、開錄前、每次失敗時重掃：
+  程式、Community 裡的 p42-util-chaseplane／ChasePlaneModule.wasm，以及 exe.xml 的 ChasePlane 項目。
+  偵測到就不能錄。請在 MSFS 上方 ChasePlane 面板停用鏡頭接管，或把 p42-util-chaseplane 暫時移出 Community，
+  並在 exe.xml 停用 ChasePlane 項目後重開 MSFS。只關 Bridge 會被模擬器裡的模組叫回來。
   錄影中鏡頭被別的外掛或 MSFS 自己拿走的話，Cam 會停下來、不寫檔，並說明是誰拿走的。
+  失敗時會在 motion 資料夾寫 failed-日期-時間.json（不是成功的 take）。
 - MSFS 視窗裡的畫面至少要 1920×1080 才有 1080p（視窗比較小就錄比較小）；視窗越大（例如用
   NVIDIA DSR 開到 3840×2160）縮成 1080p 的畫質越好。錄影中不要最小化、不要改視窗大小。
 
@@ -220,6 +224,11 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   ground=          地面在飛機基準點下方幾公尺（空白＝用 MSFS 回報的離地高度）
   path=mount       mount＝給法 B（上面的 move／turn／zoom）；marks＝給法 A（記下的起點和終點，這時 move／turn／zoom 不用）
   start= end=      記下的起點和終點（MSFS 回報的數字，不要手改）
+  confirm_pos=0.01     讀回位置容差（公尺）
+  confirm_deg=0.05     讀回角度容差（度）
+  confirm_fov=0.0005   讀回 FOV 容差（弧度）
+  confirm_wait=3000    每次送出後等讀回的毫秒
+  confirm_tries=8      讀回沒到位時最多送幾次才中止
 
 限制：
 - 不是即時錄影：每個位置都等畫面穩定才擷取一張，所以場景裡自己會動的東西（雲、車、人、旗子）

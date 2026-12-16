@@ -20,6 +20,7 @@
 // frames the simulator takes to show a new pose only makes a take slower.
 #pragma once
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -299,29 +300,46 @@ inline void pose_of(const CameraData& data, const Convention& c, double* pose) n
   pose[pose_roll] = wrap180(double{data.pbh[3 - yaw]} * c.sign_roll);
   pose[pose_fov] = data.fov;
 }
+// How close a read-back has to be to count as the pose that was given.
+// The take's defaults are a little looser than 0.3.8's 2 mm / 0.01°.
+struct ConfirmMatch {
+  double position_m = 0.002;
+  double angle_deg = 0.01;
+  double fov = 1e-4;
+};
 // Whether two CameraData values match field-for-field (same layout: two Gets,
 // or two Sets).
-inline bool same_camera(const CameraData& a, const CameraData& b) noexcept {
+inline bool same_camera(const CameraData& a, const CameraData& b, const ConfirmMatch& match = {}) noexcept {
   for (unsigned i = 0; i < 3; ++i)
-    if (!(std::abs(a.position[i] - b.position[i]) <= 0.002) ||
-        !(std::abs(wrap180(double{a.pbh[i]} - double{b.pbh[i]})) <= 0.01))
+    if (!(std::abs(a.position[i] - b.position[i]) <= match.position_m) ||
+        !(std::abs(wrap180(double{a.pbh[i]} - double{b.pbh[i]})) <= match.angle_deg))
       return false;
-  return std::abs(a.fov - b.fov) <= 1e-4;
+  return std::abs(a.fov - b.fov) <= match.fov;
 }
 // Whether the simulator's camera, read back on the aircraft (Get layout), is
 // the one given (Set layout), mapping yaw/roll through the convention's write
 // and read field indexes.
-inline bool same_camera(const CameraData& given, const CameraData& read, const Convention& c) noexcept {
+inline bool same_camera(const CameraData& given, const CameraData& read, const Convention& c, const ConfirmMatch& match = {}) noexcept {
   for (unsigned i = 0; i < 3; ++i)
-    if (!(std::abs(given.position[i] - read.position[i]) <= 0.002))
+    if (!(std::abs(given.position[i] - read.position[i]) <= match.position_m))
       return false;
-  if (!(std::abs(wrap180(double{given.pbh[0]} - double{read.pbh[0]})) <= 0.01))
+  if (!(std::abs(wrap180(double{given.pbh[0]} - double{read.pbh[0]})) <= match.angle_deg))
     return false;
   const unsigned write_yaw = pbh_yaw_index(c.yaw_field), read_yaw = pbh_yaw_index(c.read_yaw_field);
-  if (!(std::abs(wrap180(double{given.pbh[write_yaw]} - double{read.pbh[read_yaw]})) <= 0.01) ||
-      !(std::abs(wrap180(double{given.pbh[3 - write_yaw]} - double{read.pbh[3 - read_yaw]})) <= 0.01))
+  if (!(std::abs(wrap180(double{given.pbh[write_yaw]} - double{read.pbh[read_yaw]})) <= match.angle_deg) ||
+      !(std::abs(wrap180(double{given.pbh[3 - write_yaw]} - double{read.pbh[3 - read_yaw]})) <= match.angle_deg))
     return false;
-  return std::abs(given.fov - read.fov) <= 1e-4;
+  return std::abs(given.fov - read.fov) <= match.fov;
+}
+inline void camera_delta(const CameraData& given, const CameraData& read, const Convention& c, double& pos_m, double& angle_deg) noexcept {
+  pos_m = 0;
+  angle_deg = 0;
+  for (unsigned i = 0; i < 3; ++i)
+    pos_m = std::max(pos_m, std::abs(given.position[i] - read.position[i]));
+  angle_deg = std::max(angle_deg, std::abs(wrap180(double{given.pbh[0]} - double{read.pbh[0]})));
+  const unsigned write_yaw = pbh_yaw_index(c.yaw_field), read_yaw = pbh_yaw_index(c.read_yaw_field);
+  angle_deg = std::max(angle_deg, std::abs(wrap180(double{given.pbh[write_yaw]} - double{read.pbh[read_yaw]})));
+  angle_deg = std::max(angle_deg, std::abs(wrap180(double{given.pbh[3 - write_yaw]} - double{read.pbh[3 - read_yaw]})));
 }
 
 // --- both sides -------------------------------------------------------------------

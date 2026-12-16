@@ -21,6 +21,7 @@
 #include <vector>
 #include "../src/camera/motion_camera.hpp"
 #include "../src/shared/motion_link.hpp"
+#include "../src/viewer/camera_addons.hpp"
 #include "../src/viewer/motion_analysis.hpp"
 #include "../src/viewer/motion_plan.hpp"
 
@@ -498,6 +499,8 @@ void verify_path() {
   expect(same_camera(written, read), "a camera read back a millimetre off, its heading a turn on: the same");
   read.pbh[2] += 0.05f;
   expect(!same_camera(written, read), "a twentieth of a degree off: not the same");
+  ConfirmMatch loose{0.01, 0.05, 5e-4};
+  expect(same_camera(written, read, loose), "the take's looser match accepts a twentieth of a degree");
   expect(CameraMaskAllRotation == 0x0B, "position, rotation and fov are set, not the target");
   {
     // A camera read from the simulator, named with any convention and given
@@ -569,6 +572,78 @@ void verify_path() {
     pose_of(mark, after_slate, bad);
     expect(close_to(bad[pose_yaw], 0, 1e-4) && std::abs(bad[pose_roll]) > 170,
            "wrong read_yaw_field alone is what would flip the mark upside down");
+    Convention same_order;
+    same_order.yaw_field = 2;
+    same_order.read_yaw_field = 2;
+    const CameraData given_same = camera_data(pose, same_order);
+    CameraData got_same = given_same;
+    expect(same_camera(given_same, got_same, same_order), "same write and read fields match a same-order Get");
+    Convention flipped = same_order;
+    flipped.yaw_field = 1;
+    flipped.read_yaw_field = 1;
+    const CameraData given_flipped = camera_data(pose, flipped);
+    CameraData got_flipped = given_flipped;
+    expect(same_camera(given_flipped, got_flipped, flipped), "yaw_field and read_yaw_field flipped together still match");
+    Convention half = same_order;
+    half.yaw_field = 1;
+    expect(!same_camera(camera_data(pose, half), got_flipped, half), "flipping only yaw_field leaves the read-back unmatched");
+  }
+  {
+    std::printf("-- motion control: ChasePlane Community and exe.xml\n");
+    wchar_t temp[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring root = std::wstring(temp) + L"polaris-cam-addon-test";
+    const std::wstring community = root + L"\\Community\\p42-util-chaseplane";
+    const std::wstring modules = community + L"\\Modules";
+    CreateDirectoryW(root.c_str(), nullptr);
+    CreateDirectoryW((root + L"\\Community").c_str(), nullptr);
+    CreateDirectoryW(community.c_str(), nullptr);
+    CreateDirectoryW(modules.c_str(), nullptr);
+    const std::wstring wasm = modules + L"\\ChasePlaneModule.wasm";
+    HANDLE file = CreateFileW(wasm.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+      DWORD written = 0;
+      WriteFile(file, "wasm", 4, &written, nullptr);
+      CloseHandle(file);
+    }
+    const std::wstring xml_on = root + L"\\exe-on.xml";
+    const std::wstring xml_off = root + L"\\exe-off.xml";
+    const auto write_text = [](const std::wstring& path, const char* text) {
+      HANDLE out = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (out == INVALID_HANDLE_VALUE)
+        return;
+      DWORD written = 0;
+      WriteFile(out, text, static_cast<DWORD>(std::strlen(text)), &written, nullptr);
+      CloseHandle(out);
+    };
+    write_text(xml_on, "<SimBase><Launch.Addon><Name>ChasePlane Bridge</Name><Disabled>False</Disabled></Launch.Addon></SimBase>");
+    write_text(xml_off, "<SimBase><Launch.Addon><Name>ChasePlane Bridge</Name><Disabled>True</Disabled></Launch.Addon></SimBase>");
+    const CameraAddonHit on = scan_addon_files(root, xml_on);
+    expect(on.community && on.wasm && on.exe_xml && on.found(), "Community package, wasm and an enabled exe.xml launch are found");
+    const CameraAddonHit off = scan_addon_files(root, xml_off);
+    expect(off.community && off.wasm && !off.exe_xml, "a disabled exe.xml ChasePlane launch is not counted");
+    const CameraAddonHit none = scan_addon_files(root + L"\\missing", root + L"\\missing.xml");
+    expect(!none.found(), "no Community folder and no exe.xml: nothing found");
+    DeleteFileW(wasm.c_str());
+    DeleteFileW(xml_on.c_str());
+    DeleteFileW(xml_off.c_str());
+    RemoveDirectoryW(modules.c_str());
+    RemoveDirectoryW(community.c_str());
+    RemoveDirectoryW((root + L"\\Community").c_str());
+    RemoveDirectoryW(root.c_str());
+  }
+  {
+    TakeSettings confirm_settings;
+    std::copy(from, from + PoseValues, confirm_settings.from);
+    std::copy(to, to + PoseValues, confirm_settings.to);
+    expect(confirm_settings.confirm_tries == 8 && confirm_settings.confirm_wait_ms == 3000 &&
+               close_to(confirm_settings.confirm_match.position_m, 0.01) && close_to(confirm_settings.confirm_match.angle_deg, 0.05),
+           "a take's confirm defaults are looser than 0.3.8");
+    Path confirm_path;
+    std::wstring confirm_why;
+    expect(plan_take(confirm_settings, confirm_path, confirm_why), "the default confirm settings plan a take");
+    confirm_settings.confirm_tries = 1;
+    expect(!plan_take(confirm_settings, confirm_path, confirm_why), "confirm_tries of 1 is refused");
   }
 
   Block block{};

@@ -129,10 +129,13 @@ A feasibility test, for filming the simulator as the background of a scene rende
   checks itself: when the user's view still stands on an end just before it (the end, right after 記下終點), the
   take's own picture of that end is held against the picture the user had (`marks.end_picture` in the `.json`), and
   the simulator's read-back in the world against the one kept with each mark.
-- Other add-ons that take the camera: the checklist before a take looks for ChasePlane's programs (`ChasePlane for
-  MSFS2024.exe`, `CP MSFS Bridge.exe`) and asks for its camera to be turned off. A take that loses the camera
-  (`SIMCONNECT_RECV_CAMERA_STATUS`: another add-on's, the simulator's own for a menu or a pause, or disabled by the
-  user) stops there, writes nothing and says which it was.
+- Other add-ons that take the camera: a take looks for ChasePlane's programs (`ChasePlane for
+  MSFS2024.exe`, `CP MSFS Bridge.exe`), the Community package `p42-util-chaseplane` / `ChasePlaneModule.wasm`, and an
+  enabled ChasePlane launch in `exe.xml`. It rescans before the take, after the camera is acquired, before recording,
+  and on every failure. Closing only `CP MSFS Bridge.exe` is not enough: the in-sim module starts it again. A take
+  that loses the camera (`SIMCONNECT_RECV_CAMERA_STATUS`: another add-on's, the simulator's own for a menu or a pause,
+  or disabled by the user) stops there, writes nothing and says which it was. A failed take also writes
+  `failed-<date>-<time>.json` (`"format": "polaris-cam-motion-failed"`, `"ok": false`); that file is not a take.
 
 `%LOCALAPPDATA%\Polaris Cam\motion\take-<date>-<time>` gets three files:
 
@@ -156,8 +159,10 @@ plane and a test cube.
 mount; 0 the selected one), `seconds`, `move` (right, up, forward in metres), `turn` (pitch, yaw, roll in degrees),
 `zoom`, `ease`, `lead`, `tail`, `fps`, `height`, `slate`, `slate_pitch` (the turns measured with; 0 none), `settle`
 (pictures waited after each pose; 0 as measured), `ground`, `confirm` (the checklist before a take), `usercfg`, `path`
-(`mount` or `marks`), `start`, `end` (a marked view: SimConnect's position, Pbh and fov on the aircraft) and
-`start_world`, `end_world` (latitude, longitude, altitude the simulator gave with it).
+(`mount` or `marks`), `start`, `end` (a marked view: SimConnect's position, Pbh and fov on the aircraft),
+`start_world`, `end_world` (latitude, longitude, altitude the simulator gave with it), `confirm_pos` (metres, default
+0.01), `confirm_deg` (degrees, default 0.05), `confirm_fov` (radians, default 0.0005), `confirm_wait` (milliseconds
+to wait for a read-back, default 3000) and `confirm_tries` (sends before the take stops, default 8).
 
 ## How a picture travels
 
@@ -243,6 +248,10 @@ four bytes of the old message): the window never reads half of one and half of t
   the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
   changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
   block of its own.
+- 0.3.10: motion control rescans ChasePlane before recording, after the camera is acquired, and on each failure,
+  including the Community package and `exe.xml`; confirm retries and still-frame grab retries are separate; confirm
+  tolerances and wait live in `[motion]`; a yaw-field probe flips write and read fields together with confirm paused;
+  a failed take writes diagnostics and `failed-*.json`.
 - 0.3.9: motion control refuses to start a take when ChasePlane is detected, and says so first; a camera-lost or
   pose-not-reached failure also leads with ChasePlane when it was found running.
 - 0.3.8: motion control separates CameraSet vs CameraGet PBH field order (`yaw_field` write, `read_yaw_field` read). MSFS

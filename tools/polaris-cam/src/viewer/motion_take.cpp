@@ -10,6 +10,7 @@
 #include <cstring>
 #include <map>
 #include <vector>
+#include "camera_addons.hpp"
 #include "h264_encoder.hpp"
 #include "motion_analysis.hpp"
 #include "mp4_muxer.hpp"
@@ -97,7 +98,7 @@ struct Slate {
 };
 
 struct Row {
-  std::uint32_t index = 0, phase = 0, step = 0, retries = 0;
+  std::uint32_t index = 0, phase = 0, step = 0, retries = 0;  // grab retries of this picture
   double pose[PoseValues]{};
   unsigned waited = 0;           // pictures since the pose was given, this one with them
   std::uint64_t sim_frames = 0;  // the simulator's frames since then (0: not counted)
@@ -137,9 +138,14 @@ struct MotionTake::Work {
     std::int64_t set_us = 0, confirm_us = 0;
     std::uint64_t set_frames = 0;
   } given;
-  unsigned retries = 0;
+  unsigned confirm_retries = 0;  // extra sends while waiting for a read-back
+  unsigned grab_retries = 0;     // extra grabs when the picture is not still
   Status status{};
   bool confirm = false;  // the read-back camera is waited for
+  std::wstring stage = L"open";
+  std::uint32_t record_n = 0, record_total = 0;
+  std::wstring addons_now;
+  CameraData last_read{};
 
   Look rest;  // the picture while nothing is asked
   double noise = 0, noise_most = 0;
@@ -203,11 +209,23 @@ struct MotionTake::Work {
     beat_ms = GetTickCount64();
   }
   void nap() const { Sleep(1); }
-  // Who may have taken the camera, when the window found one running. Said first.
-  std::wstring addon_first() const {
-    return settings.camera_addons.empty() ? std::wstring()
-                                          : L"偵測到 " + settings.camera_addons +
-                                                L" 正在執行。請先停用它的鏡頭（或把它關掉），再開始錄。\n\n";
+  CameraAddonHit rescan_addons() {
+    const CameraAddonHit hit = scan_camera_addons(settings.simulator_settings_path);
+    addons_now = hit.summary();
+    return hit;
+  }
+  // Who may have taken the camera. Said first. Rescans every time it is asked.
+  std::wstring addon_first() {
+    const CameraAddonHit hit = rescan_addons();
+    if (!hit.found() && settings.camera_addons.empty())
+      return {};
+    const std::wstring who = hit.found() ? hit.summary() : settings.camera_addons;
+    return L"偵測到 " + who + L"。\n" + ChasePlaneHelp + L"\n\n";
+  }
+  void refuse_if_addons() {
+    const CameraAddonHit hit = rescan_addons();
+    if (hit.found())
+      throw Stop{L"偵測到 " + hit.summary() + L"。\n\n" + ChasePlaneHelp};
   }
   // The path's ends when they were read from the simulator's own camera: what
   // those two cameras are called with the convention as it is known now. The
@@ -274,6 +292,7 @@ struct MotionTake::Work {
     ++step;
     sent = camera_data(pose, convention);
     given = {};
+    confirm_retries = 0;
     write(true);
     sent_ms = GetTickCount64();
   }
@@ -292,6 +311,8 @@ struct MotionTake::Work {
     if (!read_status(*block, s) || s.session != session)
       return;
     status = s;
+    if (s.on_aircraft.count)
+      last_read = s.on_aircraft.data;
     if (s.state == bridge_failed)
       throw Stop{L"MSFS 裡的 Polaris Cam 拿不到主畫面鏡頭：" + widen(s.error)};
     // The camera was ours and is not any more: the pictures from here on are
@@ -315,21 +336,24 @@ struct MotionTake::Work {
       given.set_us = s.applied_qpc_us;
       given.set_frames = s.applied_frames;
     }
-    if (given.acked && !given.confirmed && s.on_aircraft.step == step && same_camera(sent, s.on_aircraft.data, convention)) {
+    if (given.acked && !given.confirmed && s.on_aircraft.step == step &&
+        same_camera(sent, s.on_aircraft.data, convention, settings.confirm_match)) {
       given.confirmed = true;
       given.confirm_us = s.on_aircraft.qpc_us;
     }
     if (!given.acked && now - sent_ms > 3000)
       throw Stop{L"MSFS 裡的 Polaris Cam 沒有回應（3 秒）。"};
     // The simulator did not take the pose: it is given again, a few times.
-    if (given.acked && confirm && !given.confirmed && qpc_us() - given.set_us > 1500000) {
-      if (retries >= 3)
-        throw Stop{addon_first() + L"MSFS 的鏡頭沒有到指定的位置（送了 4 次）：有別的東西在動鏡頭。MSFS 是不是在選單、暫停，或鏡頭被別的外掛拿走了？"};
-      const unsigned again = retries + 1;
+    const std::int64_t wait_us = static_cast<std::int64_t>(settings.confirm_wait_ms) * 1000;
+    if (given.acked && confirm && !given.confirmed && qpc_us() - given.set_us > wait_us) {
+      if (confirm_retries + 1 >= settings.confirm_tries)
+        throw Stop{addon_first() + wformat(L"MSFS 的鏡頭沒有到指定的位置（送了 %u 次）：有別的東西在動鏡頭。MSFS 是不是在選單、暫停，或鏡頭被別的外掛拿走了？",
+                                           settings.confirm_tries)};
+      const unsigned again = confirm_retries + 1;
       double same[PoseValues];
       std::copy(pose, pose + PoseValues, same);
       send(same);
-      retries = again;
+      confirm_retries = again;
     }
   }
   // The next picture of the game window, when one waits.
@@ -496,6 +520,8 @@ struct MotionTake::Work {
   // --- the take ----------------------------------------------------------------------
   void open() {
     take.say(L"運動控制：找 MSFS 的視窗");
+    stage = L"open";
+    refuse_if_addons();
     window = main_window_of(settings.process);
     if (!window)
       throw Stop{L"找不到 MSFS 的視窗。"};
@@ -592,22 +618,31 @@ struct MotionTake::Work {
     game_controlled = status.game_controlled;
     status_packets = status.status_packets;
     holding = true;
+    stage = L"acquired";
+    refuse_if_addons();
   }
 
-  void measure() {
-    take.say(L"運動控制：鏡頭到起點");
-    double start[PoseValues];
-    restart(start);
-    stand(8);
-    arrival = watch(start, MostWatched).response;
-    // Does the simulator's camera, read back, say what it was given?
+  void wait_confirm(unsigned wait_ms) {
     const auto asked = GetTickCount64();
-    while (!given.confirmed && GetTickCount64() - asked < 2500) {
+    while (!given.confirmed && GetTickCount64() - asked < wait_ms) {
       follow();
       CapturedPicture p;
       picture(p);
       nap();
     }
+  }
+
+  void measure() {
+    take.say(L"運動控制：鏡頭到起點");
+    stage = L"measure";
+    confirm_retries = 0;
+    grab_retries = 0;
+    double start[PoseValues];
+    restart(start);
+    stand(8);
+    arrival = watch(start, MostWatched).response;
+    // Does the simulator's camera, read back, say what it was given?
+    wait_confirm(settings.confirm_wait_ms);
     confirm_tried = status.on_aircraft.count != 0;
     // MSFS 2024 Get may order Bank/Heading differently from Set. If the
     // read-back only matches with the other read field, keep that layout and
@@ -615,17 +650,11 @@ struct MotionTake::Work {
     if (!given.confirmed && confirm_tried && status.on_aircraft.step == step) {
       Convention alt = convention;
       alt.read_yaw_field = 3 - pbh_yaw_index(convention.read_yaw_field);
-      if (same_camera(sent, status.on_aircraft.data, alt)) {
+      if (same_camera(sent, status.on_aircraft.data, alt, settings.confirm_match)) {
         convention.read_yaw_field = alt.read_yaw_field;
         restart(start);
         send(start);
-        const auto again = GetTickCount64();
-        while (!given.confirmed && GetTickCount64() - again < 2500) {
-          follow();
-          CapturedPicture p;
-          picture(p);
-          nap();
-        }
+        wait_confirm(settings.confirm_wait_ms);
       }
     }
     confirm = given.confirmed;
@@ -662,13 +691,19 @@ struct MotionTake::Work {
     right.name = "right";
     roll.name = "roll";
     if (settings.slate_yaw != 0) {
+      stage = L"slate:yaw";
       slate(yaw, start, pose_yaw, settings.slate_yaw, false);
       // The picture did not go sideways as a turn would: the yaw may be in the
-      // other of the two fields (see Convention).
+      // other of the two fields (see Convention). Confirm is paused: the
+      // read-back mapping is not known until the fields are flipped together.
       if (!yaw.shift_ok || yaw.fov.axis == fov_axes) {
         const Slate first = yaw;
+        const Convention before = convention;
+        const bool confirm_was = confirm;
+        confirm = false;
         yaw_field_tried = true;
         convention.yaw_field = 3 - convention.yaw_field;
+        convention.read_yaw_field = 3 - pbh_yaw_index(convention.read_yaw_field);
         restart(start);
         watch(start, QuietWatched);
         yaw = {};
@@ -676,11 +711,38 @@ struct MotionTake::Work {
         slate(yaw, start, pose_yaw, settings.slate_yaw, false);
         if (yaw.shift_ok && yaw.fov.axis != fov_axes) {
           yaw_field_changed = true;
+          if (confirm_was && confirm_tried) {
+            send(start);
+            wait_confirm(settings.confirm_wait_ms);
+            if (!given.confirmed) {
+              // MSFS 2024 keeps Set and Get on different fields. If flipping
+              // both broke the read-back, put the read field back and check.
+              convention.read_yaw_field = before.read_yaw_field;
+              restart(start);
+              send(start);
+              wait_confirm(settings.confirm_wait_ms);
+              if (!given.confirmed) {
+                convention = before;
+                restart(start);
+                send(start);
+                wait_confirm(settings.confirm_wait_ms);
+                yaw_field_changed = false;
+                yaw = first;
+              }
+            }
+          }
         } else {
-          convention.yaw_field = 3 - convention.yaw_field;
+          convention = before;
           restart(start);
           watch(start, QuietWatched);
           yaw = first;
+        }
+        if (confirm_was) {
+          send(start);
+          wait_confirm(settings.confirm_wait_ms);
+          confirm = !confirm_tried || given.confirmed;
+        } else {
+          confirm = false;
         }
       }
       if (yaw.shift_ok && yaw.fov.axis != fov_axes) {
@@ -695,6 +757,7 @@ struct MotionTake::Work {
       }
     }
     if (settings.slate_pitch != 0) {
+      stage = L"slate:pitch";
       slate(pitch, start, pose_pitch, settings.slate_pitch, true);
       if (pitch.shift_ok && pitch.fov.axis != fov_axes) {
         pitch_verified = true;
@@ -711,6 +774,7 @@ struct MotionTake::Work {
       }
     }
     if (settings.slate_yaw != 0 || settings.slate_pitch != 0) {
+      stage = L"slate:right";
       // One metre to the right: where the simulator says the camera went, and
       // which way the picture did.
       const bool had_world = status.in_world.count != 0 && plausible(status.aircraft);
@@ -777,6 +841,7 @@ struct MotionTake::Work {
       }
     }
     if (settings.slate_roll != 0) {
+      stage = L"slate:roll";
       // Positive roll = camera right side down. Verify sign_roll from the
       // picture (on-aircraft Pbh Get can reorder Bank/Heading vs Set, and a
       // flipped sign_roll still round-trips through camera_data/pose_of, so
@@ -848,6 +913,8 @@ struct MotionTake::Work {
     const unsigned measured = response_measured ? (response_settled ? still_most + 2 : latency_most + 8) : 10;
     settle = std::clamp(settings.settle ? settings.settle : measured, 2u, MaximumSettle);
     watch(start, QuietWatched);
+    confirm_retries = 0;
+    grab_retries = 0;
   }
 
   void collect_encoded(std::vector<remote::EncodedFrame>& out) {
@@ -868,12 +935,18 @@ struct MotionTake::Work {
     constexpr unsigned StillNeed = 3;
     constexpr unsigned ExtraMost = 90;
     constexpr unsigned GrabRetries = 2;
+    record_total = pictures;
+    stage = L"record";
+    refuse_if_addons();
     for (std::uint32_t n = 0; n < pictures; ++n) {
+      record_n = n + 1;
+      stage = wformat(L"record %u/%u", n + 1, pictures);
       take.say(wformat(L"運動控制：錄影中 %u / %u", n + 1, pictures));
       Row row;
       row.index = n;
       pose_at(path, n, row.pose, row.phase);
-      retries = 0;
+      confirm_retries = 0;
+      grab_retries = 0;
       unsigned grab = 0;
       Look look;
       unsigned count = 0;
@@ -938,14 +1011,14 @@ struct MotionTake::Work {
             break;
         }
         if (!accepted)
-          ++retries;
+          ++grab_retries;
       }
       if (n == 0)
         first_look = look;
       if (n + 1 == pictures)
         last_look = look;
       row.step = step;
-      row.retries = retries;
+      row.retries = grab_retries;
       row.waited = count;
       row.set_us = given.set_us;
       row.confirmed = given.confirmed;
@@ -983,8 +1056,65 @@ struct MotionTake::Work {
         throw Stop{wformat(L"編碼順序錯了（第 %zu 張對到記錄列 %zu）。這份沒有寫檔。", i, encoded[i].row)};
   }
 
+  std::wstring diagnose();
+  void write_failed(const std::wstring& why);
   std::wstring write_files();
 };
+
+std::wstring MotionTake::Work::diagnose() {
+  const CameraAddonHit hit = rescan_addons();
+  double pos_m = 0, angle_deg = 0;
+  camera_delta(sent, last_read, convention, pos_m, angle_deg);
+  std::wstring phase = stage;
+  if (record_total)
+    phase = wformat(L"錄影中 %u / %u", record_n, record_total);
+  else if (stage.rfind(L"slate", 0) == 0)
+    phase = L"校正拍板";
+  const wchar_t* chase = hit.found() ? addons_now.c_str() : L"沒有出現";
+  return wformat(
+      L"\n\n診斷：階段 %ls\n"
+      L"送出 位置 %.4f, %.4f, %.4f　pbh %.4f, %.4f, %.4f　fov %.5f\n"
+      L"讀回 位置 %.4f, %.4f, %.4f　pbh %.4f, %.4f, %.4f　fov %.5f\n"
+      L"差 %.4f m、%.4f°\n"
+      L"acquired %u　game_controlled %u　ChasePlane：%ls\n"
+      L"confirm %ls　confirm_retries %u　grab_retries %u　yaw_field %u　read_yaw_field %u",
+      phase.c_str(), sent.position[0], sent.position[1], sent.position[2], double{sent.pbh[0]}, double{sent.pbh[1]},
+      double{sent.pbh[2]}, sent.fov, last_read.position[0], last_read.position[1], last_read.position[2], double{last_read.pbh[0]},
+      double{last_read.pbh[1]}, double{last_read.pbh[2]}, last_read.fov, pos_m, angle_deg, status.acquired, status.game_controlled, chase,
+      confirm ? L"開" : L"關", confirm_retries, grab_retries, convention.yaw_field, convention.read_yaw_field);
+}
+
+void MotionTake::Work::write_failed(const std::wstring& why) {
+  if (settings.folder.empty() || !replay::make_directories(settings.folder))
+    return;
+  SYSTEMTIME time{};
+  GetLocalTime(&time);
+  const std::wstring path =
+      settings.folder + wformat(L"\\failed-%04u%02u%02u-%02u%02u%02u.json", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute,
+                                time.wSecond);
+  const CameraAddonHit hit = rescan_addons();
+  double pos_m = 0, angle_deg = 0;
+  camera_delta(sent, last_read, convention, pos_m, angle_deg);
+  std::string json = "{\n";
+  json += "  \"format\": \"polaris-cam-motion-failed\",\n  \"ok\": false,\n";
+  json += format("  \"polaris_cam\": \"%s\",\n", settings.version.c_str());
+  json += "  \"why\": \"" + escape(utf8(why)) + "\",\n";
+  json += "  \"stage\": \"" + escape(utf8(record_total ? wformat(L"record %u/%u", record_n, record_total) : stage)) + "\",\n";
+  json += format("  \"record\": {\"n\": %u, \"total\": %u},\n", record_n, record_total);
+  json += format(
+      "  \"sent\": {\"position\": [%.6f, %.6f, %.6f], \"pbh\": [%.5f, %.5f, %.5f], \"fov\": %.9f},\n"
+      "  \"read\": {\"position\": [%.6f, %.6f, %.6f], \"pbh\": [%.5f, %.5f, %.5f], \"fov\": %.9f},\n"
+      "  \"delta\": {\"position_m\": %.6f, \"angle_deg\": %.5f},\n",
+      sent.position[0], sent.position[1], sent.position[2], double{sent.pbh[0]}, double{sent.pbh[1]}, double{sent.pbh[2]}, sent.fov,
+      last_read.position[0], last_read.position[1], last_read.position[2], double{last_read.pbh[0]}, double{last_read.pbh[1]},
+      double{last_read.pbh[2]}, last_read.fov, pos_m, angle_deg);
+  json += format("  \"acquired\": %u,\n  \"game_controlled\": %u,\n", status.acquired, status.game_controlled);
+  json += format("  \"chaseplane\": %s,\n  \"camera_addons\": \"%s\",\n", truth(hit.found()), escape(utf8(addons_now)).c_str());
+  json += format("  \"confirm\": %s,\n  \"confirm_retries\": %u,\n  \"grab_retries\": %u,\n", truth(confirm), confirm_retries,
+                 grab_retries);
+  json += format("  \"convention\": {\"yaw_field\": %u, \"read_yaw_field\": %u}\n}\n", convention.yaw_field, convention.read_yaw_field);
+  replay::write_file_atomic(path, json.data(), json.size());
+}
 
 std::wstring MotionTake::Work::write_files() {
   take.say(L"運動控制：寫檔");
@@ -1534,6 +1664,7 @@ void MotionTake::run() {
   {
     Work work(*this);
     try {
+      work.refuse_if_addons();
       work.open();
       work.measure();
       work.record();
@@ -1545,8 +1676,18 @@ void MotionTake::run() {
       ok = true;
     } catch (const Stop& stop) {
       text = stop.why;
+      try {
+        text += work.diagnose();
+        work.write_failed(text);
+      } catch (...) {
+      }
     } catch (const std::exception& error) {
       text = L"運動控制出錯：" + widen(error.what());
+      try {
+        text += work.diagnose();
+        work.write_failed(text);
+      } catch (...) {
+      }
     }
     work.write(false);
   }

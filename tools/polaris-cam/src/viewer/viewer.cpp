@@ -42,6 +42,7 @@ using std::min;
 #include "../shared/broadcast_link.hpp"
 #include "../shared/motion_link.hpp"
 #include "../shared/version.hpp"
+#include "camera_addons.hpp"
 #include "motion_take.hpp"
 #include "remote_stream.hpp"
 #include "replay_buffer.hpp"
@@ -2438,7 +2439,8 @@ constexpr MotionIni MotionDefaults[]{
     {L"lead", L"1"},   {L"tail", L"1"},       {L"fps", L"30"},     {L"height", L"1080"}, {L"slate", L"3"},    {L"slate_pitch", L"2"},
     {L"slate_roll", L"3"},
     {L"settle", L"0"}, {L"ground", L""},      {L"confirm", L"1"},  {L"usercfg", L""},    {L"path", L"mount"}, {L"start", L""},
-    {L"end", L""},     {L"start_world", L""}, {L"end_world", L""}};
+    {L"end", L""},     {L"start_world", L""}, {L"end_world", L""}, {L"confirm_pos", L"0.01"}, {L"confirm_deg", L"0.05"},
+    {L"confirm_fov", L"0.0005"}, {L"confirm_wait", L"3000"}, {L"confirm_tries", L"8"}};
 std::wstring motion_value(const wchar_t* key) {
   const auto path = ini_path();
   wchar_t text[MAX_PATH + 1]{};
@@ -2525,28 +2527,10 @@ motion::SimulatorSettings simulator_settings(std::wstring& path) {
   text.resize(read);
   return motion::parse_simulator_settings(text);
 }
-// Other add-ons that take the simulator's camera, by their programs running
-// now: ChasePlane (its manager, "ChasePlane for MSFS2024.exe", and the bridge
-// MSFS starts with it, "CP MSFS Bridge.exe"). Empty: none found. Its part
-// inside the simulator cannot be seen from here; the programs come with it.
-std::wstring camera_addons() {
-  std::wstring found;
-  const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snapshot == INVALID_HANDLE_VALUE)
-    return found;
-  PROCESSENTRY32W entry{};
-  entry.dwSize = sizeof(entry);
-  for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
-    std::wstring name = entry.szExeFile, lower = name;
-    for (wchar_t& c : lower)
-      c = static_cast<wchar_t>(std::towlower(c));
-    if (lower.find(L"chaseplane") == std::wstring::npos && lower != L"cp msfs bridge.exe")
-      continue;
-    if (found.find(name) == std::wstring::npos)
-      found += (found.empty() ? L"" : L"、") + name;
-  }
-  CloseHandle(snapshot);
-  return found.empty() ? found : L"ChasePlane（" + found + L"）";
+// Other add-ons that take the simulator's camera: ChasePlane's programs, the
+// Community package MSFS loads, and an enabled exe.xml launch. Empty: none found.
+std::wstring camera_addons(const std::wstring& usercfg = {}) {
+  return motion::scan_camera_addons(usercfg).summary();
 }
 // What has to be so before a take, and what MSFS's settings file says of it.
 // True when the user wants to go on.
@@ -2558,7 +2542,7 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
   text += marks ? L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。記完終點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
                 : L"路徑：從選的那顆 Cam 鏡頭的位置出發，照 [motion] move／turn／zoom 走。\n";
   text += L"開始前請確認：\n\n";
-  text += L"1. 別的鏡頭外掛：沒有偵測到 ChasePlane（偵測到時 Cam 會直接拒絕開始）。\n";
+  text += L"1. 別的鏡頭外掛：沒有偵測到 ChasePlane（程式、Community 套件或 exe.xml 項目；偵測到時 Cam 會直接拒絕開始）。\n";
   text += L"2. 畫格生成（Frame Generation）：";
   if (!simulator.found)
     text += L"找不到 MSFS 的設定檔，請自己到「設定 > 一般 > 圖形」確認是關的。";
@@ -2803,13 +2787,16 @@ void motion_command() {
   }
   auto& s = app.settings;
   double camera = 0, seconds = 0, zoom = 0, ease = 0, lead = 0, tail = 0, fps = 0, height = 0, slate = 0, slate_pitch = 0, slate_roll = 0,
-         settle = 0,
-         confirm = 0, move[3]{}, turn[3]{};
+         settle = 0, confirm = 0, confirm_pos = 0, confirm_deg = 0, confirm_fov = 0, confirm_wait = 0, confirm_tries = 0, move[3]{},
+         turn[3]{};
   if (!motion_numbers(L"camera", &camera, 1) || !motion_numbers(L"seconds", &seconds, 1) || !motion_numbers(L"move", move, 3) ||
       !motion_numbers(L"turn", turn, 3) || !motion_numbers(L"zoom", &zoom, 1) || !motion_numbers(L"ease", &ease, 1) ||
       !motion_numbers(L"lead", &lead, 1) || !motion_numbers(L"tail", &tail, 1) || !motion_numbers(L"fps", &fps, 1) ||
       !motion_numbers(L"height", &height, 1) || !motion_numbers(L"slate", &slate, 1) || !motion_numbers(L"slate_pitch", &slate_pitch, 1) ||
-      !motion_numbers(L"slate_roll", &slate_roll, 1) || !motion_numbers(L"settle", &settle, 1) || !motion_numbers(L"confirm", &confirm, 1)) {
+      !motion_numbers(L"slate_roll", &slate_roll, 1) || !motion_numbers(L"settle", &settle, 1) || !motion_numbers(L"confirm", &confirm, 1) ||
+      !motion_numbers(L"confirm_pos", &confirm_pos, 1) || !motion_numbers(L"confirm_deg", &confirm_deg, 1) ||
+      !motion_numbers(L"confirm_fov", &confirm_fov, 1) || !motion_numbers(L"confirm_wait", &confirm_wait, 1) ||
+      !motion_numbers(L"confirm_tries", &confirm_tries, 1)) {
     motion_message(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n" + ini_path());
     return;
   }
@@ -2838,6 +2825,11 @@ void motion_command() {
   take.slate_pitch = slate_pitch;
   take.slate_roll = slate_roll;
   take.settle = static_cast<unsigned>(settle);
+  take.confirm_match.position_m = confirm_pos;
+  take.confirm_match.angle_deg = confirm_deg;
+  take.confirm_match.fov = confirm_fov;
+  take.confirm_wait_ms = static_cast<unsigned>(confirm_wait);
+  take.confirm_tries = static_cast<unsigned>(confirm_tries);
   const auto& m = s.mounts[feed];
   const double from[motion::PoseValues]{m[0], m[1], m[2], m[3], m[4], 0, m[5]};
   std::copy(std::begin(from), std::end(from), take.from);
@@ -2859,8 +2851,9 @@ void motion_command() {
     }
     take.marks = true;
   }
-  take.camera_addons = camera_addons();
-  note(L"motion: camera add-ons running: %ls", take.camera_addons.empty() ? L"none found" : take.camera_addons.c_str());
+  take.simulator = simulator_settings(take.simulator_settings_path);
+  take.camera_addons = camera_addons(take.simulator_settings_path);
+  note(L"motion: camera add-ons: %ls", take.camera_addons.empty() ? L"none found" : take.camera_addons.c_str());
   if (const auto ground = motion_value(L"ground"); !ground.empty()) {
     wchar_t* end = nullptr;
     const double value = std::wcstod(ground.c_str(), &end);
@@ -2872,17 +2865,12 @@ void motion_command() {
   take.has_adapter = take.adapter.LowPart || take.adapter.HighPart;
   take.folder = motion_folder();
   take.version = POLARIS_CAM_VERSION;
-  take.simulator = simulator_settings(take.simulator_settings_path);
   note(L"motion: MSFS settings %ls: FrameGeneration %hs, AntiAliasing %hs, DLSSMode %hs, HDR10 %hs, Windowed %hs, Resolution %hs",
        take.simulator.found ? take.simulator_settings_path.c_str() : L"(not found)", take.simulator.frame_generation.c_str(),
        take.simulator.anti_aliasing.c_str(), take.simulator.dlss_mode.c_str(), take.simulator.hdr.c_str(), take.simulator.windowed.c_str(),
        take.simulator.resolution.c_str());
   if (!take.camera_addons.empty()) {
-    motion_message(L"偵測到 " + take.camera_addons +
-                   L" 正在執行，不能開始錄製。\n\n"
-                   L"ChasePlane 會控制或搶走 MSFS 的鏡頭，鏡頭常到不了指定位置"
-                   L"（SimConnect 有時仍顯示正常）。\n"
-                   L"請先停用它的鏡頭（或把它關掉），再開始錄。");
+    motion_message(L"偵測到 " + take.camera_addons + L"，不能開始錄製。\n\n" + motion::ChasePlaneHelp);
     note(L"motion: not started: %ls (refused)", take.camera_addons.c_str());
     return;
   }

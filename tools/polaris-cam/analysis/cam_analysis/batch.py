@@ -13,7 +13,7 @@ from .atomic import atomic_write_json, atomic_write_text, file_stable, now_iso, 
 from .config import load_thresholds
 from .lock import ExclusiveLock
 from .pipeline import analyze_take
-from .take_io import IncompleteTake, TakeError, default_motion_dir
+from .take_io import IncompleteTake, TakeError, default_motion_dir, resolve_take
 
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SAFE_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -487,6 +487,11 @@ def submit_batch(
                         path.unlink()
                     except OSError:
                         pass
+                # Roll the state back too, so the same batch_id can be submitted again.
+                try:
+                    state_path(dirs, batch_id).unlink()
+                except OSError:
+                    pass
                 raise
 
     return {
@@ -561,6 +566,23 @@ def resolve_inside_motion(path_text: str | None, motion_dir: Path) -> Path | Non
 
 def _take_paths(take_json: Path) -> list[Path]:
     return [take_json, take_json.with_suffix(".csv"), take_json.with_suffix(".mp4")]
+
+
+def _take_media_outside(take_json: Path, motion_root: Path) -> str | None:
+    """The csv/mp4 the take JSON names, if either escapes motion_root; else None.
+
+    An unreadable JSON is left for analyze_take to report.
+    """
+    try:
+        paths = resolve_take(take_json)
+    except TakeError:
+        return None
+    for key in ("csv", "mp4"):
+        try:
+            resolve_inside_motion(str(paths[key]), motion_root)
+        except BatchError:
+            return str(paths[key])
+    return None
 
 
 def _trio_ready(take_json: Path) -> bool:
@@ -939,6 +961,18 @@ def process_result_file(
             return "pending"
         if sizes_before != sizes_after:
             return "pending"
+        outside = _take_media_outside(take_json, motion_root)
+        if outside:
+            fields = _fail_fields("take JSON 指向 motion 目錄外的檔案：%s" % outside, result_path, None)
+            return _commit_job_result(
+                dirs,
+                batch_id=batch_id,
+                job_id=job_id,
+                result=result,
+                fields=fields,
+                notify_event="take_failed",
+                log=log,
+            )
         try:
             report = analyze_take(
                 take_json,
@@ -1155,6 +1189,11 @@ def enqueue_rerecord(
                 "attempt": int(next_job.get("attempt") or (int(job.get("attempt") or 1) + 1)),
             }
 
+        if force:
+            # Drop any earlier attempt that is still only queued, so the Viewer
+            # records just the newest one. Refuses if one already started.
+            cancel_queued_descendants(dirs, state, job_id)
+
         ini_path = find_job_ini(dirs, job_id)
         motion = dict(job.get("motion") or {})
         label = job.get("label") or job_id
@@ -1204,20 +1243,62 @@ def enqueue_rerecord(
     }
 
 
+def _descendant_ids(state: dict, job_id: str) -> list[str]:
+    """Every job reachable from job_id through parent_job_id / next_job_id, nearest first."""
+    jobs = state.get("jobs") or {}
+    children: dict[str, list[str]] = {}
+    for cid, rec in jobs.items():
+        parent = (rec or {}).get("parent_job_id")
+        if parent:
+            children.setdefault(str(parent), []).append(cid)
+    seen: list[str] = []
+    stack = [job_id]
+    while stack:
+        current = stack.pop(0)
+        linked = list(children.get(current, []))
+        nxt = (jobs.get(current) or {}).get("next_job_id")
+        if nxt and nxt not in linked:
+            linked.append(str(nxt))
+        for cid in linked:
+            if cid != job_id and cid not in seen:
+                seen.append(cid)
+                stack.append(cid)
+    return seen
+
+
+def cancel_queued_descendants(dirs: dict[str, Path], state: dict, job_id: str) -> list[str]:
+    """Remove the queue INI of every not-yet-started descendant and mark it cancelled.
+
+    Refuses (before touching anything) if any descendant is already running or done.
+    """
+    jobs = state.setdefault("jobs", {})
+    pending = []
+    for cid in _descendant_ids(state, job_id):
+        assert_safe_id(cid, "job_id")
+        child = jobs.get(cid) or {}
+        status = child.get("status")
+        if status == "cancelled":
+            continue
+        if (dirs["running"] / ("%s.ini" % cid)).is_file() or (dirs["done"] / ("%s.ini" % cid)).is_file():
+            raise BatchError("重錄 job 已開始或完成，不能改判：%s" % cid)
+        if status not in {None, "queued"}:
+            raise BatchError("重錄 job 已開始或完成，不能改判：%s" % cid)
+        pending.append(cid)
+    for cid in pending:
+        queue_ini = dirs["queue"] / ("%s.ini" % cid)
+        if queue_ini.is_file():
+            queue_ini.unlink()
+        child = jobs.get(cid)
+        if child:
+            _mark_job(child, status="cancelled")
+            child["next_job_id"] = None
+    return pending
+
+
 def cancel_queued_child(dirs: dict[str, Path], parent_job: dict, state: dict) -> None:
-    next_id = parent_job.get("next_job_id")
-    if not next_id:
+    if not parent_job.get("next_job_id") and not _descendant_ids(state, parent_job["job_id"]):
         return
-    queue_ini = dirs["queue"] / ("%s.ini" % next_id)
-    running_ini = dirs["running"] / ("%s.ini" % next_id)
-    done_ini = dirs["done"] / ("%s.ini" % next_id)
-    if running_ini.is_file() or done_ini.is_file():
-        raise BatchError("重錄 job 已開始或完成，不能改判通過：%s" % next_id)
-    if queue_ini.is_file():
-        queue_ini.unlink()
-    child = (state.get("jobs") or {}).get(next_id)
-    if child:
-        _mark_job(child, status="cancelled")
+    cancel_queued_descendants(dirs, state, parent_job["job_id"])
     label = parent_job.get("label")
     if label:
         state.setdefault("latest_by_label", {})[label] = parent_job["job_id"]

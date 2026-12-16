@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Polaris Cam: submit a motion batch, watch Viewer results, stop the queue.
+# Polaris Cam: submit a motion batch, watch Viewer results, stop a run.
 # Copyright (C) 2026 Polaris. GPL-3.0-only, like the Polaris Cam sources.
 #
 #   python batch_run.py submit --list shots.json
@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from cam_analysis.atomic import configure_utf8_stdio  # noqa: E402
 from cam_analysis.batch import (  # noqa: E402
     BatchError,
     set_stop_flag,
@@ -63,6 +64,7 @@ def _print(payload: dict, as_json: bool) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Polaris Cam 批次排程：提交、監看、停止。")
     parser.add_argument("--motion-dir", help="motion 根目錄（預設 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
     parser.add_argument("--json", action="store_true", help="以 JSON 輸出")
@@ -108,7 +110,10 @@ def main(argv: list[str] | None = None) -> int:
                     log=(lambda *_: None) if as_json else print,
                 )
             except KeyboardInterrupt:
-                print("已停止監看")
+                if as_json:
+                    _print({"ok": True, "command": "watch", "stopped": True, "counts": {}}, True)
+                else:
+                    print("已停止監看")
                 return 0
             if args.once:
                 _print({"ok": True, "command": "watch", "counts": counts}, as_json)

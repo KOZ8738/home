@@ -29,7 +29,10 @@ from batch_fixtures import (
 def _run(argv: list[str]) -> tuple[int, dict]:
     buf = io.StringIO()
     with redirect_stdout(buf):
-        code = mirai_main(argv)
+        try:
+            code = mirai_main(argv)
+        except SystemExit as exc:
+            code = int(exc.code or 0)
     payload = json.loads(buf.getvalue())
     return code, payload
 
@@ -116,6 +119,7 @@ class MiraiBridgeTest(unittest.TestCase):
                     "tester",
                     "--note",
                     "ok",
+                    "--force",
                     "--motion-dir",
                     str(motion),
                     "--json",
@@ -180,6 +184,7 @@ class MiraiBridgeTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertTrue(again["idempotent"])
             self.assertEqual(again["new_job_id"], new_id)
+            self.assertTrue(again.get("decision_json"))
             queued = list((motion / "batch" / "queue").glob("*-a2.ini"))
             self.assertEqual(len(queued), 1)
 

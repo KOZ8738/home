@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from cam_analysis.atomic import configure_utf8_stdio  # noqa: E402
 from cam_analysis.batch import BatchError  # noqa: E402
 from cam_analysis.mirai import (  # noqa: E402
     batch_status,
@@ -28,16 +29,27 @@ from cam_analysis.mirai import (  # noqa: E402
 )
 
 
+class JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        configure_utf8_stdio()
+        text = str(message or "")
+        code = 2 if "invalid choice" in text or "unknown" in text.lower() else 1
+        payload = {"ok": False, "error": text, "command": None}
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        raise SystemExit(code)
+
+
 def _emit(payload: dict, code: int) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return code
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Polaris Cam MIRAI 可呼叫介面（JSON）。")
+    configure_utf8_stdio()
+    parser = JsonArgumentParser(description="Polaris Cam MIRAI 可呼叫介面（JSON）。")
     parser.add_argument("--motion-dir", help="motion 根目錄（預設 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
     parser.add_argument("--json", action="store_true", help="機器可讀 JSON（本工具一律輸出 JSON）")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=JsonArgumentParser)
 
     pending = sub.add_parser("list-pending", help="列出尚未通知的 outbox 事件")
     pending.add_argument("--motion-dir", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
@@ -60,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     decide_p.add_argument("--by")
     decide_p.add_argument("--note")
     decide_p.add_argument("--override", action="append", default=[], help="重錄時覆寫 motion 鍵，格式 key=val")
-    decide_p.add_argument("--force", action="store_true", help="已排過重錄時仍再排一次")
+    decide_p.add_argument("--force", action="store_true", help="已排過重錄時仍再排一次，或強制把失敗 job 判過")
     decide_p.add_argument("--motion-dir", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     decide_p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 

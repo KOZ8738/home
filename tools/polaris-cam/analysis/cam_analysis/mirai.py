@@ -11,6 +11,8 @@ from .batch import (
     assert_ini_text,
     assert_safe_id,
     batch_has_all_results,
+    batch_lock,
+    cancel_queued_child,
     enqueue_rerecord,
     ensure_batch_dirs,
     find_job_record,
@@ -38,6 +40,8 @@ def normalize_decision(raw: str) -> str:
 
 
 def _notify_path(dirs: dict, name: str) -> Path:
+    if "/" in name or "\\" in name or ".." in name:
+        raise BatchError("通知檔名不合法：%s" % name)
     return dirs["outbox"] / name
 
 
@@ -65,7 +69,7 @@ def write_job_notify(
     contact_jpg: str | None,
     failed_json: str | None,
 ) -> dict:
-    job_id = job["job_id"]
+    job_id = assert_safe_id(str(job["job_id"]), "job_id")
     path = _notify_path(dirs, "%s.notify.json" % job_id)
     existing = _existing_notify(path)
     if existing:
@@ -112,8 +116,9 @@ def write_batch_complete_notify(dirs: dict, state: dict) -> dict | None:
     jobs = latest_jobs(state)
     if not jobs or not batch_has_all_results(state):
         return None
+    batch_id = assert_safe_id(str(state["batch_id"]), "batch_id")
     latest_ids = sorted(job.get("job_id") for job in jobs)
-    path = _notify_path(dirs, "batch-%s.complete.notify.json" % state["batch_id"])
+    path = _notify_path(dirs, "batch-%s.complete.notify.json" % batch_id)
     existing = _existing_notify(path)
     if (
         existing
@@ -124,7 +129,6 @@ def write_batch_complete_notify(dirs: dict, state: dict) -> dict | None:
     if existing and list(state.get("complete_job_ids") or []) == latest_ids and existing.get("notified"):
         state["complete_notified"] = True
         return existing
-    # A later round of latest attempts (after rerecord) may rewrite the event as un-notified.
     if existing and list(state.get("complete_job_ids") or []) == latest_ids:
         return existing
 
@@ -134,7 +138,7 @@ def write_batch_complete_notify(dirs: dict, state: dict) -> dict | None:
         counts[verdict] = counts.get(verdict, 0) + 1
     verdict = _worst_verdict(jobs)
     summary = "批次 %s 已全部出結果：PASS %d、WARN %d、FAIL %d" % (
-        state["batch_id"],
+        batch_id,
         counts.get("PASS", 0),
         counts.get("WARN", 0),
         counts.get("FAIL", 0),
@@ -142,8 +146,8 @@ def write_batch_complete_notify(dirs: dict, state: dict) -> dict | None:
     payload = {
         "schema": 1,
         "event": "batch_complete",
-        "notification_id": "notify-batch_complete-%s-%s" % (state["batch_id"], "-".join(latest_ids)),
-        "batch_id": state.get("batch_id"),
+        "notification_id": "notify-batch_complete-%s-%s" % (batch_id, "-".join(latest_ids)),
+        "batch_id": batch_id,
         "job_id": None,
         "label": None,
         "attempt": None,
@@ -221,10 +225,12 @@ def mark_notified(
             data["channel_message_id"] = None
         atomic_write_json(path, data)
         if data.get("event") == "batch_complete" and data.get("batch_id"):
-            state = load_state(dirs, str(data["batch_id"]))
-            if state:
-                state["complete_notified"] = True
-                save_state(dirs, state)
+            batch_id = assert_safe_id(str(data["batch_id"]), "batch_id")
+            with batch_lock(dirs, batch_id):
+                state = load_state(dirs, batch_id)
+                if state:
+                    state["complete_notified"] = True
+                    save_state(dirs, state)
         return {
             "ok": True,
             "idempotent": already,
@@ -276,7 +282,7 @@ def batch_status(
     for job in latest_jobs(state):
         latest.append(_public_job(job))
     latest.sort(key=lambda item: (item.get("label") or "", item.get("job_id") or ""))
-    counts = {"queued": 0, "done_analyzed": 0, "failed": 0, "passed": 0, "rerecord_requested": 0}
+    counts = {"queued": 0, "done_analyzed": 0, "failed": 0, "passed": 0, "rerecord_requested": 0, "cancelled": 0}
     for job in latest:
         status = job.get("status") or "queued"
         counts[status] = counts.get(status, 0) + 1
@@ -312,6 +318,31 @@ def parse_overrides(pairs: list[str] | None) -> dict[str, str]:
     return overrides
 
 
+def _decision_payload(
+    *,
+    job_id: str,
+    batch_id: str,
+    decision: str,
+    by: str | None,
+    note: str | None,
+    overrides: dict | None,
+    force: bool,
+    next_job_id: str | None,
+) -> dict:
+    return {
+        "schema": 1,
+        "job_id": job_id,
+        "batch_id": batch_id,
+        "decision": decision,
+        "by": by,
+        "note": note,
+        "overrides": overrides or {},
+        "force": bool(force),
+        "decided_at": now_iso(),
+        "next_job_id": next_job_id,
+    }
+
+
 def decide(
     job_id: str,
     decision: str,
@@ -335,108 +366,96 @@ def decide(
     status = job.get("status")
     if status in {None, "queued", "running"}:
         raise BatchError("job 尚未出結果，不能決策：%s" % job_id)
-
+    batch_id = assert_safe_id(str(state["batch_id"]), "batch_id")
     decision_path = dirs["decisions"] / ("%s.decision.json" % job_id)
-    existing = read_json_object(decision_path)
 
     if choice == "rerecord":
-        if job.get("next_job_id") and not force:
-            payload = {
-                "ok": True,
-                "idempotent": True,
-                "job_id": job_id,
-                "batch_id": state["batch_id"],
-                "decision": "rerecord",
-                "new_job_id": job.get("next_job_id"),
-                "queue_ini": str(
-                    (
-                        dirs["queue"] / ("%s.ini" % job["next_job_id"])
-                    ).resolve()
-                ),
-                "attempt": int(job.get("attempt") or 1) + 1,
-            }
-            queued = enqueue_rerecord(
-                motion_dir=dirs["motion"],
-                job_id=job_id,
-                overrides=overrides,
-                force=False,
-            )
-            payload.update(
-                {
-                    "new_job_id": queued["new_job_id"],
-                    "queue_ini": queued["queue_ini"],
-                    "attempt": queued.get("attempt"),
-                }
-            )
-            return payload
         queued = enqueue_rerecord(
             motion_dir=dirs["motion"],
             job_id=job_id,
             overrides=overrides,
             force=force,
         )
-        record = {
-            "schema": 1,
-            "job_id": job_id,
-            "batch_id": state["batch_id"],
-            "decision": "rerecord",
-            "by": by,
-            "note": note,
-            "overrides": overrides or {},
-            "force": bool(force),
-            "decided_at": now_iso(),
-            "next_job_id": queued["new_job_id"],
-        }
-        atomic_write_json(decision_path, record)
+        with batch_lock(dirs, batch_id):
+            record = _decision_payload(
+                job_id=job_id,
+                batch_id=batch_id,
+                decision="rerecord",
+                by=by,
+                note=note,
+                overrides=overrides,
+                force=force,
+                next_job_id=queued["new_job_id"],
+            )
+            if not queued.get("idempotent") or not decision_path.is_file():
+                atomic_write_json(decision_path, record)
         return {
             "ok": True,
-            "idempotent": False,
+            "idempotent": bool(queued.get("idempotent")),
             "job_id": job_id,
-            "batch_id": state["batch_id"],
+            "batch_id": batch_id,
             "decision": "rerecord",
             "new_job_id": queued["new_job_id"],
             "queue_ini": queued["queue_ini"],
-            "attempt": queued["attempt"],
+            "attempt": queued.get("attempt"),
             "parent_job_id": job_id,
             "decision_json": str(decision_path.resolve()),
         }
 
-    if job.get("next_job_id") and not force:
-        raise BatchError("此 job 已排重錄（%s），若要改判通過請加 --force" % job["next_job_id"])
+    with batch_lock(dirs, batch_id):
+        state = load_state(dirs, batch_id)
+        if state is None or job_id not in (state.get("jobs") or {}):
+            raise BatchError("找不到 job：%s" % job_id)
+        job = state["jobs"][job_id]
+        status = job.get("status")
+        if status in {None, "queued", "running"}:
+            raise BatchError("job 尚未出結果，不能決策：%s" % job_id)
+        existing = read_json_object(decision_path)
 
-    if status == "passed" and existing and existing.get("decision") == "pass" and not force:
+        if status == "failed" and not force:
+            raise BatchError("失敗且沒有影片的 job 若要判過，請加 --force")
+
+        if job.get("next_job_id") and not force:
+            raise BatchError("此 job 已排重錄（%s），若要改判通過請加 --force" % job["next_job_id"])
+
+        if job.get("next_job_id") and force:
+            cancel_queued_child(dirs, job, state)
+
+        if status == "passed" and existing and existing.get("decision") == "pass" and not force:
+            return {
+                "ok": True,
+                "idempotent": True,
+                "job_id": job_id,
+                "batch_id": batch_id,
+                "decision": "pass",
+                "new_job_id": None,
+                "decision_json": str(decision_path.resolve()),
+            }
+
+        record = _decision_payload(
+            job_id=job_id,
+            batch_id=batch_id,
+            decision="pass",
+            by=by,
+            note=note,
+            overrides=overrides,
+            force=force,
+            next_job_id=None,
+        )
+        atomic_write_json(decision_path, record)
+        job["status"] = "passed"
+        job["next_job_id"] = None
+        job["updated_at"] = now_iso()
+        label = job.get("label")
+        if label:
+            state.setdefault("latest_by_label", {})[label] = job_id
+        save_state(dirs, state)
         return {
             "ok": True,
-            "idempotent": True,
+            "idempotent": False,
             "job_id": job_id,
-            "batch_id": state["batch_id"],
+            "batch_id": batch_id,
             "decision": "pass",
             "new_job_id": None,
             "decision_json": str(decision_path.resolve()),
         }
-
-    record = {
-        "schema": 1,
-        "job_id": job_id,
-        "batch_id": state["batch_id"],
-        "decision": "pass",
-        "by": by,
-        "note": note,
-        "overrides": overrides or {},
-        "force": bool(force),
-        "decided_at": now_iso(),
-        "next_job_id": None,
-    }
-    atomic_write_json(decision_path, record)
-    job["status"] = "passed"
-    job["updated_at"] = now_iso()
-    save_state(dirs, state)
-    return {
-        "ok": True,
-        "idempotent": False,
-        "job_id": job_id,
-        "batch_id": state["batch_id"],
-        "decision": "pass",
-        "new_job_id": None,
-        "decision_json": str(decision_path.resolve()),
-    }

@@ -30,11 +30,15 @@
     mirai\outbox\batch-<batch_id>.complete.notify.json
 ```
 
-原子寫入：先寫同目錄 `*.tmp`，再 rename／replace 成正式檔名。讀取端應忽略 `.tmp`，並容忍半寫或壞掉的 JSON。
+原子寫入：先寫同目錄、檔名含 pid 與亂數的 `*.tmp`，再 rename／replace 成正式檔名。Windows 上若目標檔正被讀取，寫入端會重試。讀取端應忽略 `.tmp`，並容忍半寫或壞掉的 JSON。
+
+每個批次有鎖檔 `state\<batch_id>.lock`。Python 端所有「讀 state → 改 → 寫 state」都在這把鎖內進行。
 
 ## `queue\<job_id>.ini`
 
-標準 INI，UTF-8。`job_id` 只含英數、點、底線、連字號，且依檔名排序即為執行順序。
+queue `.ini` 一律為 **UTF-8（無 BOM）**，換行一律 **`\r\n`**。`job_id` 只含英數、點、底線、連字號，且依檔名排序即為執行順序。
+
+**C++ Viewer 端以 UTF-8 直接解析 queue `.ini`（不使用 ANSI `GetPrivateProfileStringW`）。** 沒有 BOM 的 UTF-8 若走 `GetPrivateProfileStringW`，會被當成系統 ANSI（例如 cp950），中文 label 會亂碼。也不要加 UTF-8 BOM，否則第一行 `[job]` 會讀不到。
 
 ```ini
 [job]
@@ -66,7 +70,7 @@ move=0,0,3
 ```json
 {
   "schema": 1,
-  "job_id": "20261217-072000-shot01",
+  "job_id": "batch-20261217-072000-001-taxi-straight-01-a1",
   "batch_id": "batch-20261217-072000",
   "label": "taxi-straight-01",
   "attempt": 1,
@@ -82,6 +86,10 @@ move=0,0,3
 ```
 
 失敗或拒絕開始：`ok` 為 `false`，`take_stem`／`take_json` 為 `null`，`failed_json` 為路徑或 `null`，`summary` 為原因。
+
+`result.json` 的檔名主幹（去掉 `.result.json`）必須等於內容裡的 `job_id`。`job_id` 與 `batch_id` 都必須是安全 id。`take_json`、`take_stem`、`failed_json` 解析後必須落在 motion 根目錄內，越界則該 job 判失敗，不會去讀寫目錄外的檔。
+
+`ok: true` 但 take 一直沒出現，或分析連續例外，超過等待上限後會改判 `failed` 並發 `take_failed`，不會永遠 pending。
 
 建議 `failed-*.json` 至少包含：
 
@@ -153,7 +161,7 @@ Python 維護。每個 job 的 `status`：
 
 ## CLI：`batch_run.py`
 
-在 `tools/polaris-cam/analysis/` 執行，或給完整路徑。`--json` 時 stdout 為 JSON。
+在 `tools/polaris-cam/analysis/` 執行，或給完整路徑。`--json` 時 **stdout 一律為 UTF-8 JSON**（即使 Windows 主控台代碼頁是 cp950）。`watch --json` 收到 Ctrl+C 時也輸出 JSON，不印一般文字。
 
 全域：`--motion-dir`、`--json`（可放在子命令前或後）。
 
@@ -170,7 +178,7 @@ Python 維護。每個 job 的 `status`：
 }
 ```
 
-`batch_id` 可省略，會產生 `batch-YYYYMMDD-HHMMSS`。`motion` 的值可以是字串、數字或數字陣列。
+`batch_id` 可省略，會產生 `batch-YYYYMMDD-HHMMSS`。`motion` 的值可以是字串、數字或數字陣列。同一批次的 `label` 必須唯一。驗證失敗時不會在 `queue\` 留下任何 `.ini`：先驗證全部 shot，再寫 state，最後才寫 queue。
 
 成功 JSON：`ok`、`batch_id`、`jobs[]`（`job_id`、`queue_ini`、`label`）、`state_json`、`queue_dir`。
 
@@ -196,7 +204,7 @@ Python 維護。每個 job 的 `status`：
 
 ## CLI：`mirai_bridge.py`
 
-stdout **一律**為 JSON（`--json` 可加可不加）。MIRAI 請用 subprocess，讀 stdout，看結束碼。
+**stdout 一律為 UTF-8 JSON**（`--json` 可加可不加）。即使 Windows 主控台是 cp950，也請用 UTF-8 解碼 stdout。參數錯誤時 stdout 仍是 `{"ok": false, ...}`，不會只印 usage。MIRAI 請用 subprocess，讀 stdout，看結束碼。
 
 全域：`--motion-dir`。
 
@@ -290,22 +298,26 @@ stdout **一律**為 JSON（`--json` 可加可不加）。MIRAI 請用 subproces
 }
 ```
 
-同一舊 job 已重錄過且未加 `--force`：不再寫新 queue 檔，回傳既有 `new_job_id`，`idempotent: true`。
+同一舊 job 已重錄過且未加 `--force`：不再寫新 queue 檔，回傳既有 `new_job_id`，`idempotent: true`，並同樣帶 `decision_json`。
 
-`--force`：即使已排過，仍再產生下一個 attempt。
+`--force`：即使已排過重錄，仍再產生下一個 attempt。
 
-job 尚未出結果、找不到 job、或已重錄卻改判 `pass`（未 `--force`）：`ok: false`。
+`failed`（沒有影片）的 job 不能直接判 `pass`，必須加 `--force`。
+
+對已排重錄的 job 用 `--force` 判 `pass` 時：若重錄 INI 還在 `queue\`（尚未進入 running／done），會刪除該 INI，把 `latest_by_label` 指回原 job，並把子 job 標成 `cancelled`。
+
+job 尚未出結果、找不到 job、失敗 job 未 `--force` 就判過、或已重錄卻改判 `pass`（未 `--force`）：`ok: false`。
 
 ### `mirai_bridge.py` 結束碼
 
 | 碼 | 意義 |
 | --- | --- |
 | 0 | 成功 |
-| 1 | 找不到、驗證失敗、決策不合法 |
+| 1 | 找不到、驗證失敗、決策不合法、缺少必要參數 |
 | 2 | 未知命令 |
 | 3 | 其他錯誤 |
 
-失敗時 stdout 仍為 JSON：`{"ok": false, "error": "...", "command": "..."}`。
+失敗時 stdout 仍為 UTF-8 JSON：`{"ok": false, "error": "...", "command": "..."}`。參數解析失敗時 `command` 可能為 `null`。
 
 ## 建議接法
 

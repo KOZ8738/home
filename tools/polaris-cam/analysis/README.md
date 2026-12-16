@@ -108,6 +108,45 @@ python tools/polaris-cam/analysis/analyze_take.py --watch --dir "D:\takes" --onc
 
 日期時間與錄影檔名相同，例如 `take-20261215-200816`。
 
+第 2～4 層（批次、通知、過／重錄）見下方；完整 schema 與結束碼見 [`MIRAI_CONTRACT.md`](MIRAI_CONTRACT.md)。第 1 層 `analyze_take.py --watch` 仍可單獨跑，兩邊互不取代。
+
+## 第 2 層：批次排程
+
+根目錄預設 `%LOCALAPPDATA%\Polaris Cam\motion\batch\`。所有指令都可用 `--motion-dir` 改成別的 motion 根目錄（其下仍使用 `batch\`）。
+
+```text
+python tools/polaris-cam/analysis/batch_run.py submit --list shots.json
+python tools/polaris-cam/analysis/batch_run.py watch
+python tools/polaris-cam/analysis/batch_run.py process-once
+python tools/polaris-cam/analysis/batch_run.py stop
+python tools/polaris-cam/analysis/batch_run.py stop --clear
+```
+
+`submit` 讀批次清單 JSON，原子寫入 `batch\queue\<job_id>.ini` 與 `batch\state\<batch_id>.json`。`watch`／`process-once` 看 `batch\done\*.result.json`：成功則等 take 三檔穩定後跑第 1 層分析；失敗則讀 `failed_json`。壞檔或單一 job 例外不會讓監看退出。`stop` 寫入 `batch\stop.flag`，Viewer 會在目前這段錄完後停止。
+
+清單範例：
+
+```json
+{
+  "batch_id": "batch-20261217-072000",
+  "shots": [
+    {"label": "taxi-straight-01", "motion": {"path": "mount", "seconds": 5, "move": "0,0,3"}}
+  ]
+}
+```
+
+## 第 3～4 層：MIRAI 介面
+
+```text
+python tools/polaris-cam/analysis/mirai_bridge.py list-pending --json
+python tools/polaris-cam/analysis/mirai_bridge.py mark-notified --notification-id <id> --json
+python tools/polaris-cam/analysis/mirai_bridge.py batch-status --json
+python tools/polaris-cam/analysis/mirai_bridge.py decide --job-id <id> --decision 過 --json
+python tools/polaris-cam/analysis/mirai_bridge.py decide --job-id <id> --decision 重錄 --override seconds=6 --json
+```
+
+分析完成或失敗會寫 `batch\mirai\outbox\*.notify.json`。`decide` 接受 `pass`／`過`／`通過` 與 `rerecord`／`重錄`；重錄會把 `attempt+1` 的新 job 寫進 `queue\`，重複呼叫保持冪等。
+
 ## 測試
 
 ```text

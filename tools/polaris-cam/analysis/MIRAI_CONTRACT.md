@@ -1,0 +1,326 @@
+# Polaris Cam ↔ MIRAI 契約（第 2～4 層，CAM 端）
+
+本文件只描述 **CAM 工作區** 提供的檔案與 CLI。HOMEAI 的 MIRAI 程式不在此實作；之後用 subprocess 呼叫這裡的指令即可。
+
+第 1 層單 take 分析仍見 [`README.md`](README.md)。`analyze_take.py --watch` 可與批次監看同時跑。
+
+根目錄預設：
+
+```text
+%LOCALAPPDATA%\Polaris Cam\motion\
+```
+
+所有 CLI 都接受 `--motion-dir <path>`，指向 **motion 根目錄**（不是 `batch` 子目錄）。測試請用暫存資料夾，不要開 MSFS。
+
+## 資料夾
+
+```text
+<motion>\
+  take-*.json / .csv / .mp4          錄影原始檔（分析不得改寫）
+  take-*.report.json / .report.md / .contact.jpg
+  batch\
+    queue\<job_id>.ini               Python 寫入，Viewer 依檔名排序取件
+    running\<job_id>.ini             Viewer 開始執行時移入
+    done\<job_id>.ini                Viewer 結束後移入
+    done\<job_id>.result.json        Viewer 完成／失敗／拒絕時寫入
+    stop.flag                        存在則 Viewer 錄完目前這段後不再取下一件
+    state\<batch_id>.json            Python 批次狀態
+    decisions\<job_id>.decision.json 過／重錄決策
+    mirai\outbox\<job_id>.notify.json
+    mirai\outbox\batch-<batch_id>.complete.notify.json
+```
+
+原子寫入：先寫同目錄 `*.tmp`，再 rename／replace 成正式檔名。讀取端應忽略 `.tmp`，並容忍半寫或壞掉的 JSON。
+
+## `queue\<job_id>.ini`
+
+標準 INI，UTF-8。`job_id` 只含英數、點、底線、連字號，且依檔名排序即為執行順序。
+
+```ini
+[job]
+id=<job_id>
+batch_id=<batch_id>
+label=<shot_label>
+attempt=1
+skip_confirm_dialog=1
+
+[motion]
+; 與 polaris-cam.ini [motion] 相同鍵名。未寫的鍵由 Viewer 套用 polaris-cam.ini 預設。
+path=mount
+seconds=5
+move=0,0,3
+```
+
+`[motion]` 允許的鍵：
+
+`camera`、`seconds`、`move`、`turn`、`zoom`、`ease`、`lead`、`tail`、`fps`、`height`、`slate`、`slate_pitch`、`slate_roll`、`settle`、`ground`、`confirm`、`usercfg`、`path`、`start`、`end`、`start_world`、`end_world`
+
+重錄產生的 job 會多一行 `parent_job_id=<舊 job_id>`。Viewer 可忽略不認識的 `[job]` 鍵。
+
+值不可含換行、`[`、`]`。`job_id`／`batch_id` 不可含路徑分隔或 `..`。
+
+`job_id` 格式：`<batch_id>-<三位序號>-<安全 label>-a<attempt>`，例如 `batch-20261217-072000-001-taxi-straight-01-a1`。
+
+## `done\<job_id>.result.json`
+
+```json
+{
+  "schema": 1,
+  "job_id": "20261217-072000-shot01",
+  "batch_id": "batch-20261217-072000",
+  "label": "taxi-straight-01",
+  "attempt": 1,
+  "ok": true,
+  "cancelled": false,
+  "started_at": "2026-12-17T07:20:01+08:00",
+  "finished_at": "2026-12-17T07:20:45+08:00",
+  "take_stem": "take-20261217-072001",
+  "take_json": "C:\\...\\motion\\take-20261217-072001.json",
+  "failed_json": null,
+  "summary": "..."
+}
+```
+
+失敗或拒絕開始：`ok` 為 `false`，`take_stem`／`take_json` 為 `null`，`failed_json` 為路徑或 `null`，`summary` 為原因。
+
+建議 `failed-*.json` 至少包含：
+
+```json
+{
+  "reason": "拒絕開始",
+  "camera_addons": "ChasePlane",
+  "summary": "偵測到 ChasePlane"
+}
+```
+
+Python 也會讀 `error`／`why`／`message`。
+
+## `state\<batch_id>.json`
+
+Python 維護。每個 job 的 `status`：
+
+`queued` → `done_analyzed`（錄影成功且已跑第 1 層）或 `failed`（錄影失敗）→ `passed` 或 `rerecord_requested`
+
+`latest_by_label` 指向每個 label 目前最新 attempt 的 `job_id`。
+
+## MIRAI 通知 `outbox\*.notify.json`
+
+固定欄位：
+
+| 欄位 | 說明 |
+| --- | --- |
+| `schema` | `1` |
+| `event` | `take_ready` \| `take_failed` \| `batch_complete` |
+| `notification_id` | 唯一字串，給 `mark-notified` 用 |
+| `batch_id` | 批次 id |
+| `job_id` | job id；`batch_complete` 為 `null` |
+| `label` | shot 名稱；`batch_complete` 為 `null` |
+| `attempt` | 第幾次；`batch_complete` 為 `null` |
+| `verdict` | `PASS` \| `WARN` \| `FAIL` |
+| `summary` | 繁體中文一行，可直接貼 Discord |
+| `report_json` / `report_md` / `contact_jpg` / `failed_json` | 絕對路徑或 `null` |
+| `created_at` | ISO-8601 |
+| `notified` | 初始 `false` |
+| `notified_at` | 初始 `null` |
+| `channel_message_id` | 初始 `null` |
+
+`take_ready`：錄影成功。`verdict` 來自第 1 層報告（品質 FAIL 仍是 `take_ready`，由人決定過或重錄）。
+
+`contact_jpg` 僅在檔案存在且小於 2 MB 時給路徑，否則 `null`。MIRAI 附圖前仍應自行確認檔案。
+
+`take_failed`：`verdict` 為 `FAIL`。
+
+`batch_complete`：該批次所有 **最新 attempt** 的 job 都已出結果時寫入。同一組最新 job 不重複改寫。若之後重錄產生新 attempt，等新一輪全部出結果會再寫一份（`notified` 回到 `false`）。
+
+## 決策 `decisions\<job_id>.decision.json`
+
+```json
+{
+  "schema": 1,
+  "job_id": "...",
+  "batch_id": "...",
+  "decision": "pass",
+  "by": "user",
+  "note": "",
+  "overrides": {},
+  "force": false,
+  "decided_at": "2026-12-17T07:30:00+08:00",
+  "next_job_id": null
+}
+```
+
+`decision` 為 `pass` 或 `rerecord`。
+
+## CLI：`batch_run.py`
+
+在 `tools/polaris-cam/analysis/` 執行，或給完整路徑。`--json` 時 stdout 為 JSON。
+
+全域：`--motion-dir`、`--json`（可放在子命令前或後）。
+
+### `submit --list <shots.json>`
+
+清單：
+
+```json
+{
+  "batch_id": "batch-20261217-072000",
+  "shots": [
+    {"label": "taxi-straight-01", "motion": {"path": "mount", "seconds": 5, "move": [0, 0, 3]}}
+  ]
+}
+```
+
+`batch_id` 可省略，會產生 `batch-YYYYMMDD-HHMMSS`。`motion` 的值可以是字串、數字或數字陣列。
+
+成功 JSON：`ok`、`batch_id`、`jobs[]`（`job_id`、`queue_ini`、`label`）、`state_json`、`queue_dir`。
+
+### `watch [--config thresholds.ini] [--once]`
+
+持續監看。`--once` 等到本輪沒有 pending 或逾時（預設 30 秒，見 `thresholds.ini` `[watch]`）。Ctrl+C 結束。壞檔只記 log，不退出。
+
+### `process-once [--config thresholds.ini]`
+
+等同 `watch --once`。
+
+### `stop [--clear]`
+
+寫入或清除 `batch\stop.flag`。
+
+### `batch_run.py` 結束碼
+
+| 碼 | 意義 |
+| --- | --- |
+| 0 | 成功（含 watch 正常結束） |
+| 1 | 參數或清單驗證失敗 |
+| 3 | 其他錯誤 |
+
+## CLI：`mirai_bridge.py`
+
+stdout **一律**為 JSON（`--json` 可加可不加）。MIRAI 請用 subprocess，讀 stdout，看結束碼。
+
+全域：`--motion-dir`。
+
+### `list-pending`
+
+```json
+{
+  "ok": true,
+  "count": 1,
+  "notifications": [ { "...notify 欄位...", "notify_json": "C:\\...\\outbox\\....notify.json" } ]
+}
+```
+
+只回 `notified == false`，依 `created_at` 排序。
+
+### `mark-notified --notification-id <id> [--message-id <discord_msg_id>]`
+
+冪等。成功：
+
+```json
+{
+  "ok": true,
+  "idempotent": false,
+  "notification": { },
+  "notify_json": "..."
+}
+```
+
+已標記過則 `idempotent: true`。若給新的 `--message-id` 會更新 `channel_message_id`。
+
+### `batch-status [--batch-id <id>]`
+
+省略 `--batch-id` 時用最新建立的批次。
+
+```json
+{
+  "ok": true,
+  "batch_id": "...",
+  "status": "running",
+  "complete": false,
+  "counts": {"queued": 0, "done_analyzed": 1, "failed": 0, "passed": 0, "rerecord_requested": 0},
+  "latest": [ { "job_id": "...", "label": "...", "attempt": 1, "status": "...", "verdict": "WARN" } ],
+  "jobs": [ ],
+  "state_json": "..."
+}
+```
+
+`counts` 只統計每個 label 的最新 attempt。
+
+### `decide --job-id <id> --decision <...> [--by <user>] [--note <text>] [--override key=val ...] [--force]`
+
+決策字詞（大小寫不拘的英文，中文需原詞）：
+
+| 輸入 | 正規化 |
+| --- | --- |
+| `pass`、`ok`、`過`、`通過` | `pass` |
+| `rerecord`、`redo`、`retry`、`重錄` | `rerecord` |
+
+`--override` 可重複。只允許合法 `[motion]` 鍵，值不可注入換行或區段。
+
+`pass` 成功：
+
+```json
+{
+  "ok": true,
+  "idempotent": false,
+  "job_id": "...",
+  "batch_id": "...",
+  "decision": "pass",
+  "new_job_id": null,
+  "decision_json": "..."
+}
+```
+
+已通過再判一次：`idempotent: true`。
+
+`rerecord` 成功：
+
+```json
+{
+  "ok": true,
+  "idempotent": false,
+  "job_id": "...",
+  "batch_id": "...",
+  "decision": "rerecord",
+  "new_job_id": "...-a2",
+  "queue_ini": "C:\\...\\batch\\queue\\...-a2.ini",
+  "attempt": 2,
+  "parent_job_id": "...-a1",
+  "decision_json": "..."
+}
+```
+
+同一舊 job 已重錄過且未加 `--force`：不再寫新 queue 檔，回傳既有 `new_job_id`，`idempotent: true`。
+
+`--force`：即使已排過，仍再產生下一個 attempt。
+
+job 尚未出結果、找不到 job、或已重錄卻改判 `pass`（未 `--force`）：`ok: false`。
+
+### `mirai_bridge.py` 結束碼
+
+| 碼 | 意義 |
+| --- | --- |
+| 0 | 成功 |
+| 1 | 找不到、驗證失敗、決策不合法 |
+| 2 | 未知命令 |
+| 3 | 其他錯誤 |
+
+失敗時 stdout 仍為 JSON：`{"ok": false, "error": "...", "command": "..."}`。
+
+## 建議接法
+
+1. `batch_run.py submit --list shots.json --json`
+2. Viewer 消費 `queue\`（另一工作樹實作）
+3. `batch_run.py watch` 常駐（或週期 `process-once`）
+4. MIRAI 輪詢 `mirai_bridge.py list-pending --json`，發 Discord 後 `mark-notified`
+5. 使用者回覆後 `decide --decision 過` 或 `重錄`
+6. 需要總覽時 `batch-status --json`
+7. 要整批停下：`batch_run.py stop`
+
+不要改 take 的 `.json`／`.csv`／`.mp4`。縮圖用通知裡的 `contact_jpg`。
+
+## 測試
+
+```text
+python -m unittest discover -s tools/polaris-cam/analysis/tests -v
+```

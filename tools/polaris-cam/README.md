@@ -32,7 +32,7 @@ cockpit displays then. With the broadcast off it behaves as Taxi Cam does.
 | `src/viewer/` (new) | `polaris-cam.exe`, the window: settings, a 2×2 preview, an output window per camera (each remembers where it was), camera positions with presets the user can replace per aircraft. Direct3D 11, copies only. |
 | `src/viewer/remote_stream.hpp`, `.cpp`, `h264_encoder.hpp`, `.cpp` (new) | The cameras sent to the website's back office ("後台監看") over one WebSocket to its relay: as H.264 from the graphics card's own encoder (Media Foundation), fitted into 960×540, 1280×720 or 1920×1080 as the window chooses (後台畫質), or as JPEG of at most 960×540 where there is none; only while someone there watches. With no link, the automatic mode: as the pilot Polaris Navdata on the PC is paired as (its key from `%LOCALAPPDATA%\Polaris Navdata\cloud.json`, under the Windows user's DPAPI, buys a one-use ticket at `POST /api/nav/ticket` for `/live/cam/pilot/ws`); a link may be the Broadcast one or a pilot's own (`/live/cam/p/<pilot>/<token>`). |
 | `src/viewer/replay_buffer.hpp`, `.cpp`, `mp4_muxer.hpp`, `.cpp`, `replay_server.hpp`, `.cpp` (new); `remote_stream.hpp`, `.cpp`, `viewer.cpp` | The instant replay (Black Box Theater, phase 1): the last 60 s of the replay cameras' H.264 (the back office's encoder, kept open for it while the broadcast is on), each picture stamped on Windows' QueryPerformanceCounter in microseconds, the clock Node's `process.hrtime` reads too; at most 128 MB, let go a whole group of pictures at a time. Polaris Navdata asks for a clip around the touchdown on `127.0.0.1:2051` (`GET /replay/status`, `POST /replay/clip`), with the token Polaris Cam writes at each start to `%LOCALAPPDATA%\Polaris Cam\replay.json`; a request with an `Origin` (a web page's) or another `Host` is refused. The clip is written as an `.mp4` (no library: `ftyp`, `moov`, `mdat`, the real picture times) to `%LOCALAPPDATA%\Polaris Cam\replays`, the last 20 kept. Settings in the ini's `[replay]`; its camera chosen in the window (落地重播, `replay_choice.hpp`: the first ticked one when it is not ticked), and `GET /replay/status` says which, for Navdata to cut. |
-| `src/shared/motion_link.hpp`, `src/camera/motion_camera.hpp`, `src/viewer/motion_take.hpp`, `.cpp`, `motion_analysis.hpp`, `motion_plan.hpp`, `window_capture.hpp`, `.cpp`, `blender/polaris_cam_motion_import.py` (new); `bridge_main.cpp`, `viewer.cpp` | Motion control, a feasibility test (運動控制測試, in the window's system menu): the simulator's own main view moved along a path one step per picture, recorded from its game window into an `.mp4` with the pose of every picture beside it, for Blender. See "Motion control" below. |
+| `src/shared/motion_link.hpp`, `motion_path.hpp`, `src/camera/motion_camera.hpp`, `src/viewer/motion_take.hpp`, `.cpp`, `motion_analysis.hpp`, `motion_plan.hpp`, `window_capture.hpp`, `.cpp`, `blender/polaris_cam_motion_import.py` (new); `bridge_main.cpp`, `viewer.cpp` | Motion control, a feasibility test (運動控制測試, in the window's system menu): the simulator's own main view moved along a path one step per picture, recorded from its game window into an `.mp4` with the pose of every picture beside it, for Blender. See "Motion control" below. |
 | `src/app/companion.cpp`, `app.rc`, `src/bridge/bridge.rc` | The title and file descriptions say it is the Polaris Cam build; the updater is off; Report a bug, What's new and the GitHub link are left out, as they lead to Taxi Cam's own public tracker and notes (a report there asks for a zip of the user's logs and profiles). |
 | `src/app/launcher.hpp` | The bridge's entry point is read from the export table of the image MSFS has loaded (`loaded_export_rva`), not from the DLL now on disk at that path, which may have been replaced since. |
 | `src/bridge/crash_evidence.hpp` | The arm-time copy of the simulator's code around the renderer fault reads the image's headers and sections only where VirtualQuery shows them readable, region by region (a guard or no-access page is skipped), and is written once per simulator build. |
@@ -129,6 +129,17 @@ A feasibility test, for filming the simulator as the background of a scene rende
   checks itself: when the user's view still stands on an end just before it (the end, right after 記下終點), the
   take's own picture of that end is held against the picture the user had (`marks.end_picture` in the `.json`), and
   the simulator's read-back in the world against the one kept with each mark.
+- Around a target (0.3.11, `path=orbit`; `docs/motion-curves-spec.md`): from the marked start (or the camera's mount,
+  `orbit_from=mount`), the camera circles the aircraft's up axis through a target (`target`: right, up, forward in
+  metres; `mark`, a view read with 記下目標點 in the system menu, only its place used; or `ahead:<metres>` along the
+  start's line of sight) by `orbit_sweep` degrees (+ clockwise seen from above, up to ±360), rising by `orbit_rise` and
+  widening by `orbit_widen` metres. `orbit_look` (switched from the system menu's 繞圈的盯住方式, the value ticked) is
+  `frame` (the start's framing of the target kept; the first picture is the marked start, so it is compared as a
+  line's start is), `center` or `fixed`; `orbit_roll` is `keep` or the roll it ends with; the fov goes to the start's
+  divided by `zoom`, by equal factors (log-tan; a line keeps its linear radians). Every picture is checked before the
+  take: within the limits, at least 0.25 m from the target horizontally when it looks at it, and no more than 45°
+  turned from the one before. The start and a marked target are named again whenever the take finds the convention
+  out, and so is an `ahead:` target. `path` values other than `mount`, `marks` and `orbit` are refused.
 - Other add-ons that take the camera: a take looks for ChasePlane's programs (`ChasePlane for
   MSFS2024.exe`, `CP MSFS Bridge.exe`), the Community package `p42-util-chaseplane` / `ChasePlaneModule.wasm`, and an
   enabled ChasePlane launch in `exe.xml`. It rescans before the take, after the camera is acquired, before recording,
@@ -149,7 +160,9 @@ A feasibility test, for filming the simulator as the background of a scene rende
   in the same frame (`rb_*`).
 - `.json` (`"format": "polaris-cam-motion"`, `"format_version": 2`): the picture's size, `view` (the game window and
   the part of it recorded), the path, what was measured (`response`, `fov`, `convention`, `readback`,
-  `frame_generation`), MSFS's settings, the level frame and the ground's distance below it.
+  `frame_generation`), MSFS's settings, the level frame and the ground's distance below it. 0.3.11 adds `path.kind`
+  (`line` or `orbit`), `path.orbit` (target, radius, height, azimuth, sweep, look, fov), and in `marks` the marked
+  `target`, `start_comparable` and `end_comparable`; `path.from` and `path.to` stay the move's first and last poses.
 
 `blender/polaris_cam_motion_import.py` (Blender 4.2 or later; tested on 5.2) makes the camera from them: a key on
 every frame, the lens from MSFS's fov and the part recorded, the `.mp4` behind it and in the compositor, the ground
@@ -159,10 +172,12 @@ plane and a test cube.
 mount; 0 the selected one), `seconds`, `move` (right, up, forward in metres), `turn` (pitch, yaw, roll in degrees),
 `zoom`, `ease`, `lead`, `tail`, `fps`, `height`, `slate`, `slate_pitch` (the turns measured with; 0 none), `settle`
 (pictures waited after each pose; 0 as measured), `ground`, `confirm` (the checklist before a take), `usercfg`, `path`
-(`mount` or `marks`), `start`, `end` (a marked view: SimConnect's position, Pbh and fov on the aircraft),
+(`mount`, `marks` or `orbit`), `start`, `end` (a marked view: SimConnect's position, Pbh and fov on the aircraft),
 `start_world`, `end_world` (latitude, longitude, altitude the simulator gave with it), `confirm_pos` (metres, default
 0.01), `confirm_deg` (degrees, default 0.05), `confirm_fov` (radians, default 0.0005), `confirm_wait` (milliseconds
-to wait for a read-back, default 3000) and `confirm_tries` (sends before the take stops, default 8).
+to wait for a read-back, default 3000) and `confirm_tries` (sends before the take stops, default 8); for an orbit
+`target` (default `0,0,0`), `target_mark`, `target_mark_world`, `orbit_from` (`start`), `orbit_sweep` (`90`),
+`orbit_rise` (`0`), `orbit_widen` (`0`), `orbit_look` (`frame`) and `orbit_roll` (`keep`).
 
 ## How a picture travels
 
@@ -248,6 +263,9 @@ four bytes of the old message): the window never reads half of one and half of t
   the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
   changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
   block of its own.
+- 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
+  given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
+  system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.
 - 0.3.10: motion control rescans ChasePlane before recording, after the camera is acquired, and on each failure,
   including the Community package and `exe.xml`; confirm retries and still-frame grab retries are separate; confirm
   tolerances and wait live in `[motion]`; a yaw-field probe flips write and read fields together with confirm paused;

@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstring>
 #include "broadcast_link.hpp"
+#include "motion_path.hpp"
 
 namespace polaris_cam::motion {
 // A block of its own, beside Link.4: the window and the broadcast keep their
@@ -35,12 +36,7 @@ namespace polaris_cam::motion {
 inline constexpr wchar_t MotionLinkName[] = L"Local\\PolarisCam.Motion.3";
 inline constexpr std::uint32_t MotionMagic = 0x544F4D50;  // "PMOT"
 inline constexpr std::uint32_t MotionVersion = 3;
-// right, up, forward in metres from the aircraft's reference point; pitch
-// (up +), yaw (right +) and roll (clockwise as seen from behind the camera,
-// its right side down, +) in degrees, all against the aircraft; fov in
-// radians, as MSFS takes it.
-inline constexpr unsigned PoseValues = 7;
-enum PoseIndex : unsigned { pose_right, pose_up, pose_forward, pose_pitch, pose_yaw, pose_roll, pose_fov };
+// A pose: PoseValues numbers in the order of PoseIndex (motion_path.hpp).
 inline constexpr double MaximumRoll = 180, MaximumOffset = 200;
 enum Ease : std::uint32_t { ease_linear = 0, ease_in_out = 1 };
 enum Phase : std::uint32_t {
@@ -202,16 +198,6 @@ struct Block {
 };
 
 // --- the path -------------------------------------------------------------------
-inline double wrap180(double degrees) noexcept {
-  if (!std::isfinite(degrees))
-    return degrees;
-  degrees = std::fmod(degrees, 360.0);
-  if (degrees > 180)
-    degrees -= 360;
-  else if (degrees <= -180)
-    degrees += 360;
-  return degrees;
-}
 // 0..1 to 0..1. In and out: the quintic smootherstep, which starts and ends
 // with neither speed nor acceleration, as a dolly that is pushed off and
 // stopped by hand.
@@ -229,32 +215,53 @@ inline bool valid_pose(const double* p) noexcept {
          std::abs(p[pose_pitch]) <= MaximumPitch && std::abs(p[pose_yaw]) <= 180 && std::abs(p[pose_roll]) <= MaximumRoll &&
          p[pose_fov] >= MinimumFov && p[pose_fov] <= MaximumFov;
 }
-// A take's path: held at `from` for lead pictures, moved to `to` in steps
-// pictures, held there for tail pictures.
+// A take's path: held at its first pose for lead pictures, moved in steps
+// pictures, held at its last for tail pictures. A line (kind path_line) goes
+// from `from` to `to`; an orbit (path_orbit) around `orbit`'s target, `from`
+// and `to` then its first and last poses (for the .json).
 struct Path {
   std::uint32_t lead = 0, steps = 0, tail = 0;
   std::uint32_t ease = ease_in_out;
   double from[PoseValues]{}, to[PoseValues]{};
+  std::uint32_t kind = path_line;
+  OrbitPath orbit;
 };
 inline std::uint32_t path_pictures(const Path& p) noexcept {
   return p.lead + p.steps + p.tail;
 }
-// The pose of the take's picture `index` (0 the first). The yaw and the roll
-// go the short way round; the fov is the float MSFS's views are given.
+// The path's pose at `progress` through its move (0 its start, 1 its end;
+// before the ease, which is applied here). The fov as worked out, not yet the
+// float pose_at gives.
+inline void sample_pose(const Path& p, double progress, double* out) noexcept {
+  const double t = ease(progress, p.ease);
+  if (p.kind == path_orbit) {
+    orbit_pose(p.orbit, t, out);
+    return;
+  }
+  // A line: the yaw and the roll go the short way round.
+  for (unsigned i = 0; i < PoseValues; ++i)
+    out[i] = p.from[i] + (p.to[i] - p.from[i]) * t;
+  out[pose_yaw] = wrap180(p.from[pose_yaw] + wrap180(p.to[pose_yaw] - p.from[pose_yaw]) * t);
+  out[pose_roll] = wrap180(p.from[pose_roll] + wrap180(p.to[pose_roll] - p.from[pose_roll]) * t);
+}
+// The pose of the take's picture `index` (0 the first); the fov is the float
+// MSFS's views are given. A line holds `from` and `to` themselves.
 inline void pose_at(const Path& p, std::uint32_t index, double* out, std::uint32_t& phase) noexcept {
   const std::uint32_t move_end = p.lead + p.steps;
   if (index < p.lead) {
-    std::memcpy(out, p.from, sizeof(p.from));
+    if (p.kind == path_line)
+      std::memcpy(out, p.from, sizeof(p.from));
+    else
+      sample_pose(p, 0, out);
     phase = phase_lead;
   } else if (index < move_end) {
-    const double t = ease(p.steps > 1 ? static_cast<double>(index - p.lead) / (p.steps - 1) : 1.0, p.ease);
-    for (unsigned i = 0; i < PoseValues; ++i)
-      out[i] = p.from[i] + (p.to[i] - p.from[i]) * t;
-    out[pose_yaw] = wrap180(p.from[pose_yaw] + wrap180(p.to[pose_yaw] - p.from[pose_yaw]) * t);
-    out[pose_roll] = wrap180(p.from[pose_roll] + wrap180(p.to[pose_roll] - p.from[pose_roll]) * t);
+    sample_pose(p, p.steps > 1 ? static_cast<double>(index - p.lead) / (p.steps - 1) : 1.0, out);
     phase = phase_move;
   } else {
-    std::memcpy(out, p.to, sizeof(p.to));
+    if (p.kind == path_line)
+      std::memcpy(out, p.to, sizeof(p.to));
+    else
+      sample_pose(p, 1, out);
     phase = phase_tail;
   }
   out[pose_fov] = static_cast<double>(static_cast<float>(out[pose_fov]));

@@ -228,16 +228,14 @@ struct MotionTake::Work {
     if (hit.found())
       throw Stop{L"偵測到 " + hit.summary() + L"。\n\n" + ChasePlaneHelp};
   }
-  // The path's ends when they were read from the simulator's own camera: what
-  // those two cameras are called with the convention as it is known now. The
-  // cameras given stay the ones read (motion_link.hpp, pose_of).
+  // The path again with the convention as it is known now: a line's ends, an
+  // orbit's start and target, when they were read from the simulator's own
+  // camera, are what those cameras are called now. The cameras given stay the
+  // ones read (motion_link.hpp, pose_of; motion_plan.hpp, build_path).
   void repath() {
-    if (!settings.marks)
-      return;
-    pose_of(settings.from_data, convention, path.from);
-    pose_of(settings.to_data, convention, path.to);
-    if (!valid_pose(path.from) || !valid_pose(path.to))
-      throw Stop{L"起點或終點照這個 MSFS 的方向慣例算出來超出範圍（俯仰超過 ±89°？）。換一個取景再記一次。"};
+    std::wstring why;
+    if (!build_path(settings, convention, path, why))
+      throw Stop{why};
   }
   // The path's first pose, after the convention changed.
   void restart(double* start) {
@@ -280,9 +278,11 @@ struct MotionTake::Work {
       if (!read && status.session == session && status.state == bridge_open && status.on_aircraft.count >= 2) {
         read = true;
         view_read = status.on_aircraft.data;
-        view_before = near_camera(view_read, settings.to_data)     ? view_at_end
-                      : near_camera(view_read, settings.from_data) ? view_at_start
-                                                                   : view_elsewhere;
+        const CameraData* first = start_mark(settings);
+        const CameraData* last = end_mark(settings);
+        view_before = last && near_camera(view_read, *last)     ? view_at_end
+                      : first && near_camera(view_read, *first) ? view_at_start
+                                                                : view_elsewhere;
       }
     }
     looking = false;
@@ -580,7 +580,7 @@ struct MotionTake::Work {
     if (!encoder.open(es))
       throw Stop{L"H.264 編碼器開不起來：" + encoder.last_error()};
     encoder_name = encoder.description();
-    if (settings.marks)
+    if (start_mark(settings) || end_mark(settings))
       look_first();
     // The bridge and the simulator's camera.
     take.say(L"運動控制：向 MSFS 要主畫面鏡頭");
@@ -1267,10 +1267,12 @@ std::wstring MotionTake::Work::write_files() {
   };
   Reproduced same_start, same_end;
   double world_start = -1, world_end = -1;  // metres between the camera marked and the take's; -1: not known
-  if (settings.marks) {
-    if (view_before != view_at_end)
+  const CameraData* first_mark = start_mark(settings);
+  const CameraData* last_mark = end_mark(settings);
+  if (first_mark || last_mark) {
+    if (first_mark && view_before != view_at_end)
       same_start = reproduce(first_look);
-    if (view_before != view_at_start)
+    if (last_mark && view_before != view_at_start)
       same_end = reproduce(last_look);
     const auto world_off = [&](bool ok, const double* marked, std::size_t line) {
       CameraData at{};
@@ -1285,8 +1287,10 @@ std::wstring MotionTake::Work::write_files() {
       return std::sqrt((now[0] - was.position[0]) * (now[0] - was.position[0]) + (now[1] - was.position[1]) * (now[1] - was.position[1]) +
                        (now[2] - was.position[2]) * (now[2] - was.position[2]));
     };
-    world_start = world_off(settings.from_world_ok, settings.from_world, 0);
-    world_end = world_off(settings.to_world_ok, settings.to_world, count ? count - 1 : 0);
+    if (first_mark)
+      world_start = world_off(settings.from_world_ok, settings.from_world, 0);
+    if (last_mark)
+      world_end = world_off(settings.to_world_ok, settings.to_world, count ? count - 1 : 0);
   }
 
   // The log: line N is picture N of the .mp4.
@@ -1358,9 +1362,25 @@ std::wstring MotionTake::Work::write_files() {
       "  \"view\": {\"width\": %u, \"height\": %u, \"crop\": [%u, %u, %u, %u], \"scale\": %.6f, \"note\": \"the game window's client area "
       "MSFS's fov spans, and the part of it in the .mp4 (x, y, width, height)\"},\n",
       view_width, view_height, crop.x, crop.y, crop.width, crop.height, static_cast<double>(crop.height) / out_height);
-  json += format("  \"path\": {\"lead\": %u, \"steps\": %u, \"tail\": %u, \"ease\": \"%s\", \"from\": %s, \"to\": %s},\n", path.lead,
+  json += format("  \"path\": {\"lead\": %u, \"steps\": %u, \"tail\": %u, \"ease\": \"%s\", \"from\": %s, \"to\": %s", path.lead,
                  path.steps, path.tail, path.ease == ease_in_out ? "in-out" : "linear", pose_json(path.from).c_str(),
                  pose_json(path.to).c_str());
+  json += format(", \"kind\": \"%s\"", path.kind == path_orbit ? "orbit" : "line");
+  if (path.kind == path_orbit) {
+    const OrbitPath& o = path.orbit;
+    json += format(
+        ",\n    \"orbit\": {\"target\": [%.6f, %.6f, %.6f], \"target_from\": \"%s\", \"ahead_m\": %s, \"from\": \"%s\", "
+        "\"radius_m\": [%.6f, %.6f], \"height_m\": [%.6f, %.6f], \"azimuth_deg\": [%.6f, %.6f], \"sweep_deg\": %.6f,\n"
+        "      \"look\": \"%s\", \"aim_offset_deg\": [%.6f, %.6f], \"roll\": %s, \"fov_rad\": [%.9f, %.9f], \"fov_blend\": "
+        "\"log-tan\"}",
+        o.target[0], o.target[1], o.target[2], target_from_name(settings.target_from),
+        settings.target_from == target_ahead ? number(settings.target_ahead, 4).c_str() : "null",
+        settings.orbit_from_mark ? "start" : "mount", o.radius0, o.radius0 + o.widen, o.height0, o.height0 + o.rise, o.azimuth0,
+        o.azimuth0 + o.sweep, o.sweep, orbit_look_name(o.look), o.look == orbit_fixed ? 0.0 : o.aim_yaw,
+        o.look == orbit_fixed ? 0.0 : o.aim_pitch, settings.orbit_roll_keep ? "\"keep\"" : number(settings.orbit_roll, 4).c_str(), o.fov0,
+        o.fov1);
+  }
+  json += "},\n";
   json += format(
       "  \"response\": {\"measured\": %s, \"latency_pictures\": [%u, %u], \"latency_ms\": %.1f, \"settled\": %s, \"last_moving_picture\": "
       "%u, "
@@ -1394,16 +1414,20 @@ std::wstring MotionTake::Work::write_files() {
       acquired, game_controlled, status_packets, status.exceptions, status.camera_exceptions, status.last_exception,
       static_cast<unsigned long long>(status.sets), truth(confirm), truth(confirm_tried), camera_json(confirm_given).c_str(),
       camera_json(confirm_read).c_str());
-  if (settings.marks) {
+  // The cameras read from the simulator for this path: a line's ends, an
+  // orbit's start and target.
+  const bool orbit_marked = settings.kind == path_orbit && (settings.orbit_from_mark || settings.target_from == target_mark);
+  if (settings.marks || orbit_marked) {
     const auto reproduced_json = [](const Reproduced& r) {
       return r.tried ? format("{\"measured\": %s, \"same\": %s, \"difference\": %.3f, \"shift_px\": [%.2f, %.2f], \"match\": [%.3f, %.3f]}",
                               truth(r.measured), truth(r.ok), r.difference, r.dx, r.dy, r.qx, r.qy)
                      : std::string("null");
     };
+    const bool from_marked = settings.marks || (settings.kind == path_orbit && settings.orbit_from_mark);
     json += format(
         "  \"marks\": {\"from\": %s,\n    \"to\": %s,\n    \"view_before\": \"%s\", \"view_read\": %s,\n    \"start_picture\": %s, "
-        "\"end_picture\": %s, \"start_world_off_m\": %s, \"end_world_off_m\": %s},\n",
-        camera_json(settings.from_data).c_str(), camera_json(settings.to_data).c_str(),
+        "\"end_picture\": %s, \"start_world_off_m\": %s, \"end_world_off_m\": %s,\n",
+        from_marked ? camera_json(settings.from_data).c_str() : "null", settings.marks ? camera_json(settings.to_data).c_str() : "null",
         view_before == view_at_end      ? "end"
         : view_before == view_at_start  ? "start"
         : view_before == view_elsewhere ? "elsewhere"
@@ -1411,6 +1435,9 @@ std::wstring MotionTake::Work::write_files() {
         view_before == view_unknown ? "null" : camera_json(view_read).c_str(), reproduced_json(same_start).c_str(),
         reproduced_json(same_end).c_str(), world_start >= 0 ? number(world_start, 4).c_str() : "null",
         world_end >= 0 ? number(world_end, 4).c_str() : "null");
+    json += format("    \"target\": %s, \"start_comparable\": %s, \"end_comparable\": %s},\n",
+                   settings.kind == path_orbit && settings.target_from == target_mark ? camera_json(settings.target_data).c_str() : "null",
+                   truth(first_mark != nullptr), truth(last_mark != nullptr));
   }
   json += format("  \"camera_addons\": \"%s\",\n", escape(utf8(settings.camera_addons)).c_str());
   json += format(
@@ -1487,6 +1514,39 @@ std::wstring MotionTake::Work::write_files() {
                       world_start >= 0 ? wformat(L"%.1f cm", world_start * 100).c_str() : L"（沒有）",
                       world_end >= 0 ? wformat(L"%.1f cm", world_end * 100).c_str() : L"（沒有）",
                       worst > 0.05 ? L"。注意：差超過 5 cm，飛機在記下之後動過，或取景沒有重現" : L"");
+    }
+  } else if (path.kind == path_orbit) {
+    const OrbitPath& o = path.orbit;
+    text += wformat(L"路徑：繞目標點（右 %.1f、上 %.1f、前 %.1f m）%ls %.0f°，半徑 %.1f m，盯住方式 %hs。\n", o.target[0], o.target[1],
+                    o.target[2], o.sweep > 0 ? L"順時針" : L"逆時針", std::abs(o.sweep), o.radius0, orbit_look_name(o.look));
+    // Only the start can be held against a marked view: the orbit's end is worked out.
+    if (first_mark) {
+      const Reproduced& r = same_start;
+      const bool at_start = view_before == view_at_start;
+      if (at_start && r.tried && r.ok)
+        text += wformat(L"取景重現：錄影前 MSFS 的畫面還停在起點的取景上，Cam 跑到起點時畫面和它一致（差 %.1f、%.1f px）。\n", r.dx, r.dy);
+      else if (at_start && r.tried)
+        text += wformat(
+            L"注意：錄影前 MSFS 的畫面還停在起點的取景上，但 Cam 跑到起點時畫面和它不一樣（%ls）。取景沒有重現，這份先不要拿去合成，把 "
+            L".json 傳回來看。\n",
+            r.measured ? wformat(L"差 %.1f、%.1f px，相似度 %.2f、%.2f", r.dx, r.dy, r.qx, r.qy).c_str() : L"兩張對不起來");
+      else if (r.tried && r.ok)
+        text += wformat(L"取景重現：錄影前 MSFS 的畫面和 Cam 跑到起點時一致（差 %.1f、%.1f px）；讀不到錄影前的鏡頭位置，只比了畫面。\n",
+                        r.dx, r.dy);
+      else
+        text += view_before == view_elsewhere
+                    ? L"取景重現：起點沒有驗（錄影前 MSFS 的畫面不在起點的取景上）。先記目標點、最後記起點，記完不要動鏡頭、直接開始錄，Cam "
+                      L"就會比對。\n"
+                    : L"取景重現：起點沒有驗到（讀不到錄影前的鏡頭位置，畫面也對不上起點）。記下起點後不要動鏡頭、直接開始錄，再看一次。\n";
+      text += orbit_comes_back(settings) ? L"繞圈的終點是算出來的，不比對；這一圈的終點與起點是同一個取景，未另比。\n"
+                                         : L"繞圈的終點是算出來的，不比對。\n";
+      if (world_start >= 0)
+        text += wformat(L"MSFS 回報的鏡頭位置（世界座標）和記下時比：起點差 %.1f cm%ls。\n", world_start * 100,
+                        world_start > 0.05 ? L"。注意：差超過 5 cm，飛機在記下之後動過，或取景沒有重現" : L"");
+    } else {
+      text += settings.orbit_from_mark
+                  ? L"取景重現：這段繞圈的第一張不是記下的取景（盯住方式 center 會先把目標轉到正中央），不比對。\n"
+                  : L"取景重現：這段繞圈從 Cam 鏡頭的位置出發，沒有記下的取景可比，不比對。\n";
     }
   }
   if (response_measured) {

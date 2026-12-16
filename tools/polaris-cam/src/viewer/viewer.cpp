@@ -253,6 +253,9 @@ constexpr UINT IdMotionTake = 0x1230;       // a system-menu command: the low fo
 constexpr UINT MotionResult = WM_APP + 21;  // a take has ended: its summary is shown
 // The path's ends from the simulator's own view, and back to a camera's mount.
 constexpr UINT IdMotionStart = 0x1240, IdMotionEnd = 0x1250, IdMotionMount = 0x1260;
+// An orbit's target, and the submenu of where its camera looks ([motion] orbit_look).
+constexpr UINT IdMotionTarget = 0x1270, IdMotionOrbitFrame = 0x1280, IdMotionOrbitCenter = 0x1290, IdMotionOrbitFixed = 0x12A0;
+HMENU motion_orbit_look_menu = nullptr;
 constexpr UINT MotionMarked = WM_APP + 22;  // the simulator's camera has been read (or could not be)
 void motion_tick(std::uint64_t now);
 
@@ -2440,7 +2443,12 @@ constexpr MotionIni MotionDefaults[]{
     {L"slate_roll", L"3"},
     {L"settle", L"0"}, {L"ground", L""},      {L"confirm", L"1"},  {L"usercfg", L""},    {L"path", L"mount"}, {L"start", L""},
     {L"end", L""},     {L"start_world", L""}, {L"end_world", L""}, {L"confirm_pos", L"0.01"}, {L"confirm_deg", L"0.05"},
-    {L"confirm_fov", L"0.0005"}, {L"confirm_wait", L"3000"}, {L"confirm_tries", L"8"}};
+    {L"confirm_fov", L"0.0005"}, {L"confirm_wait", L"3000"}, {L"confirm_tries", L"8"},
+    // path=orbit (docs/motion-curves-spec.md): around `target` (r,u,f metres, mark, or ahead:<metres>) from the
+    // marked start (or the camera's mount), `orbit_sweep` degrees (+ clockwise seen from above), rising and widening
+    // by so many metres, looking as `orbit_look` says, its roll kept or ending at `orbit_roll`; the fov by `zoom`.
+    {L"target", L"0,0,0"}, {L"target_mark", L""}, {L"target_mark_world", L""}, {L"orbit_from", L"start"}, {L"orbit_sweep", L"90"},
+    {L"orbit_rise", L"0"}, {L"orbit_widen", L"0"}, {L"orbit_look", L"frame"}, {L"orbit_roll", L"keep"}};
 std::wstring motion_value(const wchar_t* key) {
   const auto path = ini_path();
   wchar_t text[MAX_PATH + 1]{};
@@ -2535,13 +2543,27 @@ std::wstring camera_addons(const std::wstring& usercfg = {}) {
 }
 // What has to be so before a take, and what MSFS's settings file says of it.
 // True when the user wants to go on.
-bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wstring& path, const std::wstring& addons, bool marks) {
+bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wstring& path, const std::wstring& addons,
+                      const motion::TakeSettings& take) {
   // Frame Generation and ChasePlane are refused before this dialog (hard stop).
   (void)addons;
   const bool hdr = simulator.hdr == "1";
   std::wstring text = L"Polaris Cam 會接管 MSFS 主畫面的鏡頭，錄完還回去。\n";
-  text += marks ? L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。記完終點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
-                : L"路徑：從選的那顆 Cam 鏡頭的位置出發，照 [motion] move／turn／zoom 走。\n";
+  if (take.kind == motion::path_orbit) {
+    wchar_t line[320];
+    const wchar_t* target = take.target_from == motion::target_mark    ? L"記下的目標點"
+                            : take.target_from == motion::target_ahead ? L"起點正前方的目標點"
+                                                                       : L"[motion] target 的目標點";
+    std::swprintf(line, 320, L"路徑：從%ls出發，繞%ls %ls %.0f°，盯住方式 %hs。\n",
+                  take.orbit_from_mark ? L"記下的起點" : L"選的那顆 Cam 鏡頭的位置", target, take.orbit_sweep > 0 ? L"順時針" : L"逆時針",
+                  std::abs(take.orbit_sweep), motion::orbit_look_name(take.orbit_look));
+    text += line;
+    if (motion::start_mark(take))
+      text += L"記完起點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n";
+  } else {
+    text += take.marks ? L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。記完終點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
+                       : L"路徑：從選的那顆 Cam 鏡頭的位置出發，照 [motion] move／turn／zoom 走。\n";
+  }
   text += L"開始前請確認：\n\n";
   text += L"1. 別的鏡頭外掛：沒有偵測到 ChasePlane（程式、Community 套件或 exe.xml 項目；偵測到時 Cam 會直接拒絕開始）。\n";
   text += L"2. 畫格生成（Frame Generation）：";
@@ -2571,7 +2593,7 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
 // the camera has not been acquired": so when nothing is read, the camera is
 // asked for, read and given back at once.
 struct MotionMark {
-  unsigned which = 0;  // 1: the start, 2: the end; 0: nothing is being read
+  unsigned which = 0;  // 1: the start, 2: the end, 3: an orbit's target; 0: nothing is being read
   unsigned stage = 0;  // 1: looking; 2: with the camera asked for
   std::uint32_t session = 0;
   std::uint64_t began_ms = 0, beat_ms = 0, acquired_at = 0;
@@ -2634,7 +2656,7 @@ void motion_mark_command(unsigned which) {
   m = {};
   m.which = which;
   motion_mark_stage(1, now);
-  note(L"motion: reading the simulator's camera for the path's %ls", which == 1 ? L"start" : L"end");
+  note(L"motion: reading the simulator's camera for the path's %ls", which == 1 ? L"start" : which == 2 ? L"end" : L"target");
 }
 // Each pass while a camera is being read.
 void motion_mark_tick(std::uint64_t now) {
@@ -2717,12 +2739,12 @@ void motion_mark_report() {
   if (!m.done)
     return;
   const unsigned which = m.which;
-  const wchar_t* name = which == 1 ? L"起點" : L"終點";
-  const wchar_t* key = which == 1 ? L"start" : L"end";
+  const wchar_t* name = which == 1 ? L"起點" : which == 2 ? L"終點" : L"目標點";
+  const wchar_t* key = which == 1 ? L"start" : which == 2 ? L"end" : L"target_mark";
   const MotionMark got = m;
   m = {};
   std::wstring why = got.why;
-  if (!got.ok || !motion::mark_usable(got.data, why)) {
+  if (!got.ok || !(which == 3 ? motion::target_usable(got.data, why) : motion::mark_usable(got.data, why))) {
     note(L"motion: %ls not marked: %ls", key, why.c_str());
     motion_message(std::wstring(L"沒有記下") + name + L"：" + why);
     return;
@@ -2738,32 +2760,93 @@ void motion_mark_report() {
   else
     text[0] = 0;
   WritePrivateProfileStringW(L"motion", (std::wstring(key) + L"_world").c_str(), text, path.c_str());
-  motion::CameraData other{};
-  double other_world[3]{};
-  bool other_world_ok = false;
-  const bool both = motion_marked(which == 1 ? L"end" : L"start", other, other_world, other_world_ok);
-  if (both)
-    WritePrivateProfileStringW(L"motion", L"path", L"marks", path.c_str());
+  // Which path the marks make. A target: an orbit around it. An end, with a
+  // start: the line between them. A start, with an end: the line too, unless
+  // the path is an orbit (whose start it then is).
+  std::uint32_t choice = motion::path_choice_mount;
+  const bool orbit = motion::parse_path_choice(motion_value(L"path"), choice) && choice == motion::path_choice_orbit;
+  bool both = false;
+  const wchar_t* switched = L"";
+  if (which == 3) {
+    WritePrivateProfileStringW(L"motion", L"target", L"mark", path.c_str());
+    WritePrivateProfileStringW(L"motion", L"path", L"orbit", path.c_str());
+    switched = L"; target=mark, path=orbit";
+  } else {
+    motion::CameraData other{};
+    double other_world[3]{};
+    bool other_world_ok = false;
+    both = motion_marked(which == 1 ? L"end" : L"start", other, other_world, other_world_ok);
+    if (both && (which == 2 || !orbit)) {
+      WritePrivateProfileStringW(L"motion", L"path", L"marks", path.c_str());
+      switched = L"; path=marks";
+    }
+  }
+  const bool now_orbit = which == 3 || (which == 1 && orbit);
   note(L"motion: %ls marked%ls: position %.3f, %.3f, %.3f m, Pbh %.3f, %.3f, %.3f deg, fov %.3f deg%ls%ls", key,
        got.taken ? L" (with the camera asked for)" : L"", d.position[0], d.position[1], d.position[2], double{d.pbh[0]}, double{d.pbh[1]},
-       double{d.pbh[2]}, d.fov * 180 / Pi, got.world_ok ? L", the world's with it" : L", no world's", both ? L"; path=marks" : L"");
+       double{d.pbh[2]}, d.fov * 180 / Pi, got.world_ok ? L", the world's with it" : L", no world's", switched);
   double confirm = 1;
   if (motion_numbers(L"confirm", &confirm, 1) && confirm == 0)
     return;
-  std::wstring say = std::wstring(L"已記下") + name + L"（MSFS 現在的畫面）。\n\n";
-  std::swprintf(text, 512,
-                L"MSFS 回報的鏡頭（相對飛機，MSFS 的原始數字）：\n位置 %.2f, %.2f, %.2f m\n角度 %.2f, %.2f, %.2f°　FOV %.1f°\n\n",
-                d.position[0], d.position[1], d.position[2], double{d.pbh[0]}, double{d.pbh[1]}, double{d.pbh[2]}, d.fov * 180 / Pi);
+  std::wstring say = std::wstring(L"已記下") + name + (which == 3 ? L"（MSFS 現在鏡頭的位置）。\n\n" : L"（MSFS 現在的畫面）。\n\n");
+  // MSFS's own numbers, named as such: its x is to the aircraft's left, not
+  // the right of [motion] target's r,u,f.
+  if (which == 3)
+    std::swprintf(text, 512, L"MSFS 回報的位置（相對飛機，MSFS 的原始數字）：%.2f, %.2f, %.2f m\n\n", d.position[0], d.position[1],
+                  d.position[2]);
+  else
+    std::swprintf(text, 512,
+                  L"MSFS 回報的鏡頭（相對飛機，MSFS 的原始數字）：\n位置 %.2f, %.2f, %.2f m\n角度 %.2f, %.2f, %.2f°　FOV %.1f°\n\n",
+                  d.position[0], d.position[1], d.position[2], double{d.pbh[0]}, double{d.pbh[1]}, double{d.pbh[2]}, d.fov * 180 / Pi);
   say += text;
   if (got.taken)
     say +=
         L"注意：這個 MSFS 要先接管鏡頭才讀得到位置，剛才接管了一下又還回去。如果畫面跳了一下，讀到的可能不是你取的景；"
         L"錄完看結果裡「取景重現」那一行。\n\n";
-  say += both         ? L"起點和終點都有了：選「運動控制測試（錄一段運鏡）」就會在兩點之間跑。\n"
-                        L"終點記完之後不要再動 MSFS 的鏡頭，直接開始錄，Cam 會比對畫面有沒有重現。"
-         : which == 1 ? L"接著把 MSFS 的鏡頭移到終點，選「運動控制：記下終點（MSFS 現在的畫面）」。"
-                      : L"還沒有起點：把 MSFS 的鏡頭移到起點，選「運動控制：記下起點（MSFS 現在的畫面）」。";
+  if (now_orbit) {
+    double sweep = 90;
+    motion_numbers(L"orbit_sweep", &sweep, 1);
+    bool from_mark = true;
+    motion::parse_orbit_from(motion_value(L"orbit_from"), from_mark);
+    motion::CameraData start{};
+    double start_world[3]{};
+    bool start_world_ok = false;
+    const bool has_start = which == 1 || motion_marked(L"start", start, start_world, start_world_ok);
+    std::swprintf(text, 512, L"路徑是繞圈（path=orbit）：%ls出發，繞目標點掃 %.0f°。\n", from_mark ? L"從記下的起點" : L"從 Cam 鏡頭的位置",
+                  sweep);
+    say += text;
+    say += L"盯住方式在系統選單「運動控制：繞圈的盯住方式」切換；角度、升降、半徑改 [motion] orbit_sweep／orbit_rise／orbit_widen。\n";
+    if (from_mark && !has_start)
+      say += L"還沒有起點：把 MSFS 的鏡頭移到起點，選「運動控制：記下起點（MSFS 現在的畫面）」。";
+    else if (from_mark && which == 3)
+      say += L"起點已經有了。要比對取景的話，把鏡頭移回起點再記一次起點，記完不要動鏡頭，直接開始錄。";
+    else if (from_mark)
+      say += L"起點記完之後不要再動 MSFS 的鏡頭，直接開始錄，Cam 會比對畫面有沒有重現。";
+  } else {
+    say += both         ? L"起點和終點都有了：選「運動控制測試（錄一段運鏡）」就會在兩點之間跑。\n"
+                          L"終點記完之後不要再動 MSFS 的鏡頭，直接開始錄，Cam 會比對畫面有沒有重現。"
+           : which == 1 ? L"接著把 MSFS 的鏡頭移到終點，選「運動控制：記下終點（MSFS 現在的畫面）」。"
+                        : L"還沒有起點：把 MSFS 的鏡頭移到起點，選「運動控制：記下起點（MSFS 現在的畫面）」。";
+  }
   motion_message(say, MB_ICONINFORMATION);
+}
+// The orbit_look submenu: the ini's value ticked, each time it opens.
+void motion_orbit_look_refresh() {
+  if (!motion_orbit_look_menu)
+    return;
+  std::uint32_t look = motion::orbit_frame;
+  const bool known = motion::parse_orbit_look(motion_value(L"orbit_look"), look);
+  const UINT ids[]{IdMotionOrbitFrame, IdMotionOrbitCenter, IdMotionOrbitFixed};
+  for (UINT id : ids)
+    CheckMenuItem(motion_orbit_look_menu, id, MF_BYCOMMAND | MF_UNCHECKED);
+  if (known)
+    CheckMenuRadioItem(motion_orbit_look_menu, IdMotionOrbitFrame, IdMotionOrbitFixed, ids[look], MF_BYCOMMAND);
+}
+void motion_orbit_look_command(UINT id) {
+  const wchar_t* value = id == IdMotionOrbitCenter ? L"center" : id == IdMotionOrbitFixed ? L"fixed" : L"frame";
+  WritePrivateProfileStringW(L"motion", L"orbit_look", value, ini_path().c_str());
+  note(L"motion: orbit_look=%ls", value);
+  motion_orbit_look_refresh();
 }
 // Back to a path from a camera's mount; the marks stay in the ini.
 void motion_mount_command() {
@@ -2841,7 +2924,51 @@ void motion_command() {
   }
   take.to[motion::pose_yaw] = motion::wrap180(take.to[motion::pose_yaw]);
   take.to[motion::pose_fov] = from[motion::pose_fov] / zoom;
-  if (motion_value(L"path") == L"marks") {
+  // Which path: a value this version does not know is refused, never taken
+  // for a line from the mount.
+  const auto path_text = motion_value(L"path");
+  std::uint32_t choice = motion::path_choice_mount;
+  if (!motion::parse_path_choice(path_text, choice)) {
+    motion_message(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\npath=" + path_text + L"（可以用 mount、marks、orbit）\n" + ini_path());
+    note(L"motion: not started: path=%ls is not known", path_text.c_str());
+    return;
+  }
+  take.zoom = zoom;
+  if (choice == motion::path_choice_orbit) {
+    take.kind = motion::path_orbit;
+    const wchar_t* unread = nullptr;
+    if (!motion_numbers(L"orbit_sweep", &take.orbit_sweep, 1))
+      unread = L"orbit_sweep";
+    else if (!motion_numbers(L"orbit_rise", &take.orbit_rise, 1))
+      unread = L"orbit_rise";
+    else if (!motion_numbers(L"orbit_widen", &take.orbit_widen, 1))
+      unread = L"orbit_widen";
+    else if (!motion::parse_orbit_look(motion_value(L"orbit_look"), take.orbit_look))
+      unread = L"orbit_look（frame、center 或 fixed）";
+    else if (!motion::parse_orbit_roll(motion_value(L"orbit_roll"), take.orbit_roll_keep, take.orbit_roll))
+      unread = L"orbit_roll（keep 或度數）";
+    else if (!motion::parse_orbit_from(motion_value(L"orbit_from"), take.orbit_from_mark))
+      unread = L"orbit_from（start 或 mount）";
+    else if (!motion::parse_target(motion_value(L"target"), take.target_from, take.target, take.target_ahead))
+      unread = L"target（r,u,f 三個數字、mark，或 ahead:公尺）";
+    if (unread) {
+      motion_message(std::wstring(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n") + unread + L"\n" + ini_path());
+      return;
+    }
+    if (take.orbit_from_mark && !motion_marked(L"start", take.from_data, take.from_world, take.from_world_ok)) {
+      motion_message(
+          L"[motion] path=orbit 從記下的起點出發（orbit_from=start），但起點還沒有記下（或讀不懂）。\n"
+          L"在 MSFS 把鏡頭移到起點，選「運動控制：記下起點」；或把 orbit_from 改成 mount，從 Cam 鏡頭出發。");
+      return;
+    }
+    if (take.target_from == motion::target_mark &&
+        !motion_marked(L"target_mark", take.target_data, take.target_world, take.target_world_ok)) {
+      motion_message(
+          L"[motion] target=mark，但目標點還沒有記下（或讀不懂）。\n"
+          L"在 MSFS 把鏡頭移到要繞的中心，選「運動控制：記下目標點」；或把 target 改成三個數字、ahead:公尺。");
+      return;
+    }
+  } else if (choice == motion::path_choice_marks) {
     if (!motion_marked(L"start", take.from_data, take.from_world, take.from_world_ok) ||
         !motion_marked(L"end", take.to_data, take.to_world, take.to_world_ok)) {
       motion_message(
@@ -2887,7 +3014,7 @@ void motion_command() {
     note(L"motion: not started: FrameGeneration %ls (refused)", value.c_str());
     return;
   }
-  if (confirm != 0 && !motion_checklist(take.simulator, take.simulator_settings_path, take.camera_addons, take.marks)) {
+  if (confirm != 0 && !motion_checklist(take.simulator, take.simulator_settings_path, take.camera_addons, take)) {
     note(L"motion: not started: the checklist was answered no");
     return;
   }
@@ -2901,6 +3028,12 @@ void motion_command() {
     remote_stream.set_encoding_held(false);
     motion_message(L"沒有開始：" + why);
     note(L"motion: not started: %ls", why.c_str());
+    return;
+  }
+  if (take.kind == motion::path_orbit) {
+    note(L"motion: orbit take from %ls around target=%ls, sweep %.1f deg, rise %.2f m, widen %.2f m, look %hs, zoom %.3f, %.2f s at %u fps",
+         take.orbit_from_mark ? L"the marked start" : L"the camera's mount", path_text.c_str(), take.orbit_sweep, take.orbit_rise,
+         take.orbit_widen, motion::orbit_look_name(take.orbit_look), take.zoom, seconds, take.fps);
     return;
   }
   if (take.marks) {
@@ -3064,6 +3197,18 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         motion_mount_command();
         return 0;
       }
+      if ((wparam & 0xFFF0) == IdMotionTarget) {
+        motion_mark_command(3);
+        return 0;
+      }
+      if ((wparam & 0xFFF0) == IdMotionOrbitFrame || (wparam & 0xFFF0) == IdMotionOrbitCenter || (wparam & 0xFFF0) == IdMotionOrbitFixed) {
+        motion_orbit_look_command(static_cast<UINT>(wparam & 0xFFF0));
+        return 0;
+      }
+      return DefWindowProcW(window, message, wparam, lparam);
+    case WM_INITMENUPOPUP:
+      if (reinterpret_cast<HMENU>(wparam) == motion_orbit_look_menu)
+        motion_orbit_look_refresh();
       return DefWindowProcW(window, message, wparam, lparam);
     case MotionResult:
       motion_report();
@@ -3231,6 +3376,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     AppendMenuW(menu, MF_STRING, IdMotionEnd, L"運動控制：記下終點（MSFS 現在的畫面）");
     AppendMenuW(menu, MF_STRING, IdMotionTake, L"運動控制測試（錄一段運鏡）");
     AppendMenuW(menu, MF_STRING, IdMotionMount, L"運動控制：改回從 Cam 鏡頭出發");
+    AppendMenuW(menu, MF_STRING, IdMotionTarget, L"運動控制：記下目標點（繞圈中心＝MSFS 現在鏡頭的位置）");
+    if ((motion_orbit_look_menu = CreatePopupMenu()) != nullptr) {
+      AppendMenuW(motion_orbit_look_menu, MF_STRING, IdMotionOrbitFrame, L"保持起點構圖（frame）");
+      AppendMenuW(motion_orbit_look_menu, MF_STRING, IdMotionOrbitCenter, L"目標放正中央（center）");
+      AppendMenuW(motion_orbit_look_menu, MF_STRING, IdMotionOrbitFixed, L"姿態不轉，只平移（fixed）");
+      AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(motion_orbit_look_menu), L"運動控制：繞圈的盯住方式");
+    }
   }
   app.panel_brush = CreateSolidBrush(look::Panel);
   app.card_brush = CreateSolidBrush(look::Card);

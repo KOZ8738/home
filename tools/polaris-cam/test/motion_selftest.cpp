@@ -683,6 +683,452 @@ void verify_path() {
   expect(read_status(block, status) && status.frames == 77, "and so is the bridge's status");
 }
 
+// --- the shapes of a path: the line as before, and an orbit (docs/motion-curves-spec.md) ---
+// 0.3.10's pose_at, kept here word for word: a line's poses must stay these, bit for bit.
+void line_pose_before(const Path& p, std::uint32_t index, double* out, std::uint32_t& phase) {
+  const std::uint32_t move_end = p.lead + p.steps;
+  if (index < p.lead) {
+    std::memcpy(out, p.from, sizeof(p.from));
+    phase = phase_lead;
+  } else if (index < move_end) {
+    const double t = ease(p.steps > 1 ? static_cast<double>(index - p.lead) / (p.steps - 1) : 1.0, p.ease);
+    for (unsigned i = 0; i < PoseValues; ++i)
+      out[i] = p.from[i] + (p.to[i] - p.from[i]) * t;
+    out[pose_yaw] = wrap180(p.from[pose_yaw] + wrap180(p.to[pose_yaw] - p.from[pose_yaw]) * t);
+    out[pose_roll] = wrap180(p.from[pose_roll] + wrap180(p.to[pose_roll] - p.from[pose_roll]) * t);
+    phase = phase_move;
+  } else {
+    std::memcpy(out, p.to, sizeof(p.to));
+    phase = phase_tail;
+  }
+  out[pose_fov] = static_cast<double>(static_cast<float>(out[pose_fov]));
+}
+// A camera as MSFS would be read with convention c (Get layout), for a pose.
+CameraData mark_of(const double* pose, const Convention& c) {
+  CameraData d{};
+  d.position[0] = pose[pose_right] * c.sign_x;
+  d.position[1] = pose[pose_up];
+  d.position[2] = pose[pose_forward];
+  d.position_referential = d.rotation_referential = ReferentialAircraft;
+  const unsigned yaw = pbh_yaw_index(c.read_yaw_field);
+  d.pbh[0] = static_cast<float>(pose[pose_pitch] * c.sign_pitch);
+  d.pbh[yaw] = static_cast<float>(pose[pose_yaw] * c.sign_yaw);
+  d.pbh[3 - yaw] = static_cast<float>(pose[pose_roll] * c.sign_roll);
+  d.fov = pose[pose_fov];
+  return d;
+}
+bool has(const std::wstring& text, const wchar_t* part) {
+  return text.find(part) != std::wstring::npos;
+}
+// An orbit's settings from the mount (`from`) around numbers.
+TakeSettings orbit_settings(const double* from, double r, double u, double f, double sweep, std::uint32_t look, std::uint32_t eased) {
+  TakeSettings s;
+  s.kind = path_orbit;
+  s.orbit_from_mark = false;
+  std::copy(from, from + PoseValues, s.from);
+  std::copy(from, from + PoseValues, s.to);
+  s.target_from = target_numbers;
+  s.target[0] = r;
+  s.target[1] = u;
+  s.target[2] = f;
+  s.orbit_sweep = sweep;
+  s.orbit_look = look;
+  s.ease = eased;
+  return s;
+}
+double horizontal(const double* pose, const double* target) {
+  return std::hypot(pose[pose_right] - target[0], pose[pose_forward] - target[2]);
+}
+
+void verify_line_regression() {
+  std::printf("-- motion control: a line's poses as 0.3.10 gave them\n");
+  std::uint64_t seed = 0x9E3779B97F4A7C15ull;
+  const auto next = [&] {
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<double>(seed >> 11) / 9007199254740992.0;
+  };
+  bool same = true;
+  unsigned compared = 0;
+  for (unsigned n = 0; n < 1000 && same; ++n) {
+    Path path;
+    path.lead = static_cast<std::uint32_t>(next() * 5);
+    path.steps = 2 + static_cast<std::uint32_t>(next() * 199);
+    path.tail = static_cast<std::uint32_t>(next() * 5);
+    path.ease = next() < 0.5 ? ease_linear : ease_in_out;
+    for (unsigned i = 0; i < 3; ++i) {
+      path.from[i] = (next() - 0.5) * 400;
+      path.to[i] = (next() - 0.5) * 400;
+    }
+    path.from[pose_pitch] = (next() - 0.5) * 178;
+    path.to[pose_pitch] = (next() - 0.5) * 178;
+    // Often across ±180, for the yaw and the roll.
+    path.from[pose_yaw] = n % 3 ? 170 + next() * 10 : (next() - 0.5) * 360;
+    path.to[pose_yaw] = n % 3 ? -170 - next() * 10 : (next() - 0.5) * 360;
+    path.from[pose_roll] = n % 2 ? 175 : (next() - 0.5) * 360;
+    path.to[pose_roll] = n % 2 ? -175 : (next() - 0.5) * 360;
+    path.from[pose_fov] = 0.05 + next() * 1.5;
+    path.to[pose_fov] = 0.05 + next() * 1.5;
+    for (std::uint32_t k = 0; k < path_pictures(path); ++k) {
+      double now[PoseValues], before[PoseValues];
+      std::uint32_t phase_now = 99, phase_before = 98;
+      pose_at(path, k, now, phase_now);
+      line_pose_before(path, k, before, phase_before);
+      same = same && phase_now == phase_before && std::memcmp(now, before, sizeof(now)) == 0;
+      ++compared;
+    }
+  }
+  std::printf("      (%u pictures of 1000 lines)\n", compared);
+  expect(same, "C1-1 a line's every picture is 0.3.10's, bit for bit (lead, move, tail; yaw and roll across 180)");
+
+  TakeSettings settings;
+  const double from[PoseValues]{0, 1.5, -10, 0, 170, 0, 0.85}, to[PoseValues]{0, 1.5, -7, 0, -170, 10, 0.5};
+  std::copy(from, from + PoseValues, settings.from);
+  std::copy(to, to + PoseValues, settings.to);
+  Path path;
+  std::wstring why;
+  expect(plan_take(settings, path, why) && path.kind == path_line && path.steps == 150 && path.lead == 30 && path.tail == 30 &&
+             std::memcmp(path.from, from, sizeof(from)) == 0 && std::memcmp(path.to, to, sizeof(to)) == 0,
+         "C1-3 a line's plan is as before (5 s at 30 a second, its ends as given)");
+  settings.to[pose_pitch] = 120;
+  expect(!plan_take(settings, path, why) && why == L"起點或終點超出範圍（位置 ±200 m、俯仰 ±89°、航向 ±180°、側傾 ±180°、FOV 2.9°–88.8°）。",
+         "C1-3 and a line beyond the limits is refused in the same words");
+  // A line between marks: named with the convention as before.
+  TakeSettings marked;
+  const Convention c;
+  marked.marks = true;
+  marked.from_data = mark_of(from, c);
+  marked.to_data = mark_of(to, c);
+  Path line_marks;
+  bool ends = plan_take(marked, line_marks, why);
+  double named[PoseValues];
+  pose_of(marked.from_data, c, named);
+  ends = ends && std::memcmp(named, line_marks.from, sizeof(named)) == 0;
+  pose_of(marked.to_data, c, named);
+  ends = ends && std::memcmp(named, line_marks.to, sizeof(named)) == 0;
+  Path again = line_marks;
+  Convention flipped = c;
+  flip_yaw_fields(flipped);
+  ends = ends && build_path(marked, flipped, again, why);
+  pose_of(marked.from_data, flipped, named);
+  ends = ends && std::memcmp(named, again.from, sizeof(named)) == 0 && again.steps == line_marks.steps;
+  expect(ends, "C1-3 a line between marks: its ends pose_of the marks, again with a convention found later");
+  expect(start_mark(marked) == &marked.from_data && end_mark(marked) == &marked.to_data, "C1-20 a line between marks: both ends compared");
+  expect(!start_mark(settings) && !end_mark(settings), "C1-20 a line from a mount: none");
+}
+
+void verify_orbit() {
+  std::printf("-- motion control: an orbit\n");
+  std::wstring why;
+  Path path;
+  double pose[PoseValues];
+  std::uint32_t phase = 0;
+  {
+    // C1-5: behind the target, a quarter round, looking at it.
+    const double start[PoseValues]{0, 0, -20, 0, 0, 0, 0.8};
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 90, orbit_center, ease_linear);
+    expect(plan_take(s, path, why) && path.kind == path_orbit, "C1-5 an orbit is planned");
+    expect(close_to(path.orbit.azimuth0, 180) && close_to(path.orbit.radius0, 20), "C1-5 it starts behind the target, 20 m from it");
+    pose_at(path, path.lead + path.steps - 1, pose, phase);
+    expect(close_to(pose[pose_right], -20) && close_to(pose[pose_up], 0) && close_to(pose[pose_forward], 0, 1e-9) &&
+               close_to(pose[pose_yaw], 90) && close_to(pose[pose_pitch], 0),
+           "C1-5 a quarter round clockwise: to the target's left, looking right at it");
+    bool round = true;
+    for (std::uint32_t k = 0; k < path.steps; ++k) {
+      pose_at(path, path.lead + k, pose, phase);
+      round = round && close_to(horizontal(pose, path.orbit.target), 20, 1e-9);
+    }
+    expect(round, "C1-5 every picture 20 m from the target");
+  }
+  {
+    // C1-6: clockwise seen from above is to the aircraft's right first.
+    const double start[PoseValues]{0, 0, 20, 0, 180, 0, 0.8};
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 10, orbit_center, ease_linear);
+    expect(plan_take(s, path, why), "C1-6 planned");
+    pose_at(path, path.lead + 1, pose, phase);
+    expect(pose[pose_right] > 0, "C1-6 a positive sweep from in front of the target goes to the right (clockwise seen from above)");
+  }
+  {
+    // C1-4: frame and fixed start on the start itself.
+    const double start[PoseValues]{3, 2, -15, -4, 25, 7, 0.9};
+    bool exact = true;
+    for (std::uint32_t look : {orbit_frame, orbit_fixed}) {
+      TakeSettings s = orbit_settings(start, 0, 1, 0, 60, look, ease_in_out);
+      exact = exact && plan_take(s, path, why);
+      sample_pose(path, 0, pose);
+      for (unsigned i = 0; i < PoseValues; ++i)
+        exact = exact && pose[i] == start[i];
+    }
+    expect(exact, "C1-4 frame and fixed: the first picture is the start, exactly");
+    // C1-7: a spiral, rising and coming in.
+    TakeSettings s = orbit_settings(start, 0, 1, 0, 60, orbit_frame, ease_linear);
+    s.orbit_rise = 10;
+    s.orbit_widen = -5;
+    expect(plan_take(s, path, why), "C1-7 a spiral is planned");
+    sample_pose(path, 0.5, pose);
+    const double r0 = std::hypot(3, -15);
+    expect(close_to(pose[pose_up] - 1, 1 + 5) && close_to(horizontal(pose, path.orbit.target), r0 - 2.5),
+           "C1-7 half way: 5 m up and 2.5 m in");
+  }
+  {
+    // C1-8: a whole turn, looking at the target.
+    const double start[PoseValues]{0, 5, -30, 0, 0, 0, 0.8};
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 360, orbit_center, ease_in_out);
+    expect(plan_take(s, path, why), "C1-8 a whole turn is planned");
+    double first[PoseValues], before[PoseValues];
+    pose_at(path, path.lead, first, phase);
+    pose_at(path, path.lead + path.steps - 1, pose, phase);
+    expect(close_to(pose[pose_right], first[pose_right], 1e-9) && close_to(pose[pose_forward], first[pose_forward], 1e-9),
+           "C1-8 it ends where it started");
+    double sum = 0;
+    bool steady = true;
+    std::copy(first, first + PoseValues, before);
+    for (std::uint32_t k = 1; k < path.steps; ++k) {
+      pose_at(path, path.lead + k, pose, phase);
+      const double turn = wrap180(pose[pose_yaw] - before[pose_yaw]);
+      steady = steady && turn >= 0 && turn <= MaximumTurnPerPicture && pose[pose_yaw] > -180 && pose[pose_yaw] <= 180;
+      sum += turn;
+      std::copy(pose, pose + PoseValues, before);
+    }
+    expect(steady && close_to(sum, 360, 1e-6), "C1-8 its yaw turns one way, at most 45° a picture, 360° in all, always within ±180");
+  }
+  {
+    // C1-9: across ±180, 60 pictures, linear.
+    const double r = 20, a = -5 * Radians;
+    const double start[PoseValues]{r * std::sin(a), 0, r * std::cos(a), 0, 0, 0, 0.8};
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 30, orbit_center, ease_linear);
+    s.fps = 30;
+    s.seconds = 2;
+    expect(plan_take(s, path, why) && path.steps == 60, "C1-9 planned, 60 pictures");
+    pose_at(path, path.lead, pose, phase);
+    expect(close_to(pose[pose_yaw], 175, 1e-6), "C1-9 it starts looking at 175°");
+    double before[PoseValues];
+    std::copy(pose, pose + PoseValues, before);
+    bool small = true, crossed = false;
+    for (std::uint32_t k = 1; k < path.steps; ++k) {
+      pose_at(path, path.lead + k, pose, phase);
+      small = small && std::abs(wrap180(pose[pose_yaw] - before[pose_yaw])) < 2;
+      crossed = crossed || (before[pose_yaw] > 0 && pose[pose_yaw] < 0);
+      std::copy(pose, pose + PoseValues, before);
+    }
+    expect(small && crossed, "C1-9 it crosses ±180 with every step under 2° (no 355° jump)");
+  }
+  {
+    // C1-10, C1-11: right above the target.
+    const double above[PoseValues]{0, 5, 0, -80, 0, 0, 0.8};
+    for (std::uint32_t look : {orbit_frame, orbit_center}) {
+      TakeSettings s = orbit_settings(above, 0.1, 0, 0, 90, look, ease_linear);
+      expect(!plan_take(s, path, why) && has(why, L"0.10 m") && has(why, L"至少 0.25 m"),
+             look == orbit_frame ? "C1-10 frame: 0.1 m from the target's side is refused, with how far"
+                                 : "C1-10 center: the same");
+    }
+    TakeSettings fixed = orbit_settings(above, 0.1, 0, 0, 90, orbit_fixed, ease_linear);
+    expect(plan_take(fixed, path, why), "C1-10 fixed: a camera that does not turn may circle 0.1 m round");
+    const double high[PoseValues]{0, 100, 1, 0, 0, 0, 0.8};
+    TakeSettings s = orbit_settings(high, 0, 0, 0, 90, orbit_center, ease_linear);
+    expect(!plan_take(s, path, why) && has(why, L"第 1 張") && has(why, L"-89.4"), "C1-11 looking 89.4° down is refused at picture 1");
+  }
+  {
+    // C1-12: out beyond 200 m on the way.
+    const double start[PoseValues]{100, 0, -150, 0, 0, 0, 0.8};
+    TakeSettings s = orbit_settings(start, 100, 0, 0, -180, orbit_center, ease_linear);
+    expect(!plan_take(s, path, why) && has(why, L"超過 ±200 m") && has(why, L"第 "), "C1-12 a picture beyond 200 m is refused, which one said");
+    // C1-13: what the sweep and the radius cannot be.
+    const double behind[PoseValues]{0, 0, -20, 0, 0, 0, 0.8};
+    bool refused = true;
+    for (double sweep : {0.0, 361.0, -361.0, std::nan("")}) {
+      TakeSettings t = orbit_settings(behind, 0, 0, 0, sweep, orbit_center, ease_linear);
+      refused = refused && !plan_take(t, path, why) && has(why, L"orbit_sweep");
+    }
+    TakeSettings whole = orbit_settings(behind, 0, 0, 0, -360, orbit_center, ease_linear);
+    expect(refused && plan_take(whole, path, why), "C1-13 a sweep of 0, beyond 360 or none is refused; -360 is not");
+    TakeSettings shrink = orbit_settings(behind, 0, 0, 0, 90, orbit_fixed, ease_linear);
+    shrink.orbit_widen = -21;
+    expect(!plan_take(shrink, path, why) && has(why, L"縮到 0 以下"), "C1-13 widening it below nothing is refused");
+  }
+  {
+    // C1-14: a whole turn in 10 pictures: 40° each, linear; about 75° at the middle, eased.
+    const double start[PoseValues]{0, 0, -20, 0, 0, 0, 0.8};
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 360, orbit_center, ease_linear);
+    s.fps = 10;
+    s.seconds = 1;
+    s.lead_seconds = s.tail_seconds = 0;
+    expect(plan_take(s, path, why) && path.steps == 10, "C1-14 linear: 40° a picture is taken");
+    s.ease = ease_in_out;
+    expect(!plan_take(s, path, why) && has(why, L"seconds") && has(why, L"45°"), "C1-14 eased in and out (about 75° at the middle): refused, seconds named");
+  }
+  {
+    // C1-15, C1-25: the fov zooms by equal factors, and by zoom once.
+    const double start[PoseValues]{0, 0, -20, 0, 0, 0, 1.0};
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 90, orbit_center, ease_linear);
+    s.zoom = 2;
+    s.to[pose_fov] = start[pose_fov] / s.zoom;  // as the window makes the line's end
+    expect(plan_take(s, path, why), "C1-15 planned with zoom 2");
+    sample_pose(path, 0.5, pose);
+    expect(close_to(std::tan(pose[pose_fov] / 2), std::sqrt(std::tan(0.5) * std::tan(0.25)), 1e-12),
+           "C1-15 half way, tan(fov/2) is the geometric mean of the ends'");
+    pose_at(path, path_pictures(path) - 1, pose, phase);
+    expect(close_to(pose[pose_fov], 0.5, 1e-6), "C1-25 the last fov is the first divided by zoom once (0.5, not 0.25)");
+  }
+  {
+    // C1-16: a target on the start's line of sight: center and frame are one.
+    const double start[PoseValues]{2, 3, -12, -10, 30, 5, 0.9};
+    Path framed, centered;
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 120, orbit_frame, ease_in_out);
+    s.target_from = target_ahead;
+    s.target_ahead = 20;
+    bool both = plan_take(s, framed, why);
+    s.orbit_look = orbit_center;
+    both = both && plan_take(s, centered, why);
+    bool same = both;
+    for (std::uint32_t k = 0; k < path_pictures(framed) && same; ++k) {
+      double a[PoseValues], b[PoseValues];
+      pose_at(framed, k, a, phase);
+      pose_at(centered, k, b, phase);
+      for (unsigned i = 0; i < PoseValues; ++i)
+        same = same && close_to(i == pose_yaw || i == pose_roll ? wrap180(a[i] - b[i]) : a[i] - b[i], 0, 1e-9);
+    }
+    expect(same, "C1-16 target=ahead: center and frame give the same pictures");
+    s.target_ahead = 0;
+    TakeSettings none = s;
+    s.target_ahead = -5;
+    expect(!plan_take(none, path, why) && has(why, L"大於 0") && !plan_take(s, path, why) && has(why, L"大於 0"),
+           "C1-26 ahead:0 and ahead:-5 are refused");
+  }
+  {
+    // C1-17, C1-18, C1-21: the start and target read from the simulator, named again.
+    const Convention c;
+    const double start[PoseValues]{6, 2, -14, -5, 20, 0, 0.8}, target[PoseValues]{1, 0.5, 3, 0, 0, 0, 0.8};
+    TakeSettings s;
+    s.kind = path_orbit;
+    s.orbit_from_mark = true;
+    s.from_data = mark_of(start, c);
+    s.target_from = target_mark;
+    s.target_data = mark_of(target, c);
+    s.orbit_sweep = 90;
+    Path first;
+    expect(plan_take(s, first, why), "C1-17 an orbit from a marked start around a marked target");
+    Convention mirrored = c;
+    mirrored.sign_x = 1;
+    Path again = first;
+    expect(build_path(s, mirrored, again, why) && close_to(again.orbit.radius0, first.orbit.radius0) &&
+               close_to(again.orbit.height0, first.orbit.height0) && close_to(again.orbit.azimuth0, -first.orbit.azimuth0) &&
+               again.steps == first.steps && again.lead == first.lead,
+           "C1-17 x found the other way: the same radius and height, the azimuth mirrored");
+    TakeSettings numbers = s;
+    numbers.target_from = target_numbers;
+    numbers.target[0] = 1;
+    numbers.target[1] = 0.5;
+    numbers.target[2] = 3;
+    Convention flipped = c;
+    flip_yaw_fields(flipped);
+    Path named = first;
+    double expected[PoseValues];
+    pose_of(numbers.from_data, flipped, expected);
+    bool ok = plan_take(numbers, named, why) && build_path(numbers, flipped, named, why);
+    for (unsigned i = 0; i < PoseValues; ++i)
+      ok = ok && named.orbit.start[i] == expected[i];
+    expect(ok && named.orbit.target[0] == 1 && named.orbit.target[1] == 0.5 && named.orbit.target[2] == 3,
+           "C1-18 yaw fields flipped: the start is the marked camera named anew; numbers for a target stay");
+    // C1-21: ahead follows the start's new line of sight when the yaw's sign is found the other way.
+    TakeSettings ahead = s;
+    ahead.target_from = target_ahead;
+    ahead.target_ahead = 20;
+    Convention yawed = c;
+    yawed.sign_yaw = -1;
+    Path before_flip, after_flip;
+    ok = plan_take(ahead, before_flip, why);
+    after_flip = before_flip;
+    ok = ok && build_path(ahead, yawed, after_flip, why);
+    double s2[PoseValues], forward[3];
+    pose_of(ahead.from_data, yawed, s2);
+    forward_of(s2[pose_pitch], s2[pose_yaw], forward);
+    for (unsigned i = 0; i < 3; ++i)
+      ok = ok && close_to(after_flip.orbit.target[i], s2[i] + forward[i] * 20, 1e-9);
+    expect(ok && !close_to(after_flip.orbit.target[0], before_flip.orbit.target[0], 1e-3),
+           "C1-21 target=ahead: after sign_yaw flips, the target is 20 m along the start's new line of sight");
+    Path numbers_flip = named;
+    ok = build_path(numbers, yawed, numbers_flip, why) && numbers_flip.orbit.target[0] == 1 && numbers_flip.orbit.target[1] == 0.5 &&
+         numbers_flip.orbit.target[2] == 3;
+    expect(ok, "C1-21 and numbers for a target stay as they are");
+    // C1-20: which ends are compared.
+    s.orbit_look = orbit_frame;
+    const bool frame_ends = start_mark(s) == &s.from_data && !end_mark(s) && !s.marks;
+    s.orbit_look = orbit_center;
+    const bool center_ends = !start_mark(s) && !end_mark(s);
+    s.orbit_look = orbit_fixed;
+    s.orbit_from_mark = false;
+    expect(frame_ends && center_ends && !start_mark(s) && !end_mark(s),
+           "C1-20 an orbit: its marked start when it keeps the framing, never an end; none from a mount");
+  }
+  {
+    // C1-19: eased: half the sweep at half time, and a slow first step.
+    const double start[PoseValues]{0, 0, -20, 0, 0, 0, 0.8};
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 90, orbit_center, ease_in_out);
+    expect(plan_take(s, path, why) && path.steps == 150, "C1-19 planned, 150 pictures");
+    sample_pose(path, 0.5, pose);
+    expect(close_to(pose[pose_yaw], wrap180(180 + 45 + 180), 1e-9), "C1-19 half the sweep at half time");
+    double a[PoseValues], b[PoseValues];
+    pose_at(path, path.lead, a, phase);
+    pose_at(path, path.lead + 1, b, phase);
+    expect(std::abs(wrap180(b[pose_yaw] - a[pose_yaw])) < 0.01 * 90.0 / 149, "C1-19 the first step is under 1% of a linear one");
+  }
+  {
+    // C1-22: coming in until it grazes the target.
+    const double start[PoseValues]{0, 0, -5, 0, 0, 0, 0.8};
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 90, orbit_center, ease_linear);
+    s.orbit_widen = -4.9;
+    plan_take(s, path, why);
+    std::uint32_t first = 0;
+    for (std::uint32_t k = 0; k < path.steps; ++k)
+      if (5 - 4.9 * (static_cast<double>(k) / (path.steps - 1)) < MinimumHorizontal) {
+        first = k + 1;
+        break;
+      }
+    wchar_t expected[32];
+    std::swprintf(expected, 32, L"第 %u 張", first);
+    expect(!plan_take(s, path, why) && has(why, expected) && has(why, L"水平距離"), "C1-22 grazing the target (0.1 m, pitch still within 89°) is refused, which picture said");
+  }
+  {
+    // C1-24: the line's end made from move and turn is not an orbit's.
+    const double start[PoseValues]{0, 0, -20, 0, 0, 0, 0.8};
+    TakeSettings s = orbit_settings(start, 0, 0, 0, 90, orbit_frame, ease_in_out);
+    s.to[pose_pitch] = 120;
+    s.to[pose_forward] = 500;
+    expect(plan_take(s, path, why), "C1-24 an orbit is not refused for the line's end left far out by move and turn");
+    s.kind = path_line;
+    expect(!plan_take(s, path, why) && has(why, L"起點或終點超出範圍"), "C1-24 the same settings as a line are");
+    s.kind = 7;
+    expect(!plan_take(s, path, why), "a path of no known kind is refused");
+  }
+  {
+    // C1-23, C1-27: [motion]'s words.
+    std::uint32_t choice = 99;
+    bool ok = parse_path_choice(L"mount", choice) && choice == path_choice_mount && parse_path_choice(L"marks", choice) &&
+              choice == path_choice_marks && parse_path_choice(L"orbit", choice) && choice == path_choice_orbit &&
+              parse_path_choice(L" Orbit ", choice) && choice == path_choice_orbit;
+    expect(ok, "C1-23 path: mount, marks, orbit (case and spaces aside)");
+    expect(!parse_path_choice(L"curve", choice) && !parse_path_choice(L"orbits", choice) && !parse_path_choice(L"", choice),
+           "C1-23 path: curve (not yet), a typo or nothing is refused, not taken for mount");
+    std::uint32_t look = 99;
+    ok = parse_orbit_look(L"frame", look) && look == orbit_frame && parse_orbit_look(L"CENTER", look) && look == orbit_center &&
+         parse_orbit_look(L"fixed ", look) && look == orbit_fixed && !parse_orbit_look(L"middle", look);
+    bool keep = false;
+    double roll = 7;
+    ok = ok && parse_orbit_roll(L"keep", keep, roll) && keep && parse_orbit_roll(L"-12.5", keep, roll) && !keep && roll == -12.5 &&
+         !parse_orbit_roll(L"level", keep, roll);
+    bool from_mark = false;
+    ok = ok && parse_orbit_from(L"start", from_mark) && from_mark && parse_orbit_from(L"Mount", from_mark) && !from_mark &&
+         !parse_orbit_from(L"end", from_mark);
+    std::uint32_t from = 99;
+    double target[3]{}, ahead = 0;
+    ok = ok && parse_target(L"mark", from, target, ahead) && from == target_mark && parse_target(L"ahead:25", from, target, ahead) &&
+         from == target_ahead && ahead == 25 && parse_target(L"1.5, -2, 30", from, target, ahead) && from == target_numbers &&
+         target[0] == 1.5 && target[1] == -2 && target[2] == 30 && !parse_target(L"1,2", from, target, ahead) &&
+         !parse_target(L"ahead:", from, target, ahead) && !parse_target(L"centre", from, target, ahead);
+    expect(ok, "C1-27 orbit_look, orbit_roll, orbit_from and target are read; what is not theirs is refused");
+  }
+}
+
 void verify_pictures() {
   std::printf("-- motion control: how the pictures answer a new pose\n");
   // Nothing for two pictures, then a change that takes four pictures to stand.
@@ -1249,6 +1695,8 @@ bool decode_mp4(const std::wstring& path, unsigned& width, unsigned& height, Eac
 int verify() {
   failures = 0;
   verify_path();
+  verify_line_regression();
+  verify_orbit();
   verify_pictures();
   verify_level();
   verify_session();

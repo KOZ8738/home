@@ -164,6 +164,14 @@ mount; 0 the selected one), `seconds`, `move` (right, up, forward in metres), `t
 0.01), `confirm_deg` (degrees, default 0.05), `confirm_fov` (radians, default 0.0005), `confirm_wait` (milliseconds
 to wait for a read-back, default 3000) and `confirm_tries` (sends before the take stops, default 8).
 
+The system menu's 運動控制：執行批次佇列（batch） runs every `batch\queue\<job_id>.ini` under the motion folder
+(`%LOCALAPPDATA%\Polaris Cam\motion`, or `motion` beside `POLARIS_CAM_SETTINGS`), in filename order, with about a
+second between takes and no dialog in between. A job's `[motion]` replaces only the keys it names; the viewer's copy
+of `polaris-cam.ini` is not rewritten. Each job moves `queue` → `running` → `done`, and `done\<job_id>.result.json`
+(`schema` 1) records the take path or the failure. `batch\stop.flag`, choosing the menu item again, or a ChasePlane /
+Frame Generation hard stop ends the batch and leaves whatever is still in `queue`. If any job does not set
+`skip_confirm_dialog=1`, the window asks once before the batch. One take from 運動控制測試 is unchanged.
+
 ## How a picture travels
 
 1. The bridge's worker reads the window's request from the shared block and, once the window has asked for the same

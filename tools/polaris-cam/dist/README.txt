@@ -232,6 +232,18 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   confirm_wait=3000    每次送出後等讀回的毫秒
   confirm_tries=8      讀回沒到位時最多送幾次才中止
 
+批次佇列（連續錄多段，段和段之間不再詢問）：
+- 把每一段寫成 %LOCALAPPDATA%\Polaris Cam\motion\batch\queue\<工作編號>.ini
+  （若設了 POLARIS_CAM_SETTINGS，則在那個資料夾旁的 motion\batch\queue）。
+  檔名由小到大依序錄。[job] 寫 id、batch_id、label、attempt、skip_confirm_dialog。
+  [motion] 只寫要改的鍵，名稱和單次的 [motion] 一樣；沒寫的鍵沿用 polaris-cam.ini，不會改到那份設定。
+- 標題列圖示選「運動控制：執行批次佇列（batch）」。只要有任何一段沒設 skip_confirm_dialog=1，
+  整批開始前會問一次；之後不再跳窗。每段錄完先把鏡頭還給 MSFS，約等一秒再錄下一段。
+- 進度在標題列（運動控制批次 2/5：錄影中 120 / 210）。再點一次同一個選單會停掉目前這段，並且不再錄後面的。
+- 每一段結束後，工作檔會到 batch\done，旁邊有 <工作編號>.result.json（成功、失敗或取消都有）。
+  畫格生成開著、偵測到 ChasePlane，或 batch\stop.flag 存在，整批會停，還沒錄的留在 queue。
+- 單次的「運動控制測試（錄一段運鏡）」用法不變。
+
 限制：
 - 不是即時錄影：每個位置都等畫面穩定才擷取一張，所以場景裡自己會動的東西（雲、車、人、旗子）
   在影片裡會比實際快，也不會有動態模糊。飛機要停著。

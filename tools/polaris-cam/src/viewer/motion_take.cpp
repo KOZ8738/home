@@ -147,6 +147,8 @@ struct MotionTake::Work {
   std::wstring addons_now;
   CameraData last_read{};
   std::uint32_t last_read_step = 0;
+  // Set only after the file is on disk. stem is take-<date>-<time>, not a path.
+  std::wstring written_stem, written_json, failed_path;
 
   Look rest;  // the picture while nothing is asked
   double noise = 0, noise_most = 0;
@@ -1120,7 +1122,10 @@ bool MotionTake::Work::write_failed(const std::wstring& why) {
   json += format("  \"confirm\": %s,\n  \"confirm_retries\": %u,\n  \"grab_retries\": %u,\n", truth(confirm), confirm_retries,
                  grab_retries);
   json += format("  \"convention\": {\"yaw_field\": %u, \"read_yaw_field\": %u}\n}\n", convention.yaw_field, convention.read_yaw_field);
-  return replay::write_file_atomic(path, json.data(), json.size());
+  if (!replay::write_file_atomic(path, json.data(), json.size()))
+    return false;
+  failed_path = path;
+  return true;
 }
 
 std::wstring MotionTake::Work::write_files() {
@@ -1453,6 +1458,8 @@ std::wstring MotionTake::Work::write_files() {
     forget();
     throw Stop{L"檔案寫不完全（磁碟滿了？），.mp4／.csv／.json 都沒有留下半成品。"};
   }
+  written_stem = base;
+  written_json = stem + L".json";
 
   // What the window says.
   std::wstring text =
@@ -1616,7 +1623,7 @@ bool MotionTake::result_waiting() const {
   const std::lock_guard lock(mutex_);
   return !reported_;
 }
-bool MotionTake::take_result(std::wstring& summary, bool& ok, std::wstring& folder) {
+bool MotionTake::take_result(TakeOutput& out) {
   const auto state = state_.load();
   if (state != TakeState::done && state != TakeState::failed)
     return false;
@@ -1624,9 +1631,23 @@ bool MotionTake::take_result(std::wstring& summary, bool& ok, std::wstring& fold
   if (reported_)
     return false;
   reported_ = true;
-  ok = state == TakeState::done;
-  summary = summary_;
-  folder = settings_.folder;
+  out = {};
+  out.ok = state == TakeState::done;
+  out.cancelled = cancelled_;
+  out.summary = summary_;
+  out.folder = settings_.folder;
+  out.take_stem = take_stem_;
+  out.take_json = take_json_;
+  out.failed_json = failed_json_;
+  return true;
+}
+bool MotionTake::take_result(std::wstring& summary, bool& ok, std::wstring& folder) {
+  TakeOutput out;
+  if (!take_result(out))
+    return false;
+  summary = std::move(out.summary);
+  ok = out.ok;
+  folder = std::move(out.folder);
   return true;
 }
 
@@ -1656,6 +1677,10 @@ bool MotionTake::start(Block* block, const TakeSettings& settings, std::wstring&
     const std::lock_guard lock(mutex_);
     progress_ = L"運動控制：開始";
     summary_.clear();
+    take_stem_.clear();
+    take_json_.clear();
+    failed_json_.clear();
+    cancelled_ = false;
     reported_ = false;
   }
   state_ = TakeState::running;
@@ -1668,6 +1693,8 @@ void MotionTake::run() {
   timeBeginPeriod(1);
   std::wstring text;
   bool ok = false;
+  std::wstring stem, json, failed;
+  bool cancelled = false;
   {
     Work work(*this);
     try {
@@ -1681,7 +1708,10 @@ void MotionTake::run() {
       work.capture.close();
       text = work.write_files();
       ok = true;
+      stem = work.written_stem;
+      json = work.written_json;
     } catch (const Stop& stop) {
+      cancelled = cancel_.load();
       text = stop.why;
       try {
         text += work.diagnose();
@@ -1690,6 +1720,7 @@ void MotionTake::run() {
       } catch (...) {
       }
     } catch (const std::exception& error) {
+      cancelled = cancel_.load();
       text = L"運動控制出錯：" + widen(error.what());
       try {
         text += work.diagnose();
@@ -1699,12 +1730,25 @@ void MotionTake::run() {
       }
     }
     work.write(false);
+    if (!ok)
+      failed = work.failed_path;
   }
   timeEndPeriod(1);
   if (SUCCEEDED(com))
     CoUninitialize();
   const std::lock_guard lock(mutex_);
   summary_ = text;
+  if (ok) {
+    take_stem_ = stem;
+    take_json_ = json;
+    failed_json_.clear();
+    cancelled_ = false;
+  } else {
+    take_stem_.clear();
+    take_json_.clear();
+    failed_json_ = failed;
+    cancelled_ = cancelled;
+  }
   state_ = ok ? TakeState::done : TakeState::failed;
 }
 }  // namespace polaris_cam::motion

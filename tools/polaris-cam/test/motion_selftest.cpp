@@ -24,7 +24,12 @@
 #include "../src/shared/motion_link.hpp"
 #include "../src/viewer/camera_addons.hpp"
 #include "../src/viewer/motion_analysis.hpp"
+#include "../src/viewer/motion_batch.hpp"
 #include "../src/viewer/motion_plan.hpp"
+// MSVC's rpcndr.h defines `small` as a macro. These tests use it as a name.
+#ifdef small
+#undef small
+#endif
 
 namespace polaris_cam::motion_test {
 namespace {
@@ -1246,12 +1251,250 @@ bool decode_mp4(const std::wstring& path, unsigned& width, unsigned& height, Eac
 }
 }  // namespace
 
+bool write_bytes(const std::wstring& path, const std::string& bytes) {
+  const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    return false;
+  DWORD written = 0;
+  const BOOL ok = bytes.empty() || (WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size());
+  CloseHandle(file);
+  return ok != FALSE;
+}
+void remove_tree(const std::wstring& dir) {
+  if (dir.find(L"polaris-cam-batch-selftest") == std::wstring::npos)
+    return;
+  WIN32_FIND_DATAW found{};
+  const HANDLE handle = FindFirstFileW((dir + L"\\*").c_str(), &found);
+  if (handle != INVALID_HANDLE_VALUE) {
+    do {
+      const std::wstring name = found.cFileName;
+      if (name == L"." || name == L"..")
+        continue;
+      const std::wstring path = dir + L"\\" + name;
+      if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        remove_tree(path);
+      else
+        DeleteFileW(path.c_str());
+    } while (FindNextFileW(handle, &found));
+    FindClose(handle);
+  }
+  RemoveDirectoryW(dir.c_str());
+}
+bool file_exists(const std::wstring& path) {
+  const DWORD attr = GetFileAttributesW(path.c_str());
+  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+void verify_batch() {
+  std::printf("-- batch queue\n");
+  using namespace polaris_cam::motion::batch;
+  expect(!job_id_safe(L""), "empty job id rejected");
+  expect(!job_id_safe(L".."), "job id .. rejected");
+  expect(!job_id_safe(L"a/b"), "job id with a slash rejected");
+  expect(!job_id_safe(L"a\\b"), "job id with a backslash rejected");
+  expect(!job_id_safe(L"shot..01"), "job id containing .. rejected");
+  expect(!job_id_safe(L"bad:id"), "job id with a colon rejected");
+  expect(job_id_safe(L"20261217-072000-shot01"), "a plain job id accepted");
+
+  wchar_t temp[MAX_PATH]{};
+  GetTempPathW(MAX_PATH, temp);
+  const std::wstring root = std::wstring(temp) + L"polaris-cam-batch-selftest-" + std::to_wstring(GetCurrentProcessId());
+  remove_tree(root);
+  const BatchDirs dirs = batch_dirs(root + L"\\motion");
+  expect(ensure_dirs(dirs), "batch directories are created");
+  const DWORD queue_attr = GetFileAttributesW(dirs.queue.c_str());
+  expect(queue_attr != INVALID_FILE_ATTRIBUTES && (queue_attr & FILE_ATTRIBUTE_DIRECTORY) != 0, "queue directory exists");
+
+  expect(write_bytes(dirs.queue + L"\\b.ini", "[job]\nid=b\n"), "write b.ini");
+  expect(write_bytes(dirs.queue + L"\\a.ini", "[job]\nid=a\n"), "write a.ini");
+  expect(write_bytes(dirs.queue + L"\\10.ini", "[job]\nid=10\n"), "write 10.ini");
+  expect(write_bytes(dirs.queue + L"\\2.ini", "[job]\nid=2\n"), "write 2.ini");
+  expect(write_bytes(dirs.queue + L"\\c.tmp", "ignore"), "write c.tmp");
+  expect(write_bytes(dirs.queue + L"\\note.txt", "ignore"), "write note.txt");
+  expect(write_bytes(dirs.queue + L"\\e.ini.tmp", "[job]\nid=e\n"), "write e.ini.tmp");
+  expect(write_bytes(dirs.queue + L"\\bad..id.ini", "[job]\nid=bad..id\n"), "write an unsafe ini");
+  const auto queued = scan_queue(dirs.queue);
+  expect(queued.size() == 4, "scan keeps four ini files");
+  expect(queued.size() == 4 && queued[0].name == L"10.ini" && queued[1].name == L"2.ini" && queued[2].name == L"a.ini" &&
+             queued[3].name == L"b.ini",
+         "queue is lexicographical and skips tmp and unsafe names");
+  expect(file_exists(dirs.queue + L"\\bad..id.ini"), "an unsafe ini is left in place");
+
+  std::wstring error;
+  expect(!claim_job(dirs, L"..\\..\\outside", error), "claim rejects a path");
+  expect(!file_exists(root + L"\\outside.ini"), "claim did not write outside the batch");
+  expect(!complete_job(dirs, L"..\\evil", JobResult{}, error), "complete rejects a path");
+
+  const std::string base_text = "[motion]\r\nseconds=9\r\ncamera=2\r\nmove=1,2,3\r\nground=12\r\n";
+  const std::wstring base_path = root + L"\\polaris-cam.ini";
+  expect(write_bytes(base_path, base_text), "write the base ini");
+  std::string base_before;
+  expect(polaris_cam::motion::batch::read_file(base_path, base_before, error) && base_before == base_text, "base ini bytes were stored");
+  MotionTable base;
+  expect(load_base_motion(base_path, base, error), "base ini loads");
+  const std::string job_text =
+      "[job]\r\nid=job-a\r\nbatch_id=batch-1\r\nlabel=" + wide_to_utf8(L"\u76F4\u7DDA") +
+      "\r\nattempt=2\r\nskip_confirm_dialog=1\r\n\r\n[motion]\r\nfps=24\r\nseconds=4\r\nnot_a_key=5\r\n";
+  IniSections job_ini;
+  expect(parse_ini(job_text, job_ini, error), "job ini parses");
+  Job job;
+  expect(job_from_sections(job_ini, job, error), "job section parses");
+  expect(job.id == L"job-a" && job.batch_id == L"batch-1" && job.label == L"\u76F4\u7DDA" && job.attempt == 2 && job.skip_confirm_dialog,
+         "job fields, including a utf-8 label");
+  expect(job.motion.count(L"not_a_key") == 0 && job.motion[L"fps"] == L"24" && job.motion[L"seconds"] == L"4",
+         "only known motion keys are kept");
+  const MotionTable merged = overlay_motion(base, job.motion);
+  expect(merged.get(L"seconds") == L"4", "job seconds override the base");
+  expect(merged.get(L"camera") == L"2" && merged.get(L"move") == L"1,2,3" && merged.get(L"ground") == L"12",
+         "keys the job omits stay on the base values");
+  expect(merged.get(L"fps") == L"24" && merged.get(L"height") == L"1080" && merged.get(L"zoom") == L"1",
+         "a missing key falls back to the built-in default");
+  expect(merged.values.count(L"not_a_key") == 0, "an unknown key is not merged");
+  const auto numbers = read_motion_numbers(merged);
+  expect(numbers.ok && numbers.seconds == 4 && numbers.fps == 24 && numbers.camera == 2 && numbers.height == 1080, "merged numbers parse");
+  std::string base_after;
+  expect(polaris_cam::motion::batch::read_file(base_path, base_after, error) && base_after == base_before, "reading and merging does not rewrite the base ini");
+
+  const std::wstring profile_ini = root + L"\\profile.ini";
+  expect(WritePrivateProfileStringW(L"motion", L"seconds", L"11", profile_ini.c_str()) &&
+             WritePrivateProfileStringW(L"motion", L"camera", L"4", profile_ini.c_str()),
+         "write an ini the way the Win32 profile API does");
+  WritePrivateProfileStringW(nullptr, nullptr, nullptr, profile_ini.c_str());
+  std::string profile_before;
+  expect(polaris_cam::motion::batch::read_file(profile_ini, profile_before, error) && !profile_before.empty(),
+         "the profile API wrote an ini");
+  MotionTable from_profile;
+  expect(load_base_motion(profile_ini, from_profile, error), "a profile-API ini loads");
+  expect(from_profile.get(L"seconds") == L"11" && from_profile.get(L"camera") == L"4" && from_profile.get(L"height") == L"1080",
+         "profile-API keys override and the rest stay defaults");
+  std::string profile_after;
+  expect(polaris_cam::motion::batch::read_file(profile_ini, profile_after, error) && profile_after == profile_before,
+         "loading a profile-API ini does not rewrite it");
+
+  // A new profile-API file is often ANSI. UTF-16 is what that API writes once a
+  // file already has a BOM, so the decoder is checked against one written here.
+  const std::wstring utf16_text = L"[motion]\r\nseconds=11\r\ncamera=4\r\nground=\u5730\u9762\r\n";
+  std::string utf16_bytes;
+  utf16_bytes.push_back('\xFF');
+  utf16_bytes.push_back('\xFE');
+  for (wchar_t ch : utf16_text) {
+    utf16_bytes.push_back(static_cast<char>(ch & 0xFF));
+    utf16_bytes.push_back(static_cast<char>((ch >> 8) & 0xFF));
+  }
+  const std::wstring utf16 = root + L"\\utf16.ini";
+  expect(write_bytes(utf16, utf16_bytes), "write a UTF-16 LE ini");
+  MotionTable from_utf16;
+  expect(load_base_motion(utf16, from_utf16, error), "UTF-16 ini loads");
+  expect(from_utf16.get(L"seconds") == L"11" && from_utf16.get(L"camera") == L"4" && from_utf16.get(L"ground") == L"\u5730\u9762" &&
+             from_utf16.get(L"height") == L"1080",
+         "UTF-16 keys and text override, and the rest stay defaults");
+  std::string utf16_after;
+  expect(polaris_cam::motion::batch::read_file(utf16, utf16_after, error) && utf16_after == utf16_bytes,
+         "loading a UTF-16 ini does not rewrite it");
+
+  const auto stamp = local_iso8601();
+  expect(stamp.size() == 25 && stamp[4] == L'-' && stamp[7] == L'-' && stamp[10] == L'T' && stamp[13] == L':' && stamp[16] == L':' &&
+             (stamp[19] == L'+' || stamp[19] == L'-') && stamp[22] == L':',
+         "local timestamp has a numeric offset");
+
+  JobResult success;
+  success.job_id = L"20261217-072000-shot01";
+  success.batch_id = L"batch-20261217-072000";
+  success.label = L"taxi-straight-01";
+  success.attempt = 1;
+  success.ok = true;
+  success.cancelled = false;
+  success.started_at = L"2026-12-17T07:20:01+08:00";
+  success.finished_at = L"2026-12-17T07:20:45+08:00";
+  success.take_stem = L"take-20261217-072001";
+  success.take_json = L"C:\\Users\\\u6E2C\u8A66\\motion\\take-20261217-072001.json";
+  success.summary = L"\u9304\u597D\u4E86\uFF1A\"\u5F15\u865F\" \u8207\u53CD\u659C\u7DDA \\ \u4EE5\u53CA\n\u63DB\u884C";
+  const std::string success_json = result_json(success);
+  expect(success_json.find("\"schema\": 1") != std::string::npos && success_json.find("\"ok\": true") != std::string::npos &&
+             success_json.find("\"cancelled\": false") != std::string::npos,
+         "success result flags");
+  expect(success_json.find("\"take_stem\": \"take-20261217-072001\"") != std::string::npos, "success stem");
+  expect(success_json.find("\"take_json\": \"C:\\\\Users\\\\") != std::string::npos, "success path escapes backslashes");
+  expect(success_json.find(wide_to_utf8(L"\u6E2C\u8A66")) != std::string::npos, "success path keeps utf-8 text");
+  expect(success_json.find("\"failed_json\": null") != std::string::npos, "success failed_json is null");
+  const auto summary_at = success_json.rfind("\"summary\": ");
+  const auto summary_end = summary_at == std::string::npos ? std::string::npos : success_json.find('\n', summary_at);
+  const std::string summary_line =
+      summary_at == std::string::npos || summary_end == std::string::npos ? std::string() : success_json.substr(summary_at, summary_end - summary_at);
+  expect(summary_line.find("\\\"") != std::string::npos && summary_line.find("\\\\") != std::string::npos &&
+             summary_line.find("\\n") != std::string::npos,
+         "summary escapes quotes, backslashes and newlines");
+  expect(summary_line.find(wide_to_utf8(L"\u9304\u597D\u4E86")) != std::string::npos, "summary keeps utf-8 text");
+
+  JobResult failed;
+  failed.job_id = L"job-fail";
+  failed.batch_id = L"batch-1";
+  failed.label = L"fail";
+  failed.attempt = 3;
+  failed.ok = false;
+  failed.cancelled = false;
+  failed.started_at = success.started_at;
+  failed.finished_at = success.finished_at;
+  failed.failed_json = L"C:\\motion\\failed-1.json";
+  failed.summary = L"\u958B\u9304\u524D\u88AB\u62D2\u7D55";
+  const std::string failed_json = result_json(failed);
+  expect(failed_json.find("\"ok\": false") != std::string::npos && failed_json.find("\"cancelled\": false") != std::string::npos &&
+             failed_json.find("\"take_stem\": null") != std::string::npos && failed_json.find("\"take_json\": null") != std::string::npos &&
+             failed_json.find("\"failed_json\": \"C:\\\\motion\\\\failed-1.json\"") != std::string::npos,
+         "failure result leaves the take empty and keeps failed_json");
+
+  JobResult cancelled;
+  cancelled.job_id = L"job-cancel";
+  cancelled.batch_id = L"batch-1";
+  cancelled.label = L"cancel";
+  cancelled.attempt = 1;
+  cancelled.ok = false;
+  cancelled.cancelled = true;
+  cancelled.started_at = success.started_at;
+  cancelled.finished_at = success.finished_at;
+  cancelled.summary = L"stopped";
+  const std::string cancel_json = result_json(cancelled);
+  expect(cancel_json.find("\"ok\": false") != std::string::npos && cancel_json.find("\"cancelled\": true") != std::string::npos &&
+             cancel_json.find("\"take_stem\": null") != std::string::npos && cancel_json.find("\"take_json\": null") != std::string::npos &&
+             cancel_json.find("\"failed_json\": null") != std::string::npos,
+         "cancelled result has no take and no failed_json");
+
+  expect(write_bytes(dirs.queue + L"\\ok-job.ini", "[job]\nid=ok-job\n"), "queue the success job");
+  expect(claim_next(dirs, L"ok-job", error) && file_exists(dirs.running + L"\\ok-job.ini") && !file_exists(dirs.queue + L"\\ok-job.ini"),
+         "claim moves queue to running");
+  expect(complete_job(dirs, L"ok-job", success, error) && file_exists(dirs.done + L"\\ok-job.ini") &&
+             file_exists(dirs.done + L"\\ok-job.result.json") && !file_exists(dirs.running + L"\\ok-job.ini"),
+         "complete moves running to done and writes the result");
+  std::string written;
+  expect(polaris_cam::motion::batch::read_file(dirs.done + L"\\ok-job.result.json", written, error) && written == success_json && written[0] == '{',
+         "the result file is the escaped json");
+
+  expect(write_bytes(dirs.queue + L"\\job-fail.ini", "[job]\nid=job-fail\n"), "queue the failure job");
+  expect(claim_next(dirs, L"job-fail", error) && complete_job(dirs, L"job-fail", failed, error), "failure job reaches done");
+  expect(polaris_cam::motion::batch::read_file(dirs.done + L"\\job-fail.result.json", written, error) && written == failed_json, "failure json was stored");
+  expect(write_bytes(dirs.queue + L"\\job-cancel.ini", "[job]\nid=job-cancel\n"), "queue the cancelled job");
+  expect(claim_next(dirs, L"job-cancel", error) && complete_job(dirs, L"job-cancel", cancelled, error), "cancelled job reaches done");
+  expect(polaris_cam::motion::batch::read_file(dirs.done + L"\\job-cancel.result.json", written, error) && written == cancel_json, "cancelled json was stored");
+
+  expect(write_bytes(dirs.queue + L"\\j1.ini", "[job]\nid=j1\n"), "queue j1");
+  expect(write_bytes(dirs.queue + L"\\j2.ini", "[job]\nid=j2\n"), "queue j2");
+  expect(write_bytes(dirs.queue + L"\\j3.ini", "[job]\nid=j3\n"), "queue j3");
+  expect(claim_next(dirs, L"j1", error) && complete_job(dirs, L"j1", success, error), "j1 finishes before the stop flag");
+  expect(write_bytes(dirs.stop_flag, "stop"), "write stop.flag");
+  expect(stop_requested(dirs), "stop.flag is visible");
+  error.clear();
+  expect(!claim_next(dirs, L"j2", error) && error == L"stop.flag", "stop.flag refuses the next claim");
+  expect(file_exists(dirs.queue + L"\\j2.ini") && file_exists(dirs.queue + L"\\j3.ini") && !file_exists(dirs.running + L"\\j2.ini"),
+         "the rest of the queue stays queued");
+  remove_tree(root);
+}
+
 int verify() {
   failures = 0;
   verify_path();
   verify_pictures();
   verify_level();
   verify_session();
+  verify_batch();
   return failures;
 }
 
@@ -1628,7 +1871,7 @@ struct StandIn::Impl {
     type.lpfnWndProc = game_proc;
     type.hInstance = GetModuleHandleW(nullptr);
     type.lpszClassName = L"PolarisCamStandInGame";
-    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
     RegisterClassW(&type);
     const DWORD style = options.popup ? WS_POPUP : WS_OVERLAPPEDWINDOW;
     RECT area{0, 0, static_cast<LONG>(options.width), static_cast<LONG>(options.height)};

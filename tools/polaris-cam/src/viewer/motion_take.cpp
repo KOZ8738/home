@@ -146,6 +146,7 @@ struct MotionTake::Work {
   std::uint32_t record_n = 0, record_total = 0;
   std::wstring addons_now;
   CameraData last_read{};
+  std::uint32_t last_read_step = 0;
 
   Look rest;  // the picture while nothing is asked
   double noise = 0, noise_most = 0;
@@ -311,8 +312,10 @@ struct MotionTake::Work {
     if (!read_status(*block, s) || s.session != session)
       return;
     status = s;
-    if (s.on_aircraft.count)
+    if (s.on_aircraft.count) {
       last_read = s.on_aircraft.data;
+      last_read_step = s.on_aircraft.step;
+    }
     if (s.state == bridge_failed)
       throw Stop{L"MSFS 裡的 Polaris Cam 拿不到主畫面鏡頭：" + widen(s.error)};
     // The camera was ours and is not any more: the pictures from here on are
@@ -702,35 +705,21 @@ struct MotionTake::Work {
         const bool confirm_was = confirm;
         confirm = false;
         yaw_field_tried = true;
-        convention.yaw_field = 3 - convention.yaw_field;
-        convention.read_yaw_field = 3 - pbh_yaw_index(convention.read_yaw_field);
+        flip_yaw_fields(convention);
         restart(start);
         watch(start, QuietWatched);
         yaw = {};
         yaw.name = "yaw";
         slate(yaw, start, pose_yaw, settings.slate_yaw, false);
-        if (yaw.shift_ok && yaw.fov.axis != fov_axes) {
+        const bool picture_ok = yaw.shift_ok && yaw.fov.axis != fov_axes;
+        bool readback_ok = true;
+        if (picture_ok && confirm_was && confirm_tried) {
+          send(start);
+          wait_confirm(settings.confirm_wait_ms);
+          readback_ok = given.confirmed;
+        }
+        if (keep_yaw_flip(picture_ok, confirm_was, confirm_tried, readback_ok)) {
           yaw_field_changed = true;
-          if (confirm_was && confirm_tried) {
-            send(start);
-            wait_confirm(settings.confirm_wait_ms);
-            if (!given.confirmed) {
-              // MSFS 2024 keeps Set and Get on different fields. If flipping
-              // both broke the read-back, put the read field back and check.
-              convention.read_yaw_field = before.read_yaw_field;
-              restart(start);
-              send(start);
-              wait_confirm(settings.confirm_wait_ms);
-              if (!given.confirmed) {
-                convention = before;
-                restart(start);
-                send(start);
-                wait_confirm(settings.confirm_wait_ms);
-                yaw_field_changed = false;
-                yaw = first;
-              }
-            }
-          }
         } else {
           convention = before;
           restart(start);
@@ -740,7 +729,9 @@ struct MotionTake::Work {
         if (confirm_was) {
           send(start);
           wait_confirm(settings.confirm_wait_ms);
-          confirm = !confirm_tried || given.confirmed;
+          if (confirm_tried && !given.confirmed)
+            throw Stop{L"校正拍板之後，MSFS 讀回的鏡頭和送出的對不上。這一段沒有寫檔。"};
+          confirm = true;
         } else {
           confirm = false;
         }
@@ -1057,63 +1048,79 @@ struct MotionTake::Work {
   }
 
   std::wstring diagnose();
-  void write_failed(const std::wstring& why);
+  bool write_failed(const std::wstring& why);
   std::wstring write_files();
 };
 
 std::wstring MotionTake::Work::diagnose() {
   const CameraAddonHit hit = rescan_addons();
+  const bool same_step = last_read_step == step && step != 0;
   double pos_m = 0, angle_deg = 0;
-  camera_delta(sent, last_read, convention, pos_m, angle_deg);
+  if (same_step)
+    camera_delta(sent, last_read, convention, pos_m, angle_deg);
   std::wstring phase = stage;
   if (record_total)
     phase = wformat(L"錄影中 %u / %u", record_n, record_total);
   else if (stage.rfind(L"slate", 0) == 0)
     phase = L"校正拍板";
-  const wchar_t* chase = hit.found() ? addons_now.c_str() : L"沒有出現";
-  return wformat(
+  const wchar_t* chase = hit.seen() ? addons_now.c_str() : L"沒有出現";
+  std::wstring text = wformat(
       L"\n\n診斷：階段 %ls\n"
-      L"送出 位置 %.4f, %.4f, %.4f　pbh %.4f, %.4f, %.4f　fov %.5f\n"
-      L"讀回 位置 %.4f, %.4f, %.4f　pbh %.4f, %.4f, %.4f　fov %.5f\n"
-      L"差 %.4f m、%.4f°\n"
-      L"acquired %u　game_controlled %u　ChasePlane：%ls\n"
+      L"送出 step %u 位置 %.4f, %.4f, %.4f　pbh %.4f, %.4f, %.4f　fov %.5f\n"
+      L"讀回 step %u 位置 %.4f, %.4f, %.4f　pbh %.4f, %.4f, %.4f　fov %.5f\n",
+      phase.c_str(), step, sent.position[0], sent.position[1], sent.position[2], double{sent.pbh[0]}, double{sent.pbh[1]},
+      double{sent.pbh[2]}, sent.fov, last_read_step, last_read.position[0], last_read.position[1], last_read.position[2],
+      double{last_read.pbh[0]}, double{last_read.pbh[1]}, double{last_read.pbh[2]}, last_read.fov);
+  if (same_step)
+    text += wformat(L"差 %.4f m、%.4f°\n", pos_m, angle_deg);
+  else
+    text += L"差：讀回不是這一張（step 不同），不把這個差當成這一張的誤差。\n";
+  text += wformat(
+      L"acquired %u　game_controlled %u　applied_result 0x%08lX　exceptions %u　last_exception %u　ChasePlane：%ls\n"
       L"confirm %ls　confirm_retries %u　grab_retries %u　yaw_field %u　read_yaw_field %u",
-      phase.c_str(), sent.position[0], sent.position[1], sent.position[2], double{sent.pbh[0]}, double{sent.pbh[1]},
-      double{sent.pbh[2]}, sent.fov, last_read.position[0], last_read.position[1], last_read.position[2], double{last_read.pbh[0]},
-      double{last_read.pbh[1]}, double{last_read.pbh[2]}, last_read.fov, pos_m, angle_deg, status.acquired, status.game_controlled, chase,
-      confirm ? L"開" : L"關", confirm_retries, grab_retries, convention.yaw_field, convention.read_yaw_field);
+      status.acquired, status.game_controlled, static_cast<unsigned long>(status.applied_result), status.exceptions, status.last_exception,
+      chase, confirm ? L"開" : L"關", confirm_retries, grab_retries, convention.yaw_field, convention.read_yaw_field);
+  return text;
 }
 
-void MotionTake::Work::write_failed(const std::wstring& why) {
+bool MotionTake::Work::write_failed(const std::wstring& why) {
   if (settings.folder.empty() || !replay::make_directories(settings.folder))
-    return;
+    return false;
   SYSTEMTIME time{};
   GetLocalTime(&time);
   const std::wstring path =
       settings.folder + wformat(L"\\failed-%04u%02u%02u-%02u%02u%02u.json", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute,
                                 time.wSecond);
   const CameraAddonHit hit = rescan_addons();
+  const bool same_step = last_read_step == step && step != 0;
   double pos_m = 0, angle_deg = 0;
-  camera_delta(sent, last_read, convention, pos_m, angle_deg);
+  if (same_step)
+    camera_delta(sent, last_read, convention, pos_m, angle_deg);
   std::string json = "{\n";
   json += "  \"format\": \"polaris-cam-motion-failed\",\n  \"ok\": false,\n";
   json += format("  \"polaris_cam\": \"%s\",\n", settings.version.c_str());
   json += "  \"why\": \"" + escape(utf8(why)) + "\",\n";
   json += "  \"stage\": \"" + escape(utf8(record_total ? wformat(L"record %u/%u", record_n, record_total) : stage)) + "\",\n";
   json += format("  \"record\": {\"n\": %u, \"total\": %u},\n", record_n, record_total);
+  json += format("  \"sent_step\": %u,\n  \"read_step\": %u,\n  \"same_step\": %s,\n", step, last_read_step, truth(same_step));
   json += format(
       "  \"sent\": {\"position\": [%.6f, %.6f, %.6f], \"pbh\": [%.5f, %.5f, %.5f], \"fov\": %.9f},\n"
-      "  \"read\": {\"position\": [%.6f, %.6f, %.6f], \"pbh\": [%.5f, %.5f, %.5f], \"fov\": %.9f},\n"
-      "  \"delta\": {\"position_m\": %.6f, \"angle_deg\": %.5f},\n",
+      "  \"read\": {\"position\": [%.6f, %.6f, %.6f], \"pbh\": [%.5f, %.5f, %.5f], \"fov\": %.9f},\n",
       sent.position[0], sent.position[1], sent.position[2], double{sent.pbh[0]}, double{sent.pbh[1]}, double{sent.pbh[2]}, sent.fov,
       last_read.position[0], last_read.position[1], last_read.position[2], double{last_read.pbh[0]}, double{last_read.pbh[1]},
-      double{last_read.pbh[2]}, last_read.fov, pos_m, angle_deg);
-  json += format("  \"acquired\": %u,\n  \"game_controlled\": %u,\n", status.acquired, status.game_controlled);
-  json += format("  \"chaseplane\": %s,\n  \"camera_addons\": \"%s\",\n", truth(hit.found()), escape(utf8(addons_now)).c_str());
+      double{last_read.pbh[2]}, last_read.fov);
+  if (same_step)
+    json += format("  \"delta\": {\"position_m\": %.6f, \"angle_deg\": %.5f},\n", pos_m, angle_deg);
+  else
+    json += "  \"delta\": null,\n";
+  json += format(
+      "  \"acquired\": %u,\n  \"game_controlled\": %u,\n  \"applied_result\": %d,\n  \"exceptions\": %u,\n  \"last_exception\": %u,\n",
+      status.acquired, status.game_controlled, status.applied_result, status.exceptions, status.last_exception);
+  json += format("  \"chaseplane\": %s,\n  \"camera_addons\": \"%s\",\n", truth(hit.seen()), escape(utf8(addons_now)).c_str());
   json += format("  \"confirm\": %s,\n  \"confirm_retries\": %u,\n  \"grab_retries\": %u,\n", truth(confirm), confirm_retries,
                  grab_retries);
   json += format("  \"convention\": {\"yaw_field\": %u, \"read_yaw_field\": %u}\n}\n", convention.yaw_field, convention.read_yaw_field);
-  replay::write_file_atomic(path, json.data(), json.size());
+  return replay::write_file_atomic(path, json.data(), json.size());
 }
 
 std::wstring MotionTake::Work::write_files() {
@@ -1678,14 +1685,16 @@ void MotionTake::run() {
       text = stop.why;
       try {
         text += work.diagnose();
-        work.write_failed(text);
+        if (!work.write_failed(text))
+          text += L"\n\n失敗診斷檔沒有寫成（資料夾建不起來或磁碟滿了）。";
       } catch (...) {
       }
     } catch (const std::exception& error) {
       text = L"運動控制出錯：" + widen(error.what());
       try {
         text += work.diagnose();
-        work.write_failed(text);
+        if (!work.write_failed(text))
+          text += L"\n\n失敗診斷檔沒有寫成（資料夾建不起來或磁碟滿了）。";
       } catch (...) {
       }
     }

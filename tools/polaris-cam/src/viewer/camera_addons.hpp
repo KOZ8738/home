@@ -23,10 +23,19 @@ struct CameraAddonHit {
   std::wstring processes;
   bool community = false;
   bool wasm = false;
-  bool exe_xml = false;
-  bool found() const noexcept { return !processes.empty() || community || wasm || exe_xml; }
+  bool exe_xml = false;           // an enabled ChasePlane launch
+  bool exe_xml_disabled = false;  // ChasePlane launches present and all Disabled
+  bool seen() const noexcept { return !processes.empty() || community || wasm || exe_xml || exe_xml_disabled; }
+  // Community leftover does not block once no process is running and exe.xml
+  // has those launches disabled. A process, an enabled launch, or a package
+  // with no disabled exe.xml still blocks.
+  bool found() const noexcept {
+    if (!processes.empty() || exe_xml)
+      return true;
+    return (community || wasm) && !exe_xml_disabled;
+  }
   std::wstring summary() const {
-    if (!found())
+    if (!seen())
       return {};
     std::wstring out = L"ChasePlane（";
     bool first = true;
@@ -45,6 +54,8 @@ struct CameraAddonHit {
       add(L"ChasePlaneModule.wasm");
     if (exe_xml)
       add(L"exe.xml");
+    else if (exe_xml_disabled)
+      add(L"exe.xml 已停用");
     out += L"）";
     return out;
   }
@@ -98,13 +109,29 @@ inline std::wstring packages_from_usercfg(const std::string& text) {
   if (end == std::string::npos)
     return {};
   const std::string value = text.substr(quote + 1, end - quote - 1);
-  return std::wstring(value.begin(), value.end());
+  if (value.empty())
+    return {};
+  const int n = MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
+  if (n <= 0)
+    return std::wstring(value.begin(), value.end());
+  std::wstring wide(static_cast<std::size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), wide.data(), n);
+  return wide;
 }
-inline bool exe_xml_enables_chaseplane(const std::string& text) {
+inline bool disabled_token(const std::string& addon, std::size_t disabled) {
+  const auto value = addon.find_first_not_of(" \t\r\n", disabled + 10);
+  if (value == std::string::npos)
+    return false;
+  return addon.compare(value, 4, "true") == 0 || addon.compare(value, 1, "1") == 0 || addon.compare(value, 3, "yes") == 0;
+}
+inline void exe_xml_chaseplane(const std::string& text, bool& enabled, bool& all_disabled) {
+  enabled = false;
+  all_disabled = false;
   std::string lower = text;
   for (char& c : lower)
     c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
   std::size_t at = 0;
+  unsigned seen = 0, off_count = 0;
   while ((at = lower.find("chaseplane", at)) != std::string::npos) {
     const auto block = lower.rfind("<launch.addon>", at);
     const auto end = lower.find("</launch.addon>", at);
@@ -113,17 +140,15 @@ inline bool exe_xml_enables_chaseplane(const std::string& text) {
       continue;
     }
     const std::string addon = lower.substr(block, end - block);
+    ++seen;
     const auto disabled = addon.find("<disabled>");
-    bool off = false;
-    if (disabled != std::string::npos) {
-      const auto value = addon.find_first_not_of(" \t\r\n", disabled + 10);
-      off = value != std::string::npos && addon.compare(value, 4, "true") == 0;
-    }
-    if (!off)
-      return true;
+    if (disabled != std::string::npos && disabled_token(addon, disabled))
+      ++off_count;
+    else
+      enabled = true;
     at = end + 1;
   }
-  return false;
+  all_disabled = seen > 0 && off_count == seen && !enabled;
 }
 inline void consider_community(const std::wstring& packages, CameraAddonHit& hit) {
   if (packages.empty())
@@ -138,8 +163,12 @@ inline void consider_community(const std::wstring& packages, CameraAddonHit& hit
 inline void consider_exe_xml(const std::wstring& xml, CameraAddonHit& hit) {
   if (xml.empty() || !file_exists(xml))
     return;
-  if (exe_xml_enables_chaseplane(read_file(xml)))
+  bool enabled = false, all_disabled = false;
+  exe_xml_chaseplane(read_file(xml), enabled, all_disabled);
+  if (enabled)
     hit.exe_xml = true;
+  if (all_disabled)
+    hit.exe_xml_disabled = true;
 }
 inline void consider_usercfg(const std::wstring& usercfg, CameraAddonHit& hit) {
   if (usercfg.empty() || !file_exists(usercfg))
@@ -172,7 +201,10 @@ inline CameraAddonHit scan_camera_addons(const std::wstring& usercfg_hint = {}) 
     }
     CloseHandle(snapshot);
   }
-  addon_detail::consider_usercfg(usercfg_hint, hit);
+  if (!usercfg_hint.empty()) {
+    addon_detail::consider_usercfg(usercfg_hint, hit);
+    return hit;
+  }
   wchar_t folder[MAX_PATH]{};
   if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, folder)))
     addon_detail::consider_usercfg(std::wstring(folder) + L"\\Microsoft Flight Simulator 2024\\UserCfg.opt", hit);

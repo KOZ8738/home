@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 #include "../src/camera/motion_camera.hpp"
@@ -501,6 +502,12 @@ void verify_path() {
   expect(!same_camera(written, read), "a twentieth of a degree off: not the same");
   ConfirmMatch loose{0.01, 0.05, 5e-4};
   expect(same_camera(written, read, loose), "the take's looser match accepts a twentieth of a degree");
+  CameraData far_pos = written;
+  far_pos.position[2] += 0.08;
+  expect(!same_camera(written, far_pos, loose), "the take's default match refuses 8 cm");
+  CameraData far_ang = written;
+  far_ang.pbh[2] += 1.f;
+  expect(!same_camera(written, far_ang, loose), "the take's default match refuses 1 degree");
   expect(CameraMaskAllRotation == 0x0B, "position, rotation and fov are set, not the target");
   {
     // A camera read from the simulator, named with any convention and given
@@ -587,12 +594,20 @@ void verify_path() {
     Convention half = same_order;
     half.yaw_field = 1;
     expect(!same_camera(camera_data(pose, half), got_flipped, half), "flipping only yaw_field leaves the read-back unmatched");
+    expect(!same_camera(camera_data(pose, half), got_flipped, half, loose),
+           "flipping only yaw_field still fails the take's looser match");
+    Convention probe = same_order;
+    flip_yaw_fields(probe);
+    expect(probe.yaw_field == 1 && probe.read_yaw_field == 1, "a yaw probe flips write and read fields together");
+    expect(!keep_yaw_flip(false, true, true, true), "a second slate that is not a turn restores the original pair");
+    expect(!keep_yaw_flip(true, true, true, false), "a flip whose read-back does not match is not kept");
+    expect(keep_yaw_flip(true, true, true, true), "a flip that turns the picture and reads back is kept");
   }
   {
     std::printf("-- motion control: ChasePlane Community and exe.xml\n");
     wchar_t temp[MAX_PATH]{};
     GetTempPathW(MAX_PATH, temp);
-    const std::wstring root = std::wstring(temp) + L"polaris-cam-addon-test";
+    const std::wstring root = std::wstring(temp) + L"polaris-cam-addon-test-" + std::to_wstring(GetTickCount64());
     const std::wstring community = root + L"\\Community\\p42-util-chaseplane";
     const std::wstring modules = community + L"\\Modules";
     CreateDirectoryW(root.c_str(), nullptr);
@@ -621,7 +636,8 @@ void verify_path() {
     const CameraAddonHit on = scan_addon_files(root, xml_on);
     expect(on.community && on.wasm && on.exe_xml && on.found(), "Community package, wasm and an enabled exe.xml launch are found");
     const CameraAddonHit off = scan_addon_files(root, xml_off);
-    expect(off.community && off.wasm && !off.exe_xml, "a disabled exe.xml ChasePlane launch is not counted");
+    expect(off.community && off.wasm && !off.exe_xml && off.exe_xml_disabled && !off.found(),
+           "Community leftover with exe.xml disabled and no process does not block");
     const CameraAddonHit none = scan_addon_files(root + L"\\missing", root + L"\\missing.xml");
     expect(!none.found(), "no Community folder and no exe.xml: nothing found");
     DeleteFileW(wasm.c_str());
@@ -644,6 +660,12 @@ void verify_path() {
     expect(plan_take(confirm_settings, confirm_path, confirm_why), "the default confirm settings plan a take");
     confirm_settings.confirm_tries = 1;
     expect(!plan_take(confirm_settings, confirm_path, confirm_why), "confirm_tries of 1 is refused");
+    confirm_settings.confirm_tries = 8;
+    confirm_settings.confirm_match.position_m = 1.01;
+    expect(!plan_take(confirm_settings, confirm_path, confirm_why), "confirm_pos above 1 m is refused");
+    confirm_settings.confirm_match.position_m = 0.01;
+    confirm_settings.confirm_match.angle_deg = 5.01;
+    expect(!plan_take(confirm_settings, confirm_path, confirm_why), "confirm_deg above 5 is refused");
   }
 
   Block block{};

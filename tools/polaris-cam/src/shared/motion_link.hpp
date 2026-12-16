@@ -77,6 +77,19 @@ struct Convention {
 inline unsigned pbh_yaw_index(std::uint32_t field) noexcept {
   return field == 2 ? 2u : 1u;
 }
+inline void flip_yaw_fields(Convention& c) noexcept {
+  c.yaw_field = c.yaw_field == 2 ? 1u : 2u;
+  c.read_yaw_field = c.read_yaw_field == 2 ? 1u : 2u;
+}
+// After a yaw-field probe: keep the flipped pair only when the picture turned
+// and, if confirm was on, the read-back still matches. Never keep a half flip.
+inline bool keep_yaw_flip(bool picture_ok, bool confirm_was, bool confirm_tried, bool readback_ok) noexcept {
+  if (!picture_ok)
+    return false;
+  if (confirm_was && confirm_tried && !readback_ok)
+    return false;
+  return true;
+}
 
 // The window's.
 struct Request {

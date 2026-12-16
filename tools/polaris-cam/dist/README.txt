@@ -185,7 +185,9 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 - TrackIR／Tobii／VR 關掉。飛機停好（停機煞車），在駕駛艙或機外視角，不在選單、暫停、下機走動。
 - 另一個鏡頭外掛（例如 ChasePlane）先停用它的鏡頭。Cam 會在開始前、拿到鏡頭後、開錄前、每次失敗時重掃：
   程式、Community 裡的 p42-util-chaseplane／ChasePlaneModule.wasm，以及 exe.xml 的 ChasePlane 項目。
-  偵測到就不能錄。請在 MSFS 上方 ChasePlane 面板停用鏡頭接管，或把 p42-util-chaseplane 暫時移出 Community，
+  程式在跑、exe.xml 還開著，或套件還在且 exe.xml 沒停用，就不能錄。
+  程式沒在跑且 exe.xml 已停用時，Community 資料夾還在也可以開始；鏡頭仍被搶再移出套件並重開 MSFS。
+  請在 MSFS 上方 ChasePlane 面板停用鏡頭接管，或把 p42-util-chaseplane 暫時移出 Community，
   並在 exe.xml 停用 ChasePlane 項目後重開 MSFS。只關 Bridge 會被模擬器裡的模組叫回來。
   錄影中鏡頭被別的外掛或 MSFS 自己拿走的話，Cam 會停下來、不寫檔，並說明是誰拿走的。
   失敗時會在 motion 資料夾寫 failed-日期-時間.json（不是成功的 take）。

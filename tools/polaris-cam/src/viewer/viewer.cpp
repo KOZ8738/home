@@ -2530,7 +2530,8 @@ motion::SimulatorSettings simulator_settings(std::wstring& path) {
 // Other add-ons that take the simulator's camera: ChasePlane's programs, the
 // Community package MSFS loads, and an enabled exe.xml launch. Empty: none found.
 std::wstring camera_addons(const std::wstring& usercfg = {}) {
-  return motion::scan_camera_addons(usercfg).summary();
+  const auto hit = motion::scan_camera_addons(usercfg);
+  return hit.found() ? hit.summary() : std::wstring();
 }
 // What has to be so before a take, and what MSFS's settings file says of it.
 // True when the user wants to go on.

@@ -6,12 +6,18 @@ from __future__ import annotations
 import math
 from typing import Iterable, Sequence
 
+GIVEN_KEYS = ("x_m", "y_m", "z_m", "heading_deg", "pitch_deg", "bank_deg")
+READBACK_KEYS = ("rb_x_m", "rb_y_m", "rb_z_m", "rb_heading_deg", "rb_pitch_deg", "rb_bank_deg")
+
 
 def as_float(row: dict, key: str):
     value = row.get(key, "")
     if value is None or value == "":
         return None
-    return float(value)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def wrap_deg(delta: float) -> float:
@@ -40,8 +46,21 @@ def pearson(xs: Sequence[float], ys: Sequence[float]) -> float | None:
     return num / math.sqrt(dx * dy)
 
 
+def row_has_numbers(row: dict, keys: Sequence[str]) -> bool:
+    return all(as_float(row, key) is not None for key in keys)
+
+
+def require_given_pose(rows: Sequence[dict]) -> None:
+    from .take_io import TakeError
+
+    for i, row in enumerate(rows):
+        if not row_has_numbers(row, GIVEN_KEYS):
+            raise TakeError("CSV 第 %d 列座標或角度欄是空的，take 可能還在寫" % (i + 1))
+
+
 def command_steps(rows: Sequence[dict], angle_metres_per_deg: float = 0.05) -> list[float]:
     """Per-picture camera command magnitude, picture i vs i-1. Length len(rows)-1."""
+    require_given_pose(rows)
     steps = []
     for i in range(1, len(rows)):
         prev, cur = rows[i - 1], rows[i]
@@ -59,10 +78,11 @@ def command_steps(rows: Sequence[dict], angle_metres_per_deg: float = 0.05) -> l
 
 
 def pose_errors(rows: Sequence[dict]) -> dict:
+    require_given_pose(rows)
     pos, heading, pitch, bank = [], [], [], []
     missing = 0
     for row in rows:
-        if as_float(row, "rb_x_m") is None:
+        if not row_has_numbers(row, READBACK_KEYS):
             missing += 1
             continue
         dx = as_float(row, "x_m") - as_float(row, "rb_x_m")
@@ -82,12 +102,15 @@ def pose_errors(rows: Sequence[dict]) -> dict:
             "count": len(values),
         }
 
+    total = len(rows)
     return {
         "position_m": stats(pos),
         "heading_deg": stats(heading),
         "pitch_deg": stats(pitch),
         "bank_deg": stats(bank),
         "missing_readback": missing,
+        "missing_readback_fraction": (missing / total) if total else 1.0,
+        "rows": total,
     }
 
 
@@ -150,15 +173,26 @@ def even_indices(frame_count: int, count: int) -> list[int]:
     return [round(i * (frame_count - 1) / (count - 1)) for i in range(count)]
 
 
+def picture_ref(csv_frame: int) -> dict:
+    """CSV frame is 0-based; picture is the 1-based number people count."""
+    return {"csv_frame": int(csv_frame), "picture": int(csv_frame) + 1}
+
+
+def picture_refs(frames: Iterable[int]) -> list[dict]:
+    return [picture_ref(i) for i in frames]
+
+
 def consecutive_runs(flags: Iterable[bool]) -> list[tuple[int, int]]:
     runs = []
     start = None
+    last = -1
     for i, flag in enumerate(flags):
+        last = i
         if flag and start is None:
             start = i
         elif not flag and start is not None:
             runs.append((start, i - 1))
             start = None
     if start is not None:
-        runs.append((start, i))
+        runs.append((start, last))
     return runs

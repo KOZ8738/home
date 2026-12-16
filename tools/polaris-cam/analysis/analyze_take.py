@@ -34,8 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dir", dest="watch_dir", help="監看的資料夾（預設 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
     parser.add_argument("--config", default=str(default_config_path()), help="門檻設定檔")
     parser.add_argument("--out-dir", help="報告輸出資料夾（預設與 take 同資料夾）")
-    parser.add_argument("--force", action="store_true", help="監看時即使已有報告也重做")
-    parser.add_argument("--once", action="store_true", help="監看模式只掃一輪就結束")
+    parser.add_argument("--force", action="store_true", help="監看時每份 take 最多強制重做一次")
+    parser.add_argument("--once", action="store_true", help="監看模式等到這輪 take 穩定或逾時後結束")
     args = parser.parse_args(argv)
 
     if args.watch:
@@ -44,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
             watch_folder(
                 folder,
                 config_path=args.config,
+                out_dir=args.out_dir,
                 once=args.once,
                 force=args.force,
             )

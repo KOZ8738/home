@@ -12,6 +12,8 @@ DEFAULTS = {
         "position_fail_m": 0.10,
         "angle_warn_deg": 0.25,
         "angle_fail_deg": 1.0,
+        "missing_readback_warn": 0.10,
+        "missing_readback_fail": 0.50,
     },
     "timing": {
         "latency_warn_pictures": 6,
@@ -32,6 +34,7 @@ DEFAULTS = {
         "corr_warn": 0.75,
         "corr_fail": 0.50,
         "flow_width": 320,
+        "angle_metres_per_deg": 0.05,
     },
     "start": {
         "window_frames": 24,
@@ -41,6 +44,7 @@ DEFAULTS = {
         "stuck_flow": 0.08,
         "moving_step_m": 0.002,
         "stuck_frames": 8,
+        "start_stuck_grace_frames": 6,
         "occluded_fail_fraction": 0.50,
         "start_occluded_level": "warn",
     },
@@ -56,6 +60,7 @@ DEFAULTS = {
     "watch": {
         "poll_seconds": 2,
         "stable_seconds": 1.0,
+        "once_timeout_seconds": 30,
     },
 }
 
@@ -64,12 +69,15 @@ _FLOAT_KEYS = {
     "position_fail_m",
     "angle_warn_deg",
     "angle_fail_deg",
+    "missing_readback_warn",
+    "missing_readback_fail",
     "duplicate_mean_abs",
     "black_mean",
     "white_mean",
     "black_white_fraction",
     "corr_warn",
     "corr_fail",
+    "angle_metres_per_deg",
     "mono_fraction",
     "luma_std_max",
     "mono_color_distance",
@@ -77,6 +85,7 @@ _FLOAT_KEYS = {
     "moving_step_m",
     "occluded_fail_fraction",
     "stable_seconds",
+    "once_timeout_seconds",
 }
 _INT_KEYS = {
     "latency_warn_pictures",
@@ -89,6 +98,7 @@ _INT_KEYS = {
     "flow_width",
     "window_frames",
     "stuck_frames",
+    "start_stuck_grace_frames",
     "count",
     "max_bytes",
     "tile_width",

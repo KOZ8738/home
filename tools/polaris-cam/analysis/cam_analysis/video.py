@@ -18,8 +18,8 @@ def _open(path: Path) -> cv2.VideoCapture:
     return capture
 
 
-def inspect_video(path: Path, thresholds: dict, command_steps: list[float]) -> dict:
-    """Decode the take once: duplicates, black/white, flow, start look, contact frames."""
+def inspect_video(path: Path, thresholds: dict, command_steps: list[float], expected_frames: int | None = None) -> dict:
+    """Decode the take: duplicates, black/white, flow, start look. Keep only contact tiles."""
     frames_cfg = thresholds["frames"]
     flow_cfg = thresholds["flow"]
     start_cfg = thresholds["start"]
@@ -27,6 +27,8 @@ def inspect_video(path: Path, thresholds: dict, command_steps: list[float]) -> d
 
     capture = _open(path)
     reported = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    guess = expected_frames or reported or 0
+    picks_guess = set(even_indices(guess, int(contact_cfg["count"]))) if guess else set()
     flow_width = max(64, int(flow_cfg["flow_width"]))
     prev_full = None
     prev_small = None
@@ -37,7 +39,7 @@ def inspect_video(path: Path, thresholds: dict, command_steps: list[float]) -> d
     luma_std = []
     mono_frac = []
     luma_mean = []
-    tiles = []
+    tiles = {}
     index = 0
     tile_w = int(contact_cfg["tile_width"])
     tile_h = int(contact_cfg["tile_height"])
@@ -76,13 +78,17 @@ def inspect_video(path: Path, thresholds: dict, command_steps: list[float]) -> d
             flow_mags.append(float(np.median(mag)))
         prev_full = frame
         prev_small = small_gray
-        tiles.append(cv2.resize(frame, (tile_w, tile_h), interpolation=cv2.INTER_AREA))
+        if index in picks_guess:
+            tiles[index] = cv2.resize(frame, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
         index += 1
 
     capture.release()
     decoded = index
     picks = even_indices(decoded, int(contact_cfg["count"]))
-    contact_frames = [(i, tiles[i]) for i in picks if i < len(tiles)]
+    missing = [i for i in picks if i not in tiles]
+    if missing:
+        tiles.update(_read_tiles(path, missing, tile_w, tile_h))
+    contact_frames = [(i, tiles[i]) for i in picks if i in tiles]
     tiles.clear()
 
     flow_for_corr = flow_mags[1:] if len(flow_mags) > 1 else []
@@ -104,22 +110,42 @@ def inspect_video(path: Path, thresholds: dict, command_steps: list[float]) -> d
     }
 
 
+def _read_tiles(path: Path, indices: list[int], tile_w: int, tile_h: int) -> dict:
+    want = set(indices)
+    found = {}
+    capture = _open(path)
+    index = 0
+    while want:
+        ok, frame = capture.read()
+        if not ok:
+            break
+        if index in want:
+            found[index] = cv2.resize(frame, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+            want.remove(index)
+        index += 1
+    capture.release()
+    return found
+
+
 def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict) -> dict:
     from .metrics import first_move_frame, latency_pictures
 
     cfg = thresholds["start"]
     window = min(int(cfg["window_frames"]), len(video["luma_std"]))
+    empty = {
+        "occluded": False,
+        "reason": "沒有畫面可看起點",
+        "window_frames": 0,
+        "mono_fraction": None,
+        "luma_std": None,
+        "stuck_run": 0,
+        "later_stuck_run": 0,
+        "first_clear_csv_frame": None,
+        "first_clear_picture": None,
+        "occluded_frames": 0,
+    }
     if window <= 0:
-        return {
-            "occluded": False,
-            "reason": "沒有畫面可看起點",
-            "window_frames": 0,
-            "mono_fraction": None,
-            "luma_std": None,
-            "stuck_run": 0,
-            "first_clear_frame": None,
-            "occluded_frames": 0,
-        }
+        return empty
 
     mono = float(np.median(video["mono_fraction"][:window]))
     std = float(np.median(video["luma_std"][:window]))
@@ -127,25 +153,51 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
 
     move_at = first_move_frame(rows)
     latency = latency_pictures(info)
-    begin = min(len(video["flow_median"]) - 1, move_at + max(latency, 0))
+    n = len(video["flow_median"])
+    begin = min(max(n - 1, 0), move_at + max(latency, 0))
     steps = [0.0] + list(video["command_steps"])
+    moving_at = None
+    for i in range(begin, n):
+        if i < len(steps) and steps[i] >= float(cfg["moving_step_m"]):
+            moving_at = i
+            break
+
     stuck_flags = []
-    for i in range(len(video["flow_median"])):
+    for i in range(n):
         moving = i < len(steps) and steps[i] >= float(cfg["moving_step_m"])
         stuck = video["flow_median"][i] < float(cfg["stuck_flow"])
-        stuck_flags.append(i >= begin and moving and stuck)
-    run = 0
-    best = 0
+        stuck_flags.append(moving and stuck)
+
+    grace = int(cfg.get("start_stuck_grace_frames", 6))
+    start_run = 0
     first_clear = None
-    for i, flag in enumerate(stuck_flags):
-        if flag:
-            run += 1
-            best = max(best, run)
-        else:
-            if run and first_clear is None and i >= begin:
+    stuck_start = False
+    later_best = 0
+    if moving_at is not None:
+        run_from = None
+        for i in range(moving_at, min(n, moving_at + grace + 1)):
+            if stuck_flags[i]:
+                run_from = i
+                break
+            if i < len(steps) and steps[i] >= float(cfg["moving_step_m"]) and not stuck_flags[i]:
+                # Commanded motion already shows in the picture: start is not stuck.
+                break
+        if run_from is not None:
+            i = run_from
+            while i < n and stuck_flags[i]:
+                start_run += 1
+                i += 1
+            if i < n:
                 first_clear = i
-            run = 0
-    stuck = best >= int(cfg["stuck_frames"])
+            stuck_start = start_run >= int(cfg["stuck_frames"])
+        run = 0
+        scan_from = (first_clear if first_clear is not None else (moving_at + start_run))
+        for i in range(scan_from, n):
+            if stuck_flags[i]:
+                run += 1
+                later_best = max(later_best, run)
+            else:
+                run = 0
 
     opening = 0
     for i in range(len(video["luma_std"])):
@@ -157,22 +209,23 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
             opening += 1
         else:
             break
-    if stuck and first_clear is not None:
+    if stuck_start and first_clear is not None:
         opening = max(opening, first_clear)
-    elif stuck:
-        opening = max(opening, begin + best)
+    elif stuck_start:
+        opening = max(opening, (moving_at or 0) + start_run)
 
-    occluded = bool(flat or stuck)
+    occluded = bool(flat or stuck_start)
     reasons = []
     if flat:
         reasons.append(
             "前段大片單色（中位單色比例 %.2f，亮度標準差 %.1f）" % (mono, std)
         )
-    if stuck:
-        reasons.append("鏡頭開始移動後畫面幾乎不動（連續 %d 張）" % best)
+    if stuck_start:
+        reasons.append("鏡頭開始移動後畫面幾乎不動（連續 %d 張）" % start_run)
     if occluded and opening:
         reasons.append("約前 %d 張仍像卡在起點" % opening)
 
+    first_clear_picture = None if first_clear is None else first_clear + 1
     return {
         "occluded": occluded,
         "reason": "；".join(reasons) if reasons else "起點畫面有內容且有移動",
@@ -180,9 +233,11 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
         "mono_fraction": mono,
         "luma_std": std,
         "flat_start": flat,
-        "stuck_after_move": stuck,
-        "stuck_run": best,
-        "first_clear_frame": first_clear,
+        "stuck_after_move": stuck_start,
+        "stuck_run": start_run,
+        "later_stuck_run": later_best,
+        "first_clear_csv_frame": first_clear,
+        "first_clear_picture": first_clear_picture,
         "occluded_frames": opening if occluded else 0,
         "move_starts_at": move_at,
         "latency_pictures": latency,
@@ -208,7 +263,7 @@ def write_contact_sheet(path: Path, frames: list[tuple[int, np.ndarray]], thresh
         sheet[y0 : y0 + tile_h, x0 : x0 + tile_w] = tile
         cv2.putText(
             sheet,
-            "f%d" % index,
+            str(index + 1),
             (x0 + 6, y0 + tile_h + 16),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.5,
@@ -229,5 +284,7 @@ def write_contact_sheet(path: Path, frames: list[tuple[int, np.ndarray]], thresh
         quality -= 10
     if encoded is None:
         raise RuntimeError("縮圖總覽編碼失敗")
+    if encoded.nbytes > max_bytes:
+        raise RuntimeError("縮圖總覽仍大於 %d 位元組" % max_bytes)
     path.write_bytes(encoded.tobytes())
     return int(encoded.nbytes)

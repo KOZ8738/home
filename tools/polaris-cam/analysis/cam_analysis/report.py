@@ -33,6 +33,8 @@ def write_markdown(path: Path, payload: dict) -> None:
         ),
         "- 俯仰吻合：最大差 %s°" % _fmt((m.get("pitch_agree_deg") or {}).get("max"), 4),
         "- 航向吻合：最大差 %s°" % _fmt((m.get("heading_agree_deg") or {}).get("max"), 4),
+        "- 橫滾吻合：最大差 %s°" % _fmt((m.get("bank_agree_deg") or {}).get("max"), 4),
+        "- 讀回缺列：%s / %s" % (m.get("missing_readback"), m.get("readback_rows")),
         "- 延遲：%s 張（%s ms）" % (
             _fmt(m.get("latency_pictures"), 0),
             _fmt(m.get("latency_ms"), 1),

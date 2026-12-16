@@ -12,7 +12,7 @@
 python -m pip install -r tools/polaris-cam/analysis/requirements.txt
 ```
 
-套件：`numpy`、`opencv-python-headless`（讀 MP4、光流）、`Pillow`。
+套件：`numpy`、`opencv-python-headless`（讀 MP4、光流、寫 JPEG）。
 
 ## 用法
 
@@ -28,7 +28,9 @@ python tools/polaris-cam/analysis/analyze_take.py "%LOCALAPPDATA%\Polaris Cam\mo
 python tools/polaris-cam/analysis/analyze_take.py take.json --out-dir D:\reports
 ```
 
-監看模式：看 `%LOCALAPPDATA%\Polaris Cam\motion`，三個檔都在且大小穩定後自動分析。已有且比來源新的報告會跳過。
+監看模式：看 `%LOCALAPPDATA%\Polaris Cam\motion`，三個檔都在且大小穩定後自動分析。已有且比來源新的報告會跳過。半成品（CSV 缺欄、MP4 張數不夠、分析期間檔案又變大）不寫報告，下一輪再試。某一份 take 分析失敗不會讓監看退出。
+
+`--force` 對每份 take 最多強制重做一次，之後仍依報告與來源的時間決定要不要重跑。`--once` 會等到這輪看到的 take 穩定或逾時（預設 30 秒）再結束。`--out-dir` 在監看時同樣有效。
 
 ```text
 python tools/polaris-cam/analysis/analyze_take.py --watch
@@ -47,7 +49,7 @@ python tools/polaris-cam/analysis/analyze_take.py --watch --dir "D:\takes" --onc
 | --- | --- |
 | `take-20261215-200816.report.json` | 機器讀：各項數字、`verdict`、`reasons`、`summary` |
 | `take-20261215-200816.report.md` | 人讀；**最後一行**是 `PASS`／`WARN`／`FAIL` 與原因 |
-| `take-20261215-200816.contact.jpg` | 均勻抽 12～16 張的縮圖總覽，每格標畫格編號（CSV 的 `frame`，從 0 起），小於 2 MB |
+| `take-20261215-200816.contact.jpg` | 均勻抽 12～16 張的縮圖總覽，每格標第幾張（從 1 起，第 1 張＝ CSV `frame` 0），小於 2 MB |
 
 ### `report.json` 欄位
 
@@ -56,16 +58,18 @@ python tools/polaris-cam/analysis/analyze_take.py --watch --dir "D:\takes" --onc
 - `reasons`：各條原因（含等級）
 - `summary`：一行結論，與 `.md` 最後一行相同
 - `metrics.position_error_m`：CSV 給定位置與讀回 `rb_*` 的距離，`max` / `mean`
-- `metrics.pitch_agree_deg`、`metrics.heading_agree_deg`：俯仰、航向最大差與平均差
+- `metrics.pitch_agree_deg`、`metrics.heading_agree_deg`、`metrics.bank_agree_deg`：俯仰、航向、橫滾最大差與平均差
+- `metrics.missing_readback`、`metrics.missing_readback_fraction`：沒有讀回的列數與比例
 - `metrics.latency_pictures`、`metrics.latency_ms`：錄前量到的延遲（張、毫秒）
 - `metrics.frame_count`：`json` / `csv` / `mp4` 張數
 - `metrics.encoder_failures`：JSON `recorded.encoder_failures`
 - `metrics.frame_generation`：JSON 原欄（`on`、`setting` 等）
 - `metrics.duplicate_frame_count`：相鄰幾乎相同的畫格數
+- `metrics.duplicate_frames`、`black_frames`、`white_frames`、`contact_frames`：每筆有 `csv_frame`（0 起）與 `picture`（1 起）
 - `metrics.black_frame_count`、`metrics.white_frame_count`
 - `metrics.flow_command_correlation`：光流中位大小與指令步進的 Pearson 相關係數
 - `metrics.start_occluded`：起點是否被遮擋
-- `metrics.start_occlusion`：前段單色比例、亮度標準差、卡住張數、原因
+- `metrics.start_occlusion`：前段單色比例、亮度標準差、卡住張數、原因；`occluded_frames` 是從第 1 張算起仍像卡住的張數；`first_clear_picture` 是第一張已脫離的張號（1 起）
 - `contact`、`report_json`、`report_md`：輸出路徑
 
 ## 門檻說明
@@ -76,8 +80,9 @@ python tools/polaris-cam/analysis/analyze_take.py --watch --dir "D:\takes" --onc
 - 延遲 warn 6 張、fail 12 張
 - 編碼失敗、畫格數不一致、全黑／全白、畫格生成為開 → FAIL
 - 重複畫格：相鄰平均色差 ≤ 0.005（0–255）才算重複；有重複 WARN，≥ 5 張 FAIL
-- 光流與指令相關 warn 低於 0.75、fail 低於 0.50
-- 起點遮擋：前 24 張大片單色且畫面平坦，或鏡頭開始移動後連續多張幾乎不動 → 預設 WARN；遮擋超過全片一半 → FAIL
+- 讀回缺列 warn 10%、fail 50%；一列都沒有讀回 → FAIL
+- 光流與指令相關 warn 低於 0.75、fail 低於 0.50。相關只用光流大小與指令步進大小，不核對方向；角度以 `angle_metres_per_deg` 折進指令步進
+- 起點遮擋：前 24 張大片單色且畫面平坦，或鏡頭開始移動後連續多張幾乎不動 → 預設 WARN；遮擋超過全片一半 → FAIL。中段才凍結不算起點遮擋
 
 起點在艙內、前段只是 lead 靜止時，畫面應有紋理，不會單靠「不動」判遮擋。
 
@@ -109,4 +114,4 @@ python tools/polaris-cam/analysis/analyze_take.py --watch --dir "D:\takes" --onc
 python -m unittest discover -s tools/polaris-cam/analysis/tests -v
 ```
 
-單元測試用合成 CSV／畫面。若本機有 `take-20261215-200816`，會**複製到暫存資料夾**再分析，並核對原始檔雜湊沒變；預期抓到起點被遮擋，結論為 WARN 或 FAIL。
+單元測試用合成 CSV／畫面。若本機有 `take-20261215-200816`，會**複製到暫存資料夾**再分析，並核對原始檔雜湊沒變；預期抓到起點被遮擋（約前 64 張），結論為 WARN 或 FAIL。

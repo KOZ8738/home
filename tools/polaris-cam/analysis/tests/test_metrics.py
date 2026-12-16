@@ -88,9 +88,13 @@ class VerdictTest(unittest.TestCase):
     def _ok(self, **overrides):
         metrics = {
             "frame_count": {"json": 10, "csv": 10, "mp4": 10},
-            "position_error_m": {"max": 0.001},
             "pitch_agree_deg": {"max": 0.01},
             "heading_agree_deg": {"max": 0.01},
+            "bank_agree_deg": {"max": 0.01},
+            "missing_readback": 0,
+            "missing_readback_fraction": 0.0,
+            "readback_rows": 10,
+            "position_error_m": {"max": 0.001, "count": 10},
             "latency_pictures": 3,
             "encoder_failures": 0,
             "frame_generation": {"on": False, "setting": "NONE"},
@@ -131,6 +135,17 @@ class VerdictTest(unittest.TestCase):
 
     def test_low_correlation_fails(self):
         result = judge(self._ok(flow_command_correlation=0.2), self.th)
+        self.assertEqual(result["verdict"], "FAIL")
+
+    def test_missing_readback_cannot_pass(self):
+        result = judge(
+            self._ok(
+                missing_readback=10,
+                missing_readback_fraction=1.0,
+                position_error_m={"max": None, "count": 0},
+            ),
+            self.th,
+        )
         self.assertEqual(result["verdict"], "FAIL")
 
     def test_markdown_ends_with_verdict(self):

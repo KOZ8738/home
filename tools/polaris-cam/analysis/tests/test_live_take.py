@@ -45,8 +45,16 @@ class LiveTakeTest(unittest.TestCase):
             self.assertTrue(result["metrics"]["start_occluded"], result["metrics"]["start_occlusion"])
             self.assertIn(result["verdict"], {"WARN", "FAIL"})
             self.assertTrue(any("起點被遮擋" in r for r in result["reasons"]))
+            occ = result["metrics"]["start_occlusion"]
+            self.assertGreaterEqual(occ["occluded_frames"], 60)
+            self.assertLessEqual(occ["occluded_frames"], 68)
+            self.assertGreaterEqual(occ["first_clear_picture"], 63)
+            self.assertLessEqual(occ["first_clear_picture"], 67)
             self.assertEqual(result["metrics"]["duplicate_frame_count"], 0)
             self.assertEqual(result["metrics"]["frame_count"]["mp4"], 210)
+            pictures = [item["picture"] for item in result["metrics"]["contact_frames"]]
+            self.assertEqual(pictures[0], 1)
+            self.assertEqual(pictures[-1], 210)
             corr = result["metrics"]["flow_command_correlation"]
             self.assertIsNotNone(corr)
             self.assertGreater(corr, 0.8)

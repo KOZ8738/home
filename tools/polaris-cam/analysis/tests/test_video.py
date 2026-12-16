@@ -22,11 +22,14 @@ from cam_analysis.video import inspect_video, start_occlusion, write_contact_she
 from cam_analysis.watch import iter_takes, needs_analysis
 
 
-def _write_mp4(path: Path, frames: list[np.ndarray], fps: int = 10) -> None:
+def _write_video(path: Path, frames: list[np.ndarray], fps: int = 10) -> None:
     height, width = frames[0].shape[:2]
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+    if path.suffix.lower() == ".avi":
+        writer = cv2.VideoWriter(str(path), 0, fps, (width, height))
+    else:
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
     if not writer.isOpened():
-        raise unittest.SkipTest("此環境寫不出測試用 MP4")
+        raise unittest.SkipTest("此環境寫不出測試影片")
     for frame in frames:
         writer.write(frame)
     writer.release()
@@ -53,6 +56,24 @@ def _cabin(shift: int, size=(160, 90)):
     return frame
 
 
+def _scene(shift: int, size=(160, 90)):
+    """Full-frame texture so median optical flow follows the camera step."""
+    rng = np.random.default_rng(7)
+    noise = rng.integers(30, 220, (size[1], size[0], 3), dtype=np.uint8)
+    return np.roll(noise, shift, axis=1)
+
+
+def _rows_for_motion(count: int, lead: int = 3, step: float = 0.08):
+    rows = []
+    for i in range(count):
+        phase = "lead" if i < lead else "move"
+        y = 0.0 if i < lead else step * (i - lead + 1)
+        rows.append({"phase": phase, "x_m": "0", "y_m": str(y), "z_m": "0",
+                     "heading_deg": "0", "pitch_deg": "0", "bank_deg": "0"})
+    steps = [abs(float(rows[i]["y_m"]) - float(rows[i - 1]["y_m"])) for i in range(1, count)]
+    return rows, steps
+
+
 class VideoMetricsTest(unittest.TestCase):
     def setUp(self):
         self.th = load_thresholds(ROOT / "thresholds.ini")
@@ -60,27 +81,20 @@ class VideoMetricsTest(unittest.TestCase):
     def test_duplicates_and_black(self):
         frames = [_solid((0, 0, 0))] * 3 + [_cabin(0), _cabin(0)]
         with tempfile.TemporaryDirectory() as tmp:
-            mp4 = Path(tmp) / "t.mp4"
-            _write_mp4(mp4, frames)
-            video = inspect_video(mp4, self.th, [0, 0, 0.1, 0.1])
+            avi = Path(tmp) / "t.avi"
+            _write_video(avi, frames)
+            video = inspect_video(avi, self.th, [0, 0, 0.1, 0.1], expected_frames=5)
             self.assertEqual(video["decoded_frames"], 5)
             self.assertGreaterEqual(len(video["black_frames"]), 3)
+            self.assertGreaterEqual(len(video["duplicate_frames"]), 1)
 
     def test_start_occlusion_on_wall_then_cabin(self):
         frames = [_noisy_wall(i) for i in range(12)] + [_cabin(i) for i in range(12)]
-        rows = []
-        for i in range(24):
-            phase = "lead" if i < 4 else "move"
-            y = 0.0 if i < 4 else 0.05 * (i - 3)
-            rows.append({"phase": phase, "x_m": "0", "y_m": str(y), "z_m": "0",
-                         "heading_deg": "0", "pitch_deg": "0", "bank_deg": "0"})
-        steps = []
-        for i in range(1, 24):
-            steps.append(abs(float(rows[i]["y_m"]) - float(rows[i - 1]["y_m"])))
+        rows, steps = _rows_for_motion(24, lead=4, step=0.05)
         with tempfile.TemporaryDirectory() as tmp:
             mp4 = Path(tmp) / "t.mp4"
-            _write_mp4(mp4, frames)
-            video = inspect_video(mp4, self.th, steps)
+            _write_video(mp4, frames)
+            video = inspect_video(mp4, self.th, steps, expected_frames=24)
             occ = start_occlusion(video, rows, {"response": {"latency_pictures": [1, 1]}}, self.th)
             self.assertTrue(occ["occluded"], occ)
 
@@ -94,20 +108,30 @@ class VideoMetricsTest(unittest.TestCase):
             self.assertGreater(size, 1000)
 
     def test_moving_cabin_not_occluded(self):
-        frames = [_cabin(i * 3) for i in range(20)]
-        rows = []
-        for i in range(20):
-            phase = "lead" if i < 3 else "move"
-            y = 0.0 if i < 3 else 0.08 * (i - 2)
-            rows.append({"phase": phase, "x_m": "0", "y_m": str(y), "z_m": "0",
-                         "heading_deg": "0", "pitch_deg": "0", "bank_deg": "0"})
-        steps = [abs(float(rows[i]["y_m"]) - float(rows[i - 1]["y_m"])) for i in range(1, 20)]
+        frames = [_scene(i * 3) for i in range(20)]
+        rows, steps = _rows_for_motion(20, lead=3, step=0.08)
         with tempfile.TemporaryDirectory() as tmp:
             mp4 = Path(tmp) / "t.mp4"
-            _write_mp4(mp4, frames)
-            video = inspect_video(mp4, self.th, steps)
+            _write_video(mp4, frames)
+            video = inspect_video(mp4, self.th, steps, expected_frames=20)
             occ = start_occlusion(video, rows, {"response": {"latency_pictures": [1, 1]}}, self.th)
             self.assertFalse(occ["flat_start"], occ)
+            self.assertFalse(occ["occluded"], occ)
+
+    def test_mid_freeze_is_not_start_occlusion(self):
+        frames = [_scene(i * 4) for i in range(8)]
+        frozen = frames[-1].copy()
+        frames.extend([frozen.copy() for _ in range(12)])
+        frames.extend([_scene(40 + i * 4) for i in range(8)])
+        rows, steps = _rows_for_motion(28, lead=2, step=0.08)
+        with tempfile.TemporaryDirectory() as tmp:
+            avi = Path(tmp) / "t.avi"
+            _write_video(avi, frames)
+            video = inspect_video(avi, self.th, steps, expected_frames=28)
+            occ = start_occlusion(video, rows, {"response": {"latency_pictures": [1, 1]}}, self.th)
+            self.assertFalse(occ["occluded"], occ)
+            self.assertNotIn("前 28", occ.get("reason") or "")
+            self.assertGreaterEqual(occ.get("later_stuck_run") or 0, 8)
 
 
 class PipelineTest(unittest.TestCase):
@@ -116,7 +140,7 @@ class PipelineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             stem = folder / "take-20260101-000000"
-            _write_mp4(stem.with_suffix(".mp4"), frames)
+            _write_video(stem.with_suffix(".mp4"), frames)
             header = (
                 "frame,phase,x_m,y_m,z_m,heading_deg,pitch_deg,bank_deg,fov_rad,"
                 "right_m,up_m,forward_m,mount_pitch_deg,mount_yaw_deg,mount_roll_deg,"
@@ -156,13 +180,28 @@ class PipelineTest(unittest.TestCase):
             self.assertTrue(contact.is_file())
             self.assertLessEqual(contact.stat().st_size, 2_000_000)
             self.assertEqual(result["metrics"]["frame_count"]["csv"], 16)
+            pictures = [item["picture"] for item in result["metrics"]["contact_frames"]]
+            self.assertEqual(pictures[0], 1)
+            self.assertEqual(pictures[-1], 16)
 
     def test_watch_helpers(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             json_path = folder / "take-20260101-000001.json"
             json_path.write_text("{}", encoding="utf-8")
+            (folder / "take-20260101-000001.report.json").write_text("{}", encoding="utf-8")
             self.assertEqual(iter_takes(folder), [json_path])
+            csv_path = json_path.with_suffix(".csv")
+            mp4_path = json_path.with_suffix(".mp4")
+            csv_path.write_text("frame\n", encoding="utf-8")
+            mp4_path.write_bytes(b"x")
+            report = folder / "take-20260101-000001.report.json"
+            import os
+            import time
+            now = time.time()
+            os.utime(report, (now + 10, now + 10))
+            self.assertFalse(needs_analysis(json_path))
+            os.utime(json_path, (now + 20, now + 20))
             self.assertTrue(needs_analysis(json_path))
 
 

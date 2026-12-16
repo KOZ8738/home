@@ -26,8 +26,26 @@ def judge(metrics: dict, thresholds: dict) -> dict:
 
     counts = metrics.get("frame_count") or {}
     json_n, csv_n, mp4_n = counts.get("json"), counts.get("csv"), counts.get("mp4")
-    if None not in (json_n, csv_n, mp4_n) and len({json_n, csv_n, mp4_n}) != 1:
-        add("FAIL", "畫格數不一致（json %s、csv %s、mp4 %s）" % (json_n, csv_n, mp4_n))
+    if int(frames.get("require_matching_frame_counts") or 0):
+        if None not in (json_n, csv_n, mp4_n) and len({json_n, csv_n, mp4_n}) != 1:
+            add("FAIL", "畫格數不一致（json %s、csv %s、mp4 %s）" % (json_n, csv_n, mp4_n))
+
+    missing_frac = metrics.get("missing_readback_fraction")
+    missing_n = metrics.get("missing_readback")
+    rows_n = metrics.get("readback_rows") or csv_n or 0
+    if missing_frac is None and rows_n:
+        missing_frac = (missing_n or 0) / float(rows_n)
+    if rows_n and (metrics.get("position_error_m") or {}).get("count") == 0:
+        add("FAIL", "沒有任何一列讀回，不能判定位置與角度")
+    else:
+        add(
+            grade_high(
+                missing_frac,
+                pose.get("missing_readback_warn", 0.10),
+                pose.get("missing_readback_fail", 0.50),
+            ),
+            "讀回缺列 %s / %s" % (missing_n, rows_n),
+        )
 
     pos_max = ((metrics.get("position_error_m") or {}).get("max"))
     add(grade_high(pos_max, pose["position_warn_m"], pose["position_fail_m"]),
@@ -40,6 +58,10 @@ def judge(metrics: dict, thresholds: dict) -> dict:
     head_max = ((metrics.get("heading_agree_deg") or {}).get("max"))
     add(grade_high(head_max, pose["angle_warn_deg"], pose["angle_fail_deg"]),
         "航向最大差 %.4f°" % (head_max or 0))
+
+    bank_max = ((metrics.get("bank_agree_deg") or {}).get("max"))
+    add(grade_high(bank_max, pose["angle_warn_deg"], pose["angle_fail_deg"]),
+        "橫滾最大差 %.4f°" % (bank_max or 0))
 
     latency = metrics.get("latency_pictures")
     add(grade_high(latency, timing["latency_warn_pictures"], timing["latency_fail_pictures"]),

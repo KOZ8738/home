@@ -12,6 +12,10 @@ class TakeError(Exception):
     """The take cannot be read."""
 
 
+class IncompleteTake(TakeError):
+    """The three files are not a finished take yet."""
+
+
 def resolve_take(path: str | Path) -> dict:
     """Accept a .json / .csv / .mp4 / stem and return sibling paths."""
     given = Path(path).expanduser()
@@ -49,8 +53,8 @@ def load_json(path: Path) -> dict:
     except FileNotFoundError as exc:
         raise TakeError("找不到 JSON：" + str(path)) from exc
     except json.JSONDecodeError as exc:
-        raise TakeError("JSON 讀不懂：" + str(path)) from exc
-    if info.get("format") != "polaris-cam-motion":
+        raise IncompleteTake("JSON 還讀不完整：" + str(path)) from exc
+    if not isinstance(info, dict) or info.get("format") != "polaris-cam-motion":
         raise TakeError("不是 polaris-cam-motion 的 take：" + str(path))
     return info
 
@@ -62,8 +66,17 @@ def load_csv(path: Path) -> list[dict]:
     except FileNotFoundError as exc:
         raise TakeError("找不到 CSV：" + str(path)) from exc
     if not rows:
-        raise TakeError("CSV 沒有畫格：" + str(path))
+        raise IncompleteTake("CSV 沒有畫格：" + str(path))
+    from .metrics import GIVEN_KEYS, row_has_numbers
+
+    for i, row in enumerate(rows):
+        if not row_has_numbers(row, GIVEN_KEYS):
+            raise IncompleteTake("CSV 第 %d 列座標或角度欄是空的，take 可能還在寫" % (i + 1))
     return rows
+
+
+def file_sizes(paths: list[Path]) -> tuple[int, ...]:
+    return tuple(p.stat().st_size for p in paths)
 
 
 def default_motion_dir() -> Path:

@@ -1,0 +1,96 @@
+# Polaris Cam motion-take analysis: PASS / WARN / FAIL.
+# Copyright (C) 2026 Polaris. GPL-3.0-only, like the Polaris Cam sources.
+
+from __future__ import annotations
+
+from .metrics import grade_high, grade_low, raise_level
+
+
+def judge(metrics: dict, thresholds: dict) -> dict:
+    pose = thresholds["pose"]
+    timing = thresholds["timing"]
+    frames = thresholds["frames"]
+    flow = thresholds["flow"]
+    start = thresholds["start"]
+    generation = thresholds["generation"]
+
+    level = "PASS"
+    reasons = []
+
+    def add(new_level: str | None, text: str):
+        nonlocal level
+        if not new_level:
+            return
+        level = raise_level(level, new_level)
+        reasons.append("%s：%s" % (new_level, text))
+
+    counts = metrics.get("frame_count") or {}
+    json_n, csv_n, mp4_n = counts.get("json"), counts.get("csv"), counts.get("mp4")
+    if None not in (json_n, csv_n, mp4_n) and len({json_n, csv_n, mp4_n}) != 1:
+        add("FAIL", "畫格數不一致（json %s、csv %s、mp4 %s）" % (json_n, csv_n, mp4_n))
+
+    pos_max = ((metrics.get("position_error_m") or {}).get("max"))
+    add(grade_high(pos_max, pose["position_warn_m"], pose["position_fail_m"]),
+        "位置誤差最大 %.4f m" % (pos_max or 0))
+
+    pitch_max = ((metrics.get("pitch_agree_deg") or {}).get("max"))
+    add(grade_high(pitch_max, pose["angle_warn_deg"], pose["angle_fail_deg"]),
+        "俯仰最大差 %.4f°" % (pitch_max or 0))
+
+    head_max = ((metrics.get("heading_agree_deg") or {}).get("max"))
+    add(grade_high(head_max, pose["angle_warn_deg"], pose["angle_fail_deg"]),
+        "航向最大差 %.4f°" % (head_max or 0))
+
+    latency = metrics.get("latency_pictures")
+    add(grade_high(latency, timing["latency_warn_pictures"], timing["latency_fail_pictures"]),
+        "延遲 %s 張" % latency)
+
+    enc = metrics.get("encoder_failures") or 0
+    if enc >= frames["encoder_fail_count"]:
+        add("FAIL", "編碼失敗 %s 次" % enc)
+
+    fg = metrics.get("frame_generation") or {}
+    if fg.get("on"):
+        add(str(generation.get("frame_generation_on") or "fail").upper(),
+            "畫格生成為開（%s）" % (fg.get("setting") or "on"))
+
+    dups = metrics.get("duplicate_frame_count") or 0
+    add(grade_high(dups, frames["duplicate_warn"], frames["duplicate_fail"]),
+        "重複畫格 %s 張" % dups)
+
+    bw = (metrics.get("black_frame_count") or 0) + (metrics.get("white_frame_count") or 0)
+    if bw >= frames["black_white_fail"]:
+        add("FAIL", "全黑／全白畫格 %s 張" % bw)
+
+    corr = metrics.get("flow_command_correlation")
+    if corr is None:
+        add("WARN", "光流與指令相關係數算不出來")
+    else:
+        add(grade_low(corr, flow["corr_warn"], flow["corr_fail"]),
+            "光流與指令相關係數 %.3f" % corr)
+
+    occ = metrics.get("start_occlusion") or {}
+    if occ.get("occluded"):
+        frac = 0.0
+        total = mp4_n or json_n or 0
+        if total:
+            frac = (occ.get("occluded_frames") or 0) / float(total)
+        default = str(start.get("start_occluded_level") or "warn").upper()
+        occ_level = "FAIL" if frac >= float(start["occluded_fail_fraction"]) else default
+        add(occ_level, "起點被遮擋（%s）" % (occ.get("reason") or "前段異常"))
+
+    if not reasons:
+        reasons.append("各項都在門檻內")
+
+    cleaned = []
+    for text in reasons:
+        for prefix in ("FAIL：", "WARN：", "PASS："):
+            if text.startswith(prefix):
+                text = text[len(prefix) :]
+                break
+        cleaned.append(text)
+    if level == "PASS":
+        summary = "PASS：各項都在門檻內"
+    else:
+        summary = "%s：%s" % (level, "；".join(cleaned))
+    return {"verdict": level, "reasons": reasons, "summary": summary}

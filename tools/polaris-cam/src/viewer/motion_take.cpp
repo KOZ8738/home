@@ -314,7 +314,7 @@ struct MotionTake::Work {
       given.set_us = s.applied_qpc_us;
       given.set_frames = s.applied_frames;
     }
-    if (given.acked && !given.confirmed && s.on_aircraft.step == step && same_camera(sent, s.on_aircraft.data)) {
+    if (given.acked && !given.confirmed && s.on_aircraft.step == step && same_camera(sent, s.on_aircraft.data, convention)) {
       given.confirmed = true;
       given.confirm_us = s.on_aircraft.qpc_us;
     }
@@ -609,6 +609,25 @@ struct MotionTake::Work {
       nap();
     }
     confirm_tried = status.on_aircraft.count != 0;
+    // MSFS 2024 Get may order Bank/Heading differently from Set. If the
+    // read-back only matches with the other read field, keep that layout and
+    // rename the path's ends (marks stay the raw Get data).
+    if (!given.confirmed && confirm_tried && status.on_aircraft.step == step) {
+      Convention alt = convention;
+      alt.read_yaw_field = 3 - pbh_yaw_index(convention.read_yaw_field);
+      if (same_camera(sent, status.on_aircraft.data, alt)) {
+        convention.read_yaw_field = alt.read_yaw_field;
+        restart(start);
+        send(start);
+        const auto again = GetTickCount64();
+        while (!given.confirmed && GetTickCount64() - again < 2500) {
+          follow();
+          CapturedPicture p;
+          picture(p);
+          nap();
+        }
+      }
+    }
     confirm = given.confirmed;
     confirm_given = sent;
     confirm_read = status.on_aircraft.data;
@@ -759,8 +778,9 @@ struct MotionTake::Work {
     }
     if (settings.slate_roll != 0) {
       // Positive roll = camera right side down. Verify sign_roll from the
-      // picture (Pbh read-back uses the same convention we wrote, so it cannot
-      // tell a flipped sign apart).
+      // picture (on-aircraft Pbh Get can reorder Bank/Heading vs Set, and a
+      // flipped sign_roll still round-trips through camera_data/pose_of, so
+      // only the picture's sense of which way is down decides the sign).
       roll.planned = true;
       roll.amount = settings.slate_roll;
       double turned[PoseValues];
@@ -1222,14 +1242,15 @@ std::wstring MotionTake::Work::write_files() {
       "  \"fov\": {\"axis\": \"%s\", \"note\": \"the angle MSFS's fov (radians, per line) spans across view; unknown: not measured\"},\n",
       fov_axis_name(fov_axis));
   json += format(
-      "  \"convention\": {\"sign_x\": %d, \"sign_pitch\": %d, \"sign_yaw\": %d, \"sign_roll\": %d, \"yaw_field\": %u, \"yaw_verified\": "
+      "  \"convention\": {\"sign_x\": %d, \"sign_pitch\": %d, \"sign_yaw\": %d, \"sign_roll\": %d, \"yaw_field\": %u, \"read_yaw_field\": "
+      "%u, \"yaw_verified\": "
       "%s, "
       "\"yaw_field_changed\": %s, \"yaw_reversed\": %s, \"pitch_verified\": %s, \"pitch_reversed\": %s, \"x_verified\": %s, \"x_by\": "
       "\"%s\", "
       "\"x_reversed\": %s, \"x_step\": %.4f, \"roll_verified\": %s, \"roll_reversed\": %s, \"world_heading_field\": %u},\n",
-      convention.sign_x, convention.sign_pitch, convention.sign_yaw, convention.sign_roll, convention.yaw_field, truth(yaw_verified),
-      truth(yaw_field_changed), truth(yaw_reversed), truth(pitch_verified), truth(pitch_reversed), truth(x_verified), x_by,
-      truth(x_reversed), x_step, truth(roll_verified), truth(roll_reversed), heading_field);
+      convention.sign_x, convention.sign_pitch, convention.sign_yaw, convention.sign_roll, convention.yaw_field, convention.read_yaw_field,
+      truth(yaw_verified), truth(yaw_field_changed), truth(yaw_reversed), truth(pitch_verified), truth(pitch_reversed), truth(x_verified),
+      x_by, truth(x_reversed), x_step, truth(roll_verified), truth(roll_reversed), heading_field);
   json += format(
       "  \"camera\": {\"acquired\": %u, \"game_controlled\": %u, \"status_packets\": %u, \"exceptions\": %u, \"camera_exceptions\": %u, "
       "\"last_exception\": %u, \"sets\": %llu, \"confirm\": %s, \"confirm_tried\": %s,\n    \"given\": %s,\n    \"read\": %s},\n",

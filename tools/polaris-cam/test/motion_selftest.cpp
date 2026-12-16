@@ -99,10 +99,24 @@ struct FakeSim {
     const double first[PoseValues]{0.5, 2.0, -15.0, -3.0, 20.0, 0.0, 0.9};
     std::copy(first, first + PoseValues, user_pose);
   }
-  // A pose as this simulator tells a camera on the aircraft: true_pose's way back.
+  // CameraSet always [P,B,H] here (MSFS 2024). CameraGet: variant 0/2 swap to
+  // [P,H,B]; variant 1 keeps Set's order (symmetric API stand-in).
+  unsigned write_yaw_field() const { return 2u; }
+  unsigned read_yaw_field() const { return variant == 1 ? 2u : 1u; }
+  // Remap a CameraSet payload into this simulator's CameraGet layout.
+  CameraData as_get(const CameraData& written) const {
+    CameraData data = written;
+    const unsigned write_yaw = write_yaw_field(), read_yaw = read_yaw_field();
+    if (write_yaw != read_yaw) {
+      data.pbh[read_yaw] = written.pbh[write_yaw];
+      data.pbh[3 - read_yaw] = written.pbh[3 - write_yaw];
+    }
+    return data;
+  }
+  // A pose as this simulator tells a camera on the aircraft (CameraGet layout).
   CameraData data_of(const double* pose) const {
     const double sign_x = variant == 1 ? 1 : -1, sign_pitch = variant == 2 ? 1 : -1, sign_yaw = variant == 2 ? -1 : 1;
-    const unsigned yaw_field = variant == 1 ? 2 : 1;
+    const unsigned yaw_field = read_yaw_field();
     CameraData data{};
     data.position[0] = (pose[pose_right] - origin[0]) * sign_x;
     data.position[1] = pose[pose_up] - origin[1];
@@ -115,10 +129,10 @@ struct FakeSim {
     return data;
   }
   // The pose (motion_link.hpp's: against the aircraft at the point PLANE
-  // LATITUDE gives) a camera given to this simulator is.
+  // LATITUDE gives) a camera given to this simulator is (CameraSet layout).
   void true_pose(const CameraData& data, double* pose) const {
     const double sign_x = variant == 1 ? 1 : -1, sign_pitch = variant == 2 ? 1 : -1, sign_yaw = variant == 2 ? -1 : 1;
-    const unsigned yaw_field = variant == 1 ? 2 : 1;
+    const unsigned yaw_field = write_yaw_field();
     pose[pose_right] = origin[0] + sign_x * data.position[0];
     pose[pose_up] = origin[1] + data.position[1];
     pose[pose_forward] = origin[2] + data.position[2];
@@ -356,8 +370,9 @@ HRESULT WINAPI fake_get(HANDLE, DWORD referential) {
     s.push(40, &data, sizeof(data));
     return S_OK;
   }
-  // The camera given, as it was given; before one is, the user's own.
-  CameraData data = s.acquired && s.has_set ? s.set : s.data_of(pose);
+  // The camera given, as CameraGet returns it (may reorder Bank/Heading vs Set);
+  // before one is, the user's own.
+  CameraData data = s.acquired && s.has_set ? s.as_get(s.set) : s.data_of(pose);
   if (s.no_echo) {
     data = {};
     data.position_referential = data.rotation_referential = ReferentialAircraft;
@@ -462,28 +477,31 @@ void verify_path() {
   std::printf("-- motion control: a pose as SimConnect takes it\n");
   const double p[PoseValues]{1.25, 2.5, -8, 4, 30, 7, 0.75};
   CameraData data = camera_data(p, Convention{});
-  expect(data.position[0] == -1.25 && data.position[1] == 2.5 && data.position[2] == -8 && data.pbh[0] == -4.f && data.pbh[1] == 30.f &&
-             data.pbh[2] == 7.f && data.fov == 0.75 && data.position_referential == ReferentialAircraft &&
+  expect(data.position[0] == -1.25 && data.position[1] == 2.5 && data.position[2] == -8 && data.pbh[0] == -4.f && data.pbh[1] == 7.f &&
+             data.pbh[2] == 30.f && data.fov == 0.75 && data.position_referential == ReferentialAircraft &&
              data.rotation_referential == ReferentialAircraft,
-         "as measured in MSFS 2024: x to the left, pitch down +, the yaw in the field called Bank");
+         "as measured in MSFS 2024: x to the left, pitch down +, CameraSet yaw in Heading (field 2)");
   Convention named;
   named.sign_x = 1;
   named.sign_pitch = 1;
   named.sign_yaw = -1;
-  named.yaw_field = 2;
+  named.yaw_field = 1;
+  named.read_yaw_field = 1;
   data = camera_data(p, named);
-  expect(data.position[0] == 1.25 && data.pbh[0] == 4.f && data.pbh[2] == -30.f && data.pbh[1] == 7.f,
+  expect(data.position[0] == 1.25 && data.pbh[0] == 4.f && data.pbh[1] == -30.f && data.pbh[2] == 7.f,
          "and each of them the other way when a take finds it so");
-  CameraData read = camera_data(p, Convention{});
+  CameraData written = camera_data(p, Convention{});
+  CameraData read = written;
   read.position[2] += 0.001;
-  read.pbh[1] += 360.f;
-  expect(same_camera(camera_data(p, Convention{}), read), "a camera read back a millimetre off, its heading a turn on: the same");
-  read.pbh[1] += 0.05f;
-  expect(!same_camera(camera_data(p, Convention{}), read), "a twentieth of a degree off: not the same");
+  // same layout: wrap heading (field 2 under default Set) by a turn
+  read.pbh[2] += 360.f;
+  expect(same_camera(written, read), "a camera read back a millimetre off, its heading a turn on: the same");
+  read.pbh[2] += 0.05f;
+  expect(!same_camera(written, read), "a twentieth of a degree off: not the same");
   expect(CameraMaskAllRotation == 0x0B, "position, rotation and fov are set, not the target");
   {
     // A camera read from the simulator, named with any convention and given
-    // back with the same one, is the camera read.
+    // back: same_camera(Set payload, Get sample, c) holds even when layouts differ.
     CameraData was{};
     was.position[0] = -3.25;
     was.position[1] = 1.5;
@@ -494,22 +512,63 @@ void verify_path() {
     was.pbh[2] = 1.25f;
     was.fov = 0.75;
     bool same = true;
-    for (unsigned n = 0; n < 16; ++n) {
+    for (unsigned n = 0; n < 32; ++n) {
       Convention c;
       c.sign_x = n & 1 ? 1 : -1;
       c.sign_pitch = n & 2 ? 1 : -1;
       c.sign_yaw = n & 4 ? 1 : -1;
       c.yaw_field = n & 8 ? 2 : 1;
+      c.read_yaw_field = n & 16 ? 2 : 1;
       double named_pose[PoseValues];
       pose_of(was, c, named_pose);
-      same = same && valid_pose(named_pose) && same_camera(was, camera_data(named_pose, c));
+      same = same && valid_pose(named_pose) && same_camera(camera_data(named_pose, c), was, c);
     }
     expect(same, "a camera read from the simulator is given back as it was read, whatever the convention");
     double named_pose[PoseValues];
     pose_of(was, Convention{}, named_pose);
     expect(close_to(named_pose[pose_right], 3.25) && close_to(named_pose[pose_pitch], 4.5) && close_to(named_pose[pose_yaw], -10) &&
                close_to(named_pose[pose_roll], 1.25) && close_to(named_pose[pose_fov], 0.75),
-           "and named as the default convention has it: x to the left, pitch down +, the yaw in Bank, a turn off");
+           "and named as the default convention has it: x to the left, pitch down +, CameraGet yaw in Bank");
+  }
+  {
+    // Live MSFS 2024 evidence (take-20261215-200816): Get [P,H,B] vs Set [P,B,H].
+    std::printf("-- motion control: asymmetric CameraSet vs CameraGet PBH\n");
+    CameraData mark{};
+    mark.position[0] = -0.004654;
+    mark.position[1] = 2.295715;
+    mark.position[2] = 23.950795;
+    mark.position_referential = mark.rotation_referential = ReferentialAircraft;
+    mark.pbh[0] = 9.32201f;
+    mark.pbh[1] = -178.61534f;
+    mark.pbh[2] = -0.00000f;
+    mark.fov = 1.038504839;
+    Convention c;  // defaults: yaw_field=2, read_yaw_field=1
+    double pose[PoseValues];
+    pose_of(mark, c, pose);
+    expect(close_to(pose[pose_yaw], -178.61534, 1e-4) && close_to(pose[pose_roll], 0, 1e-4) && close_to(pose[pose_pitch], -9.32201, 1e-4),
+           "mark Get [P,H,B]: pose_of yields yaw aft, roll level (not upside down)");
+    const CameraData given = camera_data(pose, c);
+    expect(close_to(double{given.pbh[0]}, 9.32201, 1e-4) && close_to(double{given.pbh[1]}, 0, 1e-4) &&
+               close_to(double{given.pbh[2]}, -178.61534, 1e-4),
+           "camera_data writes Set [P,B,H]: roll in Bank, yaw in Heading");
+    // After a correct Set [P,B,H], Get returns [P,H,B] (fields 1 and 2 swapped).
+    CameraData got = given;
+    got.pbh[1] = -178.61562f;  // Get yaw (tiny noise vs Set's Heading)
+    got.pbh[2] = 0.00000f;     // Get bank/roll
+    expect(same_camera(given, got, c), "same_camera maps Set yaw/roll onto Get's swapped Bank/Heading");
+    expect(!same_camera(given, got), "field-for-field same_camera fails on the swapped Get (as 0.3.7 did)");
+    // Slate flipping only yaw_field must not corrupt a mark decoded with read_yaw_field.
+    Convention after_slate = c;
+    after_slate.yaw_field = 1;  // wrong write field, as a mistaken flip
+    double bad[PoseValues];
+    pose_of(mark, after_slate, bad);
+    expect(close_to(bad[pose_yaw], pose[pose_yaw], 1e-9) && close_to(bad[pose_roll], pose[pose_roll], 1e-9),
+           "changing yaw_field alone leaves pose_of(mark) unchanged");
+    after_slate.yaw_field = 2;
+    after_slate.read_yaw_field = 2;  // wrong read field
+    pose_of(mark, after_slate, bad);
+    expect(close_to(bad[pose_yaw], 0, 1e-4) && std::abs(bad[pose_roll]) > 170,
+           "wrong read_yaw_field alone is what would flip the mark upside down");
   }
 
   Block block{};
@@ -778,7 +837,7 @@ void verify_session() {
   session.service(block, ++now);
   read_status(block, status);
   expect(status.frames == 1 && status.frame_rate == 60.f, "the simulator's frames are counted");
-  expect(status.on_aircraft.count >= 1 && status.on_aircraft.step == 1 && same_camera(expected, status.on_aircraft.data),
+  expect(status.on_aircraft.count >= 1 && status.on_aircraft.step == 1 && same_camera(expected, status.on_aircraft.data, Convention{}),
          "on a frame the camera is read back on the aircraft: the one given, with its step");
   LevelCamera read;
   expect(

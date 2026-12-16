@@ -243,6 +243,9 @@ four bytes of the old message): the window never reads half of one and half of t
   the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
   changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
   block of its own.
+- 0.3.8: motion control separates CameraSet vs CameraGet PBH field order (`yaw_field` write, `read_yaw_field` read). MSFS
+  2024 is asymmetric ([P,B,H] on Set, [P,H,B] on Get); 0.3.7 treated them as one field and flipped marked cabin views
+  upside down after slate calibration, with `camera.confirm: false` on every frame.
 - 0.3.7: motion control refuses to start a take when UserCfg.opt has Frame Generation on (hard stop, with where to turn it
   off in MSFS).
 - 0.3.6: motion-control take fixes from review: each recorded picture waits until the capture is still (or aborts);

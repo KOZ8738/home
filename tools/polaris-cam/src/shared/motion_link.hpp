@@ -53,21 +53,29 @@ inline const char* phase_name(std::uint32_t phase) noexcept {
 
 // How a pose is told to SimConnect (SIMCONNECT_DATA_CAMERA, the aircraft's
 // referential): Position x = right * sign_x, y = up, z = forward (metres);
-// Pbh in degrees: its first field pitch * sign_pitch, field `yaw_field` (1 the
-// one the header calls Bank, 2 the one it calls Heading) yaw * sign_yaw, the
-// other of the two roll * sign_roll.
-// The SDK names the fields and their units and no more. The defaults are what
-// others measured in MSFS 2024 1.8 and 1.9 (x to the left, positive pitch
-// down, and the yaw in the field called Bank: Asobo confirmed that Heading
-// and Bank are the wrong way round in SimConnect_CameraSet,
+// Pbh in degrees: its first field pitch * sign_pitch; yaw * sign_yaw and
+// roll * sign_roll share the other two fields, but CameraSet and CameraGet
+// need not use the same order.
+//
+// `yaw_field` is CameraSet (write): 1 = the SDK's Bank slot, 2 = Heading.
+// `read_yaw_field` is CameraGet (read) on the aircraft, same numbering.
+// MSFS 2024 is asymmetric: CameraSet takes [Pitch, Bank, Heading] (yaw in
+// field 2), CameraGet returns [Pitch, Heading, Bank] (yaw in field 1). Live
+// evidence (iniBuilds A350 cabin, take-20261215-200816): a write of
+// pbh=[P, yaw, 0] came back as pbh=[P, 0, yaw]. A later build may make them
+// match; each take can still flip `yaw_field` from the slate, and confirm
+// can flip `read_yaw_field` when the read-back only matches the other layout
+// (motion_take.cpp). Signs: x to the left, positive pitch down, as measured.
+// (Asobo also noted Set's Bank/Heading naming:
 // https://devsupport.flightsimulator.com/t/heading-and-bank-in-simconnect-data-pbh-seems-invert-when-call-cameraset/18468 ).
-// A later simulator may put that right, so every take finds out for itself
-// which field turns the view and which way each sign goes (motion_take.cpp).
 struct Convention {
   std::int32_t sign_x = -1, sign_pitch = -1, sign_yaw = 1, sign_roll = 1;
-  std::uint32_t yaw_field = 1;
-  std::uint32_t reserved = 0;
+  std::uint32_t yaw_field = 2;       // CameraSet: MSFS 2024 [P, B, H]
+  std::uint32_t read_yaw_field = 1;  // CameraGet: MSFS 2024 [P, H, B]
 };
+inline unsigned pbh_yaw_index(std::uint32_t field) noexcept {
+  return field == 2 ? 2u : 1u;
+}
 
 // The window's.
 struct Request {
@@ -268,7 +276,7 @@ inline CameraData camera_data(const double* pose, const Convention& c) noexcept 
   data.position[1] = pose[pose_up];
   data.position[2] = pose[pose_forward];
   data.position_referential = data.rotation_referential = ReferentialAircraft;
-  const unsigned yaw = c.yaw_field == 2 ? 2 : 1;
+  const unsigned yaw = pbh_yaw_index(c.yaw_field);
   data.pbh[0] = static_cast<float>(pose[pose_pitch] * c.sign_pitch);
   data.pbh[yaw] = static_cast<float>(pose[pose_yaw] * c.sign_yaw);
   data.pbh[3 - yaw] = static_cast<float>(pose[pose_roll] * c.sign_roll);
@@ -276,12 +284,13 @@ inline CameraData camera_data(const double* pose, const Convention& c) noexcept 
   return data;
 }
 // And back: the pose a camera read on the aircraft (SimConnect_CameraGet in
-// the aircraft's referential) is, when the simulator tells it as it takes
-// one. camera_data(pose_of(d, c), c) is d again, whatever c: a camera read and
-// given back as it was read stands where it stood, and what a take finds out
-// about c only changes what the log calls that place.
+// the aircraft's referential) is. Uses `read_yaw_field`, which may differ from
+// `yaw_field`. same_camera(camera_data(pose_of(d, c), c), d, c) holds: a
+// camera read and given back with the write layout stands where it stood, even
+// when Get and Set order the Bank/Heading slots differently. What a take finds
+// out about c only changes what the log calls that place.
 inline void pose_of(const CameraData& data, const Convention& c, double* pose) noexcept {
-  const unsigned yaw = c.yaw_field == 2 ? 2 : 1;
+  const unsigned yaw = pbh_yaw_index(c.read_yaw_field);
   pose[pose_right] = data.position[0] * c.sign_x;
   pose[pose_up] = data.position[1];
   pose[pose_forward] = data.position[2];
@@ -290,12 +299,28 @@ inline void pose_of(const CameraData& data, const Convention& c, double* pose) n
   pose[pose_roll] = wrap180(double{data.pbh[3 - yaw]} * c.sign_roll);
   pose[pose_fov] = data.fov;
 }
-// Whether the simulator's camera, read back on the aircraft, is the one given.
-inline bool same_camera(const CameraData& given, const CameraData& read) noexcept {
+// Whether two CameraData values match field-for-field (same layout: two Gets,
+// or two Sets).
+inline bool same_camera(const CameraData& a, const CameraData& b) noexcept {
   for (unsigned i = 0; i < 3; ++i)
-    if (!(std::abs(given.position[i] - read.position[i]) <= 0.002) ||
-        !(std::abs(wrap180(double{given.pbh[i]} - double{read.pbh[i]})) <= 0.01))
+    if (!(std::abs(a.position[i] - b.position[i]) <= 0.002) ||
+        !(std::abs(wrap180(double{a.pbh[i]} - double{b.pbh[i]})) <= 0.01))
       return false;
+  return std::abs(a.fov - b.fov) <= 1e-4;
+}
+// Whether the simulator's camera, read back on the aircraft (Get layout), is
+// the one given (Set layout), mapping yaw/roll through the convention's write
+// and read field indexes.
+inline bool same_camera(const CameraData& given, const CameraData& read, const Convention& c) noexcept {
+  for (unsigned i = 0; i < 3; ++i)
+    if (!(std::abs(given.position[i] - read.position[i]) <= 0.002))
+      return false;
+  if (!(std::abs(wrap180(double{given.pbh[0]} - double{read.pbh[0]})) <= 0.01))
+    return false;
+  const unsigned write_yaw = pbh_yaw_index(c.yaw_field), read_yaw = pbh_yaw_index(c.read_yaw_field);
+  if (!(std::abs(wrap180(double{given.pbh[write_yaw]} - double{read.pbh[read_yaw]})) <= 0.01) ||
+      !(std::abs(wrap180(double{given.pbh[3 - write_yaw]} - double{read.pbh[3 - read_yaw]})) <= 0.01))
+    return false;
   return std::abs(given.fov - read.fov) <= 1e-4;
 }
 

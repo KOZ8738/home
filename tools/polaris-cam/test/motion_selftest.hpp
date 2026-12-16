@@ -25,10 +25,10 @@ struct StandInOptions {
   unsigned latency = 1;                 // frames after a pose is given before one is drawn from it
   unsigned accumulate = 4;              // frames a picture is the mean of (what DLSS or TAA gathers); 1: none
   bool generated = false;               // every frame shown twice, as frame generation would
-  // How this simulator takes a pose (motion_link.hpp, Convention): 0 as
-  // measured in MSFS 2024 1.9 (x to the left, pitch down +, the yaw in the
-  // field called Bank), 1 as the header names them (x to the right, the yaw in
-  // Heading), 2 as 0 with the yaw to the left + and the pitch up +.
+  // How this simulator takes a pose (motion_link.hpp, Convention): 0 as MSFS
+  // 2024 (x to the left, pitch down +, CameraSet [P,B,H] / CameraGet [P,H,B]),
+  // 1 as a symmetric Get that keeps Set's [P,B,H] with x to the right, 2 as 0
+  // with the yaw to the left + and the pitch up +.
   unsigned variant = 0;
   bool no_world = false;    // the camera is not read back in the world's referential
   bool no_echo = false;     // nor, as it was given, on the aircraft

@@ -203,10 +203,11 @@ struct MotionTake::Work {
     beat_ms = GetTickCount64();
   }
   void nap() const { Sleep(1); }
-  // Who may have taken the camera, when the window found one running.
-  std::wstring addon_hint() const {
+  // Who may have taken the camera, when the window found one running. Said first.
+  std::wstring addon_first() const {
     return settings.camera_addons.empty() ? std::wstring()
-                                          : L"\n偵測到 " + settings.camera_addons + L" 正在執行：先停用它的鏡頭（或把它關掉）再錄。";
+                                          : L"偵測到 " + settings.camera_addons +
+                                                L" 正在執行。請先停用它的鏡頭（或把它關掉），再開始錄。\n\n";
   }
   // The path's ends when they were read from the simulator's own camera: what
   // those two cameras are called with the convention as it is known now. The
@@ -299,11 +300,11 @@ struct MotionTake::Work {
       if (s.game_controlled)
         throw Stop{L"錄到一半，MSFS 自己把鏡頭拿回去了（選單、暫停、過場動畫，或切換了視角）。這一段沒有寫檔；回到飛行畫面後重錄。"};
       if (s.acquired == camera_acquired_by_other)
-        throw Stop{L"錄到一半，鏡頭被另一個外掛拿走了。這一段沒有寫檔。" + addon_hint()};
+        throw Stop{addon_first() + L"錄到一半，鏡頭被另一個外掛拿走了。這一段沒有寫檔。"};
       if (s.acquired == camera_user_disabled)
         throw Stop{L"錄到一半，MSFS 把外掛鏡頭關掉了（鏡頭面板裡的 add-on camera 被關掉）。這一段沒有寫檔。"};
       if (s.acquired != camera_acquired)
-        throw Stop{wformat(L"錄到一半，MSFS 把鏡頭收回去了（狀態 %u）。這一段沒有寫檔。", s.acquired) + addon_hint()};
+        throw Stop{addon_first() + wformat(L"錄到一半，MSFS 把鏡頭收回去了（狀態 %u）。這一段沒有寫檔。", s.acquired)};
     }
     if (!step)
       return;
@@ -323,8 +324,7 @@ struct MotionTake::Work {
     // The simulator did not take the pose: it is given again, a few times.
     if (given.acked && confirm && !given.confirmed && qpc_us() - given.set_us > 1500000) {
       if (retries >= 3)
-        throw Stop{L"MSFS 的鏡頭沒有到指定的位置（送了 4 次）：有別的東西在動鏡頭。MSFS 是不是在選單、暫停，或鏡頭被別的外掛拿走了？" +
-                   addon_hint()};
+        throw Stop{addon_first() + L"MSFS 的鏡頭沒有到指定的位置（送了 4 次）：有別的東西在動鏡頭。MSFS 是不是在選單、暫停，或鏡頭被別的外掛拿走了？"};
       const unsigned again = retries + 1;
       double same[PoseValues];
       std::copy(pose, pose + PoseValues, same);
@@ -580,7 +580,7 @@ struct MotionTake::Work {
         if (status.game_controlled)
           throw Stop{L"MSFS 自己拿著鏡頭不放（選單、暫停或過場動畫）。回到飛行畫面再試一次。"};
         if (status.acquired == camera_acquired_by_other)
-          throw Stop{L"另一個外掛拿著 MSFS 的鏡頭不放（ChasePlane 之類）。先把它的鏡頭關掉再試。" + addon_hint()};
+          throw Stop{addon_first() + L"另一個外掛拿著 MSFS 的鏡頭不放（ChasePlane 之類）。先把它的鏡頭關掉再試。"};
         throw Stop{wformat(
             L"MSFS 沒有把主畫面鏡頭交出來（狀態 %u，SimConnect 拒絕了 %u 次，最後一次代碼 %u）。在第一人稱／下機走動的視角拿不到鏡頭，"
             L"請切到駕駛艙或機外視角再試。",

@@ -16,6 +16,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -24,7 +25,12 @@
 #include "../src/shared/motion_link.hpp"
 #include "../src/viewer/camera_addons.hpp"
 #include "../src/viewer/motion_analysis.hpp"
+#include "../src/viewer/motion_batch.hpp"
 #include "../src/viewer/motion_plan.hpp"
+// MSVC's rpcndr.h defines `small` as a macro. These tests use it as a name.
+#ifdef small
+#undef small
+#endif
 
 namespace polaris_cam::motion_test {
 namespace {
@@ -2137,6 +2143,748 @@ bool decode_mp4(const std::wstring& path, unsigned& width, unsigned& height, Eac
 }
 }  // namespace
 
+bool write_bytes(const std::wstring& path, const std::string& bytes) {
+  const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    return false;
+  DWORD written = 0;
+  const BOOL ok = bytes.empty() || (WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size());
+  CloseHandle(file);
+  return ok != FALSE;
+}
+void remove_tree(const std::wstring& dir) {
+  if (dir.find(L"polaris-cam-batch-selftest") == std::wstring::npos)
+    return;
+  WIN32_FIND_DATAW found{};
+  const HANDLE handle = FindFirstFileW((dir + L"\\*").c_str(), &found);
+  if (handle != INVALID_HANDLE_VALUE) {
+    do {
+      const std::wstring name = found.cFileName;
+      if (name == L"." || name == L"..")
+        continue;
+      const std::wstring path = dir + L"\\" + name;
+      if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        remove_tree(path);
+      else
+        DeleteFileW(path.c_str());
+    } while (FindNextFileW(handle, &found));
+    FindClose(handle);
+  }
+  RemoveDirectoryW(dir.c_str());
+}
+bool file_exists(const std::wstring& path) {
+  const DWORD attr = GetFileAttributesW(path.c_str());
+  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+std::string read_bytes_or_empty(const std::wstring& path) {
+  std::string bytes;
+  std::wstring error;
+  polaris_cam::motion::batch::read_file(path, bytes, error);
+  return bytes;
+}
+bool has_tmp(const std::wstring& dir) {
+  WIN32_FIND_DATAW found{};
+  const HANDLE handle = FindFirstFileW((dir + L"\\*.tmp").c_str(), &found);
+  if (handle == INVALID_HANDLE_VALUE)
+    return false;
+  FindClose(handle);
+  return true;
+}
+FILETIME write_time(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data);
+  return data.ftLastWriteTime;
+}
+// The fixes after the review of the batch queue: broken job files, recovery of
+// running\, the queue read again between jobs, result order and retries, and
+// polaris-cam.ini read through the profile API.
+void verify_batch_hardening(const std::wstring& root) {
+  using namespace polaris_cam::motion::batch;
+  std::wstring error;
+
+  // Broken queue files are refused, never recorded with the defaults.
+  IniSections ini;
+  expect(!parse_ini("", ini, error) && !error.empty(), "an empty job file is refused");
+  expect(!parse_ini("  \r\n\r\n\t\n", ini, error), "a blank job file is refused");
+  expect(!parse_ini("; only a comment\n", ini, error), "a job file of comments is refused");
+  expect(!parse_ini("[motion]\nseconds=4\n", ini, error) && error.find(L"[job]") != std::wstring::npos, "a job file without [job] is refused");
+  expect(!parse_ini("[job]\n", ini, error), "a [job] without any key=value is refused");
+  expect(!parse_ini("[job]\nid=a\n\xC3\x28\n", ini, error) && error.find(L"UTF-8") != std::wstring::npos, "invalid UTF-8 is refused");
+  expect(!parse_ini(std::string("[job]\nid=a\n\xE9\x8F\xA1\xFF", 13), ini, error), "a truncated UTF-8 sequence is refused");
+  const std::string utf16_job("\xFF\xFE[\0j\0o\0b\0]\0\n\0i\0d\0=\0a\0\n\0", 24);
+  expect(!parse_ini(utf16_job, ini, error), "a UTF-16 job file is refused (queue files are UTF-8)");
+  expect(!parse_ini(std::string("[job]\nid=a\0b\n", 13), ini, error), "a NUL in a job file is refused");
+  expect(!parse_ini("garbage before any section\n[job]\nid=a\n", ini, error), "text before the first section is refused");
+  expect(!parse_ini("[job]\nid=a\nthis line has no equals\n", ini, error), "a [job] line without '=' is refused");
+  expect(!parse_ini("[job\nid=a\n", ini, error), "an unclosed section header is refused");
+  expect(!parse_ini("[job]\n=value\n", ini, error), "a line without a key is refused");
+  expect(parse_ini("\xEF\xBB\xBF[job]\nid=a\n", ini, error) && ini.job[L"id"] == L"a", "a UTF-8 BOM is allowed");
+  expect(parse_ini("[other]\nfree text\n[job]\nid=a\n", ini, error), "a foreign section's lines are skipped");
+  expect(parse_ini("[job]\nlabel=\n", ini, error) && ini.job.count(L"label") && ini.job[L"label"].empty(), "an empty value is a key=value");
+
+  const BatchDirs dirs = batch_dirs(root + L"\\motion2");
+  expect(ensure_dirs(dirs), "second batch directories are created");
+  Job job;
+  expect(write_bytes(dirs.queue + L"\\broken.ini", "\xFF\xFE\x00\x01 not a job"), "queue a broken job");
+  expect(!load_job_file(dirs.queue + L"\\broken.ini", job, error) && !error.empty(), "a broken queue file does not load");
+  expect(write_bytes(dirs.queue + L"\\nojob.ini", "[motion]\nseconds=2\n"), "queue a job without [job]");
+  expect(!load_job_file(dirs.queue + L"\\nojob.ini", job, error), "a queue file without [job] does not load");
+  // What the window does with one: claim it, store ok false, move it to done.
+  expect(claim_next(dirs, L"broken", error), "the broken job is claimed");
+  JobResult refused;
+  refused.job_id = L"broken";
+  refused.ok = false;
+  refused.summary = L"format";
+  expect(complete_job(dirs, L"broken", refused, error) && file_exists(dirs.done + L"\\broken.ini") &&
+             read_bytes_or_empty(dirs.done + L"\\broken.result.json").find("\"ok\": false") != std::string::npos,
+         "a broken job ends in done with ok false");
+  DeleteFileW((dirs.queue + L"\\nojob.ini").c_str());
+
+  // A temporary name is unique per write and names this process.
+  const std::wstring tmp_a = temporary_name(L"x.result.json"), tmp_b = temporary_name(L"x.result.json");
+  expect(tmp_a != tmp_b, "two temporary names differ");
+  expect(tmp_a.find(L"." + std::to_wstring(GetCurrentProcessId()) + L"-") != std::wstring::npos && tmp_a.size() > 4 &&
+             tmp_a.compare(tmp_a.size() - 4, 4, L".tmp") == 0,
+         "a temporary name has the pid and ends in .tmp");
+  expect(tmp_a.find(L".result.json.") != std::wstring::npos && tmp_a.compare(tmp_a.size() - 12, 12, L".result.json") != 0,
+         "a temporary name does not end in .result.json");
+
+  // The ini goes to done first: even when the result cannot be written.
+  JobResult plain;
+  plain.job_id = L"order";
+  plain.ok = true;
+  expect(write_bytes(dirs.queue + L"\\order.ini", "[job]\nid=order\n") && claim_next(dirs, L"order", error), "claim the order job");
+  expect(CreateDirectoryW((dirs.done + L"\\order.result.json").c_str(), nullptr) != FALSE, "block the result with a directory");
+  expect(!complete_job(dirs, L"order", plain, error), "a result that cannot be written is an error");
+  expect(file_exists(dirs.done + L"\\order.ini") && !file_exists(dirs.running + L"\\order.ini"), "the ini moved to done before the result");
+  expect(!has_tmp(dirs.done), "a failed write leaves no .tmp behind");
+  RemoveDirectoryW((dirs.done + L"\\order.result.json").c_str());
+
+  // A move held up by a reader that lets go is tried again and succeeds.
+  expect(write_bytes(dirs.queue + L"\\held.ini", "[job]\nid=held\n") && claim_next(dirs, L"held", error), "claim the held job");
+  HANDLE held = CreateFileW((dirs.running + L"\\held.ini").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  expect(held != INVALID_HANDLE_VALUE, "hold the running ini open");
+  std::thread release([held] {
+    Sleep(150);
+    CloseHandle(held);
+  });
+  plain.job_id = L"held";
+  const bool held_ok = complete_job(dirs, L"held", plain, error);
+  release.join();
+  expect(held_ok && file_exists(dirs.done + L"\\held.ini") && file_exists(dirs.done + L"\\held.result.json"),
+         "a move blocked for a moment is retried");
+
+  // A move held up for good: the result is still written (Python is not left
+  // waiting), and the answer is an error so the window stops the batch.
+  expect(write_bytes(dirs.queue + L"\\stuck.ini", "[job]\nid=stuck\n") && claim_next(dirs, L"stuck", error), "claim the stuck job");
+  held = CreateFileW((dirs.running + L"\\stuck.ini").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  plain.job_id = L"stuck";
+  expect(!complete_job(dirs, L"stuck", plain, error) && !error.empty(), "a move that never succeeds is an error");
+  expect(file_exists(dirs.done + L"\\stuck.result.json") && file_exists(dirs.running + L"\\stuck.ini"), "the result is written even so");
+  CloseHandle(held);
+  DeleteFileW((dirs.running + L"\\stuck.ini").c_str());
+
+  // running\ left over from a window that did not finish: ended as cancelled.
+  expect(write_bytes(dirs.running + L"\\r1.ini", "[job]\nid=r1\nbatch_id=b-9\nlabel=left\nattempt=2\n"), "leave r1 in running");
+  expect(write_bytes(dirs.running + L"\\r2.ini", "\xC3\x28 broken"), "leave a broken r2 in running");
+  expect(write_bytes(dirs.running + L"\\r3.ini", "[job]\nid=r3\n") && write_bytes(dirs.done + L"\\r3.result.json", "{\"keep\": true}"),
+         "leave r3 in running with a result already in done");
+  expect(write_bytes(dirs.queue + L"\\q1.ini", "[job]\nid=q1\n"), "a job waits in queue");
+  const auto recovered = recover_running(dirs, L"2026-12-17T08:00:00+08:00");
+  expect(recovered.ids.size() == 3 && recovered.failed.empty(), "three running jobs recovered");
+  expect(!file_exists(dirs.running + L"\\r1.ini") && !file_exists(dirs.running + L"\\r2.ini") && !file_exists(dirs.running + L"\\r3.ini") &&
+             file_exists(dirs.done + L"\\r1.ini") && file_exists(dirs.done + L"\\r2.ini") && file_exists(dirs.done + L"\\r3.ini"),
+         "recovered inis are moved to done");
+  const std::string r1 = read_bytes_or_empty(dirs.done + L"\\r1.result.json");
+  expect(r1.find("\"ok\": false") != std::string::npos && r1.find("\"cancelled\": true") != std::string::npos &&
+             r1.find("\"batch_id\": \"b-9\"") != std::string::npos && r1.find("\"attempt\": 2") != std::string::npos &&
+             r1.find("\"job_id\": \"r1\"") != std::string::npos,
+         "a recovered job has a cancelled result with its own fields");
+  const std::string r2 = read_bytes_or_empty(dirs.done + L"\\r2.result.json");
+  expect(r2.find("\"cancelled\": true") != std::string::npos && r2.find("\"job_id\": \"r2\"") != std::string::npos,
+         "a broken recovered job still gets a cancelled result");
+  expect(read_bytes_or_empty(dirs.done + L"\\r3.result.json") == "{\"keep\": true}", "a result already in done is kept");
+  expect(file_exists(dirs.queue + L"\\q1.ini"), "recovery does not touch queue");
+  expect(recover_running(dirs, L"x").ids.empty(), "a clean running is nothing to recover");
+
+  // The queue is read again before each job: a job added mid-run is found.
+  DeleteFileW((dirs.queue + L"\\q1.ini").c_str());
+  expect(write_bytes(dirs.queue + L"\\n1.ini", "[job]\nid=n1\n") && write_bytes(dirs.queue + L"\\n2.ini", "[job]\nid=n2\n"), "queue n1 and n2");
+  std::set<std::wstring> seen;
+  QueueItem item;
+  std::size_t left = 0;
+  expect(next_queue_item(dirs.queue, seen, item, &left) && item.id == L"n1" && left == 2, "the first pass takes n1 of two");
+  seen.insert(item.id);
+  expect(claim_next(dirs, L"n1", error), "n1 is claimed");
+  expect(write_bytes(dirs.queue + L"\\n0.ini", "[job]\nid=n0\n") && write_bytes(dirs.queue + L"\\n3.ini", "[job]\nid=n3\n"),
+         "Python queues n0 and n3 while n1 records");
+  expect(next_queue_item(dirs.queue, seen, item, &left) && item.id == L"n0" && left == 3, "the next pass finds n0, filename first, of three");
+  seen.insert(L"n0");
+  claim_next(dirs, L"n0", error);
+  expect(write_bytes(dirs.queue + L"\\n1.ini", "[job]\nid=n1\n"), "n1 appears in queue again");
+  expect(next_queue_item(dirs.queue, seen, item, &left) && item.id == L"n2" && left == 2, "an id this run took is not taken twice");
+  seen.insert(L"n2");
+  seen.insert(L"n3");
+  expect(!next_queue_item(dirs.queue, seen, item, &left) && left == 0, "nothing new: the batch ends");
+
+  // polaris-cam.ini through the profile API: ANSI (the system code page) and
+  // UTF-16, read key by key and never written.
+  const std::wstring usercfg_wide = L"C:\\Users\\\u6E2C\u8A66\\UserCfg.opt";
+  BOOL lossy = FALSE;
+  char ansi[512]{};
+  const int ansi_n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, usercfg_wide.c_str(), -1, ansi, sizeof(ansi), nullptr, &lossy);
+  if (ansi_n > 0 && !lossy) {
+    const std::string ansi_ini = std::string("[motion]\r\nusercfg=") + ansi + "\r\nseconds=7\r\n";
+    const std::wstring ansi_path = root + L"\\ansi.ini";
+    expect(write_bytes(ansi_path, ansi_ini), "write an ANSI ini with a Chinese usercfg path");
+    const FILETIME before = write_time(ansi_path);
+    MotionTable from_ansi;
+    expect(load_base_motion(ansi_path, from_ansi, error), "the ANSI ini loads");
+    expect(from_ansi.get(L"usercfg") == usercfg_wide && from_ansi.get(L"seconds") == L"7", "an ANSI Chinese usercfg path reads back exactly");
+    const FILETIME after = write_time(ansi_path);
+    expect(read_bytes_or_empty(ansi_path) == ansi_ini && CompareFileTime(&before, &after) == 0, "loading the ANSI ini does not rewrite it");
+  } else {
+    std::printf("  (skipped: the system code page cannot hold the Chinese test path)\n");
+  }
+  const std::wstring profile = root + L"\\profile-cjk.ini";
+  std::string utf16_bytes("\xFF\xFE", 2);
+  const std::wstring utf16_text = L"[motion]\r\nusercfg=" + usercfg_wide + L"\r\nmove=\"1,2,3\"\r\n[other]\r\nseconds=99\r\n";
+  for (wchar_t ch : utf16_text) {
+    utf16_bytes.push_back(static_cast<char>(ch & 0xFF));
+    utf16_bytes.push_back(static_cast<char>((ch >> 8) & 0xFF));
+  }
+  expect(write_bytes(profile, utf16_bytes), "write a UTF-16 ini with a Chinese usercfg path");
+  const FILETIME before = write_time(profile);
+  MotionTable from_profile;
+  expect(load_base_motion(profile, from_profile, error), "the UTF-16 profile ini loads");
+  expect(from_profile.get(L"usercfg") == usercfg_wide && from_profile.get(L"move") == L"1,2,3" && from_profile.get(L"seconds") == L"5",
+         "UTF-16 usercfg reads back, quotes come off, other sections stay out");
+  const FILETIME after = write_time(profile);
+  expect(read_bytes_or_empty(profile) == utf16_bytes && CompareFileTime(&before, &after) == 0, "loading the UTF-16 ini does not rewrite it");
+  MotionTable missing;
+  expect(load_base_motion(root + L"\\no-such.ini", missing, error) && missing.get(L"seconds") == L"5" &&
+             !file_exists(root + L"\\no-such.ini"),
+         "a missing ini is the defaults and is not created");
+}
+// A mark as polaris-cam.ini keeps it (記下起點 writes these seven numbers):
+// read back by ini_numbers to the very same CameraData.
+std::wstring mark_text(const CameraData& d) {
+  wchar_t text[320];
+  std::swprintf(text, 320, L"%.17g,%.17g,%.17g,%.9g,%.9g,%.9g,%.17g", d.position[0], d.position[1], d.position[2], double{d.pbh[0]},
+                double{d.pbh[1]}, double{d.pbh[2]}, d.fov);
+  return text;
+}
+// What a refused read said, when a check that wanted it read fails.
+void say_why(bool ok, const std::wstring& why) {
+  if (!ok && !why.empty())
+    std::printf("      (%s)\n", polaris_cam::motion::batch::wide_to_utf8(why).c_str());
+}
+bool same_mark(const CameraData& a, const CameraData& b) {
+  return std::memcmp(a.position, b.position, sizeof(a.position)) == 0 && std::memcmp(a.pbh, b.pbh, sizeof(a.pbh)) == 0 && a.fov == b.fov &&
+         a.position_referential == b.position_referential && a.rotation_referential == b.rotation_referential;
+}
+// A queue job as the Python scheduler writes it: UTF-8 with a BOM, CRLF.
+std::string queue_job(const std::wstring& id, const std::vector<std::pair<std::wstring, std::wstring>>& motion) {
+  using polaris_cam::motion::batch::wide_to_utf8;
+  std::string text = "\xEF\xBB\xBF[job]\r\nid=" + wide_to_utf8(id) + "\r\nbatch_id=b12\r\nlabel=" + wide_to_utf8(L"\u7E5E\u5708 " + id) +
+                     "\r\nattempt=1\r\nskip_confirm_dialog=1\r\n\r\n[motion]\r\n";
+  for (const auto& [key, value] : motion)
+    text += wide_to_utf8(key) + "=" + wide_to_utf8(value) + "\r\n";
+  return text;
+}
+// 0.3.12's paths through the batch queue: a job's path=orbit and path=curve
+// (with their marks and keys) read from its UTF-8 queue file over
+// polaris-cam.ini, as 運動控制測試 reads the ini (read_take), then planned;
+// the base filling what the job leaves out, and the base never written.
+void verify_batch_paths(const std::wstring& root) {
+  using polaris_cam::motion::batch::BatchDirs;
+  using polaris_cam::motion::batch::Job;
+  using polaris_cam::motion::batch::MotionTable;
+  namespace batch = polaris_cam::motion::batch;
+  std::printf("-- batch queue: 0.3.12 orbit and curve jobs\n");
+  std::wstring error, why;
+
+  // Every key 運動控制測試 reads is a job's to name, with the same defaults.
+  bool known = true;
+  for (const wchar_t* key : {L"path", L"orbit_from", L"target", L"target_mark", L"target_mark_world", L"orbit_sweep", L"orbit_rise",
+                             L"orbit_widen", L"orbit_look", L"orbit_roll", L"curve", L"curve_look"})
+    known = known && batch::known_motion_key(key);
+  for (unsigned n = 1; n <= MaximumKeys; ++n)
+    known = known && batch::known_motion_key(curve_key(n)) && batch::known_motion_key(curve_key(n, true));
+  expect(known,
+         "B12-1 every 0.3.12 [motion] key is a job's to name (orbit_*, target, target_mark(_world), curve, curve_look, "
+         "key1..key16(_world))");
+  expect(!batch::known_motion_key(L"key0") && !batch::known_motion_key(L"key17") && !batch::known_motion_key(L"key01") &&
+             !batch::known_motion_key(L"key1_worlds") && !batch::known_motion_key(L"key") && !batch::known_motion_key(L"keys") &&
+             !batch::known_motion_key(L"key1world") && !batch::known_motion_key(L"target_world"),
+         "B12-1 and names that are none of them are not (key0, key17, key01, target_world: 0.3.12 says target_mark_world)");
+  const MotionTable defaults = batch::default_motion();
+  bool same_defaults = true;
+  for (const auto& entry : MotionKeyDefaults)
+    same_defaults = same_defaults && defaults.get(entry.key) == entry.value;
+  expect(same_defaults && defaults.get(L"orbit_sweep") == L"90" && defaults.get(L"orbit_look") == L"frame" &&
+             defaults.get(L"orbit_from") == L"start" && defaults.get(L"orbit_roll") == L"keep" && defaults.get(L"target") == L"0,0,0" &&
+             defaults.get(L"curve") == L"catmull" && defaults.get(L"curve_look") == L"keys" && defaults.values.count(L"key1") == 0,
+         "B12-1 a job's defaults are the window's (one table), and a curve key has none");
+
+  // The user's polaris-cam.ini, as the window writes it: the profile API.
+  const Convention c;
+  const double start_pose[PoseValues]{-4, 2.5, -18, -3, 15, 0, 0.85}, end_pose[PoseValues]{6, 3, -9, 2, -20, 0, 0.7};
+  const double target_pose[PoseValues]{0, 1.5, 8, 0, 0, 0, 0.8};
+  const double keys[6][PoseValues]{{0, 2, 0, 0, 0, 0, 0.9},     {4, 2.5, 6, 3, 20, 0, 0.8},  {5, 3, 15, -2, 40, 5, 0.7},
+                                   {-2, 3, 22, 0, 60, 0, 0.7},  {-6, 2, 30, 4, 80, -3, 0.9}, {-9, 2, 38, 2, 95, 0, 0.9}};
+  const CameraData start_mark_data = mark_of(start_pose, c), end_mark_data = mark_of(end_pose, c), target_data = mark_of(target_pose, c);
+  const std::wstring base_path = root + L"\\paths-polaris-cam.ini";
+  bool wrote = WritePrivateProfileStringW(L"motion", L"seconds", L"6", base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"camera", L"2", base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"path", L"mount", base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"orbit_look", L"fixed", base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"curve_look", L"tangent", base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"start", mark_text(start_mark_data).c_str(), base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"start_world", L"24.1,121.2,30.5", base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"end", mark_text(end_mark_data).c_str(), base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"end_world", L"24.2,121.3,31.5", base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"target_mark", mark_text(target_data).c_str(), base_path.c_str()) &&
+               WritePrivateProfileStringW(L"motion", L"target_mark_world", L"24.3,121.4,32.5", base_path.c_str());
+  for (unsigned i = 0; i < 6; ++i)
+    wrote = wrote &&
+            WritePrivateProfileStringW(L"motion", curve_key(i + 1).c_str(), mark_text(mark_of(keys[i], c)).c_str(), base_path.c_str()) &&
+            WritePrivateProfileStringW(L"motion", curve_key(i + 1, true).c_str(), (L"25," + std::to_wstring(i) + L",40").c_str(),
+                                       base_path.c_str());
+  WritePrivateProfileStringW(nullptr, nullptr, nullptr, base_path.c_str());
+  expect(wrote, "B12-2 a polaris-cam.ini with marks, a target and six curve keys, written the way the window writes it");
+  std::string base_before;
+  batch::read_file(base_path, base_before, error);
+  const FILETIME base_time = write_time(base_path);
+  MotionTable base;
+  expect(batch::load_base_motion(base_path, base, error) && base.get(L"key6") == mark_text(mark_of(keys[5], c)) &&
+             base.get(L"key6_world") == L"25,5,40" && base.get(L"key7").empty() && base.get(L"target_mark") == mark_text(target_data) &&
+             base.get(L"orbit_look") == L"fixed" && base.get(L"orbit_sweep") == L"90" && base.get(L"seconds") == L"6",
+         "B12-2 load_base_motion reads the curve keys, the target and 0.3.12's words, and fills the rest with defaults");
+
+  std::array<std::array<double, 6>, 4> mounts{};
+  mounts[0] = {1, 2, -20, 0, 10, 0.9};
+  mounts[1] = {0, 1.5, -10, 0, 0, 0.85};
+  const BatchDirs dirs = batch::batch_dirs(root + L"\\motion-paths");
+  expect(batch::ensure_dirs(dirs), "B12-2 a queue for 0.3.12's jobs");
+  // As the window takes a job: claimed into running\, read, its [motion] over the base, read as a take.
+  const auto take_job = [&](const std::wstring& id, const std::vector<std::pair<std::wstring, std::wstring>>& motion, TakeSettings& take,
+                            TakeRead& read, std::wstring& said) {
+    std::wstring problem;
+    Job job;
+    if (!write_bytes(dirs.queue + L"\\" + id + L".ini", queue_job(id, motion)) || !batch::claim_next(dirs, id, problem) ||
+        !batch::load_job_file(dirs.running + L"\\" + id + L".ini", job, problem) || job.id != id) {
+      said = L"not loaded: " + problem;
+      return false;
+    }
+    batch::JobResult result;
+    result.job_id = id;
+    batch::complete_job(dirs, id, result, problem);
+    const MotionTable merged = batch::overlay_motion(base, job.motion);
+    return batch::read_job_take(merged, mounts.data(), static_cast<unsigned>(mounts.size()), 0, take, read, said);
+  };
+  TakeSettings take;
+  TakeRead read;
+  Path path;
+  {
+    // An orbit from the camera's mount around numbers: the job's words, the base's seconds and camera.
+    const bool got = take_job(L"orbit-01",
+                              {{L"path", L"orbit"},
+                               {L"orbit_from", L"mount"},
+                               {L"target", L"0,1.5,10"},
+                               {L"orbit_sweep", L"-120"},
+                               {L"orbit_rise", L"1.5"},
+                               {L"orbit_widen", L"2"},
+                               {L"orbit_look", L"center"},
+                               {L"orbit_roll", L"keep"},
+                               {L"zoom", L"1.25"}},
+                              take, read, why);
+    say_why(got, why);
+    const double mount_pose[PoseValues]{0, 1.5, -10, 0, 0, 0, 0.85};
+    expect(got && read.choice == path_choice_orbit && take.kind == path_orbit && !take.orbit_from_mark && take.orbit_sweep == -120 &&
+               take.orbit_rise == 1.5 && take.orbit_widen == 2 && take.orbit_look == orbit_center && take.orbit_roll_keep &&
+               take.target_from == target_numbers && take.target[0] == 0 && take.target[1] == 1.5 && take.target[2] == 10 &&
+               take.zoom == 1.25,
+           "B12-3 a queue job's path=orbit is read from its UTF-8 file: orbit_from, target, sweep, rise, widen, orbit_look, "
+           "orbit_roll, zoom");
+    expect(got && take.seconds == 6 && take.fps == 30 && take.height == 1080 && read.feed == 1 &&
+               std::memcmp(take.from, mount_pose, sizeof(mount_pose)) == 0,
+           "B12-3 what the job leaves out is the base's (seconds, camera=2's mount) or the default (fps, height)");
+    const bool planned = got && plan_take(take, path, why);
+    say_why(planned, why);
+    const std::string json = planned ? path_json(path, take) : std::string();
+    expect(planned && path.kind == path_orbit && close_to(path.orbit.sweep, -120) &&
+               json.find("\"kind\": \"orbit\"") != std::string::npos &&
+               json.find("\"look\": \"center\"") != std::string::npos && json.find("\"from\": \"mount\"") != std::string::npos,
+           "B12-3 and plan_take plans it: an orbit, its .json path as a single take's");
+  }
+  {
+    // An orbit from the base's marked start around its marked target: the job names neither.
+    const bool got = take_job(L"orbit-02", {{L"path", L"orbit"}, {L"target", L"mark"}, {L"orbit_look", L"frame"}, {L"orbit_sweep", L"75"}},
+                              take, read, why);
+    say_why(got, why);
+    expect(got && take.kind == path_orbit && take.orbit_from_mark && same_mark(take.from_data, start_mark_data) && take.from_world_ok &&
+               take.from_world[0] == 24.1 && take.target_from == target_mark && same_mark(take.target_data, target_data) &&
+               take.target_world_ok && take.target_world[2] == 32.5 && take.orbit_look == orbit_frame,
+           "B12-4 path=orbit with orbit_from left out (start) and target=mark: the base's start and target, with their world places");
+    expect(got && plan_take(take, path, why) && path.kind == path_orbit && start_mark(take) == &take.from_data,
+           "B12-4 planned, and its first picture compared with the marked start (frame)");
+  }
+  {
+    // A curve of the job's own four keys over the base's six.
+    std::vector<std::pair<std::wstring, std::wstring>> motion{
+        {L"path", L"curve"}, {L"curve", L"catmull"}, {L"curve_look", L"target"}, {L"target", L"ahead:60"}};
+    for (unsigned i = 0; i < 4; ++i) {
+      motion.push_back({curve_key(i + 1), mark_text(mark_of(keys[i], c))});
+      if (i < 3)
+        motion.push_back({curve_key(i + 1, true), L"26," + std::to_wstring(i) + L",41"});
+    }
+    const bool got = take_job(L"curve-01", motion, take, read, why);
+    say_why(got, why);
+    bool keys_same = got && take.keys_data.size() == 4 && take.keys_world.size() == 4 && take.keys_world_ok.size() == 4;
+    for (unsigned i = 0; keys_same && i < 4; ++i)
+      keys_same = same_mark(take.keys_data[i], mark_of(keys[i], c)) && take.keys_world_ok[i] == (i < 3 ? 1 : 0) &&
+                  (i == 3 || take.keys_world[i][1] == static_cast<double>(i));
+    expect(got && read.choice == path_choice_curve && take.kind == path_curve && take.curve_kind == curve_catmull_rom &&
+               take.curve_look == curve_target && take.target_from == target_ahead && take.target_ahead == 60,
+           "B12-5 a queue job's path=curve is read: curve, curve_look=target, target=ahead:60");
+    expect(keys_same,
+           "B12-5 its key1..key4 are the job's alone: not the base's six, and key4 without a _world is not given key4's of the base");
+    const bool planned = got && plan_take(take, path, why);
+    say_why(planned, why);
+    const std::string json = planned ? path_json(path, take) : std::string();
+    expect(planned && path.kind == path_curve && path.curve.count == 4 && json.find("\"kind\": \"curve\"") != std::string::npos &&
+               json.find("\"look\": \"target\"") != std::string::npos && json.find("\"target_from\": \"ahead\"") != std::string::npos,
+           "B12-5 and plan_take plans a curve through four keys, its .json path as a single take's");
+  }
+  {
+    // A Bézier curve, the camera along its way.
+    std::vector<std::pair<std::wstring, std::wstring>> motion{{L"path", L"curve"}, {L"curve", L"bezier"}, {L"curve_look", L"tangent"}};
+    for (unsigned i = 0; i < 4; ++i)
+      motion.push_back({curve_key(i + 1), mark_text(mark_of(keys[i], c))});
+    const bool got = take_job(L"curve-02", motion, take, read, why);
+    say_why(got, why);
+    expect(got && take.curve_kind == curve_bezier && take.curve_look == curve_tangent && take.keys_data.size() == 4 &&
+               plan_take(take, path, why) && path.kind == path_curve && path.curve.kind == curve_bezier,
+           "B12-6 path=curve, curve=bezier, curve_look=tangent with four keys: read and planned");
+  }
+  {
+    // A curve job that names no key: the base's keys, and the base's curve_look.
+    const bool got = take_job(L"curve-03", {{L"path", L"curve"}}, take, read, why);
+    say_why(got, why);
+    expect(got && take.keys_data.size() == 6 && same_mark(take.keys_data[5], mark_of(keys[5], c)) && take.keys_world_ok[5] == 1 &&
+               take.keys_world[5][1] == 5 && take.curve_look == curve_tangent,
+           "B12-7 path=curve naming no key: the base's six keys with their world places, and its curve_look");
+    expect(got && plan_take(take, path, why) && path.curve.count == 6, "B12-7 planned through six");
+  }
+  {
+    // What a job must not get through.
+    using Pairs = std::vector<std::pair<std::wstring, std::wstring>>;
+    const auto refused = [&](const std::wstring& id, const Pairs& motion, const wchar_t* says) {
+      TakeSettings t;
+      TakeRead r;
+      std::wstring w;
+      return !take_job(id, motion, t, r, w) && w.find(says) != std::wstring::npos;
+    };
+    TakeSettings t;
+    TakeRead r;
+    std::wstring w;
+    expect(!take_job(L"bad-01", {{L"path", L"spiral"}}, t, r, w) && r.unknown_path && w.find(L"path=spiral") != std::wstring::npos &&
+               t.kind == path_line && !t.marks,
+           "B12-8 path=spiral is refused, never taken for a line from the mount");
+    expect(refused(L"bad-02", {{L"path", L"orbit"}, {L"orbit_look", L"sideways"}}, L"orbit_look") &&
+               refused(L"bad-03", {{L"path", L"orbit"}, {L"orbit_sweep", L"nan"}}, L"orbit_sweep") &&
+               refused(L"bad-04", {{L"path", L"orbit"}, {L"orbit_roll", L"tilt"}}, L"orbit_roll") &&
+               refused(L"bad-05", {{L"path", L"orbit"}, {L"orbit_from", L"there"}}, L"orbit_from") &&
+               refused(L"bad-06", {{L"path", L"orbit"}, {L"target", L"1,2"}}, L"target"),
+           "B12-8 an orbit's words a single take refuses are refused the same way");
+    expect(refused(L"bad-07", {{L"path", L"curve"}, {L"curve", L"nurbs"}}, L"curve（catmull 或 bezier）") &&
+               refused(L"bad-08", {{L"path", L"curve"}, {L"curve_look", L"up"}}, L"curve_look") &&
+               refused(L"bad-09", {{L"path", L"curve"}, {L"curve_look", L"target"}, {L"target", L"ahead:x"}}, L"target"),
+           "B12-8 a curve's words too");
+    expect(refused(L"bad-10", {{L"path", L"curve"}, {L"key1", mark_text(mark_of(keys[0], c))}, {L"key2", mark_text(mark_of(keys[1], c))}},
+                   L"只有 2 個關鍵點") &&
+               refused(L"bad-11",
+                       {{L"path", L"curve"},
+                        {L"key1", mark_text(mark_of(keys[0], c))},
+                        {L"key2", mark_text(mark_of(keys[1], c))},
+                        {L"key4", mark_text(mark_of(keys[3], c))}},
+                       L"只有 2 個關鍵點") &&
+               refused(L"bad-12", {{L"path", L"curve"}, {L"key1", L"1,2,3"}}, L"只有 0 個關鍵點"),
+           "B12-8 a job's keys are its curve: two keys, a gap, or a key that is not seven numbers are not filled from the base");
+    expect(refused(L"bad-13", {{L"path", L"orbit"}, {L"start", L""}}, L"起點還沒有記下") &&
+               refused(L"bad-14", {{L"path", L"orbit"}, {L"target", L"mark"}, {L"target_mark", L"0,0"}}, L"目標點還沒有記下") &&
+               refused(L"bad-15", {{L"path", L"marks"}, {L"end", L"x"}}, L"起點或終點還沒有記下"),
+           "B12-8 a mark the job empties or breaks is missing, not the base's");
+    expect(refused(L"bad-16", {{L"path", L"orbit"}, {L"seconds", L"1e999"}}, L"seconds") &&
+               refused(L"bad-17", {{L"path", L"curve"}, {L"zoom", L"0"}}, L"zoom 要大於 0"),
+           "B12-8 the numbers are checked before the path");
+  }
+  {
+    // A mark and its world place are one value.
+    const double moved_pose[PoseValues]{-5, 2.5, -17, -2, 14, 0, 0.84};
+    const CameraData moved = mark_of(moved_pose, c);
+    const bool got = take_job(L"marks-01", {{L"path", L"marks"}, {L"start", mark_text(moved)}}, take, read, why);
+    say_why(got, why);
+    expect(got && take.marks && same_mark(take.from_data, moved) && !take.from_world_ok && take.to_world_ok && take.to_world[2] == 31.5,
+           "B12-9 a job's start without start_world does not keep the base's start_world (the end keeps its own)");
+  }
+  {
+    // A line from the mount: 0.3.10's arithmetic, bit for bit, and its every picture.
+    const bool got = take_job(L"line-01", {{L"path", L"mount"}, {L"camera", L"1"}, {L"move", L"1.25,-0.5,3"}, {L"turn", L"4,-175,6"},
+                                           {L"zoom", L"1.5"}, {L"ease", L"0"}},
+                              take, read, why);
+    say_why(got, why);
+    const auto& m = mounts[0];
+    double from[PoseValues]{m[0], m[1], m[2], m[3], m[4], 0, m[5]}, to[PoseValues];
+    std::copy(from, from + PoseValues, to);
+    const double move[3]{1.25, -0.5, 3}, turn[3]{4, -175, 6};
+    for (unsigned i = 0; i < 3; ++i) {
+      to[pose_right + i] += move[i];
+      to[pose_pitch + i] += turn[i];
+    }
+    to[pose_yaw] = wrap180(to[pose_yaw]);
+    to[pose_fov] = from[pose_fov] / 1.5;
+    expect(got && take.kind == path_line && !take.marks && std::memcmp(take.from, from, sizeof(from)) == 0 &&
+               std::memcmp(take.to, to, sizeof(to)) == 0 && take.ease == ease_linear,
+           "B12-10 a batch job's path=mount line is 0.3.10's from and to, bit for bit");
+    bool same = got && plan_take(take, path, why) && path.kind == path_line;
+    for (std::uint32_t k = 0; same && k < path_pictures(path); ++k) {
+      double now[PoseValues], before[PoseValues];
+      std::uint32_t phase_now = 99, phase_before = 98;
+      pose_at(path, k, now, phase_now);
+      line_pose_before(path, k, before, phase_before);
+      same = phase_now == phase_before && std::memcmp(now, before, sizeof(now)) == 0;
+    }
+    expect(same, "B12-10 and its every picture is 0.3.10's, bit for bit");
+    const bool marks = take_job(L"line-02", {{L"path", L"marks"}}, take, read, why) && take.marks && plan_take(take, path, why);
+    double named[PoseValues];
+    pose_of(start_mark_data, Convention{}, named);
+    bool ends = marks && std::memcmp(named, path.from, sizeof(named)) == 0;
+    pose_of(end_mark_data, Convention{}, named);
+    ends = ends && std::memcmp(named, path.to, sizeof(named)) == 0;
+    expect(ends && take.from_world_ok && take.to_world_ok, "B12-10 a path=marks job between the base's marks: its ends pose_of the marks");
+  }
+  std::string base_after;
+  batch::read_file(base_path, base_after, error);
+  const FILETIME base_time_after = write_time(base_path);
+  expect(!base_before.empty() && base_after == base_before && CompareFileTime(&base_time, &base_time_after) == 0,
+         "B12-11 none of it wrote polaris-cam.ini (its bytes and time are as they were)");
+  expect(!file_exists(dirs.running + L"\\orbit-01.ini") && file_exists(dirs.done + L"\\curve-01.ini"), "B12-11 each job went to done");
+}
+void verify_batch() {
+  std::printf("-- batch queue\n");
+  using namespace polaris_cam::motion::batch;
+  expect(!job_id_safe(L""), "empty job id rejected");
+  expect(!job_id_safe(L".."), "job id .. rejected");
+  expect(!job_id_safe(L"a/b"), "job id with a slash rejected");
+  expect(!job_id_safe(L"a\\b"), "job id with a backslash rejected");
+  expect(!job_id_safe(L"shot..01"), "job id containing .. rejected");
+  expect(!job_id_safe(L"bad:id"), "job id with a colon rejected");
+  expect(job_id_safe(L"20261217-072000-shot01"), "a plain job id accepted");
+  // The same rule as Python's SAFE_ID: ^[A-Za-z0-9][A-Za-z0-9._-]*$, no "..", no trailing dot, 120 at most.
+  expect(job_id_safe(L"A.b_c-1") && job_id_safe(L"9") && job_id_safe(L"retake.2_x-y"), "SAFE_ID characters accepted");
+  expect(!job_id_safe(L"a b") && !job_id_safe(L" a") && !job_id_safe(L"a ") && !job_id_safe(L"a\tb"), "job id with whitespace rejected");
+  expect(!job_id_safe(L"\u93E1\u982D01") && !job_id_safe(L"shot\u00E9"), "job id with non-ASCII text rejected");
+  expect(!job_id_safe(L"_a") && !job_id_safe(L"-a") && !job_id_safe(L".a") && !job_id_safe(L"."), "job id must start with a letter or digit");
+  expect(!job_id_safe(L"a.") && !job_id_safe(L"a+b") && !job_id_safe(L"a@b") && !job_id_safe(L"a,b"), "trailing dot and other punctuation rejected");
+  expect(job_id_safe(std::wstring(120, L'a')) && !job_id_safe(std::wstring(121, L'a')), "job id is at most 120 characters");
+
+  wchar_t temp[MAX_PATH]{};
+  GetTempPathW(MAX_PATH, temp);
+  const std::wstring root = std::wstring(temp) + L"polaris-cam-batch-selftest-" + std::to_wstring(GetCurrentProcessId());
+  remove_tree(root);
+  const BatchDirs dirs = batch_dirs(root + L"\\motion");
+  expect(ensure_dirs(dirs), "batch directories are created");
+  const DWORD queue_attr = GetFileAttributesW(dirs.queue.c_str());
+  expect(queue_attr != INVALID_FILE_ATTRIBUTES && (queue_attr & FILE_ATTRIBUTE_DIRECTORY) != 0, "queue directory exists");
+
+  expect(write_bytes(dirs.queue + L"\\b.ini", "[job]\nid=b\n"), "write b.ini");
+  expect(write_bytes(dirs.queue + L"\\a.ini", "[job]\nid=a\n"), "write a.ini");
+  expect(write_bytes(dirs.queue + L"\\10.ini", "[job]\nid=10\n"), "write 10.ini");
+  expect(write_bytes(dirs.queue + L"\\2.ini", "[job]\nid=2\n"), "write 2.ini");
+  expect(write_bytes(dirs.queue + L"\\c.tmp", "ignore"), "write c.tmp");
+  expect(write_bytes(dirs.queue + L"\\note.txt", "ignore"), "write note.txt");
+  expect(write_bytes(dirs.queue + L"\\e.ini.tmp", "[job]\nid=e\n"), "write e.ini.tmp");
+  expect(write_bytes(dirs.queue + L"\\bad..id.ini", "[job]\nid=bad..id\n"), "write an unsafe ini");
+  const auto queued = scan_queue(dirs.queue);
+  expect(queued.size() == 4, "scan keeps four ini files");
+  expect(queued.size() == 4 && queued[0].name == L"10.ini" && queued[1].name == L"2.ini" && queued[2].name == L"a.ini" &&
+             queued[3].name == L"b.ini",
+         "queue is lexicographical and skips tmp and unsafe names");
+  expect(file_exists(dirs.queue + L"\\bad..id.ini"), "an unsafe ini is left in place");
+
+  std::wstring error;
+  expect(!claim_job(dirs, L"..\\..\\outside", error), "claim rejects a path");
+  expect(!file_exists(root + L"\\outside.ini"), "claim did not write outside the batch");
+  expect(!complete_job(dirs, L"..\\evil", JobResult{}, error), "complete rejects a path");
+
+  const std::string base_text = "[motion]\r\nseconds=9\r\ncamera=2\r\nmove=1,2,3\r\nground=12\r\n";
+  const std::wstring base_path = root + L"\\polaris-cam.ini";
+  expect(write_bytes(base_path, base_text), "write the base ini");
+  std::string base_before;
+  expect(polaris_cam::motion::batch::read_file(base_path, base_before, error) && base_before == base_text, "base ini bytes were stored");
+  MotionTable base;
+  expect(load_base_motion(base_path, base, error), "base ini loads");
+  const std::string job_text =
+      "[job]\r\nid=job-a\r\nbatch_id=batch-1\r\nlabel=" + wide_to_utf8(L"\u76F4\u7DDA") +
+      "\r\nattempt=2\r\nskip_confirm_dialog=1\r\n\r\n[motion]\r\nfps=24\r\nseconds=4\r\nnot_a_key=5\r\n";
+  IniSections job_ini;
+  expect(parse_ini(job_text, job_ini, error), "job ini parses");
+  Job job;
+  expect(job_from_sections(job_ini, job, error), "job section parses");
+  expect(job.id == L"job-a" && job.batch_id == L"batch-1" && job.label == L"\u76F4\u7DDA" && job.attempt == 2 && job.skip_confirm_dialog,
+         "job fields, including a utf-8 label");
+  expect(job.motion.count(L"not_a_key") == 0 && job.motion[L"fps"] == L"24" && job.motion[L"seconds"] == L"4",
+         "only known motion keys are kept");
+  const MotionTable merged = overlay_motion(base, job.motion);
+  expect(merged.get(L"seconds") == L"4", "job seconds override the base");
+  expect(merged.get(L"camera") == L"2" && merged.get(L"move") == L"1,2,3" && merged.get(L"ground") == L"12",
+         "keys the job omits stay on the base values");
+  expect(merged.get(L"fps") == L"24" && merged.get(L"height") == L"1080" && merged.get(L"zoom") == L"1",
+         "a missing key falls back to the built-in default");
+  expect(merged.values.count(L"not_a_key") == 0, "an unknown key is not merged");
+  const auto numbers = read_motion_numbers(merged);
+  expect(numbers.ok && numbers.seconds == 4 && numbers.fps == 24 && numbers.camera == 2 && numbers.height == 1080, "merged numbers parse");
+  std::string base_after;
+  expect(polaris_cam::motion::batch::read_file(base_path, base_after, error) && base_after == base_before, "reading and merging does not rewrite the base ini");
+
+  const std::wstring profile_ini = root + L"\\profile.ini";
+  expect(WritePrivateProfileStringW(L"motion", L"seconds", L"11", profile_ini.c_str()) &&
+             WritePrivateProfileStringW(L"motion", L"camera", L"4", profile_ini.c_str()),
+         "write an ini the way the Win32 profile API does");
+  WritePrivateProfileStringW(nullptr, nullptr, nullptr, profile_ini.c_str());
+  std::string profile_before;
+  expect(polaris_cam::motion::batch::read_file(profile_ini, profile_before, error) && !profile_before.empty(),
+         "the profile API wrote an ini");
+  MotionTable from_profile;
+  expect(load_base_motion(profile_ini, from_profile, error), "a profile-API ini loads");
+  expect(from_profile.get(L"seconds") == L"11" && from_profile.get(L"camera") == L"4" && from_profile.get(L"height") == L"1080",
+         "profile-API keys override and the rest stay defaults");
+  std::string profile_after;
+  expect(polaris_cam::motion::batch::read_file(profile_ini, profile_after, error) && profile_after == profile_before,
+         "loading a profile-API ini does not rewrite it");
+
+  // A new profile-API file is often ANSI. UTF-16 is what that API writes once a
+  // file already has a BOM, so the decoder is checked against one written here.
+  const std::wstring utf16_text = L"[motion]\r\nseconds=11\r\ncamera=4\r\nground=\u5730\u9762\r\n";
+  std::string utf16_bytes;
+  utf16_bytes.push_back('\xFF');
+  utf16_bytes.push_back('\xFE');
+  for (wchar_t ch : utf16_text) {
+    utf16_bytes.push_back(static_cast<char>(ch & 0xFF));
+    utf16_bytes.push_back(static_cast<char>((ch >> 8) & 0xFF));
+  }
+  const std::wstring utf16 = root + L"\\utf16.ini";
+  expect(write_bytes(utf16, utf16_bytes), "write a UTF-16 LE ini");
+  MotionTable from_utf16;
+  expect(load_base_motion(utf16, from_utf16, error), "UTF-16 ini loads");
+  expect(from_utf16.get(L"seconds") == L"11" && from_utf16.get(L"camera") == L"4" && from_utf16.get(L"ground") == L"\u5730\u9762" &&
+             from_utf16.get(L"height") == L"1080",
+         "UTF-16 keys and text override, and the rest stay defaults");
+  std::string utf16_after;
+  expect(polaris_cam::motion::batch::read_file(utf16, utf16_after, error) && utf16_after == utf16_bytes,
+         "loading a UTF-16 ini does not rewrite it");
+
+  const auto stamp = local_iso8601();
+  expect(stamp.size() == 25 && stamp[4] == L'-' && stamp[7] == L'-' && stamp[10] == L'T' && stamp[13] == L':' && stamp[16] == L':' &&
+             (stamp[19] == L'+' || stamp[19] == L'-') && stamp[22] == L':',
+         "local timestamp has a numeric offset");
+
+  JobResult success;
+  success.job_id = L"20261217-072000-shot01";
+  success.batch_id = L"batch-20261217-072000";
+  success.label = L"taxi-straight-01";
+  success.attempt = 1;
+  success.ok = true;
+  success.cancelled = false;
+  success.started_at = L"2026-12-17T07:20:01+08:00";
+  success.finished_at = L"2026-12-17T07:20:45+08:00";
+  success.take_stem = L"take-20261217-072001";
+  success.take_json = L"C:\\Users\\\u6E2C\u8A66\\motion\\take-20261217-072001.json";
+  success.summary = L"\u9304\u597D\u4E86\uFF1A\"\u5F15\u865F\" \u8207\u53CD\u659C\u7DDA \\ \u4EE5\u53CA\n\u63DB\u884C";
+  const std::string success_json = result_json(success);
+  expect(success_json.find("\"schema\": 1") != std::string::npos && success_json.find("\"ok\": true") != std::string::npos &&
+             success_json.find("\"cancelled\": false") != std::string::npos,
+         "success result flags");
+  expect(success_json.find("\"take_stem\": \"take-20261217-072001\"") != std::string::npos, "success stem");
+  expect(success_json.find("\"take_json\": \"C:\\\\Users\\\\") != std::string::npos, "success path escapes backslashes");
+  expect(success_json.find(wide_to_utf8(L"\u6E2C\u8A66")) != std::string::npos, "success path keeps utf-8 text");
+  expect(success_json.find("\"failed_json\": null") != std::string::npos, "success failed_json is null");
+  const auto summary_at = success_json.rfind("\"summary\": ");
+  const auto summary_end = summary_at == std::string::npos ? std::string::npos : success_json.find('\n', summary_at);
+  const std::string summary_line =
+      summary_at == std::string::npos || summary_end == std::string::npos ? std::string() : success_json.substr(summary_at, summary_end - summary_at);
+  expect(summary_line.find("\\\"") != std::string::npos && summary_line.find("\\\\") != std::string::npos &&
+             summary_line.find("\\n") != std::string::npos,
+         "summary escapes quotes, backslashes and newlines");
+  expect(summary_line.find(wide_to_utf8(L"\u9304\u597D\u4E86")) != std::string::npos, "summary keeps utf-8 text");
+
+  JobResult failed;
+  failed.job_id = L"job-fail";
+  failed.batch_id = L"batch-1";
+  failed.label = L"fail";
+  failed.attempt = 3;
+  failed.ok = false;
+  failed.cancelled = false;
+  failed.started_at = success.started_at;
+  failed.finished_at = success.finished_at;
+  failed.failed_json = L"C:\\motion\\failed-1.json";
+  failed.summary = L"\u958B\u9304\u524D\u88AB\u62D2\u7D55";
+  const std::string failed_json = result_json(failed);
+  expect(failed_json.find("\"ok\": false") != std::string::npos && failed_json.find("\"cancelled\": false") != std::string::npos &&
+             failed_json.find("\"take_stem\": null") != std::string::npos && failed_json.find("\"take_json\": null") != std::string::npos &&
+             failed_json.find("\"failed_json\": \"C:\\\\motion\\\\failed-1.json\"") != std::string::npos,
+         "failure result leaves the take empty and keeps failed_json");
+
+  JobResult cancelled;
+  cancelled.job_id = L"job-cancel";
+  cancelled.batch_id = L"batch-1";
+  cancelled.label = L"cancel";
+  cancelled.attempt = 1;
+  cancelled.ok = false;
+  cancelled.cancelled = true;
+  cancelled.started_at = success.started_at;
+  cancelled.finished_at = success.finished_at;
+  cancelled.summary = L"stopped";
+  const std::string cancel_json = result_json(cancelled);
+  expect(cancel_json.find("\"ok\": false") != std::string::npos && cancel_json.find("\"cancelled\": true") != std::string::npos &&
+             cancel_json.find("\"take_stem\": null") != std::string::npos && cancel_json.find("\"take_json\": null") != std::string::npos &&
+             cancel_json.find("\"failed_json\": null") != std::string::npos,
+         "cancelled result has no take and no failed_json");
+
+  expect(write_bytes(dirs.queue + L"\\ok-job.ini", "[job]\nid=ok-job\n"), "queue the success job");
+  expect(claim_next(dirs, L"ok-job", error) && file_exists(dirs.running + L"\\ok-job.ini") && !file_exists(dirs.queue + L"\\ok-job.ini"),
+         "claim moves queue to running");
+  expect(complete_job(dirs, L"ok-job", success, error) && file_exists(dirs.done + L"\\ok-job.ini") &&
+             file_exists(dirs.done + L"\\ok-job.result.json") && !file_exists(dirs.running + L"\\ok-job.ini"),
+         "complete moves running to done and writes the result");
+  std::string written;
+  expect(polaris_cam::motion::batch::read_file(dirs.done + L"\\ok-job.result.json", written, error) && written == success_json && written[0] == '{',
+         "the result file is the escaped json");
+
+  expect(write_bytes(dirs.queue + L"\\job-fail.ini", "[job]\nid=job-fail\n"), "queue the failure job");
+  expect(claim_next(dirs, L"job-fail", error) && complete_job(dirs, L"job-fail", failed, error), "failure job reaches done");
+  expect(polaris_cam::motion::batch::read_file(dirs.done + L"\\job-fail.result.json", written, error) && written == failed_json, "failure json was stored");
+  expect(write_bytes(dirs.queue + L"\\job-cancel.ini", "[job]\nid=job-cancel\n"), "queue the cancelled job");
+  expect(claim_next(dirs, L"job-cancel", error) && complete_job(dirs, L"job-cancel", cancelled, error), "cancelled job reaches done");
+  expect(polaris_cam::motion::batch::read_file(dirs.done + L"\\job-cancel.result.json", written, error) && written == cancel_json, "cancelled json was stored");
+
+  expect(write_bytes(dirs.queue + L"\\j1.ini", "[job]\nid=j1\n"), "queue j1");
+  expect(write_bytes(dirs.queue + L"\\j2.ini", "[job]\nid=j2\n"), "queue j2");
+  expect(write_bytes(dirs.queue + L"\\j3.ini", "[job]\nid=j3\n"), "queue j3");
+  expect(claim_next(dirs, L"j1", error) && complete_job(dirs, L"j1", success, error), "j1 finishes before the stop flag");
+  expect(write_bytes(dirs.stop_flag, "stop"), "write stop.flag");
+  expect(stop_requested(dirs), "stop.flag is visible");
+  error.clear();
+  expect(!claim_next(dirs, L"j2", error) && error == L"stop.flag", "stop.flag refuses the next claim");
+  expect(file_exists(dirs.queue + L"\\j2.ini") && file_exists(dirs.queue + L"\\j3.ini") && !file_exists(dirs.running + L"\\j2.ini"),
+         "the rest of the queue stays queued");
+  verify_batch_hardening(root);
+  verify_batch_paths(root);
+  remove_tree(root);
+}
+
 int verify() {
   failures = 0;
   verify_path();
@@ -2146,6 +2894,7 @@ int verify() {
   verify_pictures();
   verify_level();
   verify_session();
+  verify_batch();
   return failures;
 }
 
@@ -2522,7 +3271,7 @@ struct StandIn::Impl {
     type.lpfnWndProc = game_proc;
     type.hInstance = GetModuleHandleW(nullptr);
     type.lpszClassName = L"PolarisCamStandInGame";
-    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
     RegisterClassW(&type);
     const DWORD style = options.popup ? WS_POPUP : WS_OVERLAPPEDWINDOW;
     RECT area{0, 0, static_cast<LONG>(options.width), static_cast<LONG>(options.height)};

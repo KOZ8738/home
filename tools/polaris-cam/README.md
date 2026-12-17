@@ -195,6 +195,26 @@ to wait for a read-back, default 3000) and `confirm_tries` (sends before the tak
 `orbit_rise` (`0`), `orbit_widen` (`0`), `orbit_look` (`frame`) and `orbit_roll` (`keep`); for a curve `curve`
 (`catmull`), `curve_look` (`keys`), `key1` ... `key16` and `key1_world` ... `key16_world`.
 
+The system menu's 運動控制：執行批次佇列（batch） runs every `batch\queue\<job_id>.ini` under the motion folder
+(`%LOCALAPPDATA%\Polaris Cam\motion`, or `motion` beside `POLARIS_CAM_SETTINGS`), in filename order, with about a
+second between takes and no dialog in between. A job's `[motion]` replaces only the keys it names; the viewer's copy
+of `polaris-cam.ini` is not rewritten. A job can name every key above, `path=orbit` and `path=curve` with theirs, and
+its take is read as 運動控制測試 reads the ini (`src/viewer/motion_settings.hpp`): an unknown `path` is refused, and an
+orbit's or a curve's words, marks and keys are checked the same way. A mark and its `_world` (`start`, `end`,
+`target_mark`) go together: a job that names one does not keep the ini's other. A job that names any of `key1` ...
+`key16` (or their `_world`) replaces the ini's whole curve, so four keys in a job are a curve of four; a job that names
+none uses the keys marked in the window. Each job moves `queue` → `running` → `done`, and `done\<job_id>.result.json`
+(`schema` 1) records the take path or the failure. `batch\stop.flag`, choosing the menu item again, or a ChasePlane /
+Frame Generation hard stop ends the batch and leaves whatever is still in `queue`. If any job does not set
+`skip_confirm_dialog=1`, the window asks once before the batch; when every job skips it but MSFS's `UserCfg.opt`
+cannot be read, it still warns once that Frame Generation is unchecked. The queue is read again before every job, so a
+job Python adds while the batch runs is recorded in the same batch. A job id follows the scheduler's `SAFE_ID`
+(`[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`, 120 characters at most). A queue file that is not UTF-8, has no `[job]`
+section or has a line that is not `key=value` ends in `done` with `ok: false` and is never recorded with the
+defaults. Each job's ini moves to `done` before its `result.json` is written; a result that cannot be stored stops
+the batch. Closing the window cancels the take that is recording and ends its job `cancelled`; a job a crash left in
+`running` is ended `cancelled` the next time a batch starts. One take from 運動控制測試 is unchanged.
+
 ## How a picture travels
 
 1. The bridge's worker reads the window's request from the shared block and, once the window has asked for the same
@@ -281,7 +301,10 @@ four bytes of the old message): the window never reads half of one and half of t
   block of its own.
 - 0.3.12: motion control can follow a smooth curve through 3 to 16 marked views (`path=curve`, "Motion control"
   above): centripetal Catmull-Rom or Bézier, one speed along it, `curve_look` keys, target or tangent from a ticked
-  submenu of the system menu. Lines and orbits are 0.3.11's bit for bit.
+  submenu of the system menu. Lines and orbits are 0.3.11's bit for bit. The system menu's 運動控制：執行批次佇列
+  （batch） records the jobs a scheduler puts in `batch\queue` one after another without a dialog between them, orbits
+  and curves included, each read as a single take is; a job a closed window or a crash leaves unfinished is ended
+  `cancelled`.
 - 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
   given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
   system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.

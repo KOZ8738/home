@@ -48,6 +48,10 @@
 #include "../src/viewer/replay_choice.hpp"
 #include "../src/viewer/waiting_status.hpp"
 #include "motion_selftest.hpp"
+// MSVC's rpcndr.h defines `small` as a macro. These tests use it as a name.
+#ifdef small
+#undef small
+#endif
 
 namespace {
 using taxi_camera::BroadcastOutput;

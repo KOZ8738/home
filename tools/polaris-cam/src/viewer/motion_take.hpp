@@ -47,6 +47,18 @@
 namespace polaris_cam::motion {
 enum class TakeState { idle, running, done, failed };
 
+// One take's files. Empty strings: nothing was written (a refusal before
+// recording, or a failure that could not write failed-*.json).
+struct TakeOutput {
+  std::wstring summary;
+  bool ok = false;
+  bool cancelled = false;
+  std::wstring folder;
+  std::wstring take_stem;
+  std::wstring take_json;
+  std::wstring failed_json;
+};
+
 class MotionTake {
  public:
   MotionTake();
@@ -64,7 +76,10 @@ class MotionTake {
   // A take has ended and take_result has not been asked yet.
   bool result_waiting() const;
   // Once after a take has ended: what it found (ok false: it failed), and the folder.
+  // The three-argument form is what a single take has always asked. TakeOutput
+  // is the same answer plus the files that were written, for a batch job.
   bool take_result(std::wstring& summary, bool& ok, std::wstring& folder);
+  bool take_result(TakeOutput& out);
 
  private:
   struct Work;
@@ -79,6 +94,8 @@ class MotionTake {
   std::thread thread_;
   mutable std::mutex mutex_;
   std::wstring progress_, summary_;
+  std::wstring take_stem_, take_json_, failed_json_;
+  bool cancelled_ = false;
   bool reported_ = true;
 };
 }  // namespace polaris_cam::motion

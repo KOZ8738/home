@@ -43,12 +43,18 @@ using std::min;
 #include "../shared/motion_link.hpp"
 #include "../shared/version.hpp"
 #include "camera_addons.hpp"
+#include "motion_batch.hpp"
+#include "motion_settings.hpp"
 #include "motion_take.hpp"
 #include "remote_stream.hpp"
 #include "replay_buffer.hpp"
 #include "replay_choice.hpp"
 #include "replay_server.hpp"
 #include "waiting_status.hpp"
+// MSVC's rpcndr.h defines `small` as char. This window uses that word as a name.
+#ifdef small
+#undef small
+#endif
 
 namespace {
 using namespace polaris_cam;
@@ -260,7 +266,11 @@ HMENU motion_orbit_look_menu = nullptr;
 constexpr UINT IdMotionKey = 0x12B0, IdMotionKeysClear = 0x12C0, IdMotionCurveKeys = 0x12D0, IdMotionCurveTarget = 0x12E0,
                IdMotionCurveTangent = 0x12F0;
 HMENU motion_curve_look_menu = nullptr;
+// A batch of takes from batch\queue (motion_batch.hpp). 0x1300: after the curve's 0x1230..0x12F0, the low four
+// bits Windows', below SC_SIZE (0xF000).
+constexpr UINT IdMotionBatch = 0x1300;
 constexpr UINT MotionMarked = WM_APP + 22;  // the simulator's camera has been read (or could not be)
+constexpr UINT MotionBatchDone = WM_APP + 23;  // a batch has ended: one summary is shown
 void motion_tick(std::uint64_t now);
 
 template <typename T>
@@ -2331,7 +2341,7 @@ LRESULT CALLBACK cell_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       app.drag_at = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       app.dragged = false;
       SetCapture(window);
-      SetCursor(LoadCursorW(nullptr, app.drag == 1 ? IDC_HAND : IDC_SIZEALL));
+      SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(app.drag == 1 ? IDC_HAND : IDC_SIZEALL)));
       return 0;
     case WM_MOUSEMOVE:
       if (app.drag && GetCapture() == window)
@@ -2362,7 +2372,7 @@ LRESULT CALLBACK cell_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     }
     case WM_SETCURSOR:
       if (LOWORD(lparam) == HTCLIENT) {
-        SetCursor(LoadCursorW(nullptr, app.drag == 2 ? IDC_SIZEALL : IDC_HAND));
+        SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(app.drag == 2 ? IDC_SIZEALL : IDC_HAND)));
         return TRUE;
       }
       return DefWindowProcW(window, message, wparam, lparam);
@@ -2424,38 +2434,9 @@ LRESULT CALLBACK output_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 }
 // --- motion control's feasibility test ----------------------------------------------
 // The ini's [motion], written with its defaults the first time so that it can
-// be found and changed: the start is the mount of a camera of the window's
-// (0 the one selected); the move in seconds, the end as the start moved
-// (metres along the aircraft's right, up, forward) and turned (degrees of
-// pitch, yaw, roll) and zoomed (the fov divided by it), in and out eased or
-// not, the holds before and after; the .mp4's pictures a second and its
-// height (never more than the game window has); which path (mount: from a
-// camera's mount by move, turn and zoom; marks: between start and end, the
-// simulator's own camera as it was read when 記下起點 and 記下終點 were chosen,
-// SimConnect's numbers, with where it said they were in the world); the turns the take measures
-// with before it records (degrees; 0: not that one); the pictures waited
-// after each pose (0: as measured); the ground's distance below the
-// aircraft's reference point when known (for Blender); whether the checklist
-// is shown first; and MSFS's UserCfg.opt, when it is not where it usually is.
-struct MotionIni {
-  const wchar_t* key;
-  const wchar_t* value;
-};
-constexpr MotionIni MotionDefaults[]{
-    {L"camera", L"0"}, {L"seconds", L"5"},    {L"move", L"0,0,3"}, {L"turn", L"0,0,0"},  {L"zoom", L"1"},     {L"ease", L"1"},
-    {L"lead", L"1"},   {L"tail", L"1"},       {L"fps", L"30"},     {L"height", L"1080"}, {L"slate", L"3"},    {L"slate_pitch", L"2"},
-    {L"slate_roll", L"3"},
-    {L"settle", L"0"}, {L"ground", L""},      {L"confirm", L"1"},  {L"usercfg", L""},    {L"path", L"mount"}, {L"start", L""},
-    {L"end", L""},     {L"start_world", L""}, {L"end_world", L""}, {L"confirm_pos", L"0.01"}, {L"confirm_deg", L"0.05"},
-    {L"confirm_fov", L"0.0005"}, {L"confirm_wait", L"3000"}, {L"confirm_tries", L"8"},
-    // path=orbit (docs/motion-curves-spec.md): around `target` (r,u,f metres, mark, or ahead:<metres>) from the
-    // marked start (or the camera's mount), `orbit_sweep` degrees (+ clockwise seen from above), rising and widening
-    // by so many metres, looking as `orbit_look` says, its roll kept or ending at `orbit_roll`; the fov by `zoom`.
-    {L"target", L"0,0,0"}, {L"target_mark", L""}, {L"target_mark_world", L""}, {L"orbit_from", L"start"}, {L"orbit_sweep", L"90"},
-    {L"orbit_rise", L"0"}, {L"orbit_widen", L"0"}, {L"orbit_look", L"frame"}, {L"orbit_roll", L"keep"},
-    // path=curve: through key1 .. key16 (marked with 加一個曲線關鍵點; written only when marked, so none are defaults),
-    // `curve` catmull or bezier, the camera looking as `curve_look` says (keys, target or tangent).
-    {L"curve", L"catmull"}, {L"curve_look", L"keys"}};
+// be found and changed. The keys, what each says and their defaults are
+// motion_settings.hpp's: one table with the batch's (motion_batch.hpp).
+constexpr const auto& MotionDefaults = motion::MotionKeyDefaults;
 std::wstring motion_value(const wchar_t* key) {
   const auto path = ini_path();
   wchar_t text[MAX_PATH + 1]{};
@@ -2471,23 +2452,7 @@ std::wstring motion_value(const wchar_t* key) {
 }
 // Numbers separated by commas; false unless there are `count` of them.
 bool motion_numbers(const wchar_t* key, double* out, unsigned count) {
-  const auto text = motion_value(key);
-  const wchar_t* at = text.c_str();
-  for (unsigned i = 0; i < count; ++i) {
-    wchar_t* end = nullptr;
-    out[i] = std::wcstod(at, &end);
-    if (end == at || !std::isfinite(out[i]))
-      return false;
-    at = end;
-    while (*at == L' ')
-      ++at;
-    if (i + 1 < count) {
-      if (*at != L',')
-        return false;
-      ++at;
-    }
-  }
-  return *at == 0;
+  return motion::ini_numbers(motion_value(key), out, count);
 }
 std::wstring motion_folder() {
   if (const DWORD length = GetEnvironmentVariableW(L"POLARIS_CAM_SETTINGS", nullptr, 0); length > 1) {
@@ -2504,10 +2469,10 @@ void motion_message(const std::wstring& text, UINT icon = MB_ICONWARNING) {
 }
 // MSFS 2024's own settings file, read and never written: the one given in
 // the ini, or the newer of the Steam and the Microsoft Store editions'.
-motion::SimulatorSettings simulator_settings(std::wstring& path) {
+motion::SimulatorSettings simulator_settings_in(const std::wstring& usercfg, std::wstring& path) {
   std::vector<std::wstring> candidates;
-  if (const auto given = motion_value(L"usercfg"); !given.empty()) {
-    candidates.push_back(given);
+  if (!usercfg.empty()) {
+    candidates.push_back(usercfg);
   } else {
     wchar_t folder[MAX_PATH]{};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, folder)))
@@ -2541,6 +2506,9 @@ motion::SimulatorSettings simulator_settings(std::wstring& path) {
     return {};
   text.resize(read);
   return motion::parse_simulator_settings(text);
+}
+motion::SimulatorSettings simulator_settings(std::wstring& path) {
+  return simulator_settings_in(motion_value(L"usercfg"), path);
 }
 // Other add-ons that take the simulator's camera: ChasePlane's programs, the
 // Community package MSFS loads, and an enabled exe.xml launch. Empty: none found.
@@ -2598,6 +2566,516 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
   return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制測試",
                      MB_YESNO | (hdr ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
 }
+// --- a batch of takes, from batch\queue, without a dialog between them ---------------
+// One confirmation before the first job, then a timer drives the rest. Choosing the
+// menu item again cancels the take that is recording and does not start another.
+// The queue is read again before every job, so a job Python adds while the batch
+// runs (a retake) is recorded in the same batch.
+struct BatchJob {
+  std::wstring id;
+  motion::batch::Job spec;
+  motion::batch::MotionTable motion;
+  bool parsed = false;
+  std::wstring parse_error;
+};
+struct BatchRun {
+  bool active = false;
+  bool abort = false;
+  bool closing = false;
+  bool have_current = false;
+  bool summary_posted = false;
+  unsigned taken_n = 0;  // jobs this run has taken from the queue
+  unsigned ok_n = 0;
+  unsigned fail_n = 0;
+  std::size_t known_left = 0;  // queue files not taken yet, at the last look
+  std::uint64_t cool_until = 0;
+  std::uint64_t counted_at = 0;
+  std::wstring started_at;
+  std::wstring summary;
+  std::wstring recovered;  // what was ended from a run that did not finish
+  motion::batch::BatchDirs dirs{};
+  motion::batch::MotionTable base;
+  std::set<std::wstring> seen;  // ids this run has taken; never taken twice
+  BatchJob job;                 // the job of have_current
+} motion_batch;
+// The window's wait for a cancelled take to give the camera back when it closes.
+constexpr unsigned BatchCloseWaitMs = 30000;
+
+// Fills a take from a merged [motion] table, read as 運動控制測試 reads the ini
+// (motion::read_take): mount, marks, orbit and curve, an unknown path= refused.
+// Does not read or write polaris-cam.ini.
+bool batch_prepare(const motion::batch::MotionTable& table, motion::TakeSettings& take, motion::TakeRead& read, std::wstring& why) {
+  if (!motion::batch::read_job_take(table, app.settings.mounts.data(), Feeds, app.selected, take, read, why))
+    return false;
+  take.simulator = simulator_settings_in(table.get(L"usercfg"), take.simulator_settings_path);
+  take.camera_addons = camera_addons(take.simulator_settings_path);
+  return true;
+}
+void batch_count() {
+  motion::batch::QueueItem ignored;
+  std::size_t left = 0;
+  motion::batch::next_queue_item(motion_batch.dirs.queue, motion_batch.seen, ignored, &left);
+  motion_batch.known_left = left;
+  motion_batch.counted_at = GetTickCount64();
+}
+void batch_end(const std::wstring& extra) {
+  if (motion_batch.summary_posted)
+    return;
+  motion_batch.summary_posted = true;
+  motion_batch.active = false;
+  motion_batch.cool_until = 0;
+  motion_batch.have_current = false;
+  remote_stream.set_encoding_held(false);
+  note(L"motion batch: remote and replay encoding restored");
+  batch_count();
+  const bool left = motion_batch.known_left > 0;
+  std::wstring text = L"運動控制批次結束。\n成功 " + std::to_wstring(motion_batch.ok_n) + L" 段，失敗 " +
+                      std::to_wstring(motion_batch.fail_n) + L" 段。";
+  if (!motion_batch.recovered.empty())
+    text += L"\n" + motion_batch.recovered;
+  if (!extra.empty())
+    text += L"\n" + extra;
+  if (left)
+    text += L"\n剩下的 " + std::to_wstring(motion_batch.known_left) + L" 段還留在 batch\\queue。";
+  motion_batch.summary = text;
+  note(L"motion batch: finished, %u ok, %u failed", motion_batch.ok_n, motion_batch.fail_n);
+  if (!motion_batch.closing)
+    PostMessageW(app.main, MotionBatchDone, 0, 0);
+}
+void batch_consumed(bool stop, const std::wstring& extra) {
+  motion_batch.have_current = false;
+  if (stop || motion_batch.abort) {
+    batch_end(extra.empty() && motion_batch.abort ? std::wstring(L"已取消。") : extra);
+    return;
+  }
+  // Whether anything is left is asked of the queue after the gap: Python may add a job.
+  motion_batch.cool_until = GetTickCount64() + motion::batch::BatchGapMs;
+}
+motion::batch::JobResult batch_result_base(const BatchJob& job) {
+  motion::batch::JobResult result;
+  result.job_id = job.id;
+  result.batch_id = job.spec.batch_id;
+  result.label = job.spec.label;
+  result.attempt = job.spec.attempt;
+  return result;
+}
+// False: the result could not be stored (complete_job already tried again).
+// The batch then stops, with `why` in its summary: going on would leave Python
+// waiting for a job that has no result.
+bool batch_store(const BatchJob& job, const motion::batch::JobResult& result, std::wstring& why) {
+  std::wstring error;
+  if (motion::batch::complete_job(motion_batch.dirs, job.id, result, error))
+    return true;
+  note(L"motion batch: result not written for %ls: %ls", job.id.c_str(), error.c_str());
+  why = L"「" + job.id + L"」的結果存不進 batch\\done（" + error + L"），批次已停止。請檢查資料夾權限或是否被別的程式鎖住。";
+  return false;
+}
+void batch_refuse(const BatchJob& job, const std::wstring& why, bool stop, const std::wstring& extra) {
+  auto result = batch_result_base(job);
+  result.ok = false;
+  result.cancelled = false;
+  const auto now = motion::batch::local_iso8601();
+  result.started_at = now;
+  result.finished_at = now;
+  result.summary = why;
+  std::wstring store_why;
+  const bool stored = batch_store(job, result, store_why);
+  ++motion_batch.fail_n;
+  note(L"motion batch: %ls refused: %ls", job.id.c_str(), why.c_str());
+  if (!stored)
+    batch_consumed(true, store_why);
+  else
+    batch_consumed(stop, extra);
+}
+std::wstring batch_title() {
+  if (!motion_batch.active)
+    return {};
+  // Taken so far and what the queue holds now: the total grows when Python adds a job.
+  unsigned total = motion_batch.taken_n + static_cast<unsigned>(motion_batch.known_left);
+  unsigned index = motion_batch.have_current ? motion_batch.taken_n : motion_batch.taken_n + 1;
+  if (total < 1)
+    total = 1;
+  if (index < 1)
+    index = 1;
+  if (index > total)
+    index = total;
+  wchar_t text[256];
+  if (motion_batch.have_current && motion_take.active()) {
+    std::wstring detail = motion_take.progress();
+    const auto mark = detail.find(L'：');
+    if (mark != std::wstring::npos)
+      detail.erase(0, mark + 1);
+    if (detail.empty())
+      detail = L"錄影中";
+    std::swprintf(text, 256, L"運動控制批次 %u/%u：%ls", index, total, detail.c_str());
+    return text;
+  }
+  if (motion_batch.cool_until)
+    std::swprintf(text, 256, L"運動控制批次 %u/%u：間隔", index, total);
+  else
+    std::swprintf(text, 256, L"運動控制批次 %u/%u：準備", index, total);
+  return text;
+}
+// A queue job read with the run's base [motion]. Not parsed: why, in parse_error.
+BatchJob batch_load(const std::wstring& id, const std::wstring& path) {
+  BatchJob job;
+  job.id = id;
+  job.parsed = motion::batch::load_job_file(path, job.spec, job.parse_error);
+  if (job.parsed && !job.spec.id.empty() && job.spec.id != job.id) {
+    job.parsed = false;
+    job.parse_error = L"工作檔裡的 id 和檔名不一致。";
+  }
+  if (job.parsed) {
+    if (job.spec.id.empty())
+      job.spec.id = job.id;
+    job.motion = motion::batch::overlay_motion(motion_batch.base, job.spec.motion);
+  }
+  return job;
+}
+void batch_start_next() {
+  if (!motion_batch.active || motion_batch.summary_posted)
+    return;
+  if (motion_batch.abort) {
+    batch_end(L"已取消。");
+    return;
+  }
+  if (motion::batch::stop_requested(motion_batch.dirs)) {
+    batch_end(L"已依 stop.flag 停止。");
+    return;
+  }
+  // The queue as it is now, not as it was when the batch began.
+  motion::batch::QueueItem item;
+  std::size_t left = 0;
+  if (!motion::batch::next_queue_item(motion_batch.dirs.queue, motion_batch.seen, item, &left)) {
+    motion_batch.known_left = 0;
+    batch_end({});
+    return;
+  }
+  motion_batch.known_left = left;
+  const auto* link = app.link.get();
+  if (!link || !bridge_present(GetTickCount64())) {
+    batch_end(L"還沒接上 MSFS，批次停下。");
+    return;
+  }
+  motion_batch.seen.insert(item.id);
+  std::wstring error;
+  if (!motion::batch::claim_next(motion_batch.dirs, item.id, error)) {
+    if (error == L"stop.flag") {
+      batch_end(L"已依 stop.flag 停止。");
+      return;
+    }
+    if (GetFileAttributesW(item.path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      // Python took it back between the look and the claim: not a failure.
+      note(L"motion batch: %ls left the queue before it was claimed", item.id.c_str());
+      motion_batch.known_left = left - 1;
+      motion_batch.cool_until = 0;
+      return;
+    }
+    note(L"motion batch: %ls not claimed: %ls", item.id.c_str(), error.c_str());
+    ++motion_batch.taken_n;
+    ++motion_batch.fail_n;
+    motion_batch.known_left = left - 1;
+    motion_batch.cool_until = GetTickCount64() + motion::batch::BatchGapMs;
+    return;
+  }
+  ++motion_batch.taken_n;
+  motion_batch.known_left = left - 1;
+  motion_batch.job = batch_load(item.id, motion_batch.dirs.running + L"\\" + item.id + L".ini");
+  motion_batch.have_current = true;
+  const auto& job = motion_batch.job;
+  if (!job.parsed) {
+    batch_refuse(job, L"工作檔格式錯誤，沒有開錄：" + (job.parse_error.empty() ? std::wstring(L"讀不懂。") : job.parse_error), false, {});
+    return;
+  }
+  motion::TakeSettings take;
+  motion::TakeRead read;
+  std::wstring why;
+  if (!batch_prepare(job.motion, take, read, why)) {
+    if (read.unknown_path)
+      note(L"motion batch: %ls not started: path=%ls is not known", job.id.c_str(), read.path.c_str());
+    batch_refuse(job, why, false, {});
+    return;
+  }
+  note(L"motion batch: camera add-ons: %ls", take.camera_addons.empty() ? L"none found" : take.camera_addons.c_str());
+  if (!take.camera_addons.empty()) {
+    batch_refuse(job, L"偵測到 " + take.camera_addons + L"，不能開始錄製。\n\n" + motion::ChasePlaneHelp, true,
+                 L"偵測到 ChasePlane，批次已停止。");
+    return;
+  }
+  if (motion::frame_generation_on(take.simulator)) {
+    const auto value = widen(take.simulator.frame_generation.c_str(), take.simulator.frame_generation.size());
+    batch_refuse(job,
+                 L"畫格生成（Frame Generation）還開著，不能開始錄製。\n\nMSFS 的設定檔寫 FrameGeneration " + value +
+                     L"。\n請先到遊戲「設定 > 一般 > 圖形」關掉 NVIDIA DLSS Frame Generation／FSR Frame Generation，存檔後再試。\n\n設定檔：\n" +
+                     take.simulator_settings_path,
+                 true, L"畫格生成（Frame Generation）還開著，批次已停止。");
+    return;
+  }
+  take.process = link->status.pid;
+  take.adapter = link->status.adapter;
+  take.has_adapter = take.adapter.LowPart || take.adapter.HighPart;
+  take.folder = motion_folder();
+  take.version = POLARIS_CAM_VERSION;
+  if (!motion_link.get())
+    motion_link.open();
+  motion_batch.started_at = motion::batch::local_iso8601();
+  if (!motion_take.start(motion_link.get(), take, why)) {
+    const bool broken = why.find(L"連結開不起來") != std::wstring::npos || why.find(L"沒有運動控制") != std::wstring::npos ||
+                        why.find(L"上一段還在錄") != std::wstring::npos;
+    batch_refuse(job, L"沒有開始：" + why, broken, broken ? L"和 MSFS 的運動控制連不上，批次停下。" : L"");
+    return;
+  }
+  note(L"motion batch: job %u (%u known) %ls started, path=%hs", motion_batch.taken_n,
+       motion_batch.taken_n + static_cast<unsigned>(motion_batch.known_left), job.id.c_str(),
+       take.kind == motion::path_orbit ? "orbit" : take.kind == motion::path_curve ? "curve" : take.marks ? "marks" : "mount");
+}
+void batch_on_take_done() {
+  if (!motion_batch.have_current)
+    return;
+  motion::TakeOutput out;
+  if (!motion_take.take_result(out))
+    return;
+  const auto& job = motion_batch.job;
+  auto result = batch_result_base(job);
+  result.started_at = motion_batch.started_at.empty() ? motion::batch::local_iso8601() : motion_batch.started_at;
+  result.finished_at = motion::batch::local_iso8601();
+  result.summary = out.summary;
+  if (out.ok) {
+    result.ok = true;
+    result.cancelled = false;
+    result.take_stem = out.take_stem;
+    result.take_json = out.take_json;
+    ++motion_batch.ok_n;
+    note(L"motion batch: %ls written", job.id.c_str());
+  } else {
+    result.ok = false;
+    // A take that ends because the batch was cancelled (or the window closed) is a cancellation.
+    result.cancelled = out.cancelled || motion_batch.abort;
+    result.failed_json = out.failed_json;
+    if (motion_batch.closing && result.summary.empty())
+      result.summary = L"視窗關閉，這一段沒有錄完。";
+    ++motion_batch.fail_n;
+    note(L"motion batch: %ls failed", job.id.c_str());
+  }
+  std::wstring store_why;
+  const bool stored = batch_store(job, result, store_why);
+  const bool chase = !out.ok && out.summary.find(L"ChasePlane") != std::wstring::npos;
+  if (!stored)
+    batch_consumed(true, store_why);
+  else if (motion_batch.closing)
+    batch_consumed(true, L"視窗關閉，批次已取消。");
+  else if (motion_batch.abort || out.cancelled)
+    batch_consumed(true, L"已取消。");
+  else if (chase)
+    batch_consumed(true, L"偵測到 ChasePlane，批次已停止。");
+  else
+    batch_consumed(false, {});
+}
+void batch_tick(std::uint64_t now) {
+  if (!motion_batch.active || motion_batch.summary_posted)
+    return;
+  // The title's total follows the queue while the batch runs.
+  if (now - motion_batch.counted_at >= 2000)
+    batch_count();
+  if (motion_batch.have_current || motion_take.active() || motion_take.result_waiting())
+    return;
+  if (motion_batch.abort) {
+    batch_end(L"已取消。");
+    return;
+  }
+  if (motion_batch.cool_until && now < motion_batch.cool_until)
+    return;
+  motion_batch.cool_until = 0;
+  batch_start_next();
+}
+// The window is closing while a batch runs: the take that is recording is
+// cancelled and waited for (it gives the simulator its camera back), and its job
+// is ended like a cancelled one, ok false and cancelled true in done\, so Python
+// is not left waiting on running\. In the gap between two jobs nothing is
+// running: the batch only stops, and queue\ is not touched.
+void batch_close() {
+  if (!motion_batch.active || motion_batch.summary_posted)
+    return;
+  motion_batch.abort = true;
+  motion_batch.closing = true;
+  note(L"motion batch: the window is closing, the batch is cancelled");
+  if (motion_take.active()) {
+    motion_take.cancel();
+    const std::uint64_t until = GetTickCount64() + BatchCloseWaitMs;
+    while (motion_take.active() && GetTickCount64() < until)
+      Sleep(20);
+  }
+  if (motion_batch.have_current && motion_take.result_waiting())
+    batch_on_take_done();
+  if (motion_batch.have_current) {
+    // No answer from the take in time: the result is written here. The take's
+    // destructor still waits for it and gives the camera back.
+    auto result = batch_result_base(motion_batch.job);
+    result.ok = false;
+    result.cancelled = true;
+    result.started_at = motion_batch.started_at.empty() ? motion::batch::local_iso8601() : motion_batch.started_at;
+    result.finished_at = motion::batch::local_iso8601();
+    result.summary = motion_take.active() ? L"視窗關閉，這一段沒有錄完（錄影收尾逾時）。" : L"視窗關閉，這一段沒有錄完。";
+    std::wstring store_why;
+    batch_store(motion_batch.job, result, store_why);
+    ++motion_batch.fail_n;
+    motion_batch.have_current = false;
+  }
+  batch_end(L"視窗關閉，批次已取消。");
+}
+bool batch_confirm(const std::vector<BatchJob>& jobs, const motion::SimulatorSettings& simulator, const std::wstring& path) {
+  const bool hdr = simulator.hdr == "1";
+  std::wstring text = L"即將連續錄 " + std::to_wstring(jobs.size()) + L" 段。開始之後，段和段之間不會再詢問。\n\n";
+  const std::size_t shown = jobs.size() > 20 ? 20 : jobs.size();
+  for (std::size_t i = 0; i < shown; ++i) {
+    const auto& job = jobs[i];
+    const std::wstring label = job.parsed && !job.spec.label.empty() ? job.spec.label : job.id;
+    text += std::to_wstring(i + 1) + L". " + label;
+    if (job.parsed && !job.spec.label.empty())
+      text += L"（" + job.id + L"）";
+    if (!job.parsed)
+      text += L"（格式錯誤，不會開錄）";
+    text += L"\n";
+  }
+  if (jobs.size() > shown)
+    text += L"…共 " + std::to_wstring(jobs.size()) + L" 段\n";
+  text += L"批次進行中 batch\\queue 新加入的工作也會接著錄。\n";
+  text += L"\n開始前請確認：\n";
+  text += L"1. 別的鏡頭外掛：沒有偵測到 ChasePlane（偵測到時這一批會停）。\n";
+  text += L"2. 畫格生成（Frame Generation）：";
+  text += !simulator.found ? L"找不到 MSFS 的設定檔，請自己確認是關的。" : L"設定檔寫的是關閉（開著時這一批會停）。";
+  text += L"（DLSS 超解析度可以開。）\n";
+  text += L"3. HDR 要關：";
+  text += !simulator.found ? L"請自己確認。\n" : hdr ? L"【還開著】設定檔寫 HDR10 1，擷取到的顏色會不對。\n" : L"設定檔寫的是關閉。\n";
+  text += L"4. 遊戲介面藏起來，頭部追蹤關掉，飛機停好，MSFS 視窗不要最小化。\n";
+  text += L"每段錄完會先把鏡頭還給 MSFS，等約一秒再錄下一段。\n";
+  if (!path.empty())
+    text += L"\n設定檔：" + path + L"\n";
+  const bool warn = hdr || !simulator.found;
+  text += warn ? L"\n還有沒確認的項目。仍然要開始這一批嗎？" : L"\n要開始這一批嗎？";
+  return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制批次",
+                     MB_YESNO | (warn ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+}
+// Every job says skip_confirm_dialog=1, but MSFS's UserCfg.opt cannot be read,
+// so Frame Generation cannot be checked: one warning before the batch anyway.
+bool batch_confirm_unverified(const std::wstring& usercfg) {
+  std::wstring text =
+      L"這一批的工作都設定 skip_confirm_dialog=1，但找不到 MSFS 的設定檔（UserCfg.opt），"
+      L"Cam 沒辦法確認畫格生成（Frame Generation）已經關閉。\n\n"
+      L"畫格生成開著時錄出來的影片不能用。\n"
+      L"請到遊戲「設定 > 一般 > 圖形」確認 NVIDIA DLSS Frame Generation／FSR Frame Generation 是關的（DLSS 超解析度可以開），HDR 也要關。\n";
+  if (!usercfg.empty())
+    text += L"\n[motion] usercfg：" + usercfg + L"\n";
+  text += L"\n確定已經關閉，要開始這一批嗎？（按「否」取消整批）";
+  return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制批次", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+}
+bool motion_mark_busy();
+void motion_batch_command() {
+  if (motion_batch.active) {
+    motion_batch.abort = true;
+    if (motion_take.active())
+      motion_take.cancel();
+    else if (!motion_batch.have_current && !motion_take.result_waiting())
+      batch_end(L"已取消。");
+    note(L"motion batch: stop requested");
+    return;
+  }
+  // 記下起點 / 記下終點 owns the motion link until it finishes. The mark state
+  // is defined further down, so the check lives in motion_mark_busy.
+  if (motion_mark_busy())
+    return;
+  if (motion_take.active()) {
+    motion_message(L"正在錄影，錄完再執行批次。");
+    return;
+  }
+  const auto* link = app.link.get();
+  if (!link || !bridge_present(GetTickCount64())) {
+    motion_message(L"還沒接上 MSFS：先開 MSFS、進到飛行畫面，等這個視窗顯示已連線再試。");
+    return;
+  }
+  const auto folder = motion_folder();
+  if (folder.empty()) {
+    motion_message(L"找不到運動控制的資料夾。");
+    return;
+  }
+  motion_batch = {};
+  motion_batch.dirs = motion::batch::batch_dirs(folder);
+  if (!motion::batch::ensure_dirs(motion_batch.dirs)) {
+    motion_message(L"批次資料夾建不起來：\n" + motion_batch.dirs.root);
+    motion_batch = {};
+    return;
+  }
+  std::wstring error;
+  if (!motion::batch::load_base_motion(ini_path(), motion_batch.base, error)) {
+    motion_message(error.empty() ? L"polaris-cam.ini 的 [motion] 讀不了。" : error);
+    motion_batch = {};
+    return;
+  }
+  // A job a closed or crashed window left in running\ is ended first, so Python
+  // gets a result for it instead of waiting for ever.
+  const auto recovered = motion::batch::recover_running(motion_batch.dirs, motion::batch::local_iso8601());
+  for (const auto& id : recovered.ids)
+    note(L"motion batch: %ls was left in running from a run that did not finish; ended as cancelled", id.c_str());
+  if (!recovered.failed.empty()) {
+    std::wstring list;
+    for (const auto& id : recovered.failed)
+      list += L"\n" + id;
+    motion_message(L"batch\\running 裡有上次沒有正常結束的工作，搬不到 batch\\done，批次不開始：" + list +
+                   L"\n\n請確認沒有別的程式開著這些檔案後再試。");
+    motion_batch = {};
+    return;
+  }
+  if (!recovered.ids.empty())
+    motion_batch.recovered = L"上次沒有正常結束的 " + std::to_wstring(recovered.ids.size()) + L" 段已收尾（cancelled）。";
+  // The queue as it is now, for the confirmation. Each job is read again when its turn comes.
+  std::vector<BatchJob> preview;
+  for (const auto& item : motion::batch::scan_queue(motion_batch.dirs.queue))
+    preview.push_back(batch_load(item.id, item.path));
+  if (preview.empty()) {
+    motion_message(L"batch\\queue 裡沒有待錄的工作。" + (motion_batch.recovered.empty() ? std::wstring() : L"\n" + motion_batch.recovered),
+                   MB_ICONINFORMATION);
+    motion_batch = {};
+    return;
+  }
+  bool ask = false;
+  for (const auto& job : preview)
+    if (!job.parsed || !job.spec.skip_confirm_dialog)
+      ask = true;
+  if (ask) {
+    std::wstring settings_path;
+    const std::wstring usercfg = preview.front().parsed ? preview.front().motion.get(L"usercfg") : std::wstring();
+    const auto simulator = simulator_settings_in(usercfg, settings_path);
+    if (!batch_confirm(preview, simulator, settings_path)) {
+      note(L"motion batch: not started: the checklist was answered no");
+      motion_batch = {};
+      return;
+    }
+  } else {
+    // No dialog was asked for, but an unreadable UserCfg.opt leaves Frame
+    // Generation unchecked: that is said once, whatever the jobs ask.
+    std::set<std::wstring> asked;
+    for (const auto& job : preview) {
+      const std::wstring usercfg = job.motion.get(L"usercfg");
+      if (!asked.insert(usercfg).second)
+        continue;
+      std::wstring settings_path;
+      if (simulator_settings_in(usercfg, settings_path).found)
+        continue;
+      if (!batch_confirm_unverified(usercfg)) {
+        note(L"motion batch: not started: UserCfg.opt not found and the warning was answered no");
+        motion_batch = {};
+        return;
+      }
+      note(L"motion batch: UserCfg.opt not found; the user confirmed Frame Generation is off");
+      break;
+    }
+  }
+  motion_batch.active = true;
+  motion_batch.known_left = preview.size();
+  remote_stream.set_encoding_held(true);
+  note(L"motion batch: %u job(s) queued, remote and replay encoding held", static_cast<unsigned>(preview.size()));
+  batch_start_next();
+}
 // --- the path's ends from the simulator's own view -----------------------------------
 // 記下起點 and 記下終點: the user frames each end in MSFS with a camera of
 // MSFS's own, and the window reads where that camera is: a session with the
@@ -2617,6 +3095,9 @@ struct MotionMark {
   motion::CameraData data{}, world{};
   std::wstring why;
 } motion_mark;
+bool motion_mark_busy() {
+  return motion_mark.stage || motion_mark.done;
+}
 void motion_mark_write(bool live) {
   auto* block = motion_link.get();
   if (!block)
@@ -2663,6 +3144,10 @@ unsigned motion_key_count() {
 }
 void motion_mark_command(unsigned which) {
   auto& m = motion_mark;
+  if (motion_batch.active) {
+    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    return;
+  }
   if (motion_take.active()) {
     motion_message(L"正在錄影，錄完再記。");
     return;
@@ -2753,18 +3238,7 @@ void motion_mark_tick(std::uint64_t now) {
 // An end as the ini keeps it: SimConnect's own numbers on the aircraft
 // (position, Pbh, fov), and where it said that was in the world.
 bool motion_marked(const wchar_t* key, motion::CameraData& data, double* world, bool& world_ok) {
-  double v[7];
-  if (!motion_numbers(key, v, 7))
-    return false;
-  data = {};
-  for (unsigned i = 0; i < 3; ++i) {
-    data.position[i] = v[i];
-    data.pbh[i] = static_cast<float>(v[3 + i]);
-  }
-  data.fov = v[6];
-  data.position_referential = data.rotation_referential = motion::ReferentialAircraft;
-  world_ok = motion_numbers((std::wstring(key) + L"_world").c_str(), world, 3);
-  return true;
+  return motion::read_mark([](const wchar_t* name) { return motion_value(name); }, key, data, world, world_ok);
 }
 void motion_mark_report() {
   auto& m = motion_mark;
@@ -2929,6 +3403,10 @@ void motion_orbit_look_refresh() {
     CheckMenuRadioItem(motion_orbit_look_menu, IdMotionOrbitFrame, IdMotionOrbitFixed, ids[look], MF_BYCOMMAND);
 }
 void motion_orbit_look_command(UINT id) {
+  if (motion_batch.active) {
+    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    return;
+  }
   const wchar_t* value = id == IdMotionOrbitCenter ? L"center" : id == IdMotionOrbitFixed ? L"fixed" : L"frame";
   WritePrivateProfileStringW(L"motion", L"orbit_look", value, ini_path().c_str());
   note(L"motion: orbit_look=%ls", value);
@@ -2947,6 +3425,10 @@ void motion_curve_look_refresh() {
     CheckMenuRadioItem(motion_curve_look_menu, IdMotionCurveKeys, IdMotionCurveTangent, ids[look], MF_BYCOMMAND);
 }
 void motion_curve_look_command(UINT id) {
+  if (motion_batch.active) {
+    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    return;
+  }
   const wchar_t* value = id == IdMotionCurveTarget ? L"target" : id == IdMotionCurveTangent ? L"tangent" : L"keys";
   WritePrivateProfileStringW(L"motion", L"curve_look", value, ini_path().c_str());
   note(L"motion: curve_look=%ls", value);
@@ -2954,6 +3436,10 @@ void motion_curve_look_command(UINT id) {
 }
 // 清除曲線關鍵點: every key gone; a curve goes back to the line, or the mount.
 void motion_keys_clear_command() {
+  if (motion_batch.active) {
+    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    return;
+  }
   if (motion_take.active() || motion_mark.stage || motion_mark.done) {
     motion_message(L"正在錄影或讀鏡頭，結束後再清除。");
     return;
@@ -2984,6 +3470,10 @@ void motion_keys_clear_command() {
 }
 // Back to a path from a camera's mount; the marks stay in the ini.
 void motion_mount_command() {
+  if (motion_batch.active) {
+    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    return;
+  }
   WritePrivateProfileStringW(L"motion", L"path", L"mount", ini_path().c_str());
   note(L"motion: path=mount");
   motion_message(
@@ -2993,6 +3483,10 @@ void motion_mount_command() {
 }
 // The system menu's 運動控制測試: a take, or, while one runs, its end.
 void motion_command() {
+  if (motion_batch.active) {
+    motion_message(L"批次佇列還在跑。要停的話，再點一次「運動控制：執行批次佇列（batch）」。");
+    return;
+  }
   if (motion_mark.stage || motion_mark.done)
     return;
   if (motion_take.active()) {
@@ -3003,27 +3497,17 @@ void motion_command() {
     }
     return;
   }
-  auto& s = app.settings;
-  double camera = 0, seconds = 0, zoom = 0, ease = 0, lead = 0, tail = 0, fps = 0, height = 0, slate = 0, slate_pitch = 0, slate_roll = 0,
-         settle = 0, confirm = 0, confirm_pos = 0, confirm_deg = 0, confirm_fov = 0, confirm_wait = 0, confirm_tries = 0, move[3]{},
-         turn[3]{};
-  if (!motion_numbers(L"camera", &camera, 1) || !motion_numbers(L"seconds", &seconds, 1) || !motion_numbers(L"move", move, 3) ||
-      !motion_numbers(L"turn", turn, 3) || !motion_numbers(L"zoom", &zoom, 1) || !motion_numbers(L"ease", &ease, 1) ||
-      !motion_numbers(L"lead", &lead, 1) || !motion_numbers(L"tail", &tail, 1) || !motion_numbers(L"fps", &fps, 1) ||
-      !motion_numbers(L"height", &height, 1) || !motion_numbers(L"slate", &slate, 1) || !motion_numbers(L"slate_pitch", &slate_pitch, 1) ||
-      !motion_numbers(L"slate_roll", &slate_roll, 1) || !motion_numbers(L"settle", &settle, 1) || !motion_numbers(L"confirm", &confirm, 1) ||
-      !motion_numbers(L"confirm_pos", &confirm_pos, 1) || !motion_numbers(L"confirm_deg", &confirm_deg, 1) ||
-      !motion_numbers(L"confirm_fov", &confirm_fov, 1) || !motion_numbers(L"confirm_wait", &confirm_wait, 1) ||
-      !motion_numbers(L"confirm_tries", &confirm_tries, 1)) {
-    motion_message(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n" + ini_path());
-    return;
-  }
-  if (!(zoom > 0)) {
-    motion_message(L"[motion] zoom 要大於 0。");
-    return;
-  }
-  if (!(fps >= 1 && fps <= 1000) || !(height >= 1 && height <= 100000) || !(settle >= 0 && settle <= 100000)) {
-    motion_message(L"[motion] 的 fps、height 或 settle 不對。");
+  // [motion] as a batch's job reads it too (motion_settings.hpp): the numbers,
+  // the line from the mount, and the path with the marks it needs.
+  motion::TakeSettings take;
+  motion::TakeRead read;
+  std::wstring why;
+  const motion::ReadWords words{L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n", L"\n" + ini_path()};
+  const auto value = [](const wchar_t* key) { return motion_value(key); };
+  if (!motion::read_take(value, app.settings.mounts.data(), Feeds, app.selected, words, take, read, why)) {
+    motion_message(why);
+    if (read.unknown_path)
+      note(L"motion: not started: path=%ls is not known", read.path.c_str());
     return;
   }
   const auto* link = app.link.get();
@@ -3031,133 +3515,12 @@ void motion_command() {
     motion_message(L"還沒接上 MSFS：先開 MSFS、進到飛行畫面，等這個視窗顯示已連線再試。");
     return;
   }
-  const unsigned feed = camera >= 1 && camera <= Feeds ? static_cast<unsigned>(camera) - 1 : app.selected;
-  motion::TakeSettings take;
-  take.fps = static_cast<unsigned>(fps);
-  take.height = static_cast<unsigned>(height);
-  take.seconds = seconds;
-  take.lead_seconds = lead;
-  take.tail_seconds = tail;
-  take.ease = ease != 0 ? motion::ease_in_out : motion::ease_linear;
-  take.slate_yaw = slate;
-  take.slate_pitch = slate_pitch;
-  take.slate_roll = slate_roll;
-  take.settle = static_cast<unsigned>(settle);
-  take.confirm_match.position_m = confirm_pos;
-  take.confirm_match.angle_deg = confirm_deg;
-  take.confirm_match.fov = confirm_fov;
-  take.confirm_wait_ms = static_cast<unsigned>(confirm_wait);
-  take.confirm_tries = static_cast<unsigned>(confirm_tries);
-  const auto& m = s.mounts[feed];
-  const double from[motion::PoseValues]{m[0], m[1], m[2], m[3], m[4], 0, m[5]};
-  std::copy(std::begin(from), std::end(from), take.from);
-  std::copy(std::begin(from), std::end(from), take.to);
-  for (unsigned i = 0; i < 3; ++i) {
-    take.to[motion::pose_right + i] += move[i];
-    take.to[motion::pose_pitch + i] += turn[i];
-  }
-  take.to[motion::pose_yaw] = motion::wrap180(take.to[motion::pose_yaw]);
-  take.to[motion::pose_fov] = from[motion::pose_fov] / zoom;
-  // Which path: a value this version does not know is refused, never taken
-  // for a line from the mount.
-  const auto path_text = motion_value(L"path");
-  std::uint32_t choice = motion::path_choice_mount;
-  if (!motion::parse_path_choice(path_text, choice)) {
-    motion_message(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\npath=" + path_text + L"（可以用 mount、marks、orbit、curve）\n" + ini_path());
-    note(L"motion: not started: path=%ls is not known", path_text.c_str());
-    return;
-  }
-  take.zoom = zoom;
-  if (choice == motion::path_choice_orbit) {
-    take.kind = motion::path_orbit;
-    const wchar_t* unread = nullptr;
-    if (!motion_numbers(L"orbit_sweep", &take.orbit_sweep, 1))
-      unread = L"orbit_sweep";
-    else if (!motion_numbers(L"orbit_rise", &take.orbit_rise, 1))
-      unread = L"orbit_rise";
-    else if (!motion_numbers(L"orbit_widen", &take.orbit_widen, 1))
-      unread = L"orbit_widen";
-    else if (!motion::parse_orbit_look(motion_value(L"orbit_look"), take.orbit_look))
-      unread = L"orbit_look（frame、center 或 fixed）";
-    else if (!motion::parse_orbit_roll(motion_value(L"orbit_roll"), take.orbit_roll_keep, take.orbit_roll))
-      unread = L"orbit_roll（keep 或度數）";
-    else if (!motion::parse_orbit_from(motion_value(L"orbit_from"), take.orbit_from_mark))
-      unread = L"orbit_from（start 或 mount）";
-    else if (!motion::parse_target(motion_value(L"target"), take.target_from, take.target, take.target_ahead))
-      unread = L"target（r,u,f 三個數字、mark，或 ahead:公尺）";
-    if (unread) {
-      motion_message(std::wstring(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n") + unread + L"\n" + ini_path());
-      return;
-    }
-    if (take.orbit_from_mark && !motion_marked(L"start", take.from_data, take.from_world, take.from_world_ok)) {
-      motion_message(
-          L"[motion] path=orbit 從記下的起點出發（orbit_from=start），但起點還沒有記下（或讀不懂）。\n"
-          L"在 MSFS 把鏡頭移到起點，選「運動控制：記下起點」；或把 orbit_from 改成 mount，從 Cam 鏡頭出發。");
-      return;
-    }
-    if (take.target_from == motion::target_mark &&
-        !motion_marked(L"target_mark", take.target_data, take.target_world, take.target_world_ok)) {
-      motion_message(
-          L"[motion] target=mark，但目標點還沒有記下（或讀不懂）。\n"
-          L"在 MSFS 把鏡頭移到要繞的中心，選「運動控制：記下目標點」；或把 target 改成三個數字、ahead:公尺。");
-      return;
-    }
-  } else if (choice == motion::path_choice_curve) {
-    take.kind = motion::path_curve;
-    const wchar_t* unread = nullptr;
-    if (!motion::parse_curve_kind(motion_value(L"curve"), take.curve_kind))
-      unread = L"curve（catmull 或 bezier）";
-    else if (!motion::parse_curve_look(motion_value(L"curve_look"), take.curve_look))
-      unread = L"curve_look（keys、target 或 tangent）";
-    else if (take.curve_look == motion::curve_target &&
-             !motion::parse_target(motion_value(L"target"), take.target_from, take.target, take.target_ahead))
-      unread = L"target（r,u,f 三個數字、mark，或 ahead:公尺）";
-    if (unread) {
-      motion_message(std::wstring(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n") + unread + L"\n" + ini_path());
-      return;
-    }
-    for (unsigned i = 1; i <= motion::MaximumKeys; ++i) {
-      motion::CameraData data{};
-      std::array<double, 3> world{};
-      bool world_ok = false;
-      if (!motion_marked((L"key" + std::to_wstring(i)).c_str(), data, world.data(), world_ok))
-        break;
-      take.keys_data.push_back(data);
-      take.keys_world.push_back(world);
-      take.keys_world_ok.push_back(world_ok ? 1 : 0);
-    }
-    if (take.keys_data.size() < motion::MinimumKeys) {
-      motion_message(L"[motion] path=curve，但只有 " + std::to_wstring(take.keys_data.size()) +
-                     L" 個關鍵點（至少 3 個）。\n在 MSFS 把鏡頭擺到每個取景，依序選「運動控制：加一個曲線關鍵點」。");
-      return;
-    }
-    if (take.curve_look == motion::curve_target && take.target_from == motion::target_mark &&
-        !motion_marked(L"target_mark", take.target_data, take.target_world, take.target_world_ok)) {
-      motion_message(
-          L"[motion] curve_look=target、target=mark，但目標點還沒有記下（或讀不懂）。\n"
-          L"在 MSFS 把鏡頭移到要盯住的地方，選「運動控制：記下目標點」；或把 target 改成三個數字、ahead:公尺。");
-      return;
-    }
-  } else if (choice == motion::path_choice_marks) {
-    if (!motion_marked(L"start", take.from_data, take.from_world, take.from_world_ok) ||
-        !motion_marked(L"end", take.to_data, take.to_world, take.to_world_ok)) {
-      motion_message(
-          L"[motion] path=marks，但起點或終點還沒有記下（或讀不懂）。\n"
-          L"在 MSFS 把鏡頭移到起點，選「運動控制：記下起點」；再移到終點，選「運動控制：記下終點」。\n"
-          L"要改回從 Cam 鏡頭出發，選「運動控制：改回從 Cam 鏡頭出發」。");
-      return;
-    }
-    take.marks = true;
-  }
+  const unsigned feed = read.feed;
+  const double confirm = read.confirm, seconds = take.seconds, slate = take.slate_yaw, slate_pitch = take.slate_pitch;
+  const double slate_roll = take.slate_roll;
   take.simulator = simulator_settings(take.simulator_settings_path);
   take.camera_addons = camera_addons(take.simulator_settings_path);
   note(L"motion: camera add-ons: %ls", take.camera_addons.empty() ? L"none found" : take.camera_addons.c_str());
-  if (const auto ground = motion_value(L"ground"); !ground.empty()) {
-    wchar_t* end = nullptr;
-    const double value = std::wcstod(ground.c_str(), &end);
-    if (end != ground.c_str() && std::isfinite(value))
-      take.ground = value;
-  }
   take.process = link->status.pid;
   take.adapter = link->status.adapter;
   take.has_adapter = take.adapter.LowPart || take.adapter.HighPart;
@@ -3190,7 +3553,6 @@ void motion_command() {
   }
   if (!motion_link.get())
     motion_link.open();
-  std::wstring why;
   // Free NVENC / GPU encode sessions used by remote + 落地重播 for the take.
   remote_stream.set_encoding_held(true);
   note(L"motion: remote and replay encoding held for the take");
@@ -3231,8 +3593,11 @@ void motion_command() {
 // Each pass: the take's progress in the title, and its end.
 void motion_tick(std::uint64_t now) {
   motion_mark_tick(now);
+  batch_tick(now);
   static std::wstring shown;
-  const auto progress = motion_mark.stage ? std::wstring(L"運動控制：讀 MSFS 的鏡頭") : motion_take.progress();
+  const std::wstring progress = motion_mark.stage ? std::wstring(L"運動控制：讀 MSFS 的鏡頭")
+                                 : motion_batch.active ? batch_title()
+                                                       : motion_take.progress();
   const std::wstring title = progress.empty() ? std::wstring(AppTitle) : std::wstring(AppTitle) + L"  —  " + progress;
   if (title != shown) {
     shown = title;
@@ -3246,6 +3611,10 @@ void motion_tick(std::uint64_t now) {
     posted = PostMessageW(app.main, MotionResult, 0, 0) != FALSE;
 }
 void motion_report() {
+  if (motion_batch.have_current) {
+    batch_on_take_done();
+    return;
+  }
   std::wstring summary, folder;
   bool ok = false;
   if (!motion_take.take_result(summary, ok, folder))
@@ -3394,6 +3763,10 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         motion_curve_look_command(static_cast<UINT>(wparam & 0xFFF0));
         return 0;
       }
+      if ((wparam & 0xFFF0) == IdMotionBatch) {
+        motion_batch_command();
+        return 0;
+      }
       return DefWindowProcW(window, message, wparam, lparam);
     case WM_INITMENUPOPUP:
       if (reinterpret_cast<HMENU>(wparam) == motion_orbit_look_menu)
@@ -3407,8 +3780,22 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     case MotionMarked:
       motion_mark_report();
       return 0;
+    case MotionBatchDone:
+      if (!motion_batch.summary.empty()) {
+        const unsigned failed = motion_batch.fail_n;
+        motion_message(motion_batch.summary, failed ? MB_ICONWARNING : MB_ICONINFORMATION);
+        motion_batch.summary.clear();
+      }
+      return 0;
     case WM_CLOSE:
+      // A batch's job that is recording ends with a result in batch\done before the window goes.
+      batch_close();
       DestroyWindow(window);
+      return 0;
+    case WM_ENDSESSION:
+      // Windows is signing out or shutting down: the window will not get WM_CLOSE.
+      if (wparam)
+        batch_close();
       return 0;
     case WM_DESTROY:
       PostQuitMessage(0);
@@ -3540,8 +3927,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   WNDCLASSEXW type{};
   type.cbSize = sizeof(type);
   type.hInstance = instance;
-  type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  type.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+  type.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+  type.hIcon = LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
   type.hbrBackground = nullptr;
   type.lpfnWndProc = main_proc;
   type.lpszClassName = MainClass;
@@ -3553,7 +3940,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   type.style = 0;
   type.lpfnWndProc = output_proc;
   type.lpszClassName = OutputClass;
-  type.hCursor = LoadCursorW(nullptr, IDC_SIZEALL);
+  type.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZEALL));
   RegisterClassExW(&type);
 
   app.main = CreateWindowExW(0, MainClass, AppTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1240, 820, nullptr,
@@ -3588,6 +3975,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         motion_curve_look_menu = nullptr;
       }
     }
+    AppendMenuW(menu, MF_STRING, IdMotionBatch, L"運動控制：執行批次佇列（batch）");
   }
   app.panel_brush = CreateSolidBrush(look::Panel);
   app.card_brush = CreateSolidBrush(look::Card);

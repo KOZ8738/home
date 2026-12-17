@@ -2574,6 +2574,8 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
 // --- a batch of takes, from batch\queue, without a dialog between them ---------------
 // One confirmation before the first job, then a timer drives the rest. Choosing the
 // menu item again cancels the take that is recording and does not start another.
+// The queue is read again before every job, so a job Python adds while the batch
+// runs (a retake) is recorded in the same batch.
 struct BatchJob {
   std::wstring id;
   motion::batch::Job spec;
@@ -2584,18 +2586,25 @@ struct BatchJob {
 struct BatchRun {
   bool active = false;
   bool abort = false;
+  bool closing = false;
   bool have_current = false;
   bool summary_posted = false;
-  std::size_t current = 0;
-  std::size_t next = 0;
+  unsigned taken_n = 0;  // jobs this run has taken from the queue
   unsigned ok_n = 0;
   unsigned fail_n = 0;
+  std::size_t known_left = 0;  // queue files not taken yet, at the last look
   std::uint64_t cool_until = 0;
+  std::uint64_t counted_at = 0;
   std::wstring started_at;
   std::wstring summary;
+  std::wstring recovered;  // what was ended from a run that did not finish
   motion::batch::BatchDirs dirs{};
-  std::vector<BatchJob> jobs;
+  motion::batch::MotionTable base;
+  std::set<std::wstring> seen;  // ids this run has taken; never taken twice
+  BatchJob job;                 // the job of have_current
 } motion_batch;
+// The window's wait for a cancelled take to give the camera back when it closes.
+constexpr unsigned BatchCloseWaitMs = 30000;
 
 bool batch_marked(const std::wstring& text, motion::CameraData& data) {
   double v[7];
@@ -2669,6 +2678,13 @@ bool batch_prepare(const motion::batch::MotionTable& table, motion::TakeSettings
   take.camera_addons = camera_addons(take.simulator_settings_path);
   return true;
 }
+void batch_count() {
+  motion::batch::QueueItem ignored;
+  std::size_t left = 0;
+  motion::batch::next_queue_item(motion_batch.dirs.queue, motion_batch.seen, ignored, &left);
+  motion_batch.known_left = left;
+  motion_batch.counted_at = GetTickCount64();
+}
 void batch_end(const std::wstring& extra) {
   if (motion_batch.summary_posted)
     return;
@@ -2678,28 +2694,28 @@ void batch_end(const std::wstring& extra) {
   motion_batch.have_current = false;
   remote_stream.set_encoding_held(false);
   note(L"motion batch: remote and replay encoding restored");
-  const bool left = motion_batch.next < motion_batch.jobs.size();
+  batch_count();
+  const bool left = motion_batch.known_left > 0;
   std::wstring text = L"運動控制批次結束。\n成功 " + std::to_wstring(motion_batch.ok_n) + L" 段，失敗 " +
                       std::to_wstring(motion_batch.fail_n) + L" 段。";
+  if (!motion_batch.recovered.empty())
+    text += L"\n" + motion_batch.recovered;
   if (!extra.empty())
     text += L"\n" + extra;
   if (left)
-    text += L"\n剩下的工作還留在 batch\\queue。";
+    text += L"\n剩下的 " + std::to_wstring(motion_batch.known_left) + L" 段還留在 batch\\queue。";
   motion_batch.summary = text;
   note(L"motion batch: finished, %u ok, %u failed", motion_batch.ok_n, motion_batch.fail_n);
-  PostMessageW(app.main, MotionBatchDone, 0, 0);
+  if (!motion_batch.closing)
+    PostMessageW(app.main, MotionBatchDone, 0, 0);
 }
 void batch_consumed(bool stop, const std::wstring& extra) {
   motion_batch.have_current = false;
-  motion_batch.next = motion_batch.current + 1;
   if (stop || motion_batch.abort) {
     batch_end(extra.empty() && motion_batch.abort ? std::wstring(L"已取消。") : extra);
     return;
   }
-  if (motion_batch.next >= motion_batch.jobs.size()) {
-    batch_end({});
-    return;
-  }
+  // Whether anything is left is asked of the queue after the gap: Python may add a job.
   motion_batch.cool_until = GetTickCount64() + motion::batch::BatchGapMs;
 }
 motion::batch::JobResult batch_result_base(const BatchJob& job) {
@@ -2710,10 +2726,16 @@ motion::batch::JobResult batch_result_base(const BatchJob& job) {
   result.attempt = job.spec.attempt;
   return result;
 }
-void batch_store(const BatchJob& job, const motion::batch::JobResult& result) {
+// False: the result could not be stored (complete_job already tried again).
+// The batch then stops, with `why` in its summary: going on would leave Python
+// waiting for a job that has no result.
+bool batch_store(const BatchJob& job, const motion::batch::JobResult& result, std::wstring& why) {
   std::wstring error;
-  if (!motion::batch::complete_job(motion_batch.dirs, job.id, result, error))
-    note(L"motion batch: result not written for %ls: %ls", job.id.c_str(), error.c_str());
+  if (motion::batch::complete_job(motion_batch.dirs, job.id, result, error))
+    return true;
+  note(L"motion batch: result not written for %ls: %ls", job.id.c_str(), error.c_str());
+  why = L"「" + job.id + L"」的結果存不進 batch\\done（" + error + L"），批次已停止。請檢查資料夾權限或是否被別的程式鎖住。";
+  return false;
 }
 void batch_refuse(const BatchJob& job, const std::wstring& why, bool stop, const std::wstring& extra) {
   auto result = batch_result_base(job);
@@ -2723,16 +2745,23 @@ void batch_refuse(const BatchJob& job, const std::wstring& why, bool stop, const
   result.started_at = now;
   result.finished_at = now;
   result.summary = why;
-  batch_store(job, result);
+  std::wstring store_why;
+  const bool stored = batch_store(job, result, store_why);
   ++motion_batch.fail_n;
   note(L"motion batch: %ls refused: %ls", job.id.c_str(), why.c_str());
-  batch_consumed(stop, extra);
+  if (!stored)
+    batch_consumed(true, store_why);
+  else
+    batch_consumed(stop, extra);
 }
 std::wstring batch_title() {
-  if (!motion_batch.active || motion_batch.jobs.empty())
+  if (!motion_batch.active)
     return {};
-  const unsigned total = static_cast<unsigned>(motion_batch.jobs.size());
-  unsigned index = static_cast<unsigned>(motion_batch.have_current ? motion_batch.current + 1 : motion_batch.next + 1);
+  // Taken so far and what the queue holds now: the total grows when Python adds a job.
+  unsigned total = motion_batch.taken_n + static_cast<unsigned>(motion_batch.known_left);
+  unsigned index = motion_batch.have_current ? motion_batch.taken_n : motion_batch.taken_n + 1;
+  if (total < 1)
+    total = 1;
   if (index < 1)
     index = 1;
   if (index > total)
@@ -2754,6 +2783,22 @@ std::wstring batch_title() {
     std::swprintf(text, 256, L"運動控制批次 %u/%u：準備", index, total);
   return text;
 }
+// A queue job read with the run's base [motion]. Not parsed: why, in parse_error.
+BatchJob batch_load(const std::wstring& id, const std::wstring& path) {
+  BatchJob job;
+  job.id = id;
+  job.parsed = motion::batch::load_job_file(path, job.spec, job.parse_error);
+  if (job.parsed && !job.spec.id.empty() && job.spec.id != job.id) {
+    job.parsed = false;
+    job.parse_error = L"工作檔裡的 id 和檔名不一致。";
+  }
+  if (job.parsed) {
+    if (job.spec.id.empty())
+      job.spec.id = job.id;
+    job.motion = motion::batch::overlay_motion(motion_batch.base, job.spec.motion);
+  }
+  return job;
+}
 void batch_start_next() {
   if (!motion_batch.active || motion_batch.summary_posted)
     return;
@@ -2761,39 +2806,52 @@ void batch_start_next() {
     batch_end(L"已取消。");
     return;
   }
-  if (motion_batch.next >= motion_batch.jobs.size()) {
-    batch_end({});
-    return;
-  }
   if (motion::batch::stop_requested(motion_batch.dirs)) {
     batch_end(L"已依 stop.flag 停止。");
     return;
   }
+  // The queue as it is now, not as it was when the batch began.
+  motion::batch::QueueItem item;
+  std::size_t left = 0;
+  if (!motion::batch::next_queue_item(motion_batch.dirs.queue, motion_batch.seen, item, &left)) {
+    motion_batch.known_left = 0;
+    batch_end({});
+    return;
+  }
+  motion_batch.known_left = left;
   const auto* link = app.link.get();
   if (!link || !bridge_present(GetTickCount64())) {
     batch_end(L"還沒接上 MSFS，批次停下。");
     return;
   }
-  auto& job = motion_batch.jobs[motion_batch.next];
-  motion_batch.current = motion_batch.next;
+  motion_batch.seen.insert(item.id);
   std::wstring error;
-  if (!motion::batch::claim_next(motion_batch.dirs, job.id, error)) {
+  if (!motion::batch::claim_next(motion_batch.dirs, item.id, error)) {
     if (error == L"stop.flag") {
       batch_end(L"已依 stop.flag 停止。");
       return;
     }
-    note(L"motion batch: %ls not claimed: %ls", job.id.c_str(), error.c_str());
+    if (GetFileAttributesW(item.path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      // Python took it back between the look and the claim: not a failure.
+      note(L"motion batch: %ls left the queue before it was claimed", item.id.c_str());
+      motion_batch.known_left = left - 1;
+      motion_batch.cool_until = 0;
+      return;
+    }
+    note(L"motion batch: %ls not claimed: %ls", item.id.c_str(), error.c_str());
+    ++motion_batch.taken_n;
     ++motion_batch.fail_n;
-    motion_batch.next = motion_batch.current + 1;
-    if (motion_batch.next >= motion_batch.jobs.size())
-      batch_end(L"有工作檔搬不動。");
-    else
-      motion_batch.cool_until = GetTickCount64() + motion::batch::BatchGapMs;
+    motion_batch.known_left = left - 1;
+    motion_batch.cool_until = GetTickCount64() + motion::batch::BatchGapMs;
     return;
   }
+  ++motion_batch.taken_n;
+  motion_batch.known_left = left - 1;
+  motion_batch.job = batch_load(item.id, motion_batch.dirs.running + L"\\" + item.id + L".ini");
   motion_batch.have_current = true;
+  const auto& job = motion_batch.job;
   if (!job.parsed) {
-    batch_refuse(job, job.parse_error.empty() ? std::wstring(L"工作檔讀不懂。") : job.parse_error, false, {});
+    batch_refuse(job, L"工作檔格式錯誤，沒有開錄：" + (job.parse_error.empty() ? std::wstring(L"讀不懂。") : job.parse_error), false, {});
     return;
   }
   motion::TakeSettings take;
@@ -2831,16 +2889,16 @@ void batch_start_next() {
     batch_refuse(job, L"沒有開始：" + why, broken, broken ? L"和 MSFS 的運動控制連不上，批次停下。" : L"");
     return;
   }
-  note(L"motion batch: job %u/%u %ls started", static_cast<unsigned>(motion_batch.current + 1),
-       static_cast<unsigned>(motion_batch.jobs.size()), job.id.c_str());
+  note(L"motion batch: job %u (%u known) %ls started", motion_batch.taken_n,
+       motion_batch.taken_n + static_cast<unsigned>(motion_batch.known_left), job.id.c_str());
 }
 void batch_on_take_done() {
+  if (!motion_batch.have_current)
+    return;
   motion::TakeOutput out;
   if (!motion_take.take_result(out))
     return;
-  if (motion_batch.current >= motion_batch.jobs.size())
-    return;
-  const auto& job = motion_batch.jobs[motion_batch.current];
+  const auto& job = motion_batch.job;
   auto result = batch_result_base(job);
   result.started_at = motion_batch.started_at.empty() ? motion::batch::local_iso8601() : motion_batch.started_at;
   result.finished_at = motion::batch::local_iso8601();
@@ -2854,14 +2912,22 @@ void batch_on_take_done() {
     note(L"motion batch: %ls written", job.id.c_str());
   } else {
     result.ok = false;
-    result.cancelled = out.cancelled;
+    // A take that ends because the batch was cancelled (or the window closed) is a cancellation.
+    result.cancelled = out.cancelled || motion_batch.abort;
     result.failed_json = out.failed_json;
+    if (motion_batch.closing && result.summary.empty())
+      result.summary = L"視窗關閉，這一段沒有錄完。";
     ++motion_batch.fail_n;
     note(L"motion batch: %ls failed", job.id.c_str());
   }
-  batch_store(job, result);
+  std::wstring store_why;
+  const bool stored = batch_store(job, result, store_why);
   const bool chase = !out.ok && out.summary.find(L"ChasePlane") != std::wstring::npos;
-  if (motion_batch.abort || out.cancelled)
+  if (!stored)
+    batch_consumed(true, store_why);
+  else if (motion_batch.closing)
+    batch_consumed(true, L"視窗關閉，批次已取消。");
+  else if (motion_batch.abort || out.cancelled)
     batch_consumed(true, L"已取消。");
   else if (chase)
     batch_consumed(true, L"偵測到 ChasePlane，批次已停止。");
@@ -2871,6 +2937,9 @@ void batch_on_take_done() {
 void batch_tick(std::uint64_t now) {
   if (!motion_batch.active || motion_batch.summary_posted)
     return;
+  // The title's total follows the queue while the batch runs.
+  if (now - motion_batch.counted_at >= 2000)
+    batch_count();
   if (motion_batch.have_current || motion_take.active() || motion_take.result_waiting())
     return;
   if (motion_batch.abort) {
@@ -2882,22 +2951,58 @@ void batch_tick(std::uint64_t now) {
   motion_batch.cool_until = 0;
   batch_start_next();
 }
-bool batch_confirm(const motion::SimulatorSettings& simulator, const std::wstring& path) {
+// The window is closing while a batch runs: the take that is recording is
+// cancelled and waited for (it gives the simulator its camera back), and its job
+// is ended like a cancelled one, ok false and cancelled true in done\, so Python
+// is not left waiting on running\. In the gap between two jobs nothing is
+// running: the batch only stops, and queue\ is not touched.
+void batch_close() {
+  if (!motion_batch.active || motion_batch.summary_posted)
+    return;
+  motion_batch.abort = true;
+  motion_batch.closing = true;
+  note(L"motion batch: the window is closing, the batch is cancelled");
+  if (motion_take.active()) {
+    motion_take.cancel();
+    const std::uint64_t until = GetTickCount64() + BatchCloseWaitMs;
+    while (motion_take.active() && GetTickCount64() < until)
+      Sleep(20);
+  }
+  if (motion_batch.have_current && motion_take.result_waiting())
+    batch_on_take_done();
+  if (motion_batch.have_current) {
+    // No answer from the take in time: the result is written here. The take's
+    // destructor still waits for it and gives the camera back.
+    auto result = batch_result_base(motion_batch.job);
+    result.ok = false;
+    result.cancelled = true;
+    result.started_at = motion_batch.started_at.empty() ? motion::batch::local_iso8601() : motion_batch.started_at;
+    result.finished_at = motion::batch::local_iso8601();
+    result.summary = motion_take.active() ? L"視窗關閉，這一段沒有錄完（錄影收尾逾時）。" : L"視窗關閉，這一段沒有錄完。";
+    std::wstring store_why;
+    batch_store(motion_batch.job, result, store_why);
+    ++motion_batch.fail_n;
+    motion_batch.have_current = false;
+  }
+  batch_end(L"視窗關閉，批次已取消。");
+}
+bool batch_confirm(const std::vector<BatchJob>& jobs, const motion::SimulatorSettings& simulator, const std::wstring& path) {
   const bool hdr = simulator.hdr == "1";
-  std::wstring text = L"即將連續錄 " + std::to_wstring(motion_batch.jobs.size()) + L" 段。開始之後，段和段之間不會再詢問。\n\n";
-  const std::size_t shown = motion_batch.jobs.size() > 20 ? 20 : motion_batch.jobs.size();
+  std::wstring text = L"即將連續錄 " + std::to_wstring(jobs.size()) + L" 段。開始之後，段和段之間不會再詢問。\n\n";
+  const std::size_t shown = jobs.size() > 20 ? 20 : jobs.size();
   for (std::size_t i = 0; i < shown; ++i) {
-    const auto& job = motion_batch.jobs[i];
+    const auto& job = jobs[i];
     const std::wstring label = job.parsed && !job.spec.label.empty() ? job.spec.label : job.id;
     text += std::to_wstring(i + 1) + L". " + label;
     if (job.parsed && !job.spec.label.empty())
       text += L"（" + job.id + L"）";
     if (!job.parsed)
-      text += L"（讀不懂）";
+      text += L"（格式錯誤，不會開錄）";
     text += L"\n";
   }
-  if (motion_batch.jobs.size() > shown)
-    text += L"…共 " + std::to_wstring(motion_batch.jobs.size()) + L" 段\n";
+  if (jobs.size() > shown)
+    text += L"…共 " + std::to_wstring(jobs.size()) + L" 段\n";
+  text += L"批次進行中 batch\\queue 新加入的工作也會接著錄。\n";
   text += L"\n開始前請確認：\n";
   text += L"1. 別的鏡頭外掛：沒有偵測到 ChasePlane（偵測到時這一批會停）。\n";
   text += L"2. 畫格生成（Frame Generation）：";
@@ -2909,9 +3014,23 @@ bool batch_confirm(const motion::SimulatorSettings& simulator, const std::wstrin
   text += L"每段錄完會先把鏡頭還給 MSFS，等約一秒再錄下一段。\n";
   if (!path.empty())
     text += L"\n設定檔：" + path + L"\n";
-  text += hdr ? L"\n還有沒關的項目。仍然要開始這一批嗎？" : L"\n要開始這一批嗎？";
+  const bool warn = hdr || !simulator.found;
+  text += warn ? L"\n還有沒確認的項目。仍然要開始這一批嗎？" : L"\n要開始這一批嗎？";
   return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制批次",
-                     MB_YESNO | (hdr ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+                     MB_YESNO | (warn ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+}
+// Every job says skip_confirm_dialog=1, but MSFS's UserCfg.opt cannot be read,
+// so Frame Generation cannot be checked: one warning before the batch anyway.
+bool batch_confirm_unverified(const std::wstring& usercfg) {
+  std::wstring text =
+      L"這一批的工作都設定 skip_confirm_dialog=1，但找不到 MSFS 的設定檔（UserCfg.opt），"
+      L"Cam 沒辦法確認畫格生成（Frame Generation）已經關閉。\n\n"
+      L"畫格生成開著時錄出來的影片不能用。\n"
+      L"請到遊戲「設定 > 一般 > 圖形」確認 NVIDIA DLSS Frame Generation／FSR Frame Generation 是關的（DLSS 超解析度可以開），HDR 也要關。\n";
+  if (!usercfg.empty())
+    text += L"\n[motion] usercfg：" + usercfg + L"\n";
+  text += L"\n確定已經關閉，要開始這一批嗎？（按「否」取消整批）";
+  return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制批次", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
 }
 bool motion_mark_busy();
 void motion_batch_command() {
@@ -2949,51 +3068,75 @@ void motion_batch_command() {
     motion_batch = {};
     return;
   }
-  motion::batch::MotionTable base;
   std::wstring error;
-  if (!motion::batch::load_base_motion(ini_path(), base, error)) {
+  if (!motion::batch::load_base_motion(ini_path(), motion_batch.base, error)) {
     motion_message(error.empty() ? L"polaris-cam.ini 的 [motion] 讀不了。" : error);
     motion_batch = {};
     return;
   }
-  bool ask = false;
-  for (const auto& item : motion::batch::scan_queue(motion_batch.dirs.queue)) {
-    BatchJob job;
-    job.id = item.id;
-    job.parsed = motion::batch::load_job_file(item.path, job.spec, job.parse_error);
-    if (job.parsed && !job.spec.id.empty() && job.spec.id != job.id) {
-      job.parsed = false;
-      job.parse_error = L"工作檔裡的 id 和檔名不一致。";
-    }
-    if (job.parsed) {
-      if (job.spec.id.empty())
-        job.spec.id = job.id;
-      job.motion = motion::batch::overlay_motion(base, job.spec.motion);
-      if (!job.spec.skip_confirm_dialog)
-        ask = true;
-    } else {
-      ask = true;
-    }
-    motion_batch.jobs.push_back(std::move(job));
-  }
-  if (motion_batch.jobs.empty()) {
-    motion_message(L"batch\\queue 裡沒有待錄的工作。", MB_ICONINFORMATION);
+  // A job a closed or crashed window left in running\ is ended first, so Python
+  // gets a result for it instead of waiting for ever.
+  const auto recovered = motion::batch::recover_running(motion_batch.dirs, motion::batch::local_iso8601());
+  for (const auto& id : recovered.ids)
+    note(L"motion batch: %ls was left in running from a run that did not finish; ended as cancelled", id.c_str());
+  if (!recovered.failed.empty()) {
+    std::wstring list;
+    for (const auto& id : recovered.failed)
+      list += L"\n" + id;
+    motion_message(L"batch\\running 裡有上次沒有正常結束的工作，搬不到 batch\\done，批次不開始：" + list +
+                   L"\n\n請確認沒有別的程式開著這些檔案後再試。");
     motion_batch = {};
     return;
   }
+  if (!recovered.ids.empty())
+    motion_batch.recovered = L"上次沒有正常結束的 " + std::to_wstring(recovered.ids.size()) + L" 段已收尾（cancelled）。";
+  // The queue as it is now, for the confirmation. Each job is read again when its turn comes.
+  std::vector<BatchJob> preview;
+  for (const auto& item : motion::batch::scan_queue(motion_batch.dirs.queue))
+    preview.push_back(batch_load(item.id, item.path));
+  if (preview.empty()) {
+    motion_message(L"batch\\queue 裡沒有待錄的工作。" + (motion_batch.recovered.empty() ? std::wstring() : L"\n" + motion_batch.recovered),
+                   MB_ICONINFORMATION);
+    motion_batch = {};
+    return;
+  }
+  bool ask = false;
+  for (const auto& job : preview)
+    if (!job.parsed || !job.spec.skip_confirm_dialog)
+      ask = true;
   if (ask) {
     std::wstring settings_path;
-    const std::wstring usercfg = motion_batch.jobs.front().parsed ? motion_batch.jobs.front().motion.get(L"usercfg") : std::wstring();
+    const std::wstring usercfg = preview.front().parsed ? preview.front().motion.get(L"usercfg") : std::wstring();
     const auto simulator = simulator_settings_in(usercfg, settings_path);
-    if (!batch_confirm(simulator, settings_path)) {
+    if (!batch_confirm(preview, simulator, settings_path)) {
       note(L"motion batch: not started: the checklist was answered no");
       motion_batch = {};
       return;
     }
+  } else {
+    // No dialog was asked for, but an unreadable UserCfg.opt leaves Frame
+    // Generation unchecked: that is said once, whatever the jobs ask.
+    std::set<std::wstring> asked;
+    for (const auto& job : preview) {
+      const std::wstring usercfg = job.motion.get(L"usercfg");
+      if (!asked.insert(usercfg).second)
+        continue;
+      std::wstring settings_path;
+      if (simulator_settings_in(usercfg, settings_path).found)
+        continue;
+      if (!batch_confirm_unverified(usercfg)) {
+        note(L"motion batch: not started: UserCfg.opt not found and the warning was answered no");
+        motion_batch = {};
+        return;
+      }
+      note(L"motion batch: UserCfg.opt not found; the user confirmed Frame Generation is off");
+      break;
+    }
   }
   motion_batch.active = true;
+  motion_batch.known_left = preview.size();
   remote_stream.set_encoding_held(true);
-  note(L"motion batch: %u job(s), remote and replay encoding held", static_cast<unsigned>(motion_batch.jobs.size()));
+  note(L"motion batch: %u job(s) queued, remote and replay encoding held", static_cast<unsigned>(preview.size()));
   batch_start_next();
 }
 // --- the path's ends from the simulator's own view -----------------------------------
@@ -3539,7 +3682,14 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       }
       return 0;
     case WM_CLOSE:
+      // A batch's job that is recording ends with a result in batch\done before the window goes.
+      batch_close();
       DestroyWindow(window);
+      return 0;
+    case WM_ENDSESSION:
+      // Windows is signing out or shutting down: the window will not get WM_CLOSE.
+      if (wparam)
+        batch_close();
       return 0;
     case WM_DESTROY:
       PostQuitMessage(0);

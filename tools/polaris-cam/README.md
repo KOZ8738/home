@@ -170,7 +170,14 @@ second between takes and no dialog in between. A job's `[motion]` replaces only 
 of `polaris-cam.ini` is not rewritten. Each job moves `queue` → `running` → `done`, and `done\<job_id>.result.json`
 (`schema` 1) records the take path or the failure. `batch\stop.flag`, choosing the menu item again, or a ChasePlane /
 Frame Generation hard stop ends the batch and leaves whatever is still in `queue`. If any job does not set
-`skip_confirm_dialog=1`, the window asks once before the batch. One take from 運動控制測試 is unchanged.
+`skip_confirm_dialog=1`, the window asks once before the batch; when every job skips it but MSFS's `UserCfg.opt`
+cannot be read, it still warns once that Frame Generation is unchecked. The queue is read again before every job, so a
+job Python adds while the batch runs is recorded in the same batch. A job id follows the scheduler's `SAFE_ID`
+(`[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`, 120 characters at most). A queue file that is not UTF-8, has no `[job]`
+section or has a line that is not `key=value` ends in `done` with `ok: false` and is never recorded with the
+defaults. Each job's ini moves to `done` before its `result.json` is written; a result that cannot be stored stops
+the batch. Closing the window cancels the take that is recording and ends its job `cancelled`; a job a crash left in
+`running` is ended `cancelled` the next time a batch starts. One take from 運動控制測試 is unchanged.
 
 ## How a picture travels
 

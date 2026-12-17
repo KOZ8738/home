@@ -12,10 +12,12 @@
 #pragma once
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -87,21 +89,23 @@ inline MotionTable overlay_motion(MotionTable base, const std::map<std::wstring,
   return base;
 }
 
-// A job id is one path component. `..`, a slash, or any character Windows
-// refuses in a file name is rejected, so a queue entry cannot leave batch\.
+// A job id is one path component, the same rule as the Python scheduler's
+// SAFE_ID (cam_analysis/batch.py): an ASCII letter or digit first, then only
+// letters, digits, '.', '_' and '-'; no "..", no trailing dot, at most 120
+// characters. Anything else (a space, a slash, Chinese text) is refused, so a
+// queue entry cannot leave batch\ and both sides name a job the same way.
+inline constexpr std::size_t JobIdMax = 120;
 inline bool job_id_safe(const std::wstring& id) {
-  if (id.empty() || id.size() > 120)
+  if (id.empty() || id.size() > JobIdMax)
     return false;
-  if (id == L"." || id == L".." || id.find(L"..") != std::wstring::npos)
+  if (id.find(L"..") != std::wstring::npos || id.back() == L'.')
     return false;
-  if (id.front() == L' ' || id.back() == L' ' || id.back() == L'.')
+  const auto alnum = [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z'); };
+  if (!alnum(id.front()))
     return false;
-  for (const wchar_t c : id) {
-    if (c < 32)
+  for (const wchar_t c : id)
+    if (!alnum(c) && c != L'.' && c != L'_' && c != L'-')
       return false;
-    if (c == L'\\' || c == L'/' || c == L':' || c == L'*' || c == L'?' || c == L'"' || c == L'<' || c == L'>' || c == L'|')
-      return false;
-  }
   return true;
 }
 
@@ -120,6 +124,17 @@ inline std::wstring utf8_to_wide(const std::string& text) {
   std::wstring out(static_cast<std::size_t>(count), L'\0');
   MultiByteToWideChar(CP_UTF8, mode, text.data(), static_cast<int>(text.size()), out.data(), count);
   return out;
+}
+// Strict: false on any byte sequence that is not UTF-8.
+inline bool utf8_to_wide_strict(const std::string& text, std::wstring& out) {
+  out.clear();
+  if (text.empty())
+    return true;
+  const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
+  if (count <= 0)
+    return false;
+  out.assign(static_cast<std::size_t>(count), L'\0');
+  return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), out.data(), count) == count;
 }
 inline std::string wide_to_utf8(const std::wstring& text) {
   if (text.empty())
@@ -158,34 +173,13 @@ struct IniSections {
   std::map<std::wstring, std::wstring> motion;
 };
 
-inline std::wstring decode_ini(const std::string& bytes) {
-  const auto* raw = reinterpret_cast<const unsigned char*>(bytes.data());
-  if (bytes.size() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF)
-    return utf8_to_wide(bytes.substr(3));
-  if (bytes.size() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) {
-    std::wstring out((bytes.size() - 2) / 2, L'\0');
-    if (!out.empty())
-      std::memcpy(out.data(), bytes.data() + 2, out.size() * sizeof(wchar_t));
-    return out;
-  }
-  if (bytes.size() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF) {
-    std::wstring out((bytes.size() - 2) / 2, L'\0');
-    for (std::size_t i = 0; i < out.size(); ++i)
-      out[i] = static_cast<wchar_t>((raw[2 + i * 2] << 8) | raw[3 + i * 2]);
-    return out;
-  }
-  // WritePrivateProfileStringW writes UTF-16 LE. A file without a BOM still
-  // has NUL bytes in the ASCII keys.
-  if (bytes.size() >= 4 && bytes.size() % 2 == 0 && raw[1] == 0 && raw[3] == 0) {
-    std::wstring out(bytes.size() / 2, L'\0');
-    std::memcpy(out.data(), bytes.data(), out.size() * sizeof(wchar_t));
-    return out;
-  }
-  return utf8_to_wide(bytes);
-}
-
-// UTF-8 or UTF-16 INI text. Only [job] and [motion] are kept. A line that
-// starts with ';' or '#' is a comment. Empty values stay empty strings.
+// A queue job, as the Python scheduler writes it: UTF-8 (a BOM is allowed),
+// a [job] section and key=value lines. Only [job] and [motion] are kept; a
+// line that starts with ';' or '#' is a comment; empty values stay empty.
+// Anything else is a broken file and is refused, so a job is never recorded
+// with the defaults in place of what it could not say: bytes that are not
+// UTF-8 (UTF-16, cp950), a NUL, no [job] section, no key=value line at all,
+// text before the first section, or a line in [job]/[motion] without '='.
 inline bool parse_ini(const std::string& bytes, IniSections& out, std::wstring& error) {
   out = {};
   error.clear();
@@ -193,44 +187,70 @@ inline bool parse_ini(const std::string& bytes, IniSections& out, std::wstring& 
     error = L"工作檔太大。";
     return false;
   }
-  const std::wstring text = decode_ini(bytes);
+  const auto* raw = reinterpret_cast<const unsigned char*>(bytes.data());
+  const bool bom = bytes.size() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF;
+  std::wstring text;
+  if (!utf8_to_wide_strict(bom ? bytes.substr(3) : bytes, text)) {
+    error = L"工作檔不是 UTF-8。";
+    return false;
+  }
+  if (text.find(L'\0') != std::wstring::npos) {
+    error = L"工作檔不是 UTF-8 文字。";
+    return false;
+  }
   enum class Section { none, job, motion, other };
   Section section = Section::none;
+  bool saw_job = false;
+  unsigned pairs = 0;
   std::size_t at = 0;
+  unsigned line_no = 0;
   while (at <= text.size()) {
     std::size_t end = text.find(L'\n', at);
     if (end == std::wstring::npos)
       end = text.size();
+    ++line_no;
     const std::wstring line = trim_copy(text.substr(at, end - at));
     at = end + 1;
-    if (line.empty() || line[0] == L';' || line[0] == L'#') {
-      if (end == text.size())
-        break;
+    if (line.empty() || line[0] == L';' || line[0] == L'#')
       continue;
-    }
-    if (line.front() == L'[' && line.back() == L']' && line.size() >= 2) {
+    if (line.front() == L'[') {
+      if (line.size() < 2 || line.back() != L']') {
+        error = L"工作檔第 " + std::to_wstring(line_no) + L" 行的區段名稱讀不懂。";
+        return false;
+      }
       const std::wstring name = ascii_lower(trim_copy(line.substr(1, line.size() - 2)));
       section = name == L"job" ? Section::job : name == L"motion" ? Section::motion : Section::other;
-      if (end == text.size())
-        break;
+      saw_job = saw_job || section == Section::job;
       continue;
     }
-    const auto eq = line.find(L'=');
-    if (eq == std::wstring::npos || section == Section::none || section == Section::other) {
-      if (end == text.size())
-        break;
+    if (section == Section::other)
       continue;
+    const auto eq = line.find(L'=');
+    if (section == Section::none || eq == std::wstring::npos) {
+      error = L"工作檔第 " + std::to_wstring(line_no) + L" 行讀不懂（不是 key=value）。";
+      return false;
     }
     const std::wstring key = ascii_lower(trim_copy(line.substr(0, eq)));
     const std::wstring value = trim_copy(line.substr(eq + 1));
-    if (!key.empty()) {
-      if (section == Section::job)
-        out.job[key] = value;
-      else
-        out.motion[key] = value;
+    if (key.empty()) {
+      error = L"工作檔第 " + std::to_wstring(line_no) + L" 行沒有 key。";
+      return false;
     }
-    if (end == text.size())
-      break;
+    ++pairs;
+    if (section == Section::job)
+      out.job[key] = value;
+    else
+      out.motion[key] = value;
+  }
+  if (!saw_job) {
+    out = {};
+    error = L"工作檔沒有 [job] 區段。";
+    return false;
+  }
+  if (!pairs) {
+    out = {};
+    error = L"工作檔沒有任何 key=value。";
+    return false;
   }
   return true;
 }
@@ -275,7 +295,11 @@ inline bool read_file(const std::wstring& path, std::string& bytes, std::wstring
 }
 
 // Reads [motion] and fills every missing key from MotionDefaults. Missing file:
-// defaults. Does not create or rewrite the file.
+// defaults. polaris-cam.ini is the window's own file, written by
+// WritePrivateProfileStringW: ANSI (the system code page, e.g. cp950 for a
+// Chinese usercfg= path) or UTF-16 with a BOM. So it is read the way it was
+// written, key by key through GetPrivateProfileStringW, which only reads: the
+// file is never created or rewritten here.
 inline bool load_base_motion(const std::wstring& ini_path, MotionTable& out, std::wstring& error) {
   out = default_motion();
   error.clear();
@@ -286,13 +310,15 @@ inline bool load_base_motion(const std::wstring& ini_path, MotionTable& out, std
     error = L"設定檔的路徑是資料夾。";
     return false;
   }
-  std::string bytes;
-  if (!read_file(ini_path, bytes, error))
-    return false;
-  IniSections ini;
-  if (!parse_ini(bytes, ini, error))
-    return false;
-  out = overlay_motion(std::move(out), ini.motion);
+  // A value no ini line can hold: the key is not there.
+  static const wchar_t Missing[] = L"\x01polaris-missing\x01";
+  std::wstring buffer(32768, L'\0');
+  for (const auto& entry : MotionDefaults) {
+    const DWORD got = GetPrivateProfileStringW(L"motion", entry.key, Missing, buffer.data(), static_cast<DWORD>(buffer.size()), ini_path.c_str());
+    const std::wstring value(buffer.data(), got);
+    if (value != Missing)
+      out.values[entry.key] = value;
+  }
   return true;
 }
 
@@ -502,8 +528,28 @@ inline std::vector<QueueItem> scan_queue(const std::wstring& queue_dir) {
   return items;
 }
 
-inline bool move_replace(const std::wstring& from, const std::wstring& to) {
-  return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+// A rename, tried again while the file is held open for a moment (Python
+// reading it, an antivirus scan, the indexer): access denied, a sharing or a
+// lock violation. Any other error, or the last try, is the answer.
+inline constexpr unsigned MoveTries = 8;
+inline constexpr unsigned MoveRetryMs = 60;
+inline bool move_replace(const std::wstring& from, const std::wstring& to, DWORD* last_error = nullptr) {
+  DWORD code = 0;
+  for (unsigned attempt = 0; attempt < MoveTries; ++attempt) {
+    if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      if (last_error)
+        *last_error = 0;
+      return true;
+    }
+    code = GetLastError();
+    if (code != ERROR_ACCESS_DENIED && code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION)
+      break;
+    if (attempt + 1 < MoveTries)
+      Sleep(MoveRetryMs);
+  }
+  if (last_error)
+    *last_error = code;
+  return false;
 }
 inline bool claim_job(const BatchDirs& dirs, const std::wstring& job_id, std::wstring& error) {
   error.clear();
@@ -623,9 +669,20 @@ inline std::string result_json(const JobResult& result) {
   return out;
 }
 
+// <path>.<pid>-<n>.tmp: two writers (this window and a second one, or a
+// retry) never share a temporary file. Its name does not end in .result.json
+// or .ini, so neither side reads it as a result or a job.
+inline std::wstring temporary_name(const std::wstring& path) {
+  static std::atomic<unsigned> counter{0};
+  const unsigned n = ++counter;
+  wchar_t tail[64];
+  std::swprintf(tail, 64, L".%lu-%u-%llx.tmp", static_cast<unsigned long>(GetCurrentProcessId()), n,
+                static_cast<unsigned long long>(GetTickCount64() & 0xFFFFFF));
+  return path + tail;
+}
 inline bool write_atomic(const std::wstring& path, const std::string& bytes, std::wstring& error) {
-  const std::wstring temporary = path + L".tmp";
-  const HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  const std::wstring temporary = temporary_name(path);
+  const HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) {
     error = L"結果暫存開不了。";
     return false;
@@ -651,8 +708,14 @@ inline bool write_atomic(const std::wstring& path, const std::string& bytes, std
   return true;
 }
 
-// Moves running\<id>.ini to done\ and writes done\<id>.result.json via a .tmp
-// rename. The result's empty path strings become JSON null.
+// Moves running\<id>.ini to done\ first, then writes done\<id>.result.json
+// through a .tmp rename: once Python sees the result, running\ is already
+// clean. The result's empty path strings become JSON null. A running\ ini
+// that is not there (nothing to move) is not an error. When the move fails,
+// the result is still written so that Python is not left waiting, and the
+// answer is false: the window stops the batch. A result that cannot be
+// written after WriteTries tries is false too.
+inline constexpr unsigned WriteTries = 3;
 inline bool complete_job(const BatchDirs& dirs, const std::wstring& job_id, const JobResult& result, std::wstring& error) {
   error.clear();
   if (!job_id_safe(job_id)) {
@@ -663,14 +726,96 @@ inline bool complete_job(const BatchDirs& dirs, const std::wstring& job_id, cons
     error = L"done 資料夾建不起來。";
     return false;
   }
+  const std::wstring running_ini = dirs.running + L"\\" + job_id + L".ini";
+  bool moved = true;
+  if (GetFileAttributesW(running_ini.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    DWORD code = 0;
+    moved = move_replace(running_ini, dirs.done + L"\\" + job_id + L".ini", &code);
+    if (!moved && code == ERROR_FILE_NOT_FOUND)
+      moved = true;
+  }
   const std::string json = result_json(result);
-  if (!write_atomic(dirs.done + L"\\" + job_id + L".result.json", json, error))
+  bool written = false;
+  std::wstring write_error;
+  for (unsigned attempt = 0; attempt < WriteTries && !written; ++attempt) {
+    if (attempt)
+      Sleep(MoveRetryMs * 2);
+    written = write_atomic(dirs.done + L"\\" + job_id + L".result.json", json, write_error);
+  }
+  if (!written) {
+    error = moved ? write_error : L"工作檔搬不到 done，結果檔也寫不進去。";
     return false;
-  if (!move_replace(dirs.running + L"\\" + job_id + L".ini", dirs.done + L"\\" + job_id + L".ini")) {
-    error = L"工作檔搬不到 done。";
+  }
+  if (!moved) {
+    error = L"工作檔搬不到 done（結果檔已寫）。";
     return false;
   }
   return true;
+}
+
+// The next job of the queue as it is now: the first .ini, by filename, that
+// this run has not taken yet. Jobs Python adds while a batch runs (a retake)
+// are found here on the next pass. `remaining`, when asked: how many such
+// files there are, this one included.
+inline bool next_queue_item(const std::wstring& queue_dir, const std::set<std::wstring>& seen, QueueItem& out,
+                            std::size_t* remaining = nullptr) {
+  std::size_t count = 0;
+  bool found = false;
+  for (auto& item : scan_queue(queue_dir)) {
+    if (seen.count(item.id))
+      continue;
+    ++count;
+    if (!found) {
+      out = std::move(item);
+      found = true;
+    }
+  }
+  if (remaining)
+    *remaining = count;
+  return found;
+}
+
+// Jobs left in running\ by a window that closed without finishing them (a
+// crash, a kill, a power cut). Each is ended as Python would expect: the ini
+// goes to done\ first, then a result ok false, cancelled true, unless a result
+// is already there (it is kept). What was found, and what could not be moved.
+struct Recovered {
+  std::vector<std::wstring> ids;
+  std::vector<std::wstring> failed;
+};
+inline Recovered recover_running(const BatchDirs& dirs, const std::wstring& now) {
+  Recovered out;
+  for (const auto& item : scan_queue(dirs.running)) {
+    JobResult result;
+    result.job_id = item.id;
+    IniSections ini;
+    std::string bytes;
+    std::wstring ignored;
+    Job job;
+    if (read_file(item.path, bytes, ignored) && parse_ini(bytes, ini, ignored) && job_from_sections(ini, job, ignored)) {
+      result.batch_id = job.batch_id;
+      result.label = job.label;
+      result.attempt = job.attempt;
+    }
+    result.ok = false;
+    result.cancelled = true;
+    result.started_at = now;
+    result.finished_at = now;
+    result.summary = L"上次執行沒有正常結束（視窗關閉或當機），這一段沒有錄完；下次開始批次時收尾。";
+    std::wstring error;
+    if (GetFileAttributesW((dirs.done + L"\\" + item.id + L".result.json").c_str()) != INVALID_FILE_ATTRIBUTES) {
+      if (!ensure_directory(dirs.done) || !move_replace(item.path, dirs.done + L"\\" + item.name))
+        out.failed.push_back(item.id);
+      else
+        out.ids.push_back(item.id);
+      continue;
+    }
+    if (complete_job(dirs, item.id, result, error))
+      out.ids.push_back(item.id);
+    else
+      out.failed.push_back(item.id);
+  }
+  return out;
 }
 
 // Local time with a numeric offset, e.g. 2026-12-17T07:20:01+08:00.

@@ -16,6 +16,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -1284,6 +1285,196 @@ bool file_exists(const std::wstring& path) {
   const DWORD attr = GetFileAttributesW(path.c_str());
   return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
+std::string read_bytes_or_empty(const std::wstring& path) {
+  std::string bytes;
+  std::wstring error;
+  polaris_cam::motion::batch::read_file(path, bytes, error);
+  return bytes;
+}
+bool has_tmp(const std::wstring& dir) {
+  WIN32_FIND_DATAW found{};
+  const HANDLE handle = FindFirstFileW((dir + L"\\*.tmp").c_str(), &found);
+  if (handle == INVALID_HANDLE_VALUE)
+    return false;
+  FindClose(handle);
+  return true;
+}
+FILETIME write_time(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data);
+  return data.ftLastWriteTime;
+}
+// The fixes after the review of the batch queue: broken job files, recovery of
+// running\, the queue read again between jobs, result order and retries, and
+// polaris-cam.ini read through the profile API.
+void verify_batch_hardening(const std::wstring& root) {
+  using namespace polaris_cam::motion::batch;
+  std::wstring error;
+
+  // Broken queue files are refused, never recorded with the defaults.
+  IniSections ini;
+  expect(!parse_ini("", ini, error) && !error.empty(), "an empty job file is refused");
+  expect(!parse_ini("  \r\n\r\n\t\n", ini, error), "a blank job file is refused");
+  expect(!parse_ini("; only a comment\n", ini, error), "a job file of comments is refused");
+  expect(!parse_ini("[motion]\nseconds=4\n", ini, error) && error.find(L"[job]") != std::wstring::npos, "a job file without [job] is refused");
+  expect(!parse_ini("[job]\n", ini, error), "a [job] without any key=value is refused");
+  expect(!parse_ini("[job]\nid=a\n\xC3\x28\n", ini, error) && error.find(L"UTF-8") != std::wstring::npos, "invalid UTF-8 is refused");
+  expect(!parse_ini(std::string("[job]\nid=a\n\xE9\x8F\xA1\xFF", 13), ini, error), "a truncated UTF-8 sequence is refused");
+  const std::string utf16_job("\xFF\xFE[\0j\0o\0b\0]\0\n\0i\0d\0=\0a\0\n\0", 24);
+  expect(!parse_ini(utf16_job, ini, error), "a UTF-16 job file is refused (queue files are UTF-8)");
+  expect(!parse_ini(std::string("[job]\nid=a\0b\n", 13), ini, error), "a NUL in a job file is refused");
+  expect(!parse_ini("garbage before any section\n[job]\nid=a\n", ini, error), "text before the first section is refused");
+  expect(!parse_ini("[job]\nid=a\nthis line has no equals\n", ini, error), "a [job] line without '=' is refused");
+  expect(!parse_ini("[job\nid=a\n", ini, error), "an unclosed section header is refused");
+  expect(!parse_ini("[job]\n=value\n", ini, error), "a line without a key is refused");
+  expect(parse_ini("\xEF\xBB\xBF[job]\nid=a\n", ini, error) && ini.job[L"id"] == L"a", "a UTF-8 BOM is allowed");
+  expect(parse_ini("[other]\nfree text\n[job]\nid=a\n", ini, error), "a foreign section's lines are skipped");
+  expect(parse_ini("[job]\nlabel=\n", ini, error) && ini.job.count(L"label") && ini.job[L"label"].empty(), "an empty value is a key=value");
+
+  const BatchDirs dirs = batch_dirs(root + L"\\motion2");
+  expect(ensure_dirs(dirs), "second batch directories are created");
+  Job job;
+  expect(write_bytes(dirs.queue + L"\\broken.ini", "\xFF\xFE\x00\x01 not a job"), "queue a broken job");
+  expect(!load_job_file(dirs.queue + L"\\broken.ini", job, error) && !error.empty(), "a broken queue file does not load");
+  expect(write_bytes(dirs.queue + L"\\nojob.ini", "[motion]\nseconds=2\n"), "queue a job without [job]");
+  expect(!load_job_file(dirs.queue + L"\\nojob.ini", job, error), "a queue file without [job] does not load");
+  // What the window does with one: claim it, store ok false, move it to done.
+  expect(claim_next(dirs, L"broken", error), "the broken job is claimed");
+  JobResult refused;
+  refused.job_id = L"broken";
+  refused.ok = false;
+  refused.summary = L"format";
+  expect(complete_job(dirs, L"broken", refused, error) && file_exists(dirs.done + L"\\broken.ini") &&
+             read_bytes_or_empty(dirs.done + L"\\broken.result.json").find("\"ok\": false") != std::string::npos,
+         "a broken job ends in done with ok false");
+  DeleteFileW((dirs.queue + L"\\nojob.ini").c_str());
+
+  // A temporary name is unique per write and names this process.
+  const std::wstring tmp_a = temporary_name(L"x.result.json"), tmp_b = temporary_name(L"x.result.json");
+  expect(tmp_a != tmp_b, "two temporary names differ");
+  expect(tmp_a.find(L"." + std::to_wstring(GetCurrentProcessId()) + L"-") != std::wstring::npos && tmp_a.size() > 4 &&
+             tmp_a.compare(tmp_a.size() - 4, 4, L".tmp") == 0,
+         "a temporary name has the pid and ends in .tmp");
+  expect(tmp_a.find(L".result.json.") != std::wstring::npos && tmp_a.compare(tmp_a.size() - 12, 12, L".result.json") != 0,
+         "a temporary name does not end in .result.json");
+
+  // The ini goes to done first: even when the result cannot be written.
+  JobResult plain;
+  plain.job_id = L"order";
+  plain.ok = true;
+  expect(write_bytes(dirs.queue + L"\\order.ini", "[job]\nid=order\n") && claim_next(dirs, L"order", error), "claim the order job");
+  expect(CreateDirectoryW((dirs.done + L"\\order.result.json").c_str(), nullptr) != FALSE, "block the result with a directory");
+  expect(!complete_job(dirs, L"order", plain, error), "a result that cannot be written is an error");
+  expect(file_exists(dirs.done + L"\\order.ini") && !file_exists(dirs.running + L"\\order.ini"), "the ini moved to done before the result");
+  expect(!has_tmp(dirs.done), "a failed write leaves no .tmp behind");
+  RemoveDirectoryW((dirs.done + L"\\order.result.json").c_str());
+
+  // A move held up by a reader that lets go is tried again and succeeds.
+  expect(write_bytes(dirs.queue + L"\\held.ini", "[job]\nid=held\n") && claim_next(dirs, L"held", error), "claim the held job");
+  HANDLE held = CreateFileW((dirs.running + L"\\held.ini").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  expect(held != INVALID_HANDLE_VALUE, "hold the running ini open");
+  std::thread release([held] {
+    Sleep(150);
+    CloseHandle(held);
+  });
+  plain.job_id = L"held";
+  const bool held_ok = complete_job(dirs, L"held", plain, error);
+  release.join();
+  expect(held_ok && file_exists(dirs.done + L"\\held.ini") && file_exists(dirs.done + L"\\held.result.json"),
+         "a move blocked for a moment is retried");
+
+  // A move held up for good: the result is still written (Python is not left
+  // waiting), and the answer is an error so the window stops the batch.
+  expect(write_bytes(dirs.queue + L"\\stuck.ini", "[job]\nid=stuck\n") && claim_next(dirs, L"stuck", error), "claim the stuck job");
+  held = CreateFileW((dirs.running + L"\\stuck.ini").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  plain.job_id = L"stuck";
+  expect(!complete_job(dirs, L"stuck", plain, error) && !error.empty(), "a move that never succeeds is an error");
+  expect(file_exists(dirs.done + L"\\stuck.result.json") && file_exists(dirs.running + L"\\stuck.ini"), "the result is written even so");
+  CloseHandle(held);
+  DeleteFileW((dirs.running + L"\\stuck.ini").c_str());
+
+  // running\ left over from a window that did not finish: ended as cancelled.
+  expect(write_bytes(dirs.running + L"\\r1.ini", "[job]\nid=r1\nbatch_id=b-9\nlabel=left\nattempt=2\n"), "leave r1 in running");
+  expect(write_bytes(dirs.running + L"\\r2.ini", "\xC3\x28 broken"), "leave a broken r2 in running");
+  expect(write_bytes(dirs.running + L"\\r3.ini", "[job]\nid=r3\n") && write_bytes(dirs.done + L"\\r3.result.json", "{\"keep\": true}"),
+         "leave r3 in running with a result already in done");
+  expect(write_bytes(dirs.queue + L"\\q1.ini", "[job]\nid=q1\n"), "a job waits in queue");
+  const auto recovered = recover_running(dirs, L"2026-12-17T08:00:00+08:00");
+  expect(recovered.ids.size() == 3 && recovered.failed.empty(), "three running jobs recovered");
+  expect(!file_exists(dirs.running + L"\\r1.ini") && !file_exists(dirs.running + L"\\r2.ini") && !file_exists(dirs.running + L"\\r3.ini") &&
+             file_exists(dirs.done + L"\\r1.ini") && file_exists(dirs.done + L"\\r2.ini") && file_exists(dirs.done + L"\\r3.ini"),
+         "recovered inis are moved to done");
+  const std::string r1 = read_bytes_or_empty(dirs.done + L"\\r1.result.json");
+  expect(r1.find("\"ok\": false") != std::string::npos && r1.find("\"cancelled\": true") != std::string::npos &&
+             r1.find("\"batch_id\": \"b-9\"") != std::string::npos && r1.find("\"attempt\": 2") != std::string::npos &&
+             r1.find("\"job_id\": \"r1\"") != std::string::npos,
+         "a recovered job has a cancelled result with its own fields");
+  const std::string r2 = read_bytes_or_empty(dirs.done + L"\\r2.result.json");
+  expect(r2.find("\"cancelled\": true") != std::string::npos && r2.find("\"job_id\": \"r2\"") != std::string::npos,
+         "a broken recovered job still gets a cancelled result");
+  expect(read_bytes_or_empty(dirs.done + L"\\r3.result.json") == "{\"keep\": true}", "a result already in done is kept");
+  expect(file_exists(dirs.queue + L"\\q1.ini"), "recovery does not touch queue");
+  expect(recover_running(dirs, L"x").ids.empty(), "a clean running is nothing to recover");
+
+  // The queue is read again before each job: a job added mid-run is found.
+  DeleteFileW((dirs.queue + L"\\q1.ini").c_str());
+  expect(write_bytes(dirs.queue + L"\\n1.ini", "[job]\nid=n1\n") && write_bytes(dirs.queue + L"\\n2.ini", "[job]\nid=n2\n"), "queue n1 and n2");
+  std::set<std::wstring> seen;
+  QueueItem item;
+  std::size_t left = 0;
+  expect(next_queue_item(dirs.queue, seen, item, &left) && item.id == L"n1" && left == 2, "the first pass takes n1 of two");
+  seen.insert(item.id);
+  expect(claim_next(dirs, L"n1", error), "n1 is claimed");
+  expect(write_bytes(dirs.queue + L"\\n0.ini", "[job]\nid=n0\n") && write_bytes(dirs.queue + L"\\n3.ini", "[job]\nid=n3\n"),
+         "Python queues n0 and n3 while n1 records");
+  expect(next_queue_item(dirs.queue, seen, item, &left) && item.id == L"n0" && left == 3, "the next pass finds n0, filename first, of three");
+  seen.insert(L"n0");
+  claim_next(dirs, L"n0", error);
+  expect(write_bytes(dirs.queue + L"\\n1.ini", "[job]\nid=n1\n"), "n1 appears in queue again");
+  expect(next_queue_item(dirs.queue, seen, item, &left) && item.id == L"n2" && left == 2, "an id this run took is not taken twice");
+  seen.insert(L"n2");
+  seen.insert(L"n3");
+  expect(!next_queue_item(dirs.queue, seen, item, &left) && left == 0, "nothing new: the batch ends");
+
+  // polaris-cam.ini through the profile API: ANSI (the system code page) and
+  // UTF-16, read key by key and never written.
+  const std::wstring usercfg_wide = L"C:\\Users\\\u6E2C\u8A66\\UserCfg.opt";
+  BOOL lossy = FALSE;
+  char ansi[512]{};
+  const int ansi_n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, usercfg_wide.c_str(), -1, ansi, sizeof(ansi), nullptr, &lossy);
+  if (ansi_n > 0 && !lossy) {
+    const std::string ansi_ini = std::string("[motion]\r\nusercfg=") + ansi + "\r\nseconds=7\r\n";
+    const std::wstring ansi_path = root + L"\\ansi.ini";
+    expect(write_bytes(ansi_path, ansi_ini), "write an ANSI ini with a Chinese usercfg path");
+    const FILETIME before = write_time(ansi_path);
+    MotionTable from_ansi;
+    expect(load_base_motion(ansi_path, from_ansi, error), "the ANSI ini loads");
+    expect(from_ansi.get(L"usercfg") == usercfg_wide && from_ansi.get(L"seconds") == L"7", "an ANSI Chinese usercfg path reads back exactly");
+    const FILETIME after = write_time(ansi_path);
+    expect(read_bytes_or_empty(ansi_path) == ansi_ini && CompareFileTime(&before, &after) == 0, "loading the ANSI ini does not rewrite it");
+  } else {
+    std::printf("  (skipped: the system code page cannot hold the Chinese test path)\n");
+  }
+  const std::wstring profile = root + L"\\profile-cjk.ini";
+  std::string utf16_bytes("\xFF\xFE", 2);
+  const std::wstring utf16_text = L"[motion]\r\nusercfg=" + usercfg_wide + L"\r\nmove=\"1,2,3\"\r\n[other]\r\nseconds=99\r\n";
+  for (wchar_t ch : utf16_text) {
+    utf16_bytes.push_back(static_cast<char>(ch & 0xFF));
+    utf16_bytes.push_back(static_cast<char>((ch >> 8) & 0xFF));
+  }
+  expect(write_bytes(profile, utf16_bytes), "write a UTF-16 ini with a Chinese usercfg path");
+  const FILETIME before = write_time(profile);
+  MotionTable from_profile;
+  expect(load_base_motion(profile, from_profile, error), "the UTF-16 profile ini loads");
+  expect(from_profile.get(L"usercfg") == usercfg_wide && from_profile.get(L"move") == L"1,2,3" && from_profile.get(L"seconds") == L"5",
+         "UTF-16 usercfg reads back, quotes come off, other sections stay out");
+  const FILETIME after = write_time(profile);
+  expect(read_bytes_or_empty(profile) == utf16_bytes && CompareFileTime(&before, &after) == 0, "loading the UTF-16 ini does not rewrite it");
+  MotionTable missing;
+  expect(load_base_motion(root + L"\\no-such.ini", missing, error) && missing.get(L"seconds") == L"5" &&
+             !file_exists(root + L"\\no-such.ini"),
+         "a missing ini is the defaults and is not created");
+}
 void verify_batch() {
   std::printf("-- batch queue\n");
   using namespace polaris_cam::motion::batch;
@@ -1294,6 +1485,13 @@ void verify_batch() {
   expect(!job_id_safe(L"shot..01"), "job id containing .. rejected");
   expect(!job_id_safe(L"bad:id"), "job id with a colon rejected");
   expect(job_id_safe(L"20261217-072000-shot01"), "a plain job id accepted");
+  // The same rule as Python's SAFE_ID: ^[A-Za-z0-9][A-Za-z0-9._-]*$, no "..", no trailing dot, 120 at most.
+  expect(job_id_safe(L"A.b_c-1") && job_id_safe(L"9") && job_id_safe(L"retake.2_x-y"), "SAFE_ID characters accepted");
+  expect(!job_id_safe(L"a b") && !job_id_safe(L" a") && !job_id_safe(L"a ") && !job_id_safe(L"a\tb"), "job id with whitespace rejected");
+  expect(!job_id_safe(L"\u93E1\u982D01") && !job_id_safe(L"shot\u00E9"), "job id with non-ASCII text rejected");
+  expect(!job_id_safe(L"_a") && !job_id_safe(L"-a") && !job_id_safe(L".a") && !job_id_safe(L"."), "job id must start with a letter or digit");
+  expect(!job_id_safe(L"a.") && !job_id_safe(L"a+b") && !job_id_safe(L"a@b") && !job_id_safe(L"a,b"), "trailing dot and other punctuation rejected");
+  expect(job_id_safe(std::wstring(120, L'a')) && !job_id_safe(std::wstring(121, L'a')), "job id is at most 120 characters");
 
   wchar_t temp[MAX_PATH]{};
   GetTempPathW(MAX_PATH, temp);
@@ -1485,6 +1683,7 @@ void verify_batch() {
   expect(!claim_next(dirs, L"j2", error) && error == L"stop.flag", "stop.flag refuses the next claim");
   expect(file_exists(dirs.queue + L"\\j2.ini") && file_exists(dirs.queue + L"\\j3.ini") && !file_exists(dirs.running + L"\\j2.ini"),
          "the rest of the queue stays queued");
+  verify_batch_hardening(root);
   remove_tree(root);
 }
 

@@ -125,7 +125,7 @@ ChasePlane 的停批仍以 take 的結構化旗標為準（`failed-*.json` 的 `
 
 ## `viewer.heartbeat.json`
 
-Viewer 在批次狀態改變時（開始、開錄某段、段間冷卻、停止中、結束）與批次進行中約每 2 秒，以原子寫入更新 `batch\viewer.heartbeat.json`；批次結束或視窗關閉時寫 `state: "idle"`。沒有 `batch\` 資料夾時不會為了心跳去建立它。
+Viewer 在批次狀態改變時（開始、開錄某段、段間冷卻、停止中、結束）與批次進行中約每 2 秒，以原子寫入更新 `batch\viewer.heartbeat.json`；批次結束、或這次跑過批次的視窗關閉時寫 `state: "idle"`（沒跑過批次的視窗關閉時不會覆寫別次留下的心跳）。沒有 `batch\` 資料夾時不會為了心跳去建立它。
 
 ```json
 {

@@ -229,13 +229,15 @@ that was written; `analysis/MIRAI_CONTRACT.md` lists them: `sim_quit`, `bridge_g
 `game_controlled`, `window_minimized`, `no_frames`, `addon_blocked`, `frame_generation`, `disk_low`, `session_locked`,
 `cancelled`, `bad_job`, `encoder`, `unknown`). Before each job the window checks, and stops the batch with the job
 ended so: a locked Windows session (`session_locked`), the game window minimised, cloaked or 0 in size
-(`window_minimized`; the window is only read with `IsIconic`, `DWMWA_CLOAKED` and `GetClientRect`, never restored or
-touched, and no camera is asked for), and less than 15 GiB free on the output disk (`disk_low`, with `batch\stop.flag`
+(`window_minimized`; the window is only read with `IsIconic`, `DWMWA_CLOAKED`, `GetClientRect` and
+`GetWindowPlacement`, never restored or touched, and no camera is asked for; the game window is the largest by the size
+it has or will have again, so a minimised game window is seen even with a smaller panel open beside it), and less than 15 GiB free on the output disk (`disk_low`, with `batch\stop.flag`
 written). A take that loses its window while recording stops at once as `window_minimized` and gives the camera
 back. While a batch or a take runs the display and the system are kept awake (`SetThreadExecutionState`), and let go
 when it ends or the window closes. `batch\viewer.heartbeat.json` (`schema` 1: `pid`, `state` idle, starting,
 recording, cooldown or stopping, `active_job_id`, `batch_id`, `failure_kind`, `updated_at`) is written when the batch
-changes state, about every 2 s while it runs, and idle when it ends or the window closes.
+changes state, about every 2 s while it runs, and idle when it ends or when a window that ran a batch closes. Reading
+`output_dir` never writes `polaris-cam.ini`; only a single take adds its missing `[motion]` keys, as before.
 
 `analysis/smoke_batch.py submit` puts five jobs in the queue from the views marked in the window (read from
 `polaris-cam.ini`, which it opens read-only: UTF-16 with a BOM, UTF-8 or CP950): a line between the marks, an orbit

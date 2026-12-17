@@ -569,7 +569,7 @@ struct MotionTake::Work {
     refuse_if_addons();
     window = main_window_of(settings.process);
     if (!window) {
-      // main_window_of passes over a minimised window: say that one as it is.
+      // main_window_of is null for a minimised or hidden game window: say which.
       const GameWindowState state = game_window_state(settings.process);
       throw Stop{state.hidden() ? game_window_words(state) + L"還原 MSFS 的視窗後再錄。" : std::wstring(L"找不到 MSFS 的視窗。"),
                  state.hidden() ? FailureKind::window_minimized : FailureKind::no_frames};

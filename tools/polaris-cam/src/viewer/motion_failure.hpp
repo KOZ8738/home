@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace polaris_cam::motion {
 
@@ -113,6 +114,58 @@ inline std::wstring game_window_words(const GameWindowState& state) {
   if (state.zero_size)
     return L"MSFS 的視窗畫面大小是 0。";
   return {};
+}
+
+// One visible top-level window of the simulator's process, as read (read
+// only) by window_capture.cpp. Which of them is the game window is decided
+// here, so that it can be tested without a window.
+struct WindowCandidate {
+  long long normal_area = 0;  // its size when shown: a minimised one's restored size (GetWindowPlacement)
+  long long client_area = 0;  // its client area now (GetClientRect): 0 when minimised
+  bool iconic = false;        // IsIconic
+  bool cloaked = false;       // DWMWA_CLOAKED
+  // What it is compared by: the size it has, or will have again when restored.
+  long long size() const noexcept { return iconic ? normal_area : client_area; }
+};
+// The game window: the largest by size(), so a minimised 2560x1440 game window
+// is still the game window beside a small panel that is open. On a tie, or
+// when none has any size, a minimised one, which is what the user did to the
+// game. -1 when there is none.
+inline int pick_game_window(const std::vector<WindowCandidate>& windows) noexcept {
+  int best = -1;
+  for (std::size_t i = 0; i < windows.size(); ++i) {
+    const WindowCandidate& c = windows[i];
+    if (best < 0) {
+      best = static_cast<int>(i);
+      continue;
+    }
+    const WindowCandidate& b = windows[static_cast<std::size_t>(best)];
+    if (c.size() > b.size() || (c.size() == b.size() && c.iconic && !b.iconic))
+      best = static_cast<int>(i);
+  }
+  return best;
+}
+// The game window's state (GameWindowState): not found when there is none.
+inline GameWindowState game_window_of(const std::vector<WindowCandidate>& windows) noexcept {
+  const int best = pick_game_window(windows);
+  GameWindowState state;
+  if (best < 0)
+    return state;
+  const WindowCandidate& c = windows[static_cast<std::size_t>(best)];
+  state.found = true;
+  state.minimized = c.iconic;
+  state.cloaked = c.cloaked;
+  state.zero_size = c.client_area <= 0;
+  return state;
+}
+// The window to record: the game window when it is shown and has an area;
+// -1 when it is minimised or 0 in size (never a smaller window beside it).
+inline int capture_window_index(const std::vector<WindowCandidate>& windows) noexcept {
+  const int best = pick_game_window(windows);
+  if (best < 0)
+    return -1;
+  const WindowCandidate& c = windows[static_cast<std::size_t>(best)];
+  return c.iconic || c.client_area <= 0 ? -1 : best;
 }
 
 // A take that failed for the window or for its pictures while the Windows

@@ -322,16 +322,23 @@ GameWindowState window_state(HWND window) noexcept {
   return state;
 }
 
-GameWindowState game_window_state(DWORD process) noexcept {
-  if (!process)
-    return {};
-  // main_window_of passes over a window with no area, as a minimised one is.
-  if (const HWND window = main_window_of(process))
-    return window_state(window);
+namespace {
+// The process's visible, unowned top-level windows, each read only: no call
+// here shows, restores, focuses or sends a message to a window
+// (GetWindowThreadProcessId, IsWindowVisible, GetWindow, IsIconic,
+// GetClientRect, GetWindowPlacement, DWMWA_CLOAKED, MonitorFromWindow).
+// False when there was no room to list them.
+bool game_windows(DWORD process, std::vector<HWND>& windows, std::vector<WindowCandidate>& candidates) noexcept {
   struct Search {
     DWORD process;
-    HWND any;
-  } search{process, nullptr};
+    std::vector<HWND>* windows;
+    std::vector<WindowCandidate>* candidates;
+    bool ok;
+  } search{process, &windows, &candidates, true};
+  windows.clear();
+  candidates.clear();
+  if (!process)
+    return true;
   EnumWindows(
       [](HWND window, LPARAM parameter) -> BOOL {
         auto& found = *reinterpret_cast<Search*>(parameter);
@@ -339,37 +346,63 @@ GameWindowState game_window_state(DWORD process) noexcept {
         GetWindowThreadProcessId(window, &owner);
         if (owner != found.process || !IsWindowVisible(window) || GetWindow(window, GW_OWNER))
           return TRUE;
-        // A minimised one first: that is what the user did to the game window.
-        if (!found.any || IsIconic(window))
-          found.any = window;
-        return IsIconic(window) ? FALSE : TRUE;
-      },
-      reinterpret_cast<LPARAM>(&search));
-  return window_state(search.any);
-}
-
-HWND main_window_of(DWORD process) noexcept {
-  struct Search {
-    DWORD process;
-    HWND best;
-    long long area;
-  } search{process, nullptr, 0};
-  EnumWindows(
-      [](HWND window, LPARAM parameter) -> BOOL {
-        auto& found = *reinterpret_cast<Search*>(parameter);
-        DWORD owner = 0;
-        GetWindowThreadProcessId(window, &owner);
-        RECT area{};
-        if (owner != found.process || !IsWindowVisible(window) || GetWindow(window, GW_OWNER) || !GetClientRect(window, &area))
-          return TRUE;
-        const long long size = static_cast<long long>(area.right) * area.bottom;
-        if (size > found.area) {
-          found.area = size;
-          found.best = window;
+        WindowCandidate c;
+        c.iconic = IsIconic(window) != FALSE;
+        RECT client{};
+        if (GetClientRect(window, &client) && client.right > client.left && client.bottom > client.top)
+          c.client_area = static_cast<long long>(client.right - client.left) * (client.bottom - client.top);
+        WINDOWPLACEMENT placement{};
+        placement.length = sizeof(placement);
+        if (GetWindowPlacement(window, &placement)) {
+          const RECT& normal = placement.rcNormalPosition;
+          if (normal.right > normal.left && normal.bottom > normal.top)
+            c.normal_area = static_cast<long long>(normal.right - normal.left) * (normal.bottom - normal.top);
+          // Minimised from maximised: it comes back as large as its monitor's work area.
+          if (c.iconic && (placement.flags & WPF_RESTORETOMAXIMIZED)) {
+            MONITORINFO monitor{};
+            monitor.cbSize = sizeof(monitor);
+            if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) {
+              const RECT& work = monitor.rcWork;
+              c.normal_area = std::max(c.normal_area, static_cast<long long>(work.right - work.left) * (work.bottom - work.top));
+            }
+          }
+        }
+        if (!c.iconic && c.client_area > c.normal_area)
+          c.normal_area = c.client_area;
+        BOOL cloaked = FALSE;
+        c.cloaked = SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
+        try {
+          found.windows->push_back(window);
+          found.candidates->push_back(c);
+        } catch (...) {
+          found.ok = false;
+          return FALSE;
         }
         return TRUE;
       },
       reinterpret_cast<LPARAM>(&search));
-  return search.best;
+  return search.ok;
+}
+}  // namespace
+
+// One choice for both (pick_game_window, motion_failure.hpp): the largest of
+// the process's windows by the size it has or will have again when restored.
+// A minimised game window is the game window still, and makes main_window_of
+// null, however many smaller windows (a panel, a map) are open beside it.
+GameWindowState game_window_state(DWORD process) noexcept {
+  std::vector<HWND> windows;
+  std::vector<WindowCandidate> candidates;
+  if (!game_windows(process, windows, candidates))
+    return {};
+  return game_window_of(candidates);
+}
+
+HWND main_window_of(DWORD process) noexcept {
+  std::vector<HWND> windows;
+  std::vector<WindowCandidate> candidates;
+  if (!game_windows(process, windows, candidates))
+    return nullptr;
+  const int index = capture_window_index(candidates);
+  return index < 0 ? nullptr : windows[static_cast<std::size_t>(index)];
 }
 }  // namespace polaris_cam::motion

@@ -83,8 +83,9 @@ inline MotionTable overlay_motion(MotionTable base, const std::map<std::wstring,
       base.values[world] = L"";
     }
   }
+  // A key only the window's ini says (output_dir) is never a job's, however the map was made.
   for (const auto& entry : over)
-    if (known_motion_key(entry.first))
+    if (known_motion_key(entry.first) && !window_only_motion_key(entry.first))
       base.values[entry.first] = entry.second;
   return base;
 }

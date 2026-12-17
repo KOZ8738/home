@@ -61,7 +61,9 @@ class WindowCapture {
 };
 
 // The simulator's game window: the largest visible top-level window of that
-// process. Null when it has none.
+// process by the size it has, or will have again when restored
+// (pick_game_window, motion_failure.hpp). Null when it has none, or when that
+// window is minimised or 0 in size: never a smaller window beside it.
 HWND main_window_of(DWORD process) noexcept;
 
 // Whether a window can be recorded from, read only: IsIconic, DWMWA_CLOAKED
@@ -69,7 +71,7 @@ HWND main_window_of(DWORD process) noexcept;
 // to it. A minimised MSFS may hang in D3D12; a call that waited on its thread
 // would hang this one too. A window that is gone is not found.
 GameWindowState window_state(HWND window) noexcept;
-// The same for a process's game window: the largest visible top-level window,
-// or, when none has any area (minimised), one of its visible top-level windows.
+// The same for a process's game window, chosen as main_window_of chooses it:
+// a minimised game window is minimised even with a panel open beside it.
 GameWindowState game_window_state(DWORD process) noexcept;
 }  // namespace polaris_cam::motion

@@ -2463,14 +2463,18 @@ bool motion_numbers(const wchar_t* key, double* out, unsigned count) {
 // their own folder); else [motion] output_dir when it is a local absolute path
 // (motion::output_dir_folder) on a fixed or removable disk that is there; else
 // %LOCALAPPDATA%\Polaris Cam\motion. An output_dir that cannot be used is said
-// once in the log and the default is used.
+// once in the log and the default is used. Read only: polaris-cam.ini is read
+// with GetPrivateProfileStringW and never written here (motion_value writes a
+// missing key's default), so a batch and closing the window leave it as it is.
 std::wstring motion_folder() {
   if (const DWORD length = GetEnvironmentVariableW(L"POLARIS_CAM_SETTINGS", nullptr, 0); length > 1) {
     const auto ini = ini_path();
     return ini.substr(0, ini.find_last_of(L'\\')) + L"\\motion";
   }
   {
-    const std::wstring wanted = motion_value(L"output_dir");
+    wchar_t text[MAX_PATH + 1]{};
+    GetPrivateProfileStringW(L"motion", L"output_dir", L"", text, MAX_PATH, ini_path().c_str());
+    const std::wstring wanted = text;
     std::wstring folder, why;
     if (motion::output_dir_folder(wanted, folder, why)) {
       const UINT drive = GetDriveTypeW(folder.substr(0, 3).c_str());
@@ -3708,6 +3712,9 @@ void motion_command() {
   take.process = link->status.pid;
   take.adapter = link->status.adapter;
   take.has_adapter = take.adapter.LowPart || take.adapter.HighPart;
+  // A single take writes [motion]'s missing defaults, as for every key it reads,
+  // so output_dir= can be found in the ini; motion_folder() itself only reads.
+  motion_value(L"output_dir");
   take.folder = motion_folder();
   take.version = POLARIS_CAM_VERSION;
   note(L"motion: MSFS settings %ls: FrameGeneration %hs, AntiAliasing %hs, DLSSMode %hs, HDR10 %hs, Windowed %hs, Resolution %hs",
@@ -3997,13 +4004,10 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       // session is not watched, and the heartbeat says idle.
       keep_awake(false);
       session_watch_stop(window);
-      if (!motion_batch.active) {
-        // A window that ran no batch says idle too, when batch\ is there (it is not made).
-        if (motion_batch.dirs.root.empty())
-          if (const auto folder = motion_folder(); !folder.empty())
-            motion_batch.dirs = motion::batch::batch_dirs(folder);
+      // Only a window that has written the heartbeat in this run says idle
+      // again: one that ran no batch leaves another run's (and its failure_kind) as it is.
+      if (!motion_batch.active && motion_batch.beat_at)
         batch_beat(motion::batch::ViewerState::idle);
-      }
       PostQuitMessage(0);
       return 0;
     default:

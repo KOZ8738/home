@@ -3358,6 +3358,55 @@ void verify_level2() {
     expect(worded && has(b::batch_stop_words(BatchStop::disk_low), L"stop.flag") && has(b::batch_stop_words(BatchStop::chaseplane), L"ChasePlane"),
            "L2-10 each stop says why in the batch's summary");
   }
+  {
+    // L2-11 the game window among several of the process's top-level windows:
+    // the largest by the size it has or will have again (pick_game_window).
+    const auto window = [](long long normal, long long client, bool iconic, bool cloaked = false) {
+      WindowCandidate c;
+      c.normal_area = normal;
+      c.client_area = client;
+      c.iconic = iconic;
+      c.cloaked = cloaked;
+      return c;
+    };
+    const long long game = 2560LL * 1440, panel = 800LL * 600;
+    // The game window minimised, a panel open beside it (listed before or after).
+    for (const auto& windows : {std::vector<WindowCandidate>{window(game, 0, true), window(panel, panel, false)},
+                                std::vector<WindowCandidate>{window(panel, panel, false), window(game, 0, true)}}) {
+      const GameWindowState state = game_window_of(windows);
+      const int picked = pick_game_window(windows);
+      expect(picked >= 0 && windows[static_cast<std::size_t>(picked)].iconic && state.found && state.minimized && state.hidden() &&
+                 capture_window_index(windows) == -1,
+             "L2-11 a minimised 2560x1440 game window beside an open 800x600 panel: minimized, and no window to record (not the panel)");
+    }
+    {
+      const std::vector<WindowCandidate> windows{window(panel, 0, true), window(game, game, false)};
+      const GameWindowState state = game_window_of(windows);
+      expect(pick_game_window(windows) == 1 && state.found && !state.minimized && !state.hidden() && capture_window_index(windows) == 1,
+             "L2-11 the game window open and a small panel minimised: not minimized, the game window is recorded");
+    }
+    {
+      const std::vector<WindowCandidate> windows{window(panel, panel, false), window(game, game, false, true)};
+      expect(game_window_of(windows).cloaked && game_window_of(windows).hidden(), "L2-11 the game window cloaked beside a panel: hidden");
+      const std::vector<WindowCandidate> zero{window(0, 0, false), window(0, 0, true)};
+      expect(pick_game_window(zero) == 1 && game_window_of(zero).minimized && capture_window_index(zero) == -1,
+             "L2-11 no window with any size: a minimised one is said, none recorded");
+      const std::vector<WindowCandidate> none;
+      expect(pick_game_window(none) == -1 && !game_window_of(none).found && !game_window_of(none).hidden() && capture_window_index(none) == -1,
+             "L2-11 no window at all: not found (the take says that itself)");
+      const std::vector<WindowCandidate> one{window(game, game, false)};
+      expect(capture_window_index(one) == 0 && !game_window_of(one).hidden(), "L2-11 one game window, shown: recorded as before");
+    }
+  }
+  {
+    // L2-12 output_dir is the window's alone however a job's map is made.
+    b::MotionTable base = b::default_motion();
+    base.values[L"output_dir"] = L"E:\\PolarisCamMotion";
+    const std::map<std::wstring, std::wstring> over{{L"output_dir", L"F:\\elsewhere"}, {L"seconds", L"4"}};
+    const b::MotionTable merged = b::overlay_motion(base, over);
+    expect(merged.get(L"output_dir") == L"E:\\PolarisCamMotion" && merged.get(L"seconds") == L"4",
+           "L2-12 overlay_motion does not take output_dir from a job; its other keys it does");
+  }
 }
 
 int verify() {

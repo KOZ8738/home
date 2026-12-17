@@ -29,6 +29,7 @@ using std::min;
 #include <shellapi.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
+#include <versionhelpers.h>
 #include <wincrypt.h>
 #include <algorithm>
 #include <array>
@@ -2626,6 +2627,9 @@ struct BatchRun {
   motion::batch::AlertGate gate;
   motion::batch::Breaker breaker;
   std::set<std::wstring> usercfg_said;  // usercfg= whose UserCfg.opt was not found, said once
+  motion::batch::QuitWatch quit;        // the MSFS a take saw quit, not MSFS back until it is gone
+  motion::batch::MsfsReturn msfs_back;  // the first job after MSFS was waited for (back-off)
+  motion::batch::ViewerState beat_state = motion::batch::ViewerState::idle;  // what the heartbeat said last
 } motion_batch;
 // The window's wait for a cancelled take to give the camera back when it closes.
 constexpr unsigned BatchCloseWaitMs = 30000;
@@ -2691,7 +2695,30 @@ void session_watch_start(HWND window) {
     FreeLibrary(w.module);
     w.module = nullptr;
     w.unregister = nullptr;
+    return;
   }
+  // Locked already (a --batch a scheduler starts in a locked session): the
+  // notifications say only what changes from now on, so the lock as it is now
+  // is asked once, after registering, so that an unlock is never missed.
+  // Windows 7's SessionFlags are reversed (motion::batch::session_info_locked).
+  using Query = BOOL(WINAPI*)(HANDLE, DWORD, WTS_INFO_CLASS, LPWSTR*, DWORD*);
+  using FreeMemory = void(WINAPI*)(PVOID);
+  const auto query = reinterpret_cast<Query>(reinterpret_cast<void*>(GetProcAddress(w.module, "WTSQuerySessionInformationW")));
+  const auto free_memory = reinterpret_cast<FreeMemory>(reinterpret_cast<void*>(GetProcAddress(w.module, "WTSFreeMemory")));
+  if (!query || !free_memory || !IsWindows8OrGreater())
+    return;
+  LPWSTR buffer = nullptr;
+  DWORD bytes = 0;
+  if (!query(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &buffer, &bytes)) {
+    note(L"motion: the session's lock could not be asked (%lu); an unlock is still seen", GetLastError());
+    return;
+  }
+  if (motion::batch::session_info_locked(reinterpret_cast<const WTSINFOEXW*>(buffer), bytes)) {
+    w.locked = true;
+    motion_take.set_session_locked(true);
+    note(L"motion: the Windows session is locked as the window starts");
+  }
+  free_memory(buffer);
 }
 void session_watch_stop(HWND window) {
   auto& w = session_watch;
@@ -2752,6 +2779,7 @@ void batch_beat(motion::batch::ViewerState state) {
     }
   }
   motion_batch.beat_at = GetTickCount64();
+  motion_batch.beat_state = state;
 }
 void batch_beat() {
   batch_beat(batch_viewer_state());
@@ -2867,7 +2895,8 @@ std::wstring batch_wait_words(motion::batch::BatchWait wait) {
     case motion::batch::BatchWait::waiting_msfs:
       return L"MSFS 不在了（或 MSFS 裡的 Polaris Cam 沒有回應；剛換新版的話 MSFS 要整個關掉重開），批次在等它回來；還沒開錄的工作留在 "
              L"batch\\queue。"
-             L"MSFS 回來穩定 3 秒後自動續錄，等超過 2 小時就停止批次。";
+             L"MSFS 回來（Polaris Cam 在 MSFS 裡有回應）穩定 5 秒後自動續錄，等超過 2 小時就停止批次。"
+             L"MSFS 還在主選單時，回來後的第一段失敗不算入連續失敗，會再等 15 秒重試（最多 6 次）。";
     case motion::batch::BatchWait::paused_minimized:
       return L"MSFS 的視窗被最小化或隱藏了，已暫停批次（Cam 不會去動 MSFS 的視窗，也沒有再送鏡頭指令）。"
              L"請還原 MSFS 視窗，還原 2 秒後自動續錄。";
@@ -2898,14 +2927,22 @@ void batch_wait_alert(const std::wstring& job_id, std::uint64_t now) {
     batch_alert(motion::batch::alert_kind_of(wait.state), motion::batch::wait_failure_kind(wait.state, wait.reason), job_id,
                 batch_wait_words(wait.state));
 }
-// A wait began, or became another: the log, the alert, the heartbeat.
-void batch_waiting(const std::wstring& job_id, std::uint64_t now) {
+// A wait began, or became another: said in the log.
+void batch_wait_note() {
   const auto& wait = motion_batch.wait;
   note(L"motion batch: %hs (%hs); the queue is left as it is, no camera is asked for", motion::batch::batch_wait_name(wait.state),
        motion::failure_kind_name(motion::batch::wait_failure_kind(wait.state, wait.reason)));
+  if (wait.state == motion::batch::BatchWait::waiting_msfs)
+    motion_batch.msfs_back.waiting();
+}
+// A queued job waits (`job_id`): the encoders given back, the wait's alert
+// (once; none for a back-off) and the heartbeat when its state is another.
+void batch_waiting(const std::wstring& job_id, std::uint64_t now) {
   batch_hold_encoding(false);
-  batch_wait_alert(job_id, now);
-  batch_beat();
+  if (!motion_batch.wait.quiet)
+    batch_wait_alert(job_id, now);
+  if (batch_viewer_state() != motion_batch.beat_state)
+    batch_beat();
 }
 // After a job's result (motion::batch::after_job): the next job after the gap,
 // a wait, the end, or a halt. The result is in done\ before any of them.
@@ -2926,11 +2963,28 @@ void batch_after(const motion::batch::JobVerdict& verdict, motion::FailureKind k
   }
   const std::uint64_t now = GetTickCount64();
   if (verdict.after == AfterJob::wait) {
-    // This job has its result already; the next one waits in queue\.
-    motion::batch::wait_enter(motion_batch.wait, verdict.wait, kind, now);
+    // This job has its result already; the next one, if there is one, waits in
+    // queue\. Only the log here: the next look (at once) says the wait, and
+    // writes its alert only when a job is really queued.
+    auto& wait = motion_batch.wait;
+    motion::batch::wait_enter(wait, verdict.wait, kind, now);
+    if (verdict.backoff) {
+      wait.settle_ms = motion::batch::MsfsBackoffSettleMs;
+      wait.quiet = true;
+      note(L"motion batch: %ls failed (%hs) as the first job since MSFS was back; not counted, waiting %u s for MSFS (%u of %u)",
+           job_id.c_str(), motion::failure_kind_name(kind), motion::batch::MsfsBackoffSettleMs / 1000, motion_batch.msfs_back.backoffs,
+           motion::batch::MsfsBackoffLimit);
+    }
+    // The MSFS that quit is not MSFS back while its process is still there.
+    const auto* link = app.link.get();
+    if (kind == motion::FailureKind::sim_quit && verdict.wait == motion::batch::BatchWait::waiting_msfs && link && link->status.pid) {
+      motion_batch.quit.pid = link->status.pid;
+      note(L"motion batch: MSFS (pid %lu) quit; it is not back until that process is gone",
+           static_cast<unsigned long>(motion_batch.quit.pid));
+    }
+    batch_wait_note();
     motion_batch.cool_until = 0;
-    motion_batch.looked_at = now;
-    batch_waiting(job_id, now);
+    motion_batch.looked_at = 0;
     return;
   }
   // Whether anything is left is asked of the queue after the gap: Python may add a job.
@@ -2973,7 +3027,8 @@ void batch_refuse(const BatchJob& job, const std::wstring& why, motion::FailureK
   const bool stored = batch_store(job, result, store_why);
   ++motion_batch.fail_n;
   note(L"motion batch: %ls refused (%hs): %ls", job.id.c_str(), motion::failure_kind_name(kind), why.c_str());
-  const auto verdict = motion::batch::after_job(motion_batch.breaker, stored, motion_batch.closing, false, false, chaseplane, kind);
+  const auto verdict =
+      motion::batch::after_job(motion_batch.breaker, motion_batch.msfs_back, stored, motion_batch.closing, false, false, chaseplane, kind);
   batch_after(verdict, kind, job.id, stored ? std::wstring() : store_why);
 }
 std::wstring batch_title() {
@@ -3045,6 +3100,7 @@ void batch_claim(const motion::batch::QueueItem& item, std::size_t left) {
     // The look saw the bridge; without the shared block there is none: wait, the job stays queued.
     const auto now = GetTickCount64();
     motion::batch::wait_enter(motion_batch.wait, motion::batch::BatchWait::waiting_msfs, motion::FailureKind::bridge_gone, now);
+    batch_wait_note();
     batch_waiting(item.id, now);
     return;
   }
@@ -3077,6 +3133,7 @@ void batch_claim(const motion::batch::QueueItem& item, std::size_t left) {
   }
   ++motion_batch.taken_n;
   motion_batch.known_left = left - 1;
+  motion_batch.msfs_back.claimed();  // the first job since MSFS was waited for may back off
   motion_batch.job = batch_load(item.id, motion_batch.dirs.running + L"\\" + item.id + L".ini");
   motion_batch.have_current = true;
   batch_hold_encoding(true);
@@ -3175,14 +3232,20 @@ void batch_look(std::uint64_t now) {
     return;
   }
   motion_batch.looked_at = now;
-  const auto inputs = [now] {
+  // The MSFS a take saw quit: asked at every look (standing by too), so that
+  // it is forgotten as soon as its bridge is gone or another MSFS's is there.
+  const auto* link = app.link.get();
+  const bool quitting = motion_batch.quit.still(link && bridge_present(now), link ? link->status.pid : 0);
+  const auto inputs = [now, quitting] {
     motion::batch::WaitInputs in;
     in.locked = session_watch.locked;
+    in.same_process_as_quit = quitting;
     in.bridge = motion_ready(now);
-    in.window_hidden = in.bridge && motion::game_window_state(app.link.get()->status.pid).hidden();
+    in.window_hidden = in.bridge && !quitting && motion::game_window_state(app.link.get()->status.pid).hidden();
     return in;
   };
   const auto was = motion_batch.wait.state;
+  const unsigned settle = motion::batch::settle_of(motion_batch.wait);
   const auto look =
       motion::batch::look_between_jobs(motion_batch.dirs, motion_batch.seen, motion_batch.watch_mode, motion_batch.wait, inputs, now);
   switch (look.action) {
@@ -3208,20 +3271,20 @@ void batch_look(std::uint64_t now) {
       batch_end(motion::batch::batch_stop_words(motion::batch::BatchStop::waited_too_long), motion::batch::BatchEnd::waited_too_long);
       return;
     case LookAction::wait:
+      // A job is queued and waits: said (the alert once, again after
+      // AlertRepeatMs of the same), whether the wait began here or after a take.
       motion_batch.standby = false;
       motion_batch.known_left = look.left;
       if (look.step == WaitStep::entered || look.step == WaitStep::changed)
-        batch_waiting(look.item.id, now);
-      else
-        batch_wait_alert(look.item.id, now);  // the same wait, said again after AlertRepeatMs
+        batch_wait_note();
+      batch_waiting(look.item.id, now);
       return;
     case LookAction::claim:
       break;
   }
   motion_batch.standby = false;
   if (look.step == WaitStep::resumed)
-    note(L"motion batch: %hs is over (right again for %u ms), the batch goes on", motion::batch::batch_wait_name(was),
-         motion::batch::wait_settle_ms(was));
+    note(L"motion batch: %hs is over (right again for %u ms), the batch goes on", motion::batch::batch_wait_name(was), settle);
   // A wait that was said is over: said once, whether it ended here or while nothing was queued.
   const auto said = motion_batch.gate.said;
   if (motion_batch.gate.recovered())
@@ -3264,9 +3327,10 @@ void batch_on_take_done() {
   // The take's flag says whether ChasePlane was found (found(), not a leftover);
   // its failure_kind whether the next job waits, goes on, or the batch halts.
   // The result is in done\ (ok false) before any wait: a take is never picked
-  // up half way.
-  const auto verdict = motion::batch::after_job(motion_batch.breaker, stored, motion_batch.closing, motion_batch.abort || out.cancelled,
-                                                out.ok, out.chaseplane_blocked, result.failure_kind);
+  // up half way. The first job since MSFS was waited for may back off instead
+  // (motion::batch::MsfsReturn).
+  const auto verdict = motion::batch::after_job(motion_batch.breaker, motion_batch.msfs_back, stored, motion_batch.closing,
+                                                motion_batch.abort || out.cancelled, out.ok, out.chaseplane_blocked, result.failure_kind);
   if (verdict.after == motion::batch::AfterJob::halt)
     note(L"motion batch: %ls: the batch halts (%hs)", job.id.c_str(), motion::failure_kind_name(result.failure_kind));
   const std::wstring id = job.id;
@@ -3448,8 +3512,44 @@ bool batch_open(bool watch, bool unattended, std::wstring& why) {
     motion_batch.recovered = L"上次沒有正常結束的 " + std::to_wstring(recovered.ids.size()) + L" 段已收尾（cancelled）。";
   return true;
 }
+// Asked for from outside; started once the window is idle (batch_trigger_tick).
+motion::batch::Launch batch_pending = motion::batch::Launch::none;
+const wchar_t* batch_pending_from = L"";
+void batch_request(motion::batch::Launch launch, const wchar_t* from) {
+  using motion::batch::Launch;
+  if (launch == Launch::none)
+    return;
+  if (motion_batch.active && !motion_batch.summary_posted) {
+    if (launch == Launch::watch && !motion_batch.watch_mode) {
+      // The batch that runs becomes Watch: an empty queue is standby from now on.
+      motion_batch.watch_mode = true;
+      motion_batch.unattended = true;
+      note(L"motion batch: %ls: the batch that runs goes on as Watch", from);
+      batch_beat();
+    } else {
+      note(L"motion batch: %ls: a %ls is running already", from, motion_batch.watch_mode ? L"Watch" : L"batch");
+    }
+    return;
+  }
+  if (batch_pending != Launch::watch)
+    batch_pending = launch;
+  batch_pending_from = from;
+  note(L"motion batch: %ls asks for %ls; it starts when the window is idle", from, motion::batch::launch_name(launch));
+}
 // The run batch_open made begins; from here the window's timer drives it.
 void batch_go(std::size_t queued) {
+  // A launch asked for while this run was being opened (its question was open)
+  // is used up here, as batch_request does for a run that is going: Watch
+  // makes this run Watch; a batch is this one. It does not start later on its own.
+  if (batch_pending == motion::batch::Launch::watch && !motion_batch.watch_mode) {
+    motion_batch.watch_mode = true;
+    motion_batch.unattended = true;
+    note(L"motion batch: %ls asked for Watch while this run was being started; it goes on as Watch", batch_pending_from);
+  } else if (batch_pending != motion::batch::Launch::none) {
+    note(L"motion batch: %ls asked for %ls while this run was being started; this run is it", batch_pending_from,
+         motion::batch::launch_name(batch_pending));
+  }
+  batch_pending = motion::batch::Launch::none;
   motion_batch.active = true;
   motion_batch.known_left = queued;
   note(L"motion batch: %ls, %u job(s) queued%ls", motion_batch.watch_mode ? L"Watch" : L"batch", static_cast<unsigned>(queued),
@@ -3470,6 +3570,22 @@ void batch_stop_command() {
     batch_end(L"已取消。", motion::batch::BatchEnd::cancelled);
   if (!motion_batch.summary_posted)
     batch_beat(motion::batch::ViewerState::stopping);
+}
+// From the menu, before any question: stop.flag would end the run at once, so
+// the user is told to delete it first (a halt, or the scheduler, left it).
+// True: said, and the run batch_open made is dropped.
+bool batch_stop_flag_said() {
+  if (!motion::batch::stop_requested(motion_batch.dirs))
+    return false;
+  const std::wstring path = motion_batch.dirs.stop_flag;
+  const std::wstring recovered = motion_batch.recovered;
+  motion_batch = {};
+  note(L"motion batch: not started from the menu: batch\\stop.flag is there");
+  motion_message(
+      L"batch\\stop.flag 還在，批次不會開始。\n它是上次批次自己停下來時（連續失敗、畫格生成、ChasePlane、磁碟不足），"
+      L"或排程要求停止時寫的；原因寫在它的第二行和 batch\\alerts。\n確認處理好之後，請先刪掉它再開始。\n\n" +
+      path + (recovered.empty() ? std::wstring() : L"\n" + recovered));
+  return true;
 }
 bool motion_mark_busy();
 void motion_batch_command() {
@@ -3496,6 +3612,8 @@ void motion_batch_command() {
     motion_message(why);
     return;
   }
+  if (batch_stop_flag_said())
+    return;
   // The queue as it is now, for the confirmation. Each job is read again when its turn comes.
   std::vector<BatchJob> preview;
   for (const auto& item : motion::batch::scan_queue(motion_batch.dirs.queue))
@@ -3549,7 +3667,9 @@ void motion_watch_command() {
       batch_stop_command();
       return;
     }
-    motion_message(L"批次佇列正在跑。要常駐等待，請等這一批結束（或先再點一次批次選單停掉它）再開 Watch。");
+    // A batch that runs goes on as Watch, without a question, as --watch from
+    // outside makes it (batch_request); this item again then stops it.
+    batch_request(motion::batch::Launch::watch, L"the Watch menu");
     return;
   }
   if (motion_mark_busy())
@@ -3564,6 +3684,8 @@ void motion_watch_command() {
     motion_message(why);
     return;
   }
+  if (batch_stop_flag_said())
+    return;
   const auto items = motion::batch::scan_queue(motion_batch.dirs.queue);
   std::wstring usercfg = motion_batch.base.get(L"usercfg");
   if (!items.empty()) {
@@ -3595,10 +3717,15 @@ void batch_launch(motion::batch::Launch launch, const wchar_t* from) {
     return;
   }
   if (motion::batch::stop_requested(motion_batch.dirs)) {
-    // Left by a halt, or by the scheduler: nothing starts until someone deletes it.
-    note(L"motion batch: %ls from %ls not started: batch\\stop.flag is there", motion::batch::launch_name(launch), from);
-    batch_alert(motion::batch::AlertKind::batch_stopped, motion::FailureKind::none, {},
-                L"batch\\stop.flag 還在，無人值守批次沒有開始。確認上次停下的原因後刪掉 stop.flag 再試。");
+    // Left by a halt, or by the scheduler: nothing starts until someone deletes
+    // it. Its alert once for each stop.flag, however often a scheduler tries.
+    const bool due = motion::batch::stop_flag_alert_due(motion_batch.dirs);
+    note(L"motion batch: %ls from %ls not started: batch\\stop.flag is there%ls", motion::batch::launch_name(launch), from,
+         due ? L"" : L" (its alert is written already)");
+    if (due)
+      batch_alert(motion::batch::AlertKind::batch_stopped, motion::FailureKind::none, {},
+                  L"batch\\stop.flag 還在，無人值守批次沒有開始。確認上次停下的原因後刪掉 stop.flag 再試。"
+                  L"（同一個 stop.flag 只告警這一次。）");
     motion_batch = {};
     return;
   }
@@ -3610,30 +3737,6 @@ void batch_launch(motion::batch::Launch launch, const wchar_t* from) {
   }
   note(L"motion batch: %ls from %ls", motion::batch::launch_name(launch), from);
   batch_go(queued);
-}
-// Asked for from outside; started once the window is idle (batch_trigger_tick).
-motion::batch::Launch batch_pending = motion::batch::Launch::none;
-const wchar_t* batch_pending_from = L"";
-void batch_request(motion::batch::Launch launch, const wchar_t* from) {
-  using motion::batch::Launch;
-  if (launch == Launch::none)
-    return;
-  if (motion_batch.active && !motion_batch.summary_posted) {
-    if (launch == Launch::watch && !motion_batch.watch_mode) {
-      // The batch that runs becomes Watch: an empty queue is standby from now on.
-      motion_batch.watch_mode = true;
-      motion_batch.unattended = true;
-      note(L"motion batch: %ls: the batch that runs goes on as Watch", from);
-      batch_beat();
-    } else {
-      note(L"motion batch: %ls: a %ls is running already", from, motion_batch.watch_mode ? L"Watch" : L"batch");
-    }
-    return;
-  }
-  if (batch_pending != Launch::watch)
-    batch_pending = launch;
-  batch_pending_from = from;
-  note(L"motion batch: %ls asks for %ls; it starts when the window is idle", from, motion::batch::launch_name(launch));
 }
 // While nothing runs: a launch asked for, or batch\start.flag (looked at every
 // WaitPollMs, read only; the folder from motion_folder, which never writes

@@ -25,6 +25,7 @@
     done\<job_id>.result.json        Viewer 完成／失敗／拒絕時寫入
     stop.flag                        存在則 Viewer 錄完目前這段後不再取下一件（Watch 也結束；start.flag 不會被取用）
     start.flag                       Viewer 閒置時取用：`watch` 常駐等待、`batch` 或空白跑一批（見下方）
+    stop.flag.alerted                Viewer 自用：已為哪一個 stop.flag 寫過 batch_stopped 告警（Python 可忽略）
     viewer.heartbeat.json            Viewer 心跳（批次中約每 2 秒更新；見下方）
     alerts\<時間>-<序號>-<kind>.alert.json  Viewer 告警事件（需要人處理時；見下方）
     state\<batch_id>.json            Python 批次狀態
@@ -123,7 +124,7 @@ Polaris Cam 0.3.12 起另可寫繞圈（`path=orbit`）與曲線（`path=curve`�
 | `encoder` | H.264 編碼器或 MP4 失敗 | 計一次失敗，繼續 |
 | `unknown` | 其他（例如視窗太小、畫面一直不靜止） | 計一次失敗，繼續 |
 
-「計一次失敗」：連續 3 段失敗（不含取消）就熔斷；中間有一段 `ok: true` 就歸零。結果檔寫不進 `done\`（`not_stored`）也立即熔斷。熔斷時 Viewer 寫入 `batch\stop.flag`（第二行是原因：`disk_low`、`addon_blocked`、`frame_generation`、`not_stored` 或 `consecutive_failures`）、不再取 job、寫一筆 `halted` 告警，心跳的 `state` 變成 `halted`。
+「計一次失敗」：連續 3 段失敗（不含取消）就熔斷；中間有一段 `ok: true` 就歸零。例外見下方「MSFS 回來」：等完 MSFS 後的第一段以 `game_controlled`、`acquire_timeout`、`bridge_gone` 或 `sim_quit` 失敗時先退避、不計入（最多 6 次）。結果檔寫不進 `done\`（`not_stored`）也立即熔斷。熔斷時 Viewer 寫入 `batch\stop.flag`（第二行是原因：`disk_low`、`addon_blocked`、`frame_generation`、`not_stored` 或 `consecutive_failures`）、不再取 job、寫一筆 `halted` 告警，心跳的 `state` 變成 `halted`。
 
 ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `chaseplane`，見下方），與 `failure_kind` 一致時兩者都會讓批次停下。
 
@@ -148,6 +149,7 @@ Viewer 在批次狀態改變時（開始、開錄某段、段間冷卻、待命�
 - `batch_id`：目前或最後一段的批次；這次沒跑過批次時為 `null`。
 - `failure_kind`：等待／暫停中是在等什麼（`waiting_msfs` 為 `sim_quit` 或 `bridge_gone`，`paused_minimized` 為 `window_minimized`，`paused_locked` 為 `session_locked`）；其他時候是最後一段的失敗分類，或批次停下的原因；最後一段成功時為 `null`。
 - 判斷 Viewer 是否還活著：看 `pid` 是否仍在執行、`updated_at` 是否在幾秒內更新（批次中，包含 Watch 待命與等待中）。
+- `idle` 與 `halted` 時 `updated_at` 不會再更新（只在變成這兩個狀態時寫一次），這是正常的；這時請只看 `pid`。
 
 Viewer 在批次（含 Watch 待命）或錄影進行中會要求 Windows 不關螢幕、不睡眠（`SetThreadExecutionState`），結束、取消或關窗時還原。
 
@@ -157,13 +159,19 @@ Viewer 在批次（含 Watch 待命）或錄影進行中會要求 Windows 不關
 - `polaris-cam.exe --watch`：常駐等待（Watch）。佇列空了進 `standby`，每秒再看一次 `queue\`，之後寫入的 job 會自動接著錄；`stop.flag` 或再點一次選單才結束。兩個都帶時當成 `--watch`。
 - 視窗已經在跑（`Local\PolarisCam.Window` 已存在）時再用 `--batch`／`--watch` 啟動：新程序以 `WM_COPYDATA`（`dwData` `0x50434231` 批次、`0x50434232` Watch）通知原視窗，原視窗閒下來就開始，新程序結束（結束碼 0 已送達、2 找不到視窗、3 沒回應、4 沒接受）。不會把原視窗還原或拉到最前面。不帶參數啟動時仍和以前一樣叫出原視窗。原視窗正在跑一般批次時收到 `--watch`，那一批會改成 Watch 繼續。
 - `batch\start.flag`：Viewer 閒置（沒有批次、沒有錄影、沒有在記點、沒有自己的對話框開著）時每秒看一次。第一個非空白行（不分大小寫，可有 UTF-8 BOM）是 `watch` 就開 Watch，`batch`、空白或其他內容就跑一批。Viewer 讀完後先 `DeleteFileW`，刪成功才開始（不會重複觸發；寫入端還開著檔案時會等下一秒）。`stop.flag` 存在時不取用 `start.flag`（留著，等 stop.flag 刪掉才開始）。請用 `.tmp` 寫好再 rename 成 `start.flag`。
-- 系統選單「運動控制：常駐等待批次佇列（Watch）」：開始前確認一次，之後同上；跑的時候選單打勾，再點一次停止待命並取消正在錄的那段。
-- 以上方式開始的批次（`unattended`）全程不跳任何 `MessageBox`：不確認、找不到 `UserCfg.opt` 時寫 log 與 `usercfg_missing` 告警後繼續、前置錯誤與 `running\` 收尾失敗只寫 log 與 `batch_stopped` 告警、結束摘要只寫 log。畫格生成開著與 ChasePlane `found()` 仍拒絕開錄並熔斷。`--batch`／`--watch` 時 `stop.flag` 還在就不開始，寫一筆 `batch_stopped` 告警。
+- **`start.flag` 一定要在 job 的 `.ini` 都寫進 `queue\` 之後才寫**：內容是 `batch` 而佇列是空的時候，旗標會被取用（刪掉），只留一行 log，不寫告警、不留任何狀態。
+- 系統選單「運動控制：常駐等待批次佇列（Watch）」：開始前確認一次，之後同上；跑的時候選單打勾，再點一次停止待命並取消正在錄的那段。一般批次（不論手動或 `--batch`）正在跑時點它，不跳對話框，直接把那一批改成 Watch（和 `WM_COPYDATA` 收到 `--watch` 相同）。
+- 手動批次或 Watch 的確認框開著時收到的 `--batch`／`--watch`（`WM_COPYDATA`）會在那一批開始時用掉：`--watch` 讓那一批直接變成 Watch，不會等它結束後自己再開一次。（確認框開著時不看 `start.flag`。）
+- 系統選單的「執行批次佇列（batch）」與 Watch 在跳任何確認框之前先看 `stop.flag`：還在就提醒使用者先刪掉，不開始。
+- 以上方式開始的批次（`unattended`）全程不跳任何 `MessageBox`：不確認、找不到 `UserCfg.opt` 時寫 log 與 `usercfg_missing` 告警後繼續、前置錯誤與 `running\` 收尾失敗只寫 log 與 `batch_stopped` 告警、結束摘要只寫 log。畫格生成開著與 ChasePlane `found()` 仍拒絕開錄並熔斷。`--batch`／`--watch` 時 `stop.flag` 還在就不開始，**同一個 `stop.flag`（以它的最後寫入時間判斷，記在 `stop.flag.alerted`）只寫一筆** `batch_stopped` 告警；排程定時重試不會洗版。stop.flag 刪掉後又被寫入（例如再次熔斷）會再寫一筆。
 - 開始批次時 Viewer 不寫 `polaris-cam.ini`（`output_dir` 以唯讀方式讀）。
 
 ## 等待與暫停（Level 2 第二輪）
 
-每段從 `queue\` 取出之前，Viewer 先看：Windows 鎖定 → `paused_locked`；MSFS 不在或運動控制沒回應（bridge 心跳、運動控制區塊心跳與版本，和「記下起點」用的檢查相同）→ `waiting_msfs`；MSFS 視窗最小化／隱藏／大小 0 → `paused_minimized`（只讀，不還原、不送鏡頭指令）。有一項不對就**不取 job**（留在 `queue\`），每秒再看一次；MSFS 回來穩定 3 秒、視窗還原或解鎖穩定 2 秒後自動續錄。`waiting_msfs` 超過 2 小時就停止批次（`batch_stopped`，不寫 stop.flag）。等待中 `stop.flag` 或使用者取消也會停批。錄影中遇到這些狀況的 job 先寫好 `done\<job_id>.result.json`（`ok: false`）並把 `.ini` 移到 `done\`，之後才進入等待；不會從半途續錄。Watch 待命且佇列空時不等 MSFS（`standby`）。
+每段從 `queue\` 取出之前，Viewer 先看：Windows 鎖定 → `paused_locked`（Viewer 啟動時 session 已經鎖著也看得出來：註冊通知後以 `WTSQuerySessionInformationW(WTS_CURRENT_SESSION, WTSSessionInfoEx)` 查一次，`SessionFlags == WTS_SESSIONSTATE_LOCK`（0）即為鎖定；Windows 7 的旗標相反，所以只在 Windows 8 以上查）；MSFS 不在或運動控制沒回應（bridge 心跳、運動控制區塊心跳與版本，和「記下起點」用的檢查相同）→ `waiting_msfs`；MSFS 視窗最小化／隱藏／大小 0 → `paused_minimized`（只讀，不還原、不送鏡頭指令）。有一項不對就**不取 job**（留在 `queue\`），每秒再看一次；MSFS 回來穩定 5 秒、視窗還原或解鎖穩定 2 秒後自動續錄。`waiting_msfs` 超過 2 小時就停止批次（`batch_stopped`，不寫 stop.flag）。等待中 `stop.flag` 或使用者取消也會停批。錄影中遇到這些狀況的 job 先寫好 `done\<job_id>.result.json`（`ok: false`）並把 `.ini` 移到 `done\`，之後才進入等待；不會從半途續錄。等待告警只在佇列裡確實還有下一件時才寫（一般批次佇列空了就直接結束；Watch 佇列空了是 `standby`，不等 MSFS）。
+
+- **`sim_quit` 之後**：MSFS 關閉要好幾秒，這段時間它的 bridge 仍在寫心跳與 `status.pid`。Viewer 記下 `sim_quit` 當下的 `pid`；只要 bridge 回報的還是這個 `pid`，就仍算 `waiting_msfs`（不開始穩定計時、不取 job）。等 bridge 消失、或出現另一個非 0 的 `pid`（新開的 MSFS），才開始那 5 秒。MSFS 一直沒有真正結束時，2 小時後照常停批。
+- **Level 2 的「MSFS 回來」**指的是 MSFS 裡的 Polaris Cam bridge 已載入且有心跳（運動控制有回應），**不是** Level 3 的「已離開主選單、在飛行中」閘門；MSFS 回到主選單時 bridge 就有心跳了。因此等完 MSFS 後的**第一段**若以 `game_controlled`、`acquire_timeout`、`bridge_gone` 或 `sim_quit` 失敗：結果照常寫進 `done\`（`ok: false`），**不計入熔斷**，批次再回到 `waiting_msfs`，這次穩定 15 秒（只寫 log，不寫告警；心跳仍是 `waiting_msfs`），之後的第一段同樣處理。這種退避最多 6 次（有一段 `ok: true` 就歸零），超過之後照一般失敗計算，連續 3 段一樣熔斷。第一段的其他失敗（`bad_job`、`frame_generation`、`addon_blocked`、`disk_low`、`encoder` 等）照常計算或熔斷。沒有人在 MSFS 前面時，MSFS 重開後停在主選單的情況 Level 2 無法自己解決，最後會熔斷（`consecutive_failures`）。
 
 ## `alerts\<時間>-<序號>-<kind>.alert.json`（Level 2 第二輪）
 
@@ -193,8 +201,11 @@ Viewer 在需要人處理時寫一個告警檔（原子寫入；讀取端只讀 
 | `usercfg_missing` | 無人值守時找不到 `UserCfg.opt`（無法確認畫格生成），批次照常繼續；同一個 `usercfg=` 只寫一次 | `null` |
 
 - 防洗版：同一種等待／暫停只寫一次，直到真的恢復（寫 `resumed`）、換成另一種、或同一種持續超過 30 分鐘才再寫。
-- `batch_id`／`job_id`：沒有時為 `null`；等待告警的 `job_id` 是正在等的那一件（還在 `queue\`）或剛結束的那一件。
+- `batch_id`／`job_id`：沒有時為 `null`；等待告警的 `job_id` 是正在等的那一件（還在 `queue\`）；錄影失敗後的等待也只在佇列裡確實有下一件時才寫，`job_id` 就是那一件。
 - 由手動「執行批次佇列（batch）」開始的批次結束時仍跳摘要視窗，不寫 `batch_stopped`；等待、恢復、熔斷的告警則一律寫。
+- **Viewer 從不刪除或搬移 alerts 檔**；處理過的告警由 Python 搬走或刪掉，否則資料夾會一直變大。
+- 檔名（`<yyyyMMdd-HHmmss>-<序號>`，本機時間）依字串排序就是時間順序；同一秒內以序號區分。
+- MSFS 主選單退避（見「等待與暫停」）只寫 log，不寫告警。
 - Python 端把 alerts 轉成 MIRAI 通知是第三輪的工作；目前 `batch_run.py` 不讀這個資料夾。
 
 `result.json` 的檔名主幹（去掉 `.result.json`）必須等於內容裡的 `job_id`。`job_id` 與 `batch_id` 都必須是安全 id。`take_json`、`take_stem`、`failed_json` 解析後必須落在 motion 根目錄內，越界則該 job 判失敗，不會去讀寫目錄外的檔。

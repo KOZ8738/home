@@ -3500,10 +3500,10 @@ void verify_level2_round2() {
                b::wait_needed(in(false, true, false)) == BatchWait::waiting_msfs &&
                b::wait_needed(in(true, true, false)) == BatchWait::paused_minimized,
            "R2-3 the lock first, then MSFS, then its window");
-    expect(b::WaitPollMs == 1000 && b::MsfsSettleMs == 3000 && b::WindowSettleMs == 2000 && b::UnlockSettleMs == 2000 &&
-               b::MsfsWaitLimitMs == 2ULL * 60 * 60 * 1000 && b::wait_settle_ms(BatchWait::waiting_msfs) == 3000 &&
+    expect(b::WaitPollMs == 1000 && b::MsfsSettleMs == 5000 && b::WindowSettleMs == 2000 && b::UnlockSettleMs == 2000 &&
+               b::MsfsWaitLimitMs == 2ULL * 60 * 60 * 1000 && b::wait_settle_ms(BatchWait::waiting_msfs) == 5000 &&
                b::wait_settle_ms(BatchWait::paused_minimized) == 2000 && b::wait_settle_ms(BatchWait::paused_locked) == 2000,
-           "R2-3 looked at every second; MSFS back for 3 s, the window or the unlock for 2 s; MSFS waited for 2 h");
+           "R2-3 looked at every second; MSFS back for 5 s, the window or the unlock for 2 s; MSFS waited for 2 h");
     // MSFS gone, back, gone again, back for good.
     b::Waiting w;
     const std::uint64_t t = 50000;
@@ -3514,10 +3514,10 @@ void verify_level2_round2() {
     msfs = msfs && b::wait_step(w, in(true, false, false), t + 4999) == WaitStep::settling;
     msfs = msfs && b::wait_step(w, in(false, false, false), t + 5500) == WaitStep::waiting && !w.clearing;
     msfs = msfs && b::wait_step(w, in(true, false, false), t + 6000) == WaitStep::settling;
-    msfs = msfs && b::wait_step(w, in(true, false, false), t + 8999) == WaitStep::settling;
-    msfs = msfs && b::wait_step(w, in(true, false, false), t + 9000) == WaitStep::resumed && w.state == BatchWait::none;
-    msfs = msfs && b::wait_step(w, in(true, false, false), t + 10000) == WaitStep::go;
-    expect(msfs, "R2-3 waiting_msfs: entered without MSFS; back for 3000 ms resumes, gone again in between starts it over");
+    msfs = msfs && b::wait_step(w, in(true, false, false), t + 10999) == WaitStep::settling;
+    msfs = msfs && b::wait_step(w, in(true, false, false), t + 11000) == WaitStep::resumed && w.state == BatchWait::none;
+    msfs = msfs && b::wait_step(w, in(true, false, false), t + 12000) == WaitStep::go;
+    expect(msfs, "R2-3 waiting_msfs: entered without MSFS; back for 5000 ms resumes, gone again in between starts it over");
     // The window minimised, then MSFS gone, then all right.
     b::Waiting m;
     bool window = b::wait_step(m, in(true, true, false), t) == WaitStep::entered && m.state == BatchWait::paused_minimized &&
@@ -3531,9 +3531,9 @@ void verify_level2_round2() {
     gone = gone && b::wait_step(g, in(false, false, false), t + 1000) == WaitStep::changed && g.state == BatchWait::waiting_msfs &&
            g.since == t + 1000;
     gone = gone && b::wait_step(g, in(true, false, false), t + 2000) == WaitStep::settling &&
-           b::wait_step(g, in(true, false, false), t + 4000) == WaitStep::settling &&
-           b::wait_step(g, in(true, false, false), t + 5000) == WaitStep::resumed;
-    expect(gone, "R2-3 paused_minimized and MSFS gone: waiting_msfs, and MSFS's 3000 ms then");
+           b::wait_step(g, in(true, false, false), t + 6999) == WaitStep::settling &&
+           b::wait_step(g, in(true, false, false), t + 7000) == WaitStep::resumed;
+    expect(gone, "R2-3 paused_minimized and MSFS gone: waiting_msfs, and MSFS's 5000 ms then");
     b::Waiting l;
     bool lock = b::wait_step(l, in(true, false, true), t) == WaitStep::entered && l.state == BatchWait::paused_locked &&
                 b::wait_failure_kind(l.state, l.reason) == FailureKind::session_locked;
@@ -3546,14 +3546,41 @@ void verify_level2_round2() {
     limit = limit && b::wait_step(o, in(false, false, false), t + b::MsfsWaitLimitMs - 1) == WaitStep::waiting;
     limit = limit && b::wait_step(o, in(false, false, false), t + b::MsfsWaitLimitMs) == WaitStep::timed_out;
     expect(limit, "R2-3 MSFS not back within 2 h: timed_out (the batch stops)");
-    // After a take that saw MSFS quit: sim_quit, and 3000 ms of MSFS before the next job.
+    // After a take that saw MSFS quit (sim_quit): the MSFS that quit (pid 4242)
+    // still closing, its bridge still beating, is not MSFS back.
     b::Waiting q;
+    b::QuitWatch quit;
     b::wait_enter(q, BatchWait::waiting_msfs, FailureKind::sim_quit, t);
-    expect(q.state == BatchWait::waiting_msfs && b::wait_failure_kind(q.state, q.reason) == FailureKind::sim_quit &&
-               b::wait_step(q, in(true, false, false), t + 1000) == WaitStep::settling &&
-               b::wait_step(q, in(true, false, false), t + 3999) == WaitStep::settling &&
-               b::wait_step(q, in(true, false, false), t + 4000) == WaitStep::resumed,
-           "R2-3 a take ended by sim_quit waits for MSFS (sim_quit), even while its bridge still looks there, 3000 ms");
+    quit.pid = 4242;
+    const auto qin = [&](bool bridge, std::uint32_t pid) {
+      b::WaitInputs i = in(bridge, false, false);
+      i.same_process_as_quit = quit.still(bridge, pid);
+      return i;
+    };
+    bool quits = q.state == BatchWait::waiting_msfs && b::wait_failure_kind(q.state, q.reason) == FailureKind::sim_quit;
+    quits = quits && b::wait_step(q, qin(true, 4242), t + 1000) == WaitStep::waiting && !q.clearing && quit.pid == 4242;
+    quits = quits && b::wait_step(q, qin(true, 4242), t + 30000) == WaitStep::waiting && !q.clearing;
+    expect(quits, "R2-3 sim_quit, the same MSFS (pid) still there: waiting_msfs, never settling");
+    quits = quits && b::wait_step(q, qin(false, 4242), t + 31000) == WaitStep::waiting && quit.pid == 0;
+    quits = quits && b::wait_step(q, qin(false, 0), t + 40000) == WaitStep::waiting;
+    expect(quits, "R2-3 sim_quit, then its bridge gone: still waiting_msfs, and that pid forgotten");
+    quits = quits && b::wait_step(q, qin(true, 5151), t + 50000) == WaitStep::settling;
+    quits = quits && b::wait_step(q, qin(true, 5151), t + 54999) == WaitStep::settling;
+    quits = quits && b::wait_step(q, qin(true, 5151), t + 55000) == WaitStep::resumed && q.state == BatchWait::none;
+    expect(quits, "R2-3 sim_quit, then a new MSFS (another pid) there for 5000 ms: resumed");
+    b::QuitWatch swap;
+    swap.pid = 4242;
+    const bool kept = swap.still(true, 4242) && swap.pid == 4242;
+    const bool other = !swap.still(true, 5151) && swap.pid == 0 && !swap.still(true, 4242);
+    b::QuitWatch none_quit;
+    expect(kept && other && !none_quit.still(true, 4242) && !none_quit.still(false, 0),
+           "R2-3 QuitWatch: the same pid is still it; another pid (with no gap) forgets it; nothing quit, nothing held");
+    b::WaitInputs same = in(true, false, false);
+    same.same_process_as_quit = true;
+    b::WaitInputs locked_too = same;
+    locked_too.locked = true;
+    expect(b::wait_needed(same) == BatchWait::waiting_msfs && b::wait_needed(locked_too) == BatchWait::paused_locked,
+           "R2-3 the MSFS that quit is waiting_msfs (the lock still first)");
     expect(b::wait_after_failure(FailureKind::sim_quit) == BatchWait::waiting_msfs &&
                b::wait_after_failure(FailureKind::bridge_gone) == BatchWait::waiting_msfs &&
                b::wait_after_failure(FailureKind::window_minimized) == BatchWait::paused_minimized &&
@@ -3599,17 +3626,17 @@ void verify_level2_round2() {
     bridge = true;
     look = b::look_between_jobs(dirs, none, false, w, inputs, t + 2000);
     waits = waits && look.action == LookAction::wait && look.step == b::WaitStep::settling && queued();
-    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 4999);
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 6999);
     waits = waits && look.action == LookAction::wait && queued();
-    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 5000);
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 7000);
     waits = waits && look.action == LookAction::claim && look.step == b::WaitStep::resumed && look.item.id == L"q-1" && queued();
     expect(waits && asked == 5,
-           "R2-4 without MSFS the first job waits in queue\\ (nothing in running\\); MSFS back 3 s: claim q-1, still queued until claimed");
+           "R2-4 without MSFS the first job waits in queue\\ (nothing in running\\); MSFS back 5 s: claim q-1, still queued until claimed");
     std::wstring error;
     expect(b::claim_next(dirs, L"q-1", error) && file_exists(dirs.running + L"\\q-1.ini") && file_exists(dirs.queue + L"\\q-2.ini"),
            "R2-4 only the window's claim moves it");
     const std::set<std::wstring> seen{L"q-1"};
-    look = b::look_between_jobs(dirs, seen, false, w, inputs, t + 6000);
+    look = b::look_between_jobs(dirs, seen, false, w, inputs, t + 8000);
     expect(look.action == LookAction::claim && look.step == b::WaitStep::go && look.item.id == L"q-2" && look.left == 1,
            "R2-4 the next look: q-2, nothing to wait for");
     b::Waiting o;
@@ -3620,7 +3647,7 @@ void verify_level2_round2() {
            "R2-4 MSFS not back in 2 h: timed_out, q-2 still queued");
     asked = 0;
     expect(b::write_stop_flag(dirs, "test", error), "R2-4 stop.flag");
-    look = b::look_between_jobs(dirs, seen, true, w, inputs, t + 7000);
+    look = b::look_between_jobs(dirs, seen, true, w, inputs, t + 9000);
     expect(look.action == LookAction::stop_flag && asked == 0 && file_exists(dirs.queue + L"\\q-2.ini"),
            "R2-4 stop.flag first: the batch or Watch ends, q-2 stays queued, MSFS is not even looked at");
     DeleteFileW(dirs.stop_flag.c_str());
@@ -3849,6 +3876,171 @@ void verify_level2_round2() {
     expect(std::string(b::batch_wait_name(b::BatchWait::paused_locked)) == "paused_locked" &&
                std::string(b::batch_wait_name(b::BatchWait::none)) == "none",
            "R2-8 the waits' names for the log");
+  }
+  {
+    // R2-9 MSFS back (its bridge), but maybe still at its main menu: the first job backs off.
+    using b::AfterJob;
+    using b::BatchStop;
+    using b::BatchWait;
+    expect(b::MsfsBackoffLimit == 6 && b::MsfsBackoffSettleMs == 15000 && b::msfs_menu_failure(FailureKind::game_controlled) &&
+               b::msfs_menu_failure(FailureKind::acquire_timeout) && b::msfs_menu_failure(FailureKind::bridge_gone) &&
+               b::msfs_menu_failure(FailureKind::sim_quit) && !b::msfs_menu_failure(FailureKind::bad_job) &&
+               !b::msfs_menu_failure(FailureKind::frame_generation) && !b::msfs_menu_failure(FailureKind::addon_blocked) &&
+               !b::msfs_menu_failure(FailureKind::disk_low) && !b::msfs_menu_failure(FailureKind::encoder) &&
+               !b::msfs_menu_failure(FailureKind::no_frames) && !b::msfs_menu_failure(FailureKind::none),
+           "R2-9 6 back-offs of 15 s; game_controlled, acquire_timeout, bridge_gone and sim_quit are MSFS's menu, the rest not");
+    b::Breaker breaker;
+    b::MsfsReturn back;
+    const auto fail = [&](FailureKind kind, bool chaseplane) {
+      return b::after_job(breaker, back, true, false, false, false, chaseplane, kind);
+    };
+    // The window: a wait for MSFS (back.waiting) and the next claim (back.claimed).
+    const auto waited_then_claimed = [&] {
+      back.waiting();
+      back.claimed();
+      return back.first_job;
+    };
+    back.claimed();
+    auto v = fail(FailureKind::game_controlled, false);
+    expect(!back.first_job && v.after == AfterJob::next && v.counted && !v.backoff && breaker.consecutive == 1 && back.backoffs == 0,
+           "R2-9 game_controlled with no wait for MSFS before it: counted as always, no back-off");
+    breaker = {};
+    back = {};
+    bool backs = true;
+    for (unsigned n = 1; n <= b::MsfsBackoffLimit; ++n) {
+      const FailureKind kind = n % 2 ? FailureKind::game_controlled : FailureKind::acquire_timeout;
+      backs = backs && waited_then_claimed();
+      v = fail(kind, false);
+      backs = backs && v.after == AfterJob::wait && v.wait == BatchWait::waiting_msfs && v.backoff && !v.counted &&
+              v.stop == BatchStop::go_on && breaker.consecutive == 0 && back.backoffs == n && !back.first_job;
+    }
+    expect(backs, "R2-9 the first job after MSFS is back fails (game_controlled / acquire_timeout): waits again, not counted, 6 times");
+    backs = waited_then_claimed();
+    v = fail(FailureKind::game_controlled, false);
+    backs = backs && v.after == AfterJob::next && v.counted && !v.backoff && breaker.consecutive == 1 && back.backoffs == 6;
+    back.claimed();  // game_controlled goes on (no wait): the next job is not a first one
+    v = fail(FailureKind::acquire_timeout, false);
+    backs = backs && !back.first_job && v.after == AfterJob::next && v.counted && breaker.consecutive == 2;
+    back.claimed();
+    v = fail(FailureKind::game_controlled, false);
+    backs = backs && v.after == AfterJob::halt && v.stop == BatchStop::breaker && breaker.consecutive == 3;
+    expect(backs, "R2-9 past the limit such failures count again: three in a row halt (consecutive_failures)");
+    breaker = {};
+    back = {};
+    backs = waited_then_claimed();
+    v = fail(FailureKind::sim_quit, false);
+    backs = backs && v.backoff && v.after == AfterJob::wait && v.wait == BatchWait::waiting_msfs && breaker.consecutive == 0;
+    backs = backs && waited_then_claimed();
+    v = fail(FailureKind::bridge_gone, false);
+    backs = backs && v.backoff && breaker.consecutive == 0 && back.backoffs == 2;
+    backs = backs && waited_then_claimed();
+    v = b::after_job(breaker, back, true, false, false, true, false, FailureKind::none);
+    backs = backs && v.after == AfterJob::next && !v.counted && back.backoffs == 0 && !back.first_job;
+    expect(backs, "R2-9 sim_quit and bridge_gone back off too; a written take starts the back-offs again");
+    const auto first_fails = [](FailureKind kind, bool chaseplane, AfterJob after) {
+      b::Breaker fresh;
+      b::MsfsReturn first;
+      first.waiting();
+      first.claimed();
+      const auto verdict = b::after_job(fresh, first, true, false, false, false, chaseplane, kind);
+      return verdict.after == after && verdict.counted && !verdict.backoff && fresh.consecutive == 1 && first.backoffs == 0;
+    };
+    expect(first_fails(FailureKind::bad_job, false, AfterJob::next) && first_fails(FailureKind::encoder, false, AfterJob::next) &&
+               first_fails(FailureKind::no_frames, false, AfterJob::next) &&
+               first_fails(FailureKind::frame_generation, false, AfterJob::halt) &&
+               first_fails(FailureKind::addon_blocked, false, AfterJob::halt) &&
+               first_fails(FailureKind::disk_low, false, AfterJob::halt) && first_fails(FailureKind::game_controlled, true, AfterJob::halt),
+           "R2-9 the first job's other failures count or halt as always (bad_job, encoder, frame_generation, addon_blocked, disk_low, "
+           "ChasePlane)");
+    const auto first_ends = [](bool stored, bool closing, bool cancelled, AfterJob after) {
+      b::Breaker fresh;
+      b::MsfsReturn first;
+      first.waiting();
+      first.claimed();
+      const auto verdict = b::after_job(fresh, first, stored, closing, cancelled, false, false, FailureKind::game_controlled);
+      return verdict.after == after && !verdict.backoff && first.backoffs == 0;
+    };
+    expect(first_ends(false, false, false, AfterJob::halt) && first_ends(true, false, true, AfterJob::end) &&
+               first_ends(true, true, true, AfterJob::end),
+           "R2-9 a first job not stored halts; cancelled or the window closing ends the batch: no back-off");
+    // The back-off's wait: 15 s of MSFS, said only in the log; MSFS really gone again is a wait as always.
+    const std::uint64_t t = 70000;
+    b::WaitInputs there;
+    there.bridge = true;
+    const b::WaitInputs gone{};
+    b::Waiting w;
+    b::wait_enter(w, BatchWait::waiting_msfs, FailureKind::game_controlled, t);
+    w.settle_ms = b::MsfsBackoffSettleMs;
+    w.quiet = true;
+    bool settles = b::settle_of(w) == 15000 && b::wait_failure_kind(w.state, w.reason) == FailureKind::bridge_gone;
+    settles = settles && b::wait_step(w, there, t + 1000) == b::WaitStep::settling && w.quiet;
+    settles = settles && b::wait_step(w, there, t + 15999) == b::WaitStep::settling;
+    settles =
+        settles && b::wait_step(w, there, t + 16000) == b::WaitStep::resumed && w.state == BatchWait::none && !w.quiet && w.settle_ms == 0;
+    expect(settles, "R2-9 a back-off settles for 15000 ms, quietly");
+    b::wait_enter(w, BatchWait::waiting_msfs, FailureKind::acquire_timeout, t);
+    w.settle_ms = b::MsfsBackoffSettleMs;
+    w.quiet = true;
+    settles = b::wait_step(w, there, t + 1000) == b::WaitStep::settling;
+    settles = settles && b::wait_step(w, gone, t + 2000) == b::WaitStep::waiting && !w.quiet && w.settle_ms == 0 &&
+              b::settle_of(w) == b::MsfsSettleMs;
+    settles = settles && b::wait_step(w, there, t + 3000) == b::WaitStep::settling &&
+              b::wait_step(w, there, t + 7999) == b::WaitStep::settling && b::wait_step(w, there, t + 8000) == b::WaitStep::resumed;
+    expect(settles, "R2-9 MSFS gone during a back-off: a wait as any other (said), and MSFS's 5000 ms then");
+  }
+  {
+    // R2-10 Windows locked already as the window starts (WTSSessionInfoEx, SessionFlags).
+    WTSINFOEXW info{};
+    const DWORD size = sizeof info;
+    info.Level = 1;
+    info.Data.WTSInfoExLevel1.SessionFlags = WTS_SESSIONSTATE_LOCK;
+    const bool locked = b::session_info_locked(&info, size) && b::session_info_locked(&info, size + 8);
+    info.Data.WTSInfoExLevel1.SessionFlags = WTS_SESSIONSTATE_UNLOCK;
+    const bool unlocked = !b::session_info_locked(&info, size);
+    info.Data.WTSInfoExLevel1.SessionFlags = static_cast<LONG>(WTS_SESSIONSTATE_UNKNOWN);
+    const bool unknown = !b::session_info_locked(&info, size);
+    info.Data.WTSInfoExLevel1.SessionFlags = WTS_SESSIONSTATE_LOCK;
+    info.Level = 2;
+    const bool level = !b::session_info_locked(&info, size);
+    info.Level = 1;
+    const bool short_or_none = !b::session_info_locked(&info, size - 1) && !b::session_info_locked(nullptr, size);
+    expect(WTS_SESSIONSTATE_LOCK == 0 && WTS_SESSIONSTATE_UNLOCK == 1 && WTS_SESSIONSTATE_UNKNOWN == 0xffffffffu &&
+               static_cast<int>(WTSSessionInfoEx) == 25,
+           "R2-10 llvm-mingw's wtsapi32.h: WTS_SESSIONSTATE_LOCK 0, UNLOCK 1, UNKNOWN 0xffffffff; WTSSessionInfoEx 25");
+    expect(locked && unlocked && unknown && level && short_or_none,
+           "R2-10 SessionFlags LOCK (0) of a Level 1 answer is locked; UNLOCK, UNKNOWN, another level, too few bytes or none are not");
+  }
+  {
+    // R2-11 an unattended start that stop.flag refuses: its alert once for each stop.flag.
+    const b::BatchDirs dirs = b::batch_dirs(root + L"\\stopped\\motion");
+    std::wstring error;
+    expect(b::ensure_dirs(dirs) && b::write_stop_flag(dirs, "consecutive_failures", error), "R2-11 a stop.flag left by a halt");
+    const std::wstring marker = b::stop_flag_alerted_path(dirs);
+    bool once = marker == dirs.root + L"\\stop.flag.alerted" && !file_exists(marker) && b::stop_flag_alert_due(dirs) && file_exists(marker);
+    once = once && !b::stop_flag_alert_due(dirs) && !b::stop_flag_alert_due(dirs);
+    expect(once, "R2-11 the first refusal is said (stop.flag.alerted written); the scheduler's next tries are not");
+    bool moved = false;
+    const HANDLE flag = CreateFileW(dirs.stop_flag.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (flag != INVALID_HANDLE_VALUE) {
+      FILETIME written{};
+      if (GetFileTime(flag, nullptr, nullptr, &written)) {
+        ULARGE_INTEGER time{};
+        time.LowPart = written.dwLowDateTime;
+        time.HighPart = written.dwHighDateTime;
+        time.QuadPart += 60ULL * 10000000ULL;  // a minute later
+        FILETIME later{};
+        later.dwLowDateTime = time.LowPart;
+        later.dwHighDateTime = time.HighPart;
+        moved = SetFileTime(flag, nullptr, nullptr, &later) != FALSE;
+      }
+      CloseHandle(flag);
+    }
+    expect(moved && b::stop_flag_alert_due(dirs) && !b::stop_flag_alert_due(dirs),
+           "R2-11 the stop.flag written again (another last write time): said again, once");
+    expect(DeleteFileW(dirs.stop_flag.c_str()) && b::write_stop_flag(dirs, "frame_generation", error) && b::stop_flag_alert_due(dirs) &&
+               !b::stop_flag_alert_due(dirs),
+           "R2-11 deleted, then another halt writes it: said again, once");
   }
   remove_tree(root);
 }

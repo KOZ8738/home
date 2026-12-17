@@ -14,6 +14,7 @@
 // file never writes polaris-cam.ini.
 #pragma once
 #include <windows.h>
+#include <wtsapi32.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -915,6 +916,29 @@ inline std::wstring disk_low_words(std::uint64_t free_bytes, const std::wstring&
 inline bool write_stop_flag(const BatchDirs& dirs, const char* reason, std::wstring& error) {
   return write_atomic(dirs.stop_flag, std::string("stop\r\n") + reason + "\r\n", error);
 }
+// An unattended start that stop.flag refuses says so once for each stop.flag
+// (a scheduler may try every few minutes): batch\stop.flag.alerted holds the
+// last write time of the stop.flag it was said for. A stop.flag written again
+// (another halt, after someone deleted the last) is said again. Only this
+// window reads or writes the marker; Python may ignore it.
+inline std::wstring stop_flag_alerted_path(const BatchDirs& dirs) {
+  return dirs.root + L"\\stop.flag.alerted";
+}
+inline bool stop_flag_alert_due(const BatchDirs& dirs) {
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (!GetFileAttributesExW(dirs.stop_flag.c_str(), GetFileExInfoStandard, &data))
+    return true;  // its time cannot be read: said
+  char stamp[24]{};
+  std::snprintf(stamp, sizeof stamp, "%08lx%08lx", static_cast<unsigned long>(data.ftLastWriteTime.dwHighDateTime),
+                static_cast<unsigned long>(data.ftLastWriteTime.dwLowDateTime));
+  const std::wstring marker = stop_flag_alerted_path(dirs);
+  std::string said;
+  std::wstring error;
+  if (read_file(marker, said, error) && said == stamp)
+    return false;
+  write_atomic(marker, stamp, error);  // not written: said again the next time, nothing worse
+  return true;
+}
 
 // --- the window's heartbeat: batch\viewer.heartbeat.json -----------------------------
 // Written when the batch changes state and every HeartbeatMs while it runs,
@@ -1087,9 +1111,13 @@ inline StartFlagLook take_start_flag(const BatchDirs& dirs, StartFlag& out) {
 // camera is asked for; the batch looks again every WaitPollMs, and goes on
 // once it has been right for the settle time. A take that ended because of one
 // of them has its result written first (done\, ok false); the batch then waits.
+// "MSFS back" at Level 2 is Polaris Cam's bridge loaded in a new MSFS and
+// heartbeating (motion_ready); MSFS may still be at its main menu. Whether it
+// is in flight is Level 3's gate. A first job that then fails as MSFS's menu
+// makes a take fail backs off instead (MsfsReturn).
 enum class BatchWait { none, waiting_msfs, paused_minimized, paused_locked };
 inline constexpr unsigned WaitPollMs = 1000;
-inline constexpr unsigned MsfsSettleMs = 3000;    // MSFS back: its add-ons and camera time to come up
+inline constexpr unsigned MsfsSettleMs = 5000;    // MSFS back: its add-ons and camera time to come up
 inline constexpr unsigned WindowSettleMs = 2000;  // the window restored
 inline constexpr unsigned UnlockSettleMs = 2000;  // Windows unlocked
 inline constexpr std::uint64_t MsfsWaitLimitMs = 2ULL * 60 * 60 * 1000;
@@ -1151,16 +1179,48 @@ inline BatchWait wait_after_failure(FailureKind kind) noexcept {
       return BatchWait::none;
   }
 }
+// Windows locked already when the window starts (a scheduler's --batch in a
+// locked session): WM_WTSSESSION_CHANGE says only what changes later, so the
+// window asks WTSQuerySessionInformationW(WTS_CURRENT_SESSION,
+// WTSSessionInfoEx) once. Its answer is a WTSINFOEXW of Level 1, whose
+// WTSInfoExLevel1.SessionFlags is, in llvm-mingw's wtsapi32.h as in the
+// Windows SDK, WTS_SESSIONSTATE_LOCK 0x00000000, WTS_SESSIONSTATE_UNLOCK
+// 0x00000001 or WTS_SESSIONSTATE_UNKNOWN 0xffffffff. Windows 7 and Server
+// 2008 R2 have LOCK and UNLOCK the wrong way round (a defect Microsoft
+// documents), so the window asks only on Windows 8 and later.
+static_assert(WTS_SESSIONSTATE_LOCK == 0 && WTS_SESSIONSTATE_UNLOCK == 1, "WTSINFOEX_LEVEL1_W.SessionFlags as documented");
+inline bool session_info_locked(const WTSINFOEXW* info, DWORD bytes) noexcept {
+  return info && bytes >= sizeof(WTSINFOEXW) && info->Level == 1 && info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
+}
+// After a take that saw MSFS quit (sim_quit), MSFS may take seconds to close,
+// and its bridge writes its heartbeats and status.pid until the process is
+// gone: that bridge is not MSFS back. `pid` is the MSFS that quit; it is
+// forgotten once no bridge is there (bridge_present false), or another
+// process's is (a new pid that is not 0), and only then may the settle begin.
+struct QuitWatch {
+  std::uint32_t pid = 0;  // status.pid when the take ended by sim_quit; 0: none
+  // True while the bridge seen is still the MSFS that quit. Asked at every look.
+  bool still(bool bridge, std::uint32_t now_pid) noexcept {
+    if (!pid)
+      return false;
+    if (!bridge || (now_pid && now_pid != pid)) {
+      pid = 0;
+      return false;
+    }
+    return true;
+  }
+};
 struct WaitInputs {
-  bool bridge = false;         // bridge_present(): MSFS with Polaris Cam's bridge
-  bool window_hidden = false;  // game_window_state(pid).hidden(), read only
-  bool locked = false;         // WTS_SESSION_LOCK
+  bool bridge = false;                // motion_ready(): MSFS with Polaris Cam's bridge and its motion control
+  bool window_hidden = false;         // game_window_state(pid).hidden(), read only
+  bool locked = false;                // WTS_SESSION_LOCK
+  bool same_process_as_quit = false;  // QuitWatch::still: the bridge is the MSFS that quit
 };
 // The lock first (nothing on a locked desktop can be judged), then MSFS, then its window.
 inline BatchWait wait_needed(const WaitInputs& in) noexcept {
   if (in.locked)
     return BatchWait::paused_locked;
-  if (!in.bridge)
+  if (!in.bridge || in.same_process_as_quit)
     return BatchWait::waiting_msfs;
   if (in.window_hidden)
     return BatchWait::paused_minimized;
@@ -1172,7 +1232,15 @@ struct Waiting {
   std::uint64_t since = 0;                 // when this state began
   bool clearing = false;                   // what was waited for is right again, since clear_since
   std::uint64_t clear_since = 0;
+  // A back-off (MsfsReturn): MSFS looked there, but the first job failed as its
+  // menu makes a take fail. Settled for settle_ms, not wait_settle_ms, and said
+  // only in the log. Both end when MSFS, its window or the lock really need waiting for.
+  unsigned settle_ms = 0;  // 0: wait_settle_ms(state)
+  bool quiet = false;
 };
+inline unsigned settle_of(const Waiting& wait) noexcept {
+  return wait.settle_ms ? wait.settle_ms : wait_settle_ms(wait.state);
+}
 inline void wait_enter(Waiting& wait, BatchWait state, FailureKind reason, std::uint64_t now) noexcept {
   wait = {};
   wait.state = state;
@@ -1200,6 +1268,9 @@ inline WaitStep wait_step(Waiting& wait, const WaitInputs& in, std::uint64_t now
       wait_enter(wait, needed, FailureKind::bridge_gone, now);
       return WaitStep::changed;
     }
+    // Really waited for again: no longer a back-off.
+    wait.settle_ms = 0;
+    wait.quiet = false;
     if (wait.state == BatchWait::waiting_msfs && now - wait.since >= MsfsWaitLimitMs)
       return WaitStep::timed_out;
     return WaitStep::waiting;
@@ -1209,7 +1280,7 @@ inline WaitStep wait_step(Waiting& wait, const WaitInputs& in, std::uint64_t now
     wait.clear_since = now;
     return WaitStep::settling;
   }
-  if (now - wait.clear_since < wait_settle_ms(wait.state))
+  if (now - wait.clear_since < settle_of(wait))
     return WaitStep::settling;
   wait = {};
   return WaitStep::resumed;
@@ -1302,6 +1373,7 @@ struct JobVerdict {
   BatchStop stop = BatchStop::go_on;  // end and halt: why (batch_stop_words)
   BatchWait wait = BatchWait::none;   // wait: what for
   bool counted = false;               // a failure the breaker counted
+  bool backoff = false;               // wait: MSFS's first job backed off (MsfsReturn), not counted
 };
 // After a job's result (a take, or a job refused before its take). Not
 // stored halts; the window closing or a cancel ends the batch, uncounted.
@@ -1341,6 +1413,57 @@ after_job(Breaker& breaker, bool stored, bool closing, bool cancelled, bool ok, 
   verdict.stop = BatchStop::go_on;
   verdict.wait = wait_after_failure(kind);
   verdict.after = verdict.wait == BatchWait::none ? AfterJob::next : AfterJob::wait;
+  return verdict;
+}
+
+// --- MSFS back, but maybe still at its main menu ----------------------------------------
+// The bridge loads as MSFS starts, so a waiting_msfs ends while MSFS may still
+// be at its main menu (Level 2 does not tell the menu from a flight). The
+// first job after it that fails as the menu makes a take fail (the camera
+// game_controlled or not given, acquire_timeout; MSFS gone again, bridge_gone
+// or sim_quit) has its result written as always, is not counted, and the
+// batch waits for MSFS again, settling MsfsBackoffSettleMs this time. Up to
+// MsfsBackoffLimit times until a take is written; after that such a failure
+// counts as any other. Every other failure of that first job (bad_job,
+// frame_generation, addon_blocked, disk_low, encoder ...) counts or halts as always.
+inline constexpr unsigned MsfsBackoffLimit = 6;
+inline constexpr unsigned MsfsBackoffSettleMs = 15000;
+inline bool msfs_menu_failure(FailureKind kind) noexcept {
+  return kind == FailureKind::game_controlled || kind == FailureKind::acquire_timeout || kind == FailureKind::bridge_gone ||
+         kind == FailureKind::sim_quit;
+}
+struct MsfsReturn {
+  bool waited = false;     // the batch waited for MSFS since its last claim
+  bool first_job = false;  // the job claimed now is the first since MSFS was waited for
+  unsigned backoffs = 0;   // backed off since the last take that was written
+  void waiting() noexcept { waited = true; }
+  void claimed() noexcept {
+    first_job = waited;
+    waited = false;
+  }
+};
+inline JobVerdict after_job(Breaker& breaker,
+                            MsfsReturn& back,
+                            bool stored,
+                            bool closing,
+                            bool cancelled,
+                            bool ok,
+                            bool chaseplane_blocked,
+                            FailureKind kind) noexcept {
+  const bool first = back.first_job;
+  back.first_job = false;
+  if (first && stored && !closing && !cancelled && !ok && !chaseplane_blocked && msfs_menu_failure(kind) &&
+      back.backoffs < MsfsBackoffLimit) {
+    ++back.backoffs;
+    JobVerdict verdict;
+    verdict.after = AfterJob::wait;
+    verdict.wait = BatchWait::waiting_msfs;
+    verdict.backoff = true;
+    return verdict;
+  }
+  const JobVerdict verdict = after_job(breaker, stored, closing, cancelled, ok, chaseplane_blocked, kind);
+  if (ok && stored)
+    back.backoffs = 0;
   return verdict;
 }
 

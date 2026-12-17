@@ -309,6 +309,45 @@ bool WindowCapture::client(unsigned width, unsigned height, D3D11_BOX& box) cons
   return box.right > box.left && box.bottom > box.top;
 }
 
+GameWindowState window_state(HWND window) noexcept {
+  GameWindowState state;
+  if (!window || !IsWindow(window))
+    return state;
+  state.found = true;
+  state.minimized = IsIconic(window) != FALSE;
+  BOOL cloaked = FALSE;
+  state.cloaked = SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
+  RECT area{};
+  state.zero_size = !GetClientRect(window, &area) || area.right - area.left <= 0 || area.bottom - area.top <= 0;
+  return state;
+}
+
+GameWindowState game_window_state(DWORD process) noexcept {
+  if (!process)
+    return {};
+  // main_window_of passes over a window with no area, as a minimised one is.
+  if (const HWND window = main_window_of(process))
+    return window_state(window);
+  struct Search {
+    DWORD process;
+    HWND any;
+  } search{process, nullptr};
+  EnumWindows(
+      [](HWND window, LPARAM parameter) -> BOOL {
+        auto& found = *reinterpret_cast<Search*>(parameter);
+        DWORD owner = 0;
+        GetWindowThreadProcessId(window, &owner);
+        if (owner != found.process || !IsWindowVisible(window) || GetWindow(window, GW_OWNER))
+          return TRUE;
+        // A minimised one first: that is what the user did to the game window.
+        if (!found.any || IsIconic(window))
+          found.any = window;
+        return IsIconic(window) ? FALSE : TRUE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  return window_state(search.any);
+}
+
 HWND main_window_of(DWORD process) noexcept {
   struct Search {
     DWORD process;

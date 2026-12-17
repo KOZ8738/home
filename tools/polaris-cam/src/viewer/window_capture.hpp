@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include "motion_failure.hpp"
 
 namespace polaris_cam::motion {
 struct CapturedPicture {
@@ -62,4 +63,13 @@ class WindowCapture {
 // The simulator's game window: the largest visible top-level window of that
 // process. Null when it has none.
 HWND main_window_of(DWORD process) noexcept;
+
+// Whether a window can be recorded from, read only: IsIconic, DWMWA_CLOAKED
+// and GetClientRect, nothing that shows, restores, focuses or sends a message
+// to it. A minimised MSFS may hang in D3D12; a call that waited on its thread
+// would hang this one too. A window that is gone is not found.
+GameWindowState window_state(HWND window) noexcept;
+// The same for a process's game window: the largest visible top-level window,
+// or, when none has any area (minimised), one of its visible top-level windows.
+GameWindowState game_window_state(DWORD process) noexcept;
 }  // namespace polaris_cam::motion

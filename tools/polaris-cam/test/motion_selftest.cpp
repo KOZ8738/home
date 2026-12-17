@@ -3147,6 +3147,219 @@ void verify_words() {
          "W6 path=curve with curve_look=target left from before: 曲線(catmull·target·舊目標點), and said so");
 }
 
+// Level 2, round one: why a take failed as a stable word, the guards a batch
+// job meets before it starts (the window read only, the disk, the lock),
+// [motion] output_dir, and the window's heartbeat file.
+void verify_level2() {
+  std::printf("-- level 2 round 1: failure_kind, guards, output_dir, heartbeat\n");
+  namespace b = polaris_cam::motion::batch;
+  {
+    // L2-1 every kind's name, stable and distinct; none is null in JSON.
+    const std::pair<FailureKind, const char*> names[]{
+        {FailureKind::sim_quit, "sim_quit"},
+        {FailureKind::bridge_gone, "bridge_gone"},
+        {FailureKind::acquire_timeout, "acquire_timeout"},
+        {FailureKind::game_controlled, "game_controlled"},
+        {FailureKind::window_minimized, "window_minimized"},
+        {FailureKind::no_frames, "no_frames"},
+        {FailureKind::addon_blocked, "addon_blocked"},
+        {FailureKind::frame_generation, "frame_generation"},
+        {FailureKind::disk_low, "disk_low"},
+        {FailureKind::session_locked, "session_locked"},
+        {FailureKind::cancelled, "cancelled"},
+        {FailureKind::bad_job, "bad_job"},
+        {FailureKind::encoder, "encoder"},
+        {FailureKind::unknown, "unknown"},
+    };
+    bool named = std::string(failure_kind_name(FailureKind::none)).empty();
+    std::set<std::string> seen;
+    for (const auto& [kind, name] : names) {
+      named = named && std::string(failure_kind_name(kind)) == name && seen.insert(name).second;
+      named = named && failure_kind_json(false, kind) == std::string("\"") + name + "\"" && failure_kind_json(true, kind) == "null";
+    }
+    expect(named && seen.size() == 14 && std::size(AllFailureKinds) == 15,
+           "L2-1 the fifteen kinds: none is \"\" (null), the others their stable names, each once");
+    expect(failure_kind_json(true, FailureKind::none) == "null" && failure_kind_json(false, FailureKind::none) == "\"unknown\"",
+           "L2-1 a written take is null; a failure without a kind is unknown, never null");
+    expect(bridge_failure_kind("the simulator closed the connection") == FailureKind::sim_quit &&
+               bridge_failure_kind("SimConnect_Open failed") == FailureKind::bridge_gone &&
+               bridge_failure_kind("SimConnect_CameraAcquire failed") == FailureKind::bridge_gone && bridge_failure_kind("") == FailureKind::bridge_gone,
+           "L2-2 the bridge's SimConnect quit is sim_quit; its other failures are bridge_gone");
+    expect(with_session_lock(FailureKind::no_frames, true) == FailureKind::session_locked &&
+               with_session_lock(FailureKind::window_minimized, true) == FailureKind::session_locked &&
+               with_session_lock(FailureKind::no_frames, false) == FailureKind::no_frames &&
+               with_session_lock(FailureKind::encoder, true) == FailureKind::encoder,
+           "L2-3 pictures or the window lost while Windows is locked are session_locked; other failures keep their kind");
+    GameWindowState minimised{true, true, false, true}, cloaked{true, false, true, false}, zero{true, false, false, true}, fine{true, false, false, false},
+        gone{};
+    expect(minimised.hidden() && cloaked.hidden() && zero.hidden() && !fine.hidden() && !gone.hidden(),
+           "L2-4 minimised, cloaked or 0 in size is hidden; a window not found is not (the take says that itself)");
+    expect(has(game_window_words(minimised), L"最小化") && has(game_window_words(cloaked), L"隱藏") && has(game_window_words(zero), L"大小是 0") &&
+               game_window_words(fine).empty(),
+           "L2-4 the words say which");
+  }
+  {
+    // L2-5 result.json's failure_kind.
+    b::JobResult ok;
+    ok.job_id = L"ok-1";
+    ok.ok = true;
+    ok.failure_kind = FailureKind::encoder;  // a written take is null whatever was left here
+    b::JobResult minimised;
+    minimised.job_id = L"min-1";
+    minimised.failure_kind = FailureKind::window_minimized;
+    b::JobResult bare;
+    bare.job_id = L"bare-1";
+    b::JobResult cancelled;
+    cancelled.job_id = L"cancel-1";
+    cancelled.cancelled = true;
+    expect(b::result_json(ok).find("\"failure_kind\": null,") != std::string::npos &&
+               b::result_json(minimised).find("\"failure_kind\": \"window_minimized\",") != std::string::npos &&
+               b::result_json(bare).find("\"failure_kind\": \"unknown\",") != std::string::npos &&
+               b::result_json(cancelled).find("\"failure_kind\": \"cancelled\",") != std::string::npos,
+           "L2-5 result.json: ok is null, a failure its kind, a failure with none unknown, a cancel with none cancelled");
+  }
+  {
+    // L2-6 the disk: below 15 GiB is low, 15 GiB is enough; any threshold can be given.
+    constexpr std::uint64_t gib = 1024ULL * 1024 * 1024;
+    expect(b::MinimumFreeDiskBytes == 15 * gib && b::disk_low(15 * gib - 1) && !b::disk_low(15 * gib) && !b::disk_low(200 * gib) &&
+               b::disk_low(0) && b::disk_low(9, 10) && !b::disk_low(10, 10),
+           "L2-6 disk_low: < 15 GiB stops (disk_low), >= 15 GiB goes on; the threshold can be injected");
+    const std::wstring words = b::disk_low_words(12 * gib + gib / 2, L"E:\\PolarisCamMotion");
+    expect(has(words, L"12.5 GB") && has(words, L"15 GB") && has(words, L"E:\\PolarisCamMotion") && has(words, L"stop.flag"),
+           "L2-6 the words say how many GB are left, the minimum, the folder and stop.flag");
+    wchar_t temp[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, temp);
+    std::uint64_t free_here = 0, free_missing = 0;
+    const bool here = b::free_disk_bytes(temp, free_here);
+    const bool missing = b::free_disk_bytes(std::wstring(temp) + L"polaris-cam-batch-selftest-none\\a\\b\\c", free_missing);
+    expect(here && free_here > 0 && missing && free_missing > 0, "L2-6 free_disk_bytes reads a folder, or the nearest parent that exists");
+    std::uint64_t ignored = 0;
+    wchar_t letter = 0;
+    const DWORD drives = GetLogicalDrives();
+    for (wchar_t c = L'Z'; c >= L'D' && !letter; --c)
+      if (!(drives & (1u << (c - L'A'))))
+        letter = c;
+    const bool no_drive = letter ? !b::free_disk_bytes(std::wstring(1, letter) + L":\\motion", ignored) : true;
+    expect(!b::free_disk_bytes(L"", ignored) && !b::free_disk_bytes(L"motion", ignored) && no_drive,
+           "L2-6 an empty path, a relative one, or a drive that is not there has no free space to say");
+  }
+  {
+    // L2-7 [motion] output_dir.
+    std::wstring folder, why;
+    const auto takes = [&](const wchar_t* text, const wchar_t* want) { return output_dir_folder(text, folder, why) && folder == want && why.empty(); };
+    const auto refuses = [&](const std::wstring& text) { return !output_dir_folder(text, folder, why) && folder.empty() && !why.empty(); };
+    expect(takes(L"E:\\PolarisCamMotion", L"E:\\PolarisCamMotion") && takes(L"  d:/Polaris/motion/ ", L"d:\\Polaris\\motion") &&
+               takes(L"C:\\\u9304\u5F71\\motion\\\\", L"C:\\\u9304\u5F71\\motion"),
+           "L2-7 a local absolute path is taken, slashes made backslashes, blanks and trailing ones dropped");
+    expect(!output_dir_folder(L"", folder, why) && why.empty() && folder.empty() && !output_dir_folder(L"   ", folder, why) && why.empty(),
+           "L2-7 empty is the default folder, not an error");
+    expect(refuses(L"\\\\server\\share\\motion") && refuses(L"//server/share") && refuses(L"\\\\?\\C:\\motion"),
+           "L2-7 UNC paths are refused");
+    expect(refuses(L"motion") && refuses(L"\\motion") && refuses(L"C:motion") && refuses(L".\\motion") && refuses(L"1:\\motion"),
+           "L2-7 relative paths are refused");
+    expect(refuses(L"C:\\a\\..\\b") && refuses(L"C:\\..") && refuses(L"C:\\a..b"), "L2-7 a path with .. is refused");
+    expect(refuses(L"C:\\") && refuses(L"C:/") && refuses(L"C:\\a<b") && refuses(L"C:\\a|b") && refuses(L"C:\\a?") && refuses(L"C:\\a:b") &&
+               refuses(L"C:\\a\\\\b") && refuses(L"C:\\" + std::wstring(OutputDirMax, L'a')),
+           "L2-7 a drive's root, characters a path cannot have, an empty folder name or a path too long are refused");
+    bool listed = false;
+    for (const auto& entry : MotionKeyDefaults)
+      listed = listed || (std::wstring(entry.key) == L"output_dir" && std::wstring(entry.value).empty());
+    b::IniSections ini;
+    std::wstring error;
+    b::Job job;
+    const bool parsed = b::parse_ini("[job]\nid=out-1\n[motion]\noutput_dir=E:\\elsewhere\nseconds=4\n", ini, error) &&
+                        b::job_from_sections(ini, job, error);
+    expect(listed && window_only_motion_key(L"output_dir") && !window_only_motion_key(L"seconds") && parsed && job.motion.count(L"output_dir") == 0 &&
+               job.motion.count(L"seconds") == 1,
+           "L2-7 output_dir is [motion]'s with an empty default, and the window's alone: a job naming it is not taken");
+  }
+  {
+    // L2-8 to L2-10: the heartbeat, stop.flag and the batch's decision after a take.
+    wchar_t temp[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring root = std::wstring(temp) + L"polaris-cam-batch-selftest-l2-" + std::to_wstring(GetCurrentProcessId());
+    remove_tree(root);
+    const b::BatchDirs dirs = b::batch_dirs(root + L"\\motion");
+    b::ViewerHeartbeat beat;
+    beat.pid = GetCurrentProcessId();
+    beat.state = b::ViewerState::recording;
+    beat.active_job_id = L"job-1";
+    beat.batch_id = L"batch-1";
+    beat.updated_at = L"2026-12-18T06:10:00+08:00";
+    std::wstring error;
+    expect(!b::write_heartbeat(dirs, beat, error) && !file_exists(b::heartbeat_path(dirs)) &&
+               GetFileAttributesW(dirs.root.c_str()) == INVALID_FILE_ATTRIBUTES,
+           "L2-8 no batch folder: the heartbeat is not written and batch\\ is not made");
+    expect(b::ensure_dirs(dirs), "L2-8 the batch folders");
+    std::string json;
+    const bool written = b::write_heartbeat(dirs, beat, error) && b::read_file(b::heartbeat_path(dirs), json, error);
+    const std::string pid = "\"pid\": " + std::to_string(GetCurrentProcessId()) + ",";
+    expect(written && json.rfind("{\n  \"schema\": 1,", 0) == 0 && json.find(pid) != std::string::npos &&
+               json.find("\"state\": \"recording\",") != std::string::npos && json.find("\"active_job_id\": \"job-1\",") != std::string::npos &&
+               json.find("\"batch_id\": \"batch-1\",") != std::string::npos && json.find("\"failure_kind\": null,") != std::string::npos &&
+               json.find("\"updated_at\": \"2026-12-18T06:10:00+08:00\"\n}") != std::string::npos,
+           "L2-8 viewer.heartbeat.json: schema 1, pid, state, active_job_id, batch_id, failure_kind, updated_at");
+    beat.state = b::ViewerState::idle;
+    beat.active_job_id.clear();
+    beat.batch_id.clear();
+    beat.failure_kind = FailureKind::disk_low;
+    const bool idle = b::write_heartbeat(dirs, beat, error) && b::read_file(b::heartbeat_path(dirs), json, error);
+    bool no_tmp = true;
+    WIN32_FIND_DATAW found{};
+    const HANDLE look = FindFirstFileW((dirs.root + L"\\*.tmp").c_str(), &found);
+    if (look != INVALID_HANDLE_VALUE) {
+      no_tmp = false;
+      FindClose(look);
+    }
+    expect(idle && json.find("\"state\": \"idle\",") != std::string::npos && json.find("\"active_job_id\": null,") != std::string::npos &&
+               json.find("\"batch_id\": null,") != std::string::npos && json.find("\"failure_kind\": \"disk_low\",") != std::string::npos && no_tmp,
+           "L2-8 written again in place (idle, nulls, why it stopped), no .tmp left");
+    const char* states[]{"idle", "starting", "recording", "cooldown", "stopping"};
+    bool state_names = true;
+    for (unsigned i = 0; i < 5; ++i)
+      state_names = state_names && std::string(b::viewer_state_name(static_cast<b::ViewerState>(i))) == states[i];
+    expect(state_names, "L2-8 the states: idle, starting, recording, cooldown, stopping");
+
+    expect(!b::stop_requested(dirs) && b::write_stop_flag(dirs, "disk_low", error) && b::stop_requested(dirs) &&
+               b::read_file(dirs.stop_flag, json, error) && json == "stop\r\ndisk_low\r\n",
+           "L2-9 disk_low writes batch\\stop.flag (stop, then why), which stops the next claim");
+
+    // A job left in running\ by a window that closed is ended as cancelled.
+    expect(write_bytes(dirs.running + L"\\left-1.ini", "[job]\nid=left-1\nbatch_id=batch-1\n"), "L2-9 a job left in running");
+    const auto recovered = b::recover_running(dirs, L"2026-12-18T06:10:00+08:00");
+    expect(recovered.ids.size() == 1 && b::read_file(dirs.done + L"\\left-1.result.json", json, error) &&
+               json.find("\"cancelled\": true") != std::string::npos && json.find("\"failure_kind\": \"cancelled\",") != std::string::npos,
+           "L2-9 a job recovered from running is failure_kind cancelled");
+    remove_tree(root);
+
+    using b::BatchStop;
+    const auto after = [](bool ok, bool chase, FailureKind kind) { return b::batch_stop_after_take(true, false, false, ok, chase, kind); };
+    expect(after(false, false, FailureKind::disk_low) == BatchStop::disk_low &&
+               after(false, false, FailureKind::window_minimized) == BatchStop::window_minimized &&
+               after(false, false, FailureKind::addon_blocked) == BatchStop::addon &&
+               after(false, false, FailureKind::session_locked) == BatchStop::session_locked &&
+               after(false, false, FailureKind::frame_generation) == BatchStop::frame_generation,
+           "L2-10 a take failed for the disk, the window, another add-on, the lock or Frame Generation stops the batch");
+    bool goes_on = true;
+    for (const FailureKind kind : {FailureKind::sim_quit, FailureKind::bridge_gone, FailureKind::acquire_timeout, FailureKind::game_controlled,
+                                   FailureKind::no_frames, FailureKind::bad_job, FailureKind::encoder, FailureKind::unknown, FailureKind::none})
+      goes_on = goes_on && after(false, false, kind) == BatchStop::go_on;
+    expect(goes_on, "L2-10 a failure the next job may not meet (a menu, the connection closed, an encoder, unknown) lets it run");
+    expect(after(true, false, FailureKind::disk_low) == BatchStop::go_on && after(false, true, FailureKind::sim_quit) == BatchStop::chaseplane &&
+               after(false, true, FailureKind::addon_blocked) == BatchStop::chaseplane &&
+               b::batch_stop_after_take(true, false, true, false, false, FailureKind::window_minimized) == BatchStop::cancelled &&
+               b::batch_stop_after_take(true, true, true, false, false, FailureKind::disk_low) == BatchStop::closing &&
+               b::batch_stop_after_take(false, false, false, false, false, FailureKind::disk_low) == BatchStop::not_stored,
+           "L2-10 a written take goes on; the ChasePlane flag first; not stored, closing and cancelling before any kind");
+    bool worded = true;
+    for (const BatchStop stop : {BatchStop::closing, BatchStop::cancelled, BatchStop::chaseplane, BatchStop::addon, BatchStop::window_minimized,
+                                 BatchStop::disk_low, BatchStop::session_locked, BatchStop::frame_generation})
+      worded = worded && std::wcslen(b::batch_stop_words(stop)) > 0;
+    expect(worded && has(b::batch_stop_words(BatchStop::disk_low), L"stop.flag") && has(b::batch_stop_words(BatchStop::chaseplane), L"ChasePlane"),
+           "L2-10 each stop says why in the batch's summary");
+  }
+}
+
 int verify() {
   failures = 0;
   verify_path();
@@ -3158,6 +3371,7 @@ int verify() {
   verify_session();
   verify_batch();
   verify_words();
+  verify_level2();
   return failures;
 }
 

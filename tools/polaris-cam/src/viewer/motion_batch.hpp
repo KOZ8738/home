@@ -24,6 +24,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "motion_failure.hpp"
 #include "motion_settings.hpp"
 
 namespace polaris_cam::motion::batch {
@@ -367,7 +368,7 @@ inline bool job_from_sections(const IniSections& ini, Job& job, std::wstring& er
   if (const auto* skip = value(L"skip_confirm_dialog"))
     job.skip_confirm_dialog = *skip == L"1";
   for (const auto& entry : ini.motion)
-    if (known_motion_key(entry.first))
+    if (known_motion_key(entry.first) && !window_only_motion_key(entry.first))
       job.motion[entry.first] = entry.second;
   return true;
 }
@@ -525,6 +526,7 @@ struct JobResult {
   int attempt = 1;
   bool ok = false;
   bool cancelled = false;
+  FailureKind failure_kind = FailureKind::none;  // "failure_kind": null when ok, else its name
   std::wstring started_at;
   std::wstring finished_at;
   std::wstring take_stem;
@@ -593,6 +595,8 @@ inline std::string result_json(const JobResult& result) {
   out += result.ok ? "true" : "false";
   out += ",\n  \"cancelled\": ";
   out += result.cancelled ? "true" : "false";
+  out += ",\n  \"failure_kind\": ";
+  out += failure_kind_json(result.ok, result.cancelled && result.failure_kind == FailureKind::none ? FailureKind::cancelled : result.failure_kind);
   out += ",\n  \"started_at\": ";
   append_json_string(out, result.started_at);
   out += ",\n  \"finished_at\": ";
@@ -739,6 +743,7 @@ inline Recovered recover_running(const BatchDirs& dirs, const std::wstring& now)
     }
     result.ok = false;
     result.cancelled = true;
+    result.failure_kind = FailureKind::cancelled;
     result.started_at = now;
     result.finished_at = now;
     result.summary = L"上次執行沒有正常結束（視窗關閉或當機），這一段沒有錄完；下次開始批次時收尾。";
@@ -782,17 +787,183 @@ inline std::wstring local_iso8601() {
 // stops it only when the take says it found it (TakeOutput::chaseplane_blocked,
 // from found()); the take's words are never searched for the name, so a
 // disabled exe.xml leftover, or a failure that names ChasePlane only as an
-// example, lets the next job run.
-enum class BatchStop { go_on, not_stored, closing, cancelled, chaseplane };
-inline BatchStop batch_stop_after_take(bool stored, bool closing, bool cancelled, bool ok, bool chaseplane_blocked) noexcept {
+// example, lets the next job run. Of the other failures, those the next job
+// would meet too stop it: another add-on holding the camera, the game window
+// minimised or hidden, the disk low, Windows locked, Frame Generation. The
+// rest (a menu, the simulator closing the connection, an encoder) go on: the
+// next job is a new try, and the scheduler sees each failure_kind.
+enum class BatchStop {
+  go_on,
+  not_stored,
+  closing,
+  cancelled,
+  chaseplane,
+  addon,
+  window_minimized,
+  disk_low,
+  session_locked,
+  frame_generation,
+};
+inline BatchStop batch_stop_after_take(bool stored, bool closing, bool cancelled, bool ok, bool chaseplane_blocked,
+                                       FailureKind kind = FailureKind::none) noexcept {
   if (!stored)
     return BatchStop::not_stored;
   if (closing)
     return BatchStop::closing;
   if (cancelled)
     return BatchStop::cancelled;
-  if (!ok && chaseplane_blocked)
+  if (ok)
+    return BatchStop::go_on;
+  if (chaseplane_blocked)
     return BatchStop::chaseplane;
-  return BatchStop::go_on;
+  switch (kind) {
+    case FailureKind::addon_blocked:
+      return BatchStop::addon;
+    case FailureKind::window_minimized:
+      return BatchStop::window_minimized;
+    case FailureKind::disk_low:
+      return BatchStop::disk_low;
+    case FailureKind::session_locked:
+      return BatchStop::session_locked;
+    case FailureKind::frame_generation:
+      return BatchStop::frame_generation;
+    default:
+      return BatchStop::go_on;
+  }
+}
+// What the batch's summary says when it stops so (not_stored says its own why).
+inline const wchar_t* batch_stop_words(BatchStop stop) noexcept {
+  switch (stop) {
+    case BatchStop::go_on:
+    case BatchStop::not_stored:
+      return L"";
+    case BatchStop::closing:
+      return L"視窗關閉，批次已取消。";
+    case BatchStop::cancelled:
+      return L"已取消。";
+    case BatchStop::chaseplane:
+      return L"偵測到 ChasePlane，批次已停止。";
+    case BatchStop::addon:
+      return L"另一個外掛拿著 MSFS 的鏡頭，批次已停止。";
+    case BatchStop::window_minimized:
+      return L"MSFS 的視窗被最小化或隱藏了，批次已停止，沒有再送鏡頭指令。還原視窗後再開始批次。";
+    case BatchStop::disk_low:
+      return L"輸出磁碟空間不足，批次已停止（已寫入 batch\\stop.flag）。";
+    case BatchStop::session_locked:
+      return L"Windows 已鎖定，批次已停止。解鎖後再開始批次。";
+    case BatchStop::frame_generation:
+      return L"畫格生成（Frame Generation）還開著，批次已停止。";
+  }
+  return L"";
+}
+
+// --- guards before a job ------------------------------------------------------------
+// The output disk: below this much free, a job is not started and the batch
+// stops with stop.flag written. A take of a minute at 1080p is a few hundred
+// MB; the margin is for the rest of the queue and for Windows itself.
+inline constexpr std::uint64_t MinimumFreeDiskBytes = 15ULL * 1024 * 1024 * 1024;
+inline bool disk_low(std::uint64_t free_bytes, std::uint64_t minimum = MinimumFreeDiskBytes) noexcept {
+  return free_bytes < minimum;
+}
+// Free bytes for this user on the disk of `folder`, or of its nearest parent
+// that exists (the motion folder may not have been made yet). False when no
+// part of the path exists or Windows cannot say.
+inline bool free_disk_bytes(const std::wstring& folder, std::uint64_t& out_bytes) {
+  out_bytes = 0;
+  std::wstring at = folder;
+  for (unsigned guard = 0; guard < 128 && !at.empty(); ++guard) {
+    while (at.size() > 3 && (at.back() == L'\\' || at.back() == L'/'))
+      at.pop_back();
+    if (at.size() == 2 && at[1] == L':')
+      at += L'\\';
+    const DWORD attr = GetFileAttributesW(at.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+      std::wstring directory = at;
+      if (directory.back() != L'\\' && directory.back() != L'/')
+        directory += L'\\';
+      ULARGE_INTEGER available{};
+      if (!GetDiskFreeSpaceExW(directory.c_str(), &available, nullptr, nullptr))
+        return false;
+      out_bytes = available.QuadPart;
+      return true;
+    }
+    const auto slash = at.find_last_of(L"\\/");
+    if (at.size() <= 3 || slash == std::wstring::npos || slash == 0)
+      return false;
+    at.erase(slash);
+  }
+  return false;
+}
+inline std::wstring disk_low_words(std::uint64_t free_bytes, const std::wstring& folder, std::uint64_t minimum = MinimumFreeDiskBytes) {
+  wchar_t text[160];
+  std::swprintf(text, 160, L"輸出磁碟只剩 %.1f GB 可用，低於 %.0f GB，這一段沒有開錄。", static_cast<double>(free_bytes) / (1024.0 * 1024 * 1024),
+                static_cast<double>(minimum) / (1024.0 * 1024 * 1024));
+  return std::wstring(text) + L"\n資料夾：" + folder + L"\n清出空間（或在 [motion] output_dir 換到別顆磁碟）後，刪掉 batch\\stop.flag 再開始批次。";
+}
+// batch\stop.flag, as the Python side writes it ("stop"), with why on the next line.
+inline bool write_stop_flag(const BatchDirs& dirs, const char* reason, std::wstring& error) {
+  return write_atomic(dirs.stop_flag, std::string("stop\r\n") + reason + "\r\n", error);
+}
+
+// --- the window's heartbeat: batch\viewer.heartbeat.json -----------------------------
+// Written when the batch changes state and every HeartbeatMs while it runs,
+// idle when it ends or the window closes, so a scheduler can tell a window
+// that is working from one that is gone (pid) or stuck (updated_at).
+inline constexpr unsigned HeartbeatMs = 2000;
+enum class ViewerState { idle, starting, recording, cooldown, stopping };
+inline const char* viewer_state_name(ViewerState state) noexcept {
+  switch (state) {
+    case ViewerState::idle:
+      return "idle";
+    case ViewerState::starting:
+      return "starting";
+    case ViewerState::recording:
+      return "recording";
+    case ViewerState::cooldown:
+      return "cooldown";
+    case ViewerState::stopping:
+      return "stopping";
+  }
+  return "idle";
+}
+struct ViewerHeartbeat {
+  int schema = 1;
+  unsigned long pid = 0;
+  ViewerState state = ViewerState::idle;
+  std::wstring active_job_id;                    // empty: null
+  std::wstring batch_id;                         // empty: null
+  FailureKind failure_kind = FailureKind::none;  // the last job's, or why the batch stopped; none: null
+  std::wstring updated_at;                       // local_iso8601
+};
+inline std::string heartbeat_json(const ViewerHeartbeat& beat) {
+  std::string out = "{\n  \"schema\": ";
+  out += std::to_string(beat.schema);
+  out += ",\n  \"pid\": ";
+  out += std::to_string(beat.pid);
+  out += ",\n  \"state\": \"";
+  out += viewer_state_name(beat.state);
+  out += "\",\n  \"active_job_id\": ";
+  append_string_or_null(out, beat.active_job_id);
+  out += ",\n  \"batch_id\": ";
+  append_string_or_null(out, beat.batch_id);
+  out += ",\n  \"failure_kind\": ";
+  out += failure_kind_json(beat.failure_kind == FailureKind::none, beat.failure_kind);
+  out += ",\n  \"updated_at\": ";
+  append_json_string(out, beat.updated_at);
+  out += "\n}\n";
+  return out;
+}
+inline std::wstring heartbeat_path(const BatchDirs& dirs) {
+  return dirs.root + L"\\viewer.heartbeat.json";
+}
+// Through a .tmp of its own (write_atomic). batch\ is not made here: a window
+// that never ran a batch does not make one to say it is idle.
+inline bool write_heartbeat(const BatchDirs& dirs, const ViewerHeartbeat& beat, std::wstring& error) {
+  const DWORD attr = dirs.root.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(dirs.root.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+    error = L"batch 資料夾不在。";
+    return false;
+  }
+  return write_atomic(heartbeat_path(dirs), heartbeat_json(beat), error);
 }
 }  // namespace polaris_cam::motion::batch

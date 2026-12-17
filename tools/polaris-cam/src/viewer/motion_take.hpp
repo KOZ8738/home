@@ -42,6 +42,7 @@
 #include <string>
 #include <thread>
 #include "../shared/motion_link.hpp"
+#include "motion_failure.hpp"
 #include "motion_plan.hpp"
 
 namespace polaris_cam::motion {
@@ -60,6 +61,8 @@ struct TakeOutput {
   // The take failed and a scan in it found ChasePlane (CameraAddonHit::found(),
   // never a disabled exe.xml leftover). A batch stops on this, not on words.
   bool chaseplane_blocked = false;
+  // Why it failed, as a stable word (motion_failure.hpp); none when ok.
+  FailureKind failure_kind = FailureKind::none;
 };
 
 class MotionTake {
@@ -69,11 +72,16 @@ class MotionTake {
   MotionTake(const MotionTake&) = delete;
   MotionTake& operator=(const MotionTake&) = delete;
 
-  // A take on `block` (the window's mapping). False, and why, when it cannot start.
-  bool start(Block* block, const TakeSettings& settings, std::wstring& why);
+  // A take on `block` (the window's mapping). False, and why, when it cannot
+  // start; `refused`, when given, says it as a FailureKind too (bridge_gone,
+  // bad_job, or unknown for a take still recording).
+  bool start(Block* block, const TakeSettings& settings, std::wstring& why, FailureKind* refused = nullptr);
   // Stops it: nothing is written, the camera goes back.
   void cancel() noexcept;
   bool active() const noexcept;
+  // The Windows session is locked (WM_WTSSESSION_CHANGE): a take that loses
+  // its window or its pictures meanwhile fails as session_locked.
+  void set_session_locked(bool locked) noexcept;
   // While active: e.g. "運動控制 繞圈(frame)：錄影中 120 / 210", the take's
   // path and look (take_tag, motion_words.hpp) after 運動控制.
   std::wstring progress() const;
@@ -97,12 +105,14 @@ class MotionTake {
   Path path_;
   std::atomic<TakeState> state_{TakeState::idle};
   std::atomic<bool> cancel_{false};
+  std::atomic<bool> session_locked_{false};
   std::thread thread_;
   mutable std::mutex mutex_;
   std::wstring progress_, summary_, tag_;
   std::wstring take_stem_, take_json_, failed_json_;
   bool cancelled_ = false;
   bool chaseplane_blocked_ = false;
+  FailureKind failure_kind_ = FailureKind::none;
   bool reported_ = true;
 };
 }  // namespace polaris_cam::motion

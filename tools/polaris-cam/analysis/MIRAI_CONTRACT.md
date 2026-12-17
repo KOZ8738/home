@@ -24,6 +24,7 @@
     done\<job_id>.ini                Viewer 結束後移入
     done\<job_id>.result.json        Viewer 完成／失敗／拒絕時寫入
     stop.flag                        存在則 Viewer 錄完目前這段後不再取下一件
+    viewer.heartbeat.json            Viewer 心跳（批次中約每 2 秒更新；見下方）
     state\<batch_id>.json            Python 批次狀態
     decisions\<job_id>.decision.json 過／重錄決策
     mirai\outbox\<job_id>.notify.json
@@ -31,6 +32,8 @@
     reports\<batch_id>.summary.md      批次總表（人讀，batch_complete 時或 smoke_batch.py summary 寫）
     reports\<batch_id>.summary.json    批次總表（機器讀）
 ```
+
+`<motion>` 預設是 `%LOCALAPPDATA%\Polaris Cam\motion`。`polaris-cam.ini` 的 `[motion] output_dir=` 設成本機絕對路徑（例如 `E:\PolarisCamMotion`；不接受 UNC `\\`、相對路徑、`..`、磁碟根目錄、網路磁碟或不存在的磁碟）時，Viewer 改用那個資料夾；Python 端這時要用 `--motion-dir` 指到同一個資料夾。設了 `POLARIS_CAM_SETTINGS` 時仍以它旁邊的 `motion` 為準。`output_dir` 只看視窗自己的 ini：工作檔 `[motion]` 寫了也不採用。
 
 原子寫入：先寫同目錄、檔名含 pid 與亂數的 `*.tmp`，再 rename／replace 成正式檔名。Windows 上若目標檔正被讀取，寫入端會重試。讀取端應忽略 `.tmp`，並容忍半寫或壞掉的 JSON。
 
@@ -87,6 +90,7 @@ Polaris Cam 0.3.12 起另可寫繞圈（`path=orbit`）與曲線（`path=curve`�
   "attempt": 1,
   "ok": true,
   "cancelled": false,
+  "failure_kind": null,
   "started_at": "2026-12-17T07:20:01+08:00",
   "finished_at": "2026-12-17T07:20:45+08:00",
   "take_stem": "take-20261217-072001",
@@ -97,6 +101,51 @@ Polaris Cam 0.3.12 起另可寫繞圈（`path=orbit`）與曲線（`path=curve`�
 ```
 
 失敗或拒絕開始：`ok` 為 `false`，`take_stem`／`take_json` 為 `null`，`failed_json` 為路徑或 `null`，`summary` 為原因。
+
+`failure_kind`（Viewer 0.3.12 Level 2 起；舊檔沒有這個欄位時當成未知）：`ok: true` 時為 `null`；`ok: false` 時一定是下列其中一個穩定字串（`failed-*.json` 也有同名欄位）。排程請依這個欄位判斷，不要比對 `summary` 的文字。
+
+| `failure_kind` | 意思 | 批次 |
+|------|------|------|
+| `sim_quit` | 模擬器關掉 SimConnect 連線（the simulator closed the connection） | 繼續下一段 |
+| `bridge_gone` | MSFS 裡的 bridge 沒心跳、沒接上或其他失敗；開錄前連不上也算 | 開錄前連不上時停批，錄影中則繼續 |
+| `acquire_timeout` | 等 MSFS 交出鏡頭逾時（例如下機走動的視角） | 繼續 |
+| `game_controlled` | MSFS 拿回鏡頭：選單、暫停、過場、add-on camera 被關、鏡頭被別的東西移動 | 繼續 |
+| `window_minimized` | MSFS 視窗最小化、被系統隱藏（cloak）、畫面大小為 0，或錄影中視窗消失 | **停批**（開錄前偵測到就不向 MSFS 要鏡頭；Viewer 只讀取視窗狀態，絕不還原或操作 MSFS 視窗） |
+| `no_frames` | 5 秒沒有新畫面、擷取失敗，或錄影中視窗大小改變 | 繼續 |
+| `addon_blocked` | 偵測到 ChasePlane（`found()`），或鏡頭被另一個外掛拿走 | **停批** |
+| `frame_generation` | 畫格生成開著 | **停批** |
+| `disk_low` | 輸出資料夾所在磁碟剩餘空間低於 15 GiB（開錄前檢查；寫檔失敗時磁碟也不足亦歸此類） | **停批**，並寫入 `batch\stop.flag`（內容 `stop` 換行 `disk_low`）；清出空間後要先刪掉 stop.flag（或 `batch_run.py stop --clear`）再開始 |
+| `session_locked` | Windows 已鎖定（`WTS_SESSION_LOCK`）；鎖定期間失去視窗或畫面也歸此類 | **停批** |
+| `cancelled` | 使用者取消、視窗關閉（`WM_CLOSE`／`WM_ENDSESSION`），或上次沒正常結束、下次開始時收尾 | 停批 |
+| `bad_job` | 工作檔格式壞掉、id 不一致、參數讓路徑規劃失敗 | 繼續 |
+| `encoder` | H.264 編碼器或 MP4 失敗 | 繼續 |
+| `unknown` | 其他（例如視窗太小、畫面一直不靜止） | 繼續 |
+
+ChasePlane 的停批仍以 take 的結構化旗標為準（`failed-*.json` 的 `chaseplane`，見下方），與 `failure_kind` 一致時兩者都會讓批次停下。
+
+## `viewer.heartbeat.json`
+
+Viewer 在批次狀態改變時（開始、開錄某段、段間冷卻、停止中、結束）與批次進行中約每 2 秒，以原子寫入更新 `batch\viewer.heartbeat.json`；批次結束或視窗關閉時寫 `state: "idle"`。沒有 `batch\` 資料夾時不會為了心跳去建立它。
+
+```json
+{
+  "schema": 1,
+  "pid": 12345,
+  "state": "recording",
+  "active_job_id": "batch-20261217-072000-001-taxi-straight-01-a1",
+  "batch_id": "batch-20261217-072000",
+  "failure_kind": null,
+  "updated_at": "2026-12-18T06:10:00+08:00"
+}
+```
+
+- `state`：`idle`、`starting`、`recording`、`cooldown`、`stopping`。
+- `active_job_id`：只在 `recording` 時有值，否則 `null`。
+- `batch_id`：目前或最後一段的批次；這次沒跑過批次時為 `null`。
+- `failure_kind`：最後一段的失敗分類，或批次停下的原因；最後一段成功時為 `null`。
+- 判斷 Viewer 是否還活著：看 `pid` 是否仍在執行、`updated_at` 是否在幾秒內更新（批次中）。
+
+Viewer 在批次或錄影進行中會要求 Windows 不關螢幕、不睡眠（`SetThreadExecutionState`），結束、取消或關窗時還原。
 
 `result.json` 的檔名主幹（去掉 `.result.json`）必須等於內容裡的 `job_id`。`job_id` 與 `batch_id` 都必須是安全 id。`take_json`、`take_stem`、`failed_json` 解析後必須落在 motion 根目錄內，越界則該 job 判失敗，不會去讀寫目錄外的檔。
 

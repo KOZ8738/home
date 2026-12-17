@@ -13,6 +13,7 @@
 #include "camera_addons.hpp"
 #include "h264_encoder.hpp"
 #include "motion_analysis.hpp"
+#include "motion_batch.hpp"
 #include "motion_words.hpp"
 #include "mp4_muxer.hpp"
 #include "window_capture.hpp"
@@ -71,9 +72,10 @@ std::string number(double value, int digits) {
 const char* truth(bool value) {
   return value ? "true" : "false";
 }
-// The take stops here, with this to say.
+// The take stops here, with this to say, and why as a stable word (motion_failure.hpp).
 struct Stop {
   std::wstring why;
+  FailureKind kind = FailureKind::unknown;
 };
 // The most pictures a new pose is watched for.
 constexpr unsigned MostWatched = 120;
@@ -130,7 +132,7 @@ struct MotionTake::Work {
   double pose[PoseValues]{};
   Convention convention;
   CameraData sent{};
-  std::uint64_t sent_ms = 0, beat_ms = 0, picture_ms = 0;
+  std::uint64_t sent_ms = 0, beat_ms = 0, picture_ms = 0, window_checked_ms = 0;
   struct Given {
     bool acked = false, confirmed = false;
     std::int64_t set_us = 0, confirm_us = 0;
@@ -231,7 +233,29 @@ struct MotionTake::Work {
   void refuse_if_addons() {
     const CameraAddonHit hit = rescan_addons();
     if (hit.found())
-      throw Stop{L"偵測到 " + hit.summary() + L"。\n\n" + ChasePlaneHelp};
+      throw Stop{L"偵測到 " + hit.summary() + L"。\n\n" + ChasePlaneHelp, FailureKind::addon_blocked};
+  }
+  // The camera was lost or moved by something else: addon_blocked when
+  // ChasePlane is found now (addon_first says it first), else `otherwise`.
+  Stop lost(FailureKind otherwise, const std::wstring& words) {
+    const std::wstring first = addon_first();
+    return Stop{first + words, first.empty() ? otherwise : FailureKind::addon_blocked};
+  }
+  // The window could not be recorded from. While capturing: window_minimized
+  // when it is minimised, cloaked, 0 in size or gone. Before a window was
+  // found: window_minimized when the process's window is hidden so. Else
+  // `otherwise` (the pictures, the capture). Read only (window_capture.hpp).
+  FailureKind window_kind(FailureKind otherwise) const {
+    if (!window)
+      return game_window_state(settings.process).hidden() ? FailureKind::window_minimized : otherwise;
+    const GameWindowState state = window_state(window);
+    return !state.found || state.hidden() ? FailureKind::window_minimized : otherwise;
+  }
+  // A file or a folder that could not be written: disk_low when the output
+  // disk is below the minimum, else `otherwise`.
+  FailureKind disk_or(FailureKind otherwise) const {
+    std::uint64_t free = 0;
+    return batch::free_disk_bytes(settings.folder, free) && batch::disk_low(free) ? FailureKind::disk_low : otherwise;
   }
   // The path again with the convention as it is known now: a line's ends, an
   // orbit's start and target, when they were read from the simulator's own
@@ -240,7 +264,7 @@ struct MotionTake::Work {
   void repath() {
     std::wstring why;
     if (!build_path(settings, convention, path, why))
-      throw Stop{why};
+      throw Stop{why, FailureKind::bad_job};
   }
   // The path's first pose, after the convention changed.
   void restart(double* start) {
@@ -305,14 +329,14 @@ struct MotionTake::Work {
   // One look at the bridge: the heartbeat, and what became of the pose sent.
   void follow() {
     if (take.cancel_.load())
-      throw Stop{L"停下來了，沒有寫檔。"};
+      throw Stop{L"停下來了，沒有寫檔。", FailureKind::cancelled};
     if (!session)
       return;
     const auto now = GetTickCount64();
     if (now - beat_ms >= 100)
       write(true);
     if (!fresh_heartbeat(block->bridge_heartbeat_ms, now, 4000))
-      throw Stop{L"MSFS 裡的 Polaris Cam 不見了（MSFS 關了？）。"};
+      throw Stop{L"MSFS 裡的 Polaris Cam 不見了（MSFS 關了？）。", FailureKind::bridge_gone};
     Status s;
     if (!read_status(*block, s) || s.session != session)
       return;
@@ -322,24 +346,25 @@ struct MotionTake::Work {
       last_read_step = s.on_aircraft.step;
     }
     if (s.state == bridge_failed)
-      throw Stop{bridge_failure_words(widen(s.error))};
+      throw Stop{bridge_failure_words(widen(s.error)), bridge_failure_kind(s.error)};
     // The camera was ours and is not any more: the pictures from here on are
     // somebody else's view, so the take ends here and says who took it.
     if (holding && s.status_packets) {
       if (s.game_controlled)
-        throw Stop{L"錄到一半，MSFS 自己把鏡頭拿回去了（選單、暫停、過場動畫，或切換了視角）。這一段沒有寫檔；回到飛行畫面後重錄。"};
+        throw Stop{L"錄到一半，MSFS 自己把鏡頭拿回去了（選單、暫停、過場動畫，或切換了視角）。這一段沒有寫檔；回到飛行畫面後重錄。",
+                   FailureKind::game_controlled};
       if (s.acquired == camera_acquired_by_other)
-        throw Stop{addon_first() + L"錄到一半，鏡頭被另一個外掛拿走了。這一段沒有寫檔。"};
+        throw Stop{addon_first() + L"錄到一半，鏡頭被另一個外掛拿走了。這一段沒有寫檔。", FailureKind::addon_blocked};
       if (s.acquired == camera_user_disabled)
-        throw Stop{L"錄到一半，MSFS 把外掛鏡頭關掉了（鏡頭面板裡的 add-on camera 被關掉）。這一段沒有寫檔。"};
+        throw Stop{L"錄到一半，MSFS 把外掛鏡頭關掉了（鏡頭面板裡的 add-on camera 被關掉）。這一段沒有寫檔。", FailureKind::game_controlled};
       if (s.acquired != camera_acquired)
-        throw Stop{addon_first() + wformat(L"錄到一半，MSFS 把鏡頭收回去了（狀態 %u）。這一段沒有寫檔。", s.acquired)};
+        throw lost(FailureKind::game_controlled, wformat(L"錄到一半，MSFS 把鏡頭收回去了（狀態 %u）。這一段沒有寫檔。", s.acquired));
     }
     if (!step)
       return;
     if (!given.acked && s.applied_step == step) {
       if (FAILED(s.applied_result))
-        throw Stop{wformat(L"SimConnect_CameraSet 失敗（0x%08lX）。", static_cast<unsigned long>(s.applied_result))};
+        throw Stop{wformat(L"SimConnect_CameraSet 失敗（0x%08lX）。", static_cast<unsigned long>(s.applied_result)), FailureKind::unknown};
       given.acked = true;
       given.set_us = s.applied_qpc_us;
       given.set_frames = s.applied_frames;
@@ -350,13 +375,14 @@ struct MotionTake::Work {
       given.confirm_us = s.on_aircraft.qpc_us;
     }
     if (!given.acked && now - sent_ms > 3000)
-      throw Stop{L"MSFS 裡的 Polaris Cam 沒有回應（3 秒）。"};
+      throw Stop{L"MSFS 裡的 Polaris Cam 沒有回應（3 秒）。", FailureKind::bridge_gone};
     // The simulator did not take the pose: it is given again, a few times.
     const std::int64_t wait_us = static_cast<std::int64_t>(settings.confirm_wait_ms) * 1000;
     if (given.acked && confirm && !given.confirmed && qpc_us() - given.set_us > wait_us) {
       if (confirm_retries + 1 >= settings.confirm_tries)
-        throw Stop{addon_first() + wformat(L"MSFS 的鏡頭沒有到指定的位置（送了 %u 次）：有別的東西在動鏡頭。MSFS 是不是在選單、暫停，或鏡頭被別的外掛拿走了？",
-                                           settings.confirm_tries)};
+        throw lost(FailureKind::game_controlled,
+                   wformat(L"MSFS 的鏡頭沒有到指定的位置（送了 %u 次）：有別的東西在動鏡頭。MSFS 是不是在選單、暫停，或鏡頭被別的外掛拿走了？",
+                           settings.confirm_tries));
       const unsigned again = confirm_retries + 1;
       double same[PoseValues];
       std::copy(pose, pose + PoseValues, same);
@@ -371,9 +397,20 @@ struct MotionTake::Work {
       picture_ms = now;
       return true;
     }
+    // No picture for a while: is the window still there to record? Read only,
+    // a few times a second, so a minimised or hidden window ends the take at
+    // once instead of after 5 s of the camera held.
+    if (window && now - picture_ms > 300 && now - window_checked_ms >= 250) {
+      window_checked_ms = now;
+      const GameWindowState state = window_state(window);
+      if (!state.found || state.hidden())
+        throw Stop{(state.found ? game_window_words(state) : std::wstring(L"MSFS 的視窗不見了。")) + L"錄影停下，鏡頭還給 MSFS，這一段沒有寫檔。",
+                   FailureKind::window_minimized};
+    }
     if (now - picture_ms > 5000)
       throw Stop{IsIconic(window) ? L"MSFS 的視窗被最小化了，沒有畫面可以擷取。"
-                                  : L"MSFS 的視窗 5 秒沒有新畫面（MSFS 停住了，或視窗不見了）。"};
+                                  : L"MSFS 的視窗 5 秒沒有新畫面（MSFS 停住了，或視窗不見了）。",
+                 window_kind(FailureKind::no_frames)};
     return false;
   }
 
@@ -395,9 +432,9 @@ struct MotionTake::Work {
   void see(CapturedPicture& p, Look& look, std::vector<unsigned char>* pixels) {
     D3D11_BOX box{};
     if (!capture.client(p.width, p.height, box))
-      throw Stop{L"MSFS 的視窗不見了、被最小化了，或被系統隱藏（cloak）了。"};
+      throw Stop{L"MSFS 的視窗不見了、被最小化了，或被系統隱藏（cloak）了。", window_kind(FailureKind::no_frames)};
     if (box.right - box.left != view_width || box.bottom - box.top != view_height)
-      throw Stop{L"MSFS 的視窗大小在錄影中變了（或標題列／邊框和擷取對不上），這份沒有寫檔。請固定視窗大小後重錄。"};
+      throw Stop{L"MSFS 的視窗大小在錄影中變了（或標題列／邊框和擷取對不上），這份沒有寫檔。請固定視窗大小後重錄。", FailureKind::no_frames};
     box.left += crop.x;
     box.top += crop.y;
     box.right = box.left + crop.width;
@@ -408,7 +445,7 @@ struct MotionTake::Work {
     D3D11_MAPPED_SUBRESOURCE mapped{};
     const HRESULT hr = capture.context()->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
     if (FAILED(hr))
-      throw Stop{wformat(L"畫面讀不回來（0x%08lX）。顯示記憶體不夠或裝置重設了？", static_cast<unsigned long>(hr))};
+      throw Stop{wformat(L"畫面讀不回來（0x%08lX）。顯示記憶體不夠或裝置重設了？", static_cast<unsigned long>(hr)), FailureKind::no_frames};
     const auto* data = static_cast<const unsigned char*>(mapped.pData);
     look_at(data, crop.width, crop.height, mapped.RowPitch, look);
     if (pixels)
@@ -531,11 +568,15 @@ struct MotionTake::Work {
     stage = L"open";
     refuse_if_addons();
     window = main_window_of(settings.process);
-    if (!window)
-      throw Stop{L"找不到 MSFS 的視窗。"};
+    if (!window) {
+      // main_window_of passes over a minimised window: say that one as it is.
+      const GameWindowState state = game_window_state(settings.process);
+      throw Stop{state.hidden() ? game_window_words(state) + L"還原 MSFS 的視窗後再錄。" : std::wstring(L"找不到 MSFS 的視窗。"),
+                 state.hidden() ? FailureKind::window_minimized : FailureKind::no_frames};
+    }
     std::wstring why;
     if (!capture.open(window, settings.has_adapter, settings.adapter, why))
-      throw Stop{why};
+      throw Stop{why, window_kind(FailureKind::no_frames)};
     picture_ms = GetTickCount64();
     border_removed = capture.border_removed();
     cursor_removed = capture.cursor_removed();
@@ -550,12 +591,12 @@ struct MotionTake::Work {
     }
     D3D11_BOX box{};
     if (!capture.client(first.width, first.height, box))
-      throw Stop{L"MSFS 的視窗不見了或被最小化了。"};
+      throw Stop{L"MSFS 的視窗不見了或被最小化了。", window_kind(FailureKind::no_frames)};
     view_width = box.right - box.left;
     view_height = box.bottom - box.top;
     crop = centred_crop(view_width, view_height, 16, 9);
     if (crop.height < 360)
-      throw Stop{wformat(L"MSFS 的視窗太小（%u×%u），至少要能放進 640×360。", view_width, view_height)};
+      throw Stop{wformat(L"MSFS 的視窗太小（%u×%u），至少要能放進 640×360。", view_width, view_height), FailureKind::unknown};
     output_size(crop, settings.height, out_width, out_height);
     D3D11_TEXTURE2D_DESC description{};
     description.Width = crop.width;
@@ -569,7 +610,7 @@ struct MotionTake::Work {
     first.texture->GetDesc(&source);
     description.Format = source.Format;
     if (FAILED(capture.device()->CreateTexture2D(&description, nullptr, &staging)))
-      throw Stop{L"擷取用的貼圖建不起來（顯示記憶體不夠？）。"};
+      throw Stop{L"擷取用的貼圖建不起來（顯示記憶體不夠？）。", FailureKind::no_frames};
     capture.release();
     // The encoder before the camera is asked for: opening it takes its time,
     // and the bridge lets the camera go when the window is silent for long.
@@ -583,7 +624,7 @@ struct MotionTake::Work {
     es.has_adapter = settings.has_adapter;
     es.adapter = settings.adapter;
     if (!encoder.open(es))
-      throw Stop{L"H.264 編碼器開不起來：" + encoder.last_error()};
+      throw Stop{L"H.264 編碼器開不起來：" + encoder.last_error(), FailureKind::encoder};
     encoder_name = encoder.description();
     if (start_mark(settings) || end_mark(settings))
       look_first();
@@ -604,21 +645,22 @@ struct MotionTake::Work {
         break;
       // (Not at once: the status may be one from before the camera was asked for.)
       if (ours && status.acquired == camera_user_disabled && waited > 3000)
-        throw Stop{L"MSFS 把外掛鏡頭關掉了：在 MSFS 的鏡頭面板（Camera）裡把 add-on camera 打開，再試一次。"};
+        throw Stop{L"MSFS 把外掛鏡頭關掉了：在 MSFS 的鏡頭面板（Camera）裡把 add-on camera 打開，再試一次。", FailureKind::game_controlled};
       // No status at all from this simulator: go on, the pictures will tell.
       if (ours && !status.status_packets && waited > 3000)
         break;
       if (waited > 15000) {
         if (status.session != session || status.state != bridge_open)
-          throw Stop{L"MSFS 裡的 Polaris Cam 沒有接上主畫面鏡頭（MSFS 要重開一次，讓新版的 bridge 載入）。"};
+          throw Stop{L"MSFS 裡的 Polaris Cam 沒有接上主畫面鏡頭（MSFS 要重開一次，讓新版的 bridge 載入）。", FailureKind::bridge_gone};
         if (status.game_controlled)
-          throw Stop{L"MSFS 自己拿著鏡頭不放（選單、暫停或過場動畫）。回到飛行畫面再試一次。"};
+          throw Stop{L"MSFS 自己拿著鏡頭不放（選單、暫停或過場動畫）。回到飛行畫面再試一次。", FailureKind::game_controlled};
         if (status.acquired == camera_acquired_by_other)
-          throw Stop{addon_first() + L"另一個外掛拿著 MSFS 的鏡頭不放（ChasePlane 之類）。先把它的鏡頭關掉再試。"};
+          throw Stop{addon_first() + L"另一個外掛拿著 MSFS 的鏡頭不放（ChasePlane 之類）。先把它的鏡頭關掉再試。", FailureKind::addon_blocked};
         throw Stop{wformat(
             L"MSFS 沒有把主畫面鏡頭交出來（狀態 %u，SimConnect 拒絕了 %u 次，最後一次代碼 %u）。在第一人稱／下機走動的視角拿不到鏡頭，"
             L"請切到駕駛艙或機外視角再試。",
-            status.acquired, status.exceptions, status.last_exception)};
+            status.acquired, status.exceptions, status.last_exception),
+                   FailureKind::acquire_timeout};
       }
       nap();
     }
@@ -735,7 +777,7 @@ struct MotionTake::Work {
           send(start);
           wait_confirm(settings.confirm_wait_ms);
           if (confirm_tried && !given.confirmed)
-            throw Stop{L"校正拍板之後，MSFS 讀回的鏡頭和送出的對不上。這一段沒有寫檔。"};
+            throw Stop{L"校正拍板之後，MSFS 讀回的鏡頭和送出的對不上。這一段沒有寫檔。", FailureKind::game_controlled};
           confirm = true;
         } else {
           confirm = false;
@@ -896,7 +938,8 @@ struct MotionTake::Work {
       throw Stop{wformat(
           L"MSFS 的畫面沒有跟著指令動：鏡頭送了位置，視窗裡的畫面沒有變（鏡頭狀態 %u、MSFS 自己控制 %u、SimConnect 拒絕 %u 次、最後代碼 "
           L"%u、讀回確認 %ls）。MSFS 是不是在選單或暫停？",
-          status.acquired, status.game_controlled, status.exceptions, status.last_exception, confirm ? L"有" : L"沒有")};
+          status.acquired, status.game_controlled, status.exceptions, status.last_exception, confirm ? L"有" : L"沒有"),
+                 FailureKind::game_controlled};
     if (!firsts.empty()) {
       response_measured = true;
       latency_least = *std::min_element(firsts.begin(), firsts.end());
@@ -950,7 +993,8 @@ struct MotionTake::Work {
       for (; !accepted; ++grab) {
         if (grab > GrabRetries)
           throw Stop{wformat(
-              L"第 %u 張：等了多輪畫面仍不靜止（DLSS／TAA／雲／畫格生成，或鏡頭被別的外掛搶畫面）。這份沒有寫檔。", n + 1)};
+              L"第 %u 張：等了多輪畫面仍不靜止（DLSS／TAA／雲／畫格生成，或鏡頭被別的外掛搶畫面）。這份沒有寫檔。", n + 1),
+                     FailureKind::unknown};
         if (grab)
           take.say(wformat(L"運動控制：第 %u 張畫面不靜止，重抓（%u）", n + 1, grab));
         send(row.pose);
@@ -1032,7 +1076,7 @@ struct MotionTake::Work {
       if (!encoder.encode_bgra(pixels.data(), out_width, out_height, std::size_t{out_width} * 4, time_ms, out)) {
         ++encode_failures;
         encoder_error = encoder.last_error();
-        throw Stop{L"H.264 編碼器壞了：" + encoder_error};
+        throw Stop{L"H.264 編碼器壞了：" + encoder_error, FailureKind::encoder};
       }
       collect_encoded(out);
       write(true);
@@ -1040,20 +1084,21 @@ struct MotionTake::Work {
     std::vector<remote::EncodedFrame> tail;
     if (!encoder.drain(tail)) {
       encoder_error = encoder.last_error();
-      throw Stop{L"H.264 編碼器收尾失敗：" + encoder_error};
+      throw Stop{L"H.264 編碼器收尾失敗：" + encoder_error, FailureKind::encoder};
     }
     collect_encoded(tail);
     encoder.close();
     if (encoded.size() != rows.size())
       throw Stop{wformat(L"編碼張數（%zu）和記錄列（%zu）對不上：有畫面沒編進去或編碼器掉張。這份沒有寫檔。", encoded.size(),
-                         rows.size())};
+                         rows.size()),
+                 FailureKind::encoder};
     for (std::size_t i = 0; i < encoded.size(); ++i)
       if (encoded[i].row != i)
-        throw Stop{wformat(L"編碼順序錯了（第 %zu 張對到記錄列 %zu）。這份沒有寫檔。", i, encoded[i].row)};
+        throw Stop{wformat(L"編碼順序錯了（第 %zu 張對到記錄列 %zu）。這份沒有寫檔。", i, encoded[i].row), FailureKind::encoder};
   }
 
   std::wstring diagnose();
-  bool write_failed(const std::wstring& why);
+  bool write_failed(const std::wstring& why, FailureKind kind);
   std::wstring write_files();
 };
 
@@ -1088,7 +1133,7 @@ std::wstring MotionTake::Work::diagnose() {
   return text;
 }
 
-bool MotionTake::Work::write_failed(const std::wstring& why) {
+bool MotionTake::Work::write_failed(const std::wstring& why, FailureKind kind) {
   if (settings.folder.empty() || !replay::make_directories(settings.folder))
     return false;
   SYSTEMTIME time{};
@@ -1103,6 +1148,7 @@ bool MotionTake::Work::write_failed(const std::wstring& why) {
     camera_delta(sent, last_read, convention, pos_m, angle_deg);
   std::string json = "{\n";
   json += "  \"format\": \"polaris-cam-motion-failed\",\n  \"ok\": false,\n";
+  json += "  \"failure_kind\": " + failure_kind_json(false, kind) + ",\n";
   json += format("  \"polaris_cam\": \"%s\",\n", settings.version.c_str());
   json += "  \"why\": \"" + escape(utf8(why)) + "\",\n";
   json += "  \"stage\": \"" + escape(utf8(record_total ? wformat(L"record %u/%u", record_n, record_total) : stage)) + "\",\n";
@@ -1134,10 +1180,10 @@ bool MotionTake::Work::write_failed(const std::wstring& why) {
 std::wstring MotionTake::Work::write_files() {
   take.say(L"運動控制：寫檔");
   if (encoded.empty())
-    throw Stop{L"沒有錄到任何畫面。"};
+    throw Stop{L"沒有錄到任何畫面。", FailureKind::no_frames};
   std::sort(encoded.begin(), encoded.end(), [](const Encoded& a, const Encoded& b) { return a.row < b.row; });
   if (!encoded.front().key)
-    throw Stop{L"編碼器的第一張不是關鍵畫面，MP4 做不出來。"};
+    throw Stop{L"編碼器的第一張不是關鍵畫面，MP4 做不出來。", FailureKind::encoder};
   // The level frame: the aircraft when the first picture was taken.
   const Row* reference = nullptr;
   for (const Row& row : rows)
@@ -1146,7 +1192,7 @@ std::wstring MotionTake::Work::write_files() {
       break;
     }
   if (!reference)
-    throw Stop{L"讀不到飛機的位置，記錄檔做不出來。"};
+    throw Stop{L"讀不到飛機的位置，記錄檔做不出來。", FailureKind::unknown};
   const Level level = level_frame(reference->aircraft);
   double moved_m = 0, moved_deg = 0;
   for (const Row& row : rows)
@@ -1162,7 +1208,7 @@ std::wstring MotionTake::Work::write_files() {
   const std::wstring base =
       wformat(L"take-%04u%02u%02u-%02u%02u%02u", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond);
   if (!replay::make_directories(settings.folder))
-    throw Stop{L"資料夾建不起來：" + settings.folder};
+    throw Stop{L"資料夾建不起來：" + settings.folder, disk_or(FailureKind::unknown)};
   const std::wstring stem = settings.folder + L"\\" + base;
 
   // The .mp4: every picture encoded, one frame each, at exactly fps.
@@ -1177,9 +1223,9 @@ std::wstring MotionTake::Work::write_files() {
   replay::MuxResult muxed;
   std::string mux_error;
   if (!replay::mux_mp4(frames, mp4, &muxed, &mux_error))
-    throw Stop{L"MP4 做不出來：" + widen(mux_error)};
+    throw Stop{L"MP4 做不出來：" + widen(mux_error), FailureKind::encoder};
   if (muxed.samples != encoded.size())
-    throw Stop{wformat(L"MP4 樣品數（%zu）和編碼張數（%zu）對不上。這份沒有寫檔。", muxed.samples, encoded.size())};
+    throw Stop{wformat(L"MP4 樣品數（%zu）和編碼張數（%zu）對不上。這份沒有寫檔。", muxed.samples, encoded.size()), FailureKind::encoder};
   const std::size_t count = encoded.size();
   // .mp4 stays in memory until .csv and .json are ready: one commit of three files.
 
@@ -1489,7 +1535,7 @@ std::wstring MotionTake::Work::write_files() {
   if (!replay::write_file_atomic(stem + L".mp4", mp4.data(), mp4.size()) || !replay::write_file_atomic(stem + L".csv", csv.data(), csv.size()) ||
       !replay::write_file_atomic(stem + L".json", json.data(), json.size())) {
     forget();
-    throw Stop{L"檔案寫不完全（磁碟滿了？），.mp4／.csv／.json 都沒有留下半成品。"};
+    throw Stop{L"檔案寫不完全（磁碟滿了？），.mp4／.csv／.json 都沒有留下半成品。", disk_or(FailureKind::encoder)};
   }
   written_stem = base;
   written_json = stem + L".json";
@@ -1700,6 +1746,9 @@ bool MotionTake::active() const noexcept {
 void MotionTake::cancel() noexcept {
   cancel_ = true;
 }
+void MotionTake::set_session_locked(bool locked) noexcept {
+  session_locked_ = locked;
+}
 void MotionTake::say(const std::wstring& text) {
   const std::lock_guard lock(mutex_);
   progress_ = text;
@@ -1743,6 +1792,7 @@ bool MotionTake::take_result(TakeOutput& out) {
   out.take_json = take_json_;
   out.failed_json = failed_json_;
   out.chaseplane_blocked = chaseplane_blocked_;
+  out.failure_kind = out.ok ? FailureKind::none : failure_kind_;
   return true;
 }
 bool MotionTake::take_result(std::wstring& summary, bool& ok, std::wstring& folder) {
@@ -1755,22 +1805,29 @@ bool MotionTake::take_result(std::wstring& summary, bool& ok, std::wstring& fold
   return true;
 }
 
-bool MotionTake::start(Block* block, const TakeSettings& settings, std::wstring& why) {
+bool MotionTake::start(Block* block, const TakeSettings& settings, std::wstring& why, FailureKind* refused) {
+  const auto refuse = [&](FailureKind kind) {
+    if (refused)
+      *refused = kind;
+    return false;
+  };
   if (active()) {
     why = L"上一段還在錄。";
-    return false;
+    return refuse(FailureKind::unknown);
   }
   if (!block) {
     why = L"和 MSFS 之間的運動控制連結開不起來。";
-    return false;
+    return refuse(FailureKind::bridge_gone);
   }
   if (!fresh_heartbeat(block->bridge_heartbeat_ms, GetTickCount64(), 4000) || block->status.version != MotionVersion) {
     why = L"MSFS 裡的 Polaris Cam 沒有運動控制（要用這一版的安裝檔，並且把 MSFS 整個關掉重開）。";
-    return false;
+    return refuse(FailureKind::bridge_gone);
   }
   Path path;
   if (!plan_take(settings, path, why))
-    return false;
+    return refuse(FailureKind::bad_job);
+  if (refused)
+    *refused = FailureKind::none;
   if (thread_.joinable())
     thread_.join();
   block_ = block;
@@ -1787,6 +1844,7 @@ bool MotionTake::start(Block* block, const TakeSettings& settings, std::wstring&
     failed_json_.clear();
     cancelled_ = false;
     chaseplane_blocked_ = false;
+    failure_kind_ = FailureKind::none;
     reported_ = false;
   }
   state_ = TakeState::running;
@@ -1801,8 +1859,15 @@ void MotionTake::run() {
   bool ok = false;
   std::wstring stem, json, failed;
   bool cancelled = false, chaseplane = false;
+  FailureKind kind = FailureKind::none;
   {
     Work work(*this);
+    // Why, as a word: a cancel is a cancel whatever stopped the take, and a
+    // window or pictures lost while Windows is locked are the lock's.
+    const auto settle_kind = [&](FailureKind thrown) {
+      cancelled = cancel_.load();
+      kind = cancelled ? FailureKind::cancelled : with_session_lock(thrown, session_locked_.load());
+    };
     try {
       work.refuse_if_addons();
       work.open();
@@ -1817,20 +1882,20 @@ void MotionTake::run() {
       stem = work.written_stem;
       json = work.written_json;
     } catch (const Stop& stop) {
-      cancelled = cancel_.load();
+      settle_kind(stop.kind);
       text = stop.why;
       try {
         text += work.diagnose();
-        if (!work.write_failed(text))
+        if (!work.write_failed(text, kind))
           text += L"\n\n失敗診斷檔沒有寫成（資料夾建不起來或磁碟滿了）。";
       } catch (...) {
       }
     } catch (const std::exception& error) {
-      cancelled = cancel_.load();
+      settle_kind(FailureKind::unknown);
       text = L"運動控制出錯：" + widen(error.what());
       try {
         text += work.diagnose();
-        if (!work.write_failed(text))
+        if (!work.write_failed(text, kind))
           text += L"\n\n失敗診斷檔沒有寫成（資料夾建不起來或磁碟滿了）。";
       } catch (...) {
       }
@@ -1852,12 +1917,14 @@ void MotionTake::run() {
     failed_json_.clear();
     cancelled_ = false;
     chaseplane_blocked_ = false;
+    failure_kind_ = FailureKind::none;
   } else {
     take_stem_.clear();
     take_json_.clear();
     failed_json_ = failed;
     cancelled_ = cancelled;
     chaseplane_blocked_ = chaseplane;
+    failure_kind_ = kind == FailureKind::none ? FailureKind::unknown : kind;
   }
   state_ = ok ? TakeState::done : TakeState::failed;
 }

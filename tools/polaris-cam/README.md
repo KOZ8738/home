@@ -197,7 +197,10 @@ mount; 0 the selected one), `seconds`, `move` (right, up, forward in metres), `t
 to wait for a read-back, default 3000) and `confirm_tries` (sends before the take stops, default 8); for an orbit
 `target` (default `0,0,0`), `target_mark`, `target_mark_world`, `orbit_from` (`start`), `orbit_sweep` (`90`),
 `orbit_rise` (`0`), `orbit_widen` (`0`), `orbit_look` (`frame`) and `orbit_roll` (`keep`); for a curve `curve`
-(`catmull`), `curve_look` (`keys`), `key1` ... `key16` and `key1_world` ... `key16_world`.
+(`catmull`), `curve_look` (`keys`), `key1` ... `key16` and `key1_world` ... `key16_world`; and `output_dir` (empty:
+`%LOCALAPPDATA%\Polaris Cam\motion`; else a local absolute folder such as `E:\PolarisCamMotion` for the takes and
+`batch\`. UNC, relative paths, `..`, a drive's root, a network drive or a drive that is not there are not used: the
+default is, and the log says why. `POLARIS_CAM_SETTINGS` still comes first. A batch job cannot set it).
 
 The system menu's 運動控制：執行批次佇列（batch） runs every `batch\queue\<job_id>.ini` under the motion folder
 (`%LOCALAPPDATA%\Polaris Cam\motion`, or `motion` beside `POLARIS_CAM_SETTINGS`), in filename order, with about a
@@ -220,6 +223,19 @@ section or has a line that is not `key=value` ends in `done` with `ok: false` an
 defaults. Each job's ini moves to `done` before its `result.json` is written; a result that cannot be stored stops
 the batch. Closing the window cancels the take that is recording and ends its job `cancelled`; a job a crash left in
 `running` is ended `cancelled` the next time a batch starts. One take from 運動控制測試 is unchanged.
+
+Every failure says why as a stable word too, `failure_kind` in `result.json` and in `failed-*.json` (`null` for a take
+that was written; `analysis/MIRAI_CONTRACT.md` lists them: `sim_quit`, `bridge_gone`, `acquire_timeout`,
+`game_controlled`, `window_minimized`, `no_frames`, `addon_blocked`, `frame_generation`, `disk_low`, `session_locked`,
+`cancelled`, `bad_job`, `encoder`, `unknown`). Before each job the window checks, and stops the batch with the job
+ended so: a locked Windows session (`session_locked`), the game window minimised, cloaked or 0 in size
+(`window_minimized`; the window is only read with `IsIconic`, `DWMWA_CLOAKED` and `GetClientRect`, never restored or
+touched, and no camera is asked for), and less than 15 GiB free on the output disk (`disk_low`, with `batch\stop.flag`
+written). A take that loses its window while recording stops at once as `window_minimized` and gives the camera
+back. While a batch or a take runs the display and the system are kept awake (`SetThreadExecutionState`), and let go
+when it ends or the window closes. `batch\viewer.heartbeat.json` (`schema` 1: `pid`, `state` idle, starting,
+recording, cooldown or stopping, `active_job_id`, `batch_id`, `failure_kind`, `updated_at`) is written when the batch
+changes state, about every 2 s while it runs, and idle when it ends or the window closes.
 
 `analysis/smoke_batch.py submit` puts five jobs in the queue from the views marked in the window (read from
 `polaris-cam.ini`, which it opens read-only: UTF-16 with a BOM, UTF-8 or CP950): a line between the marks, an orbit
@@ -344,7 +360,10 @@ four bytes of the old message): the window never reads half of one and half of t
   the target marked earlier; a connection the simulator closed is explained. `analysis/smoke_batch.py` queues five
   test takes from the marked views and writes the batch's summary table. A batch no longer stops, and a failure no
   longer says ChasePlane, for a disabled `exe.xml` leftover: `failed-*.json`'s `chaseplane` is now found, with
-  `chaseplane_seen` beside it.
+  `chaseplane_seen` beside it. Level 2, round one: `failure_kind` in `result.json` and `failed-*.json`; a batch job
+  is not started (and the batch stops) when Windows is locked, the MSFS window is minimised or hidden (read only),
+  or the output disk has less than 15 GiB; the display is kept awake while recording; `[motion] output_dir`; and
+  `batch\viewer.heartbeat.json`.
 - 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
   given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
   system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.

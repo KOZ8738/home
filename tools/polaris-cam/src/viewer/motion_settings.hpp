@@ -49,7 +49,76 @@ inline constexpr MotionKeyDefault MotionKeyDefaults[]{
     {L"orbit_rise", L"0"}, {L"orbit_widen", L"0"}, {L"orbit_look", L"frame"}, {L"orbit_roll", L"keep"},
     // path=curve: through key1 .. key16 (marked with 加一個曲線關鍵點; written only when marked, so none are defaults),
     // `curve` catmull or bezier, the camera looking as `curve_look` says (keys, target or tangent).
-    {L"curve", L"catmull"}, {L"curve_look", L"keys"}};
+    {L"curve", L"catmull"}, {L"curve_look", L"keys"},
+    // Where the takes and batch\ go: empty is %LOCALAPPDATA%\Polaris Cam\motion. The window's alone (a job cannot
+    // move the batch's own folder), and only a local absolute path (output_dir_folder).
+    {L"output_dir", L""}};
+
+// Keys only the window's polaris-cam.ini says; a batch job's [motion] naming one is not taken.
+inline bool window_only_motion_key(const std::wstring& key) {
+  return key == L"output_dir";
+}
+
+// [motion] output_dir as a folder: a local absolute path, a drive letter, a
+// colon and a backslash (or slash) and at least one folder, no UNC (\\server,
+// \\?\), no relative path, no "..", none of < > " | ? * or a control
+// character, short enough for the files written in it. Slashes become
+// backslashes and a trailing one is dropped. Empty is not an error: the
+// default folder (false, `why` empty). Whether the drive is a local one is the
+// caller's (GetDriveTypeW).
+inline constexpr std::size_t OutputDirMax = 180;
+inline bool output_dir_folder(const std::wstring& text, std::wstring& folder, std::wstring& why) {
+  folder.clear();
+  why.clear();
+  std::size_t first = 0, last = text.size();
+  while (first < last && (text[first] == L' ' || text[first] == L'\t'))
+    ++first;
+  while (last > first && (text[last - 1] == L' ' || text[last - 1] == L'\t'))
+    --last;
+  std::wstring path = text.substr(first, last - first);
+  if (path.empty())
+    return false;
+  for (wchar_t& c : path)
+    if (c == L'/')
+      c = L'\\';
+  if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\') {
+    why = L"output_dir 不能是網路路徑（\\\\ 開頭）。";
+    return false;
+  }
+  const bool letter = path.size() >= 3 && ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+                      path[1] == L':' && path[2] == L'\\';
+  if (!letter) {
+    why = L"output_dir 要是完整的本機路徑，例如 E:\\PolarisCamMotion。";
+    return false;
+  }
+  if (path.find(L"..") != std::wstring::npos) {
+    why = L"output_dir 不能有 ..。";
+    return false;
+  }
+  for (std::size_t i = 0; i < path.size(); ++i) {
+    const wchar_t c = path[i];
+    if (c < 0x20 || c == L'<' || c == L'>' || c == L'"' || c == L'|' || c == L'?' || c == L'*' || (c == L':' && i != 1)) {
+      why = L"output_dir 裡有路徑不能用的字。";
+      return false;
+    }
+  }
+  while (path.size() > 3 && path.back() == L'\\')
+    path.pop_back();
+  if (path.size() <= 3) {
+    why = L"output_dir 不能是磁碟根目錄，請指定一個資料夾。";
+    return false;
+  }
+  if (path.find(L"\\\\") != std::wstring::npos) {
+    why = L"output_dir 裡有空的資料夾名稱（\\\\）。";
+    return false;
+  }
+  if (path.size() > OutputDirMax) {
+    why = L"output_dir 太長。";
+    return false;
+  }
+  folder = path;
+  return true;
+}
 
 // key1 .. key16, or key1_world .. key16_world: a curve's keys, which have no
 // default. The number is 1 .. MaximumKeys, written without a leading zero.

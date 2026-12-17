@@ -264,6 +264,9 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 4. 鏡頭先左右、上下各擺一下（量延遲和方向），再走路徑。進度在標題列；再選一次同一個選單可以停下來。
 5. 結束後跳出結果：延遲幾張、FOV 是哪一種角、方向有沒有驗到、畫格生成是不是關著。
    檔案在 %LOCALAPPDATA%\Polaris Cam\motion：take-日期-時間.mp4 / .csv / .json。
+   想放到別顆磁碟：polaris-cam.ini 的 [motion] 寫 output_dir=E:\PolarisCamMotion（要完整的本機路徑；
+   網路路徑、相對路徑、有 .. 或磁碟根目錄都不接受，會改回預設資料夾）。批次的 batch 資料夾也會在那裡，
+   Python 工具要加 --motion-dir 指到同一個資料夾。
 6. Blender：Scripting 開啟 polaris_cam_motion_import.py（在原始碼的 tools/polaris-cam/blender），Run Script，
    選那個 .json。會建立攝影機（每張一個關鍵影格）、背景影片、地面和一個橘色測試方塊。
    把方塊放到畫面裡地上的標線旁，拖時間軸：方塊應該黏在地上不滑動。
@@ -314,6 +317,15 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   「偵測到 ChasePlane」只算真的擋鏡頭的（程式在跑、exe.xml 開著，或套件在且 exe.xml 沒停用）；
   exe.xml 已停用的殘留不會讓整批停，失敗原因也不會把它說成 ChasePlane。
   failed-*.json 裡 chaseplane 是「有沒有擋」，chaseplane_seen 是「有沒有看到痕跡（含殘留）」。
+- 每段開錄前還會檢查三件事，任何一件不行就不開錄、那一段記為失敗並停下整批：
+  Windows 已鎖定（failure_kind = session_locked）；
+  MSFS 視窗被最小化、被系統隱藏或畫面大小為 0（window_minimized；Cam 只讀視窗狀態，不會幫你還原或動 MSFS 的視窗，
+  也不會向 MSFS 要鏡頭，請自己把 MSFS 視窗還原）；
+  輸出資料夾所在的磁碟剩不到 15 GB（disk_low；會寫入 batch\stop.flag，清出空間後刪掉 stop.flag 再開始）。
+  錄影中 MSFS 視窗被最小化或消失，這一段會馬上停下、把鏡頭還給 MSFS。
+- result.json 和 failed-*.json 都有 failure_kind（成功時是 null），程式判斷請用它，不要比對文字。
+- 批次或錄影進行中，Cam 會讓 Windows 不關螢幕、不睡眠；結束、取消或關掉視窗就還原。
+- batch\viewer.heartbeat.json 是 Cam 的心跳（批次中約每 2 秒更新，結束或關窗時寫 idle）。
 - 批次進行中再放進 batch\queue 的工作（例如重錄）會接著錄，標題列的總段數會跟著變。
 - 工作編號只能用英數字開頭，之後只有英數字、點、底線、連字號（最多 120 字，不能有 ..）。
   工作檔要是 UTF-8、有 [job] 區段且每行都是 key=value，否則直接記為失敗放到 done，不會用預設值開錄。

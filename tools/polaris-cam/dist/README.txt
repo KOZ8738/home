@@ -313,19 +313,27 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   整批開始前會問一次；之後不再跳窗。每段錄完先把鏡頭還給 MSFS，約等一秒再錄下一段。
 - 進度在標題列（運動控制批次 2/5：錄影中 120 / 210）。再點一次同一個選單會停掉目前這段，並且不再錄後面的。
 - 每一段結束後，工作檔會到 batch\done，旁邊有 <工作編號>.result.json（成功、失敗或取消都有）。
-  畫格生成開著、偵測到 ChasePlane，或 batch\stop.flag 存在，整批會停，還沒錄的留在 queue。
+  batch\stop.flag 存在，整批會停，還沒錄的留在 queue；畫格生成開著或偵測到 ChasePlane 會「熔斷」（見下）。
   「偵測到 ChasePlane」只算真的擋鏡頭的（程式在跑、exe.xml 開著，或套件在且 exe.xml 沒停用）；
   exe.xml 已停用的殘留不會讓整批停，失敗原因也不會把它說成 ChasePlane。
   failed-*.json 裡 chaseplane 是「有沒有擋」，chaseplane_seen 是「有沒有看到痕跡（含殘留）」。
-- 每段開錄前還會檢查三件事，任何一件不行就不開錄、那一段記為失敗並停下整批：
-  Windows 已鎖定（failure_kind = session_locked）；
-  MSFS 視窗被最小化、被系統隱藏或畫面大小為 0（window_minimized；Cam 只讀視窗狀態，不會幫你還原或動 MSFS 的視窗，
-  也不會向 MSFS 要鏡頭，請自己把 MSFS 視窗還原）；
-  輸出資料夾所在的磁碟剩不到 15 GB（disk_low；會寫入 batch\stop.flag，清出空間後刪掉 stop.flag 再開始）。
-  錄影中 MSFS 視窗被最小化或消失，這一段會馬上停下、把鏡頭還給 MSFS。
+- 每段從 queue 拿出來之前會先看三件事；有一件不對，就「等」而不是失敗，工作留在 queue，每秒再看一次：
+  Windows 已鎖定 → 暫停（paused_locked），解鎖 2 秒後自動續錄；
+  MSFS 不在、或 MSFS 裡的 Polaris Cam 沒回應 → 等 MSFS（waiting_msfs），MSFS 回來穩定 3 秒後自動續錄，
+  等超過 2 小時就停止批次；
+  MSFS 視窗被最小化、被系統隱藏或畫面大小為 0 → 暫停（paused_minimized；Cam 只讀視窗狀態，不會幫你還原或動
+  MSFS 的視窗，也不會向 MSFS 要鏡頭），請自己把 MSFS 視窗還原，還原 2 秒後自動續錄。
+  錄影中遇到這些狀況（MSFS 關掉、視窗最小化或消失、鎖定），這一段會馬上停下、把鏡頭還給 MSFS，
+  先記為失敗（done 裡有 result.json），之後才進入等待；不會從半途接著錄。
+- 熔斷（寫入 batch\stop.flag、不再拿新的工作、標題和心跳顯示 halted）：
+  輸出資料夾所在的磁碟剩不到 15 GB（disk_low）、偵測到 ChasePlane 等鏡頭外掛（addon_blocked）、
+  畫格生成開著（frame_generation）、結果檔寫不進 batch\done，這幾種馬上熔斷；
+  其他失敗連續 3 段也會熔斷（中間有一段成功就重新算，取消不算）。處理好之後刪掉 stop.flag 再開始。
 - result.json 和 failed-*.json 都有 failure_kind（成功時是 null），程式判斷請用它，不要比對文字。
 - 批次或錄影進行中，Cam 會讓 Windows 不關螢幕、不睡眠；結束、取消或關掉視窗就還原。
-- batch\viewer.heartbeat.json 是 Cam 的心跳（批次中約每 2 秒更新，結束或關窗時寫 idle）。
+- batch\viewer.heartbeat.json 是 Cam 的心跳（批次中約每 2 秒更新，結束或關窗時寫 idle，熔斷後是 halted）。
+  state 會是 idle、starting、recording、cooldown、stopping、standby（常駐待命）、waiting_msfs、
+  paused_minimized、paused_locked、halted。
 - 批次進行中再放進 batch\queue 的工作（例如重錄）會接著錄，標題列的總段數會跟著變。
 - 工作編號只能用英數字開頭，之後只有英數字、點、底線、連字號（最多 120 字，不能有 ..）。
   工作檔要是 UTF-8、有 [job] 區段且每行都是 key=value，否則直接記為失敗放到 done，不會用預設值開錄。
@@ -334,6 +342,24 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   上次當機留在 batch\running 的工作，下次開始批次時會先收尾成 cancelled。
 - 結果檔寫不進 batch\done 時，整批會停下並說明原因。
 - 單次的「運動控制測試（錄一段運鏡）」用法不變。
+
+無人值守（沒有人在電腦前也能跑）：
+- polaris-cam.exe --batch：錄完 queue 裡現在的和跑的時候新加進來的工作就結束（視窗留著）。
+- polaris-cam.exe --watch：常駐等待（Watch）。queue 空了也不結束，待命（standby），之後放進來的工作
+  （例如 Discord 的「重錄」）會自動接著錄；寫入 batch\stop.flag 或再點選單才停。
+- Cam 已經開著時再用 --batch／--watch 啟動：會通知開著的那個視窗開始，自己馬上結束，
+  不會把 Cam 視窗拉到最前面（不帶參數啟動仍和以前一樣把 Cam 視窗叫出來）。
+- batch\start.flag：Cam 閒著時每秒看一次。內容寫 watch 就是常駐等待，寫 batch 或空白就是跑一批。
+  Cam 會先刪掉它再開始（同一個旗標不會開兩次）；batch\stop.flag 還在時不會動它。
+  請先寫成 .tmp 再改名成 start.flag。
+- 標題列圖示的「運動控制：常駐等待批次佇列（Watch）」：開始前問一次，之後全程不再跳窗；
+  跑的時候選單上會打勾，再點一次就停止待命並取消正在錄的那段。
+- 用以上方式開始的批次不會跳出任何視窗（連結束摘要也沒有，寫在 polaris-cam.log）。
+  找不到 MSFS 的 UserCfg.opt 時不再詢問，改寫告警後繼續；畫格生成開著或偵測到 ChasePlane 一樣拒絕開錄並熔斷。
+- 需要人處理的事會寫成 batch\alerts\<時間>-<序號>-<種類>.alert.json（UTF-8）：
+  開始等 MSFS／視窗最小化暫停／鎖定暫停（同一種只寫一次，恢復、換成別種或過 30 分鐘才再寫）、
+  恢復（resumed）、熔斷（halted）、無人值守批次有失敗或非預期停止（batch_stopped）、找不到 UserCfg.opt（usercfg_missing）。
+  欄位說明見原始碼的 tools/polaris-cam/analysis/MIRAI_CONTRACT.md。
 - 一鍵 5 段測試：原始碼的 tools/polaris-cam/analysis/smoke_batch.py 會用你在 MSFS 記下的起點、終點、目標點、
   曲線關鍵點，一次排好 5 段（直線、繞圈 frame／center／fixed、曲線），錄完產生總表
   （%LOCALAPPDATA%\Polaris Cam\motion\batch\reports\<批次編號>.summary.md）。

@@ -765,9 +765,7 @@ inline Recovered recover_running(const BatchDirs& dirs, const std::wstring& now)
 }
 
 // Local time with a numeric offset, e.g. 2026-12-17T07:20:01+08:00.
-inline std::wstring local_iso8601() {
-  SYSTEMTIME local{};
-  GetLocalTime(&local);
+inline std::wstring iso8601_of(const SYSTEMTIME& local) {
   TIME_ZONE_INFORMATION zone{};
   const DWORD kind = GetTimeZoneInformation(&zone);
   LONG bias = zone.Bias;
@@ -783,16 +781,22 @@ inline std::wstring local_iso8601() {
                 local.wSecond, sign, absolute / 60, absolute % 60);
   return text;
 }
+inline std::wstring local_iso8601() {
+  SYSTEMTIME local{};
+  GetLocalTime(&local);
+  return iso8601_of(local);
+}
 
-// After a job's take: whether the batch goes on, and if not, why. ChasePlane
-// stops it only when the take says it found it (TakeOutput::chaseplane_blocked,
-// from found()); the take's words are never searched for the name, so a
-// disabled exe.xml leftover, or a failure that names ChasePlane only as an
-// example, lets the next job run. Of the other failures, those the next job
-// would meet too stop it: another add-on holding the camera, the game window
-// minimised or hidden, the disk low, Windows locked, Frame Generation. The
-// rest (a menu, the simulator closing the connection, an encoder) go on: the
-// next job is a new try, and the scheduler sees each failure_kind.
+// After a job's take: what its result says of the next job. ChasePlane counts
+// only when the take says it found it (TakeOutput::chaseplane_blocked, from
+// found()); the take's words are never searched for the name, so a disabled
+// exe.xml leftover, or a failure that names ChasePlane only as an example,
+// lets the next job run. Of the other failures, those the next job would meet
+// too are named: another add-on holding the camera, the game window minimised
+// or hidden, the disk low, Windows locked, Frame Generation. The rest (a menu,
+// the simulator closing the connection, an encoder) are go_on: the next job
+// is a new try, and the scheduler sees each failure_kind. What the batch then
+// does (go on, wait, end or halt) is after_job's.
 enum class BatchStop {
   go_on,
   not_stored,
@@ -804,6 +808,8 @@ enum class BatchStop {
   disk_low,
   session_locked,
   frame_generation,
+  breaker,          // BreakerLimit failures in a row (after_job)
+  waited_too_long,  // MSFS not back within MsfsWaitLimitMs
 };
 inline BatchStop batch_stop_after_take(bool stored, bool closing, bool cancelled, bool ok, bool chaseplane_blocked,
                                        FailureKind kind = FailureKind::none) noexcept {
@@ -854,6 +860,10 @@ inline const wchar_t* batch_stop_words(BatchStop stop) noexcept {
       return L"Windows 已鎖定，批次已停止。解鎖後再開始批次。";
     case BatchStop::frame_generation:
       return L"畫格生成（Frame Generation）還開著，批次已停止。";
+    case BatchStop::breaker:
+      return L"連續 3 段失敗，批次已熔斷停止（已寫入 batch\\stop.flag）。";
+    case BatchStop::waited_too_long:
+      return L"等 MSFS 連線超過 2 小時，批次已停止；佇列裡沒開錄的工作原封不動。";
   }
   return L"";
 }
@@ -911,7 +921,10 @@ inline bool write_stop_flag(const BatchDirs& dirs, const char* reason, std::wstr
 // idle when it ends or the window closes, so a scheduler can tell a window
 // that is working from one that is gone (pid) or stuck (updated_at).
 inline constexpr unsigned HeartbeatMs = 2000;
-enum class ViewerState { idle, starting, recording, cooldown, stopping };
+// Between two jobs a batch can also be: in standby (a Watch run with an empty
+// queue), waiting for MSFS, paused while its window is minimised or Windows is
+// locked; and, once it has stopped itself (stop.flag written), halted.
+enum class ViewerState { idle, starting, recording, cooldown, stopping, standby, waiting_msfs, paused_minimized, paused_locked, halted };
 inline const char* viewer_state_name(ViewerState state) noexcept {
   switch (state) {
     case ViewerState::idle:
@@ -924,6 +937,16 @@ inline const char* viewer_state_name(ViewerState state) noexcept {
       return "cooldown";
     case ViewerState::stopping:
       return "stopping";
+    case ViewerState::standby:
+      return "standby";
+    case ViewerState::waiting_msfs:
+      return "waiting_msfs";
+    case ViewerState::paused_minimized:
+      return "paused_minimized";
+    case ViewerState::paused_locked:
+      return "paused_locked";
+    case ViewerState::halted:
+      return "halted";
   }
   return "idle";
 }
@@ -967,4 +990,540 @@ inline bool write_heartbeat(const BatchDirs& dirs, const ViewerHeartbeat& beat, 
   }
   return write_atomic(heartbeat_path(dirs), heartbeat_json(beat), error);
 }
+
+// --- Level 2, round 2: started from outside, waiting, halting, alerts ------------------
+// A batch can be started without anyone at the window: polaris-cam.exe --batch
+// or --watch (a second start hands it to the window that runs, by
+// WM_COPYDATA), or batch\start.flag while the window is idle. Such a batch
+// asks nothing and shows no message box; what a person would have been told
+// goes to the log and, when it needs someone, to batch\alerts\.
+enum class Launch { none, batch, watch };
+inline constexpr ULONG_PTR CopyDataBatch = 0x50434231;  // WM_COPYDATA dwData: a single batch
+inline constexpr ULONG_PTR CopyDataWatch = 0x50434232;  // WM_COPYDATA dwData: Watch
+inline Launch launch_of_copy_data(ULONG_PTR data) noexcept {
+  return data == CopyDataBatch ? Launch::batch : data == CopyDataWatch ? Launch::watch : Launch::none;
+}
+inline ULONG_PTR copy_data_of(Launch launch) noexcept {
+  return launch == Launch::watch ? CopyDataWatch : launch == Launch::batch ? CopyDataBatch : 0;
+}
+inline const wchar_t* launch_name(Launch launch) noexcept {
+  return launch == Launch::watch ? L"watch" : launch == Launch::batch ? L"batch" : L"none";
+}
+// The command line's --batch or --watch (any case); both: Watch, which runs the queue too.
+inline Launch launch_of_args(int argc, const wchar_t* const* argv) noexcept {
+  Launch launch = Launch::none;
+  for (int i = 1; argv && i < argc; ++i) {
+    if (!argv[i])
+      continue;
+    if (_wcsicmp(argv[i], L"--watch") == 0)
+      launch = Launch::watch;
+    else if (_wcsicmp(argv[i], L"--batch") == 0 && launch == Launch::none)
+      launch = Launch::batch;
+  }
+  return launch;
+}
+
+// batch\start.flag: its first line that is not blank, trimmed, in any case.
+// "watch" starts Watch; "batch" or nothing a single batch; anything else a
+// single batch too (known false: the log says what it was). A UTF-8 BOM is allowed.
+struct StartFlag {
+  Launch launch = Launch::batch;
+  bool known = true;
+  std::wstring words;  // the line read, for the log
+};
+inline StartFlag parse_start_flag(const std::string& bytes) {
+  StartFlag flag;
+  const auto* raw = reinterpret_cast<const unsigned char*>(bytes.data());
+  const bool bom = bytes.size() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF;
+  const std::wstring text = utf8_to_wide(bom ? bytes.substr(3) : bytes);
+  std::size_t at = 0;
+  while (at <= text.size()) {
+    std::size_t end = text.find(L'\n', at);
+    if (end == std::wstring::npos)
+      end = text.size();
+    const std::wstring line = trim_copy(text.substr(at, end - at));
+    at = end + 1;
+    if (line.empty())
+      continue;
+    flag.words = line.size() > 40 ? line.substr(0, 40) : line;
+    const std::wstring word = ascii_lower(line);
+    if (word == L"watch")
+      flag.launch = Launch::watch;
+    else if (word != L"batch")
+      flag.known = false;
+    break;
+  }
+  return flag;
+}
+inline std::wstring start_flag_path(const BatchDirs& dirs) {
+  return dirs.root + L"\\start.flag";
+}
+// Read, then deleted; taken only when the delete worked, so a flag that its
+// writer still holds open (held) is looked at again a second later, and two
+// windows never both start from one flag. While stop.flag is there start.flag
+// is left as it is (blocked): nothing would run, and it starts the batch once
+// stop.flag has been deleted. Write it through a .tmp and a rename.
+enum class StartFlagLook { none, held, blocked, taken };
+inline StartFlagLook take_start_flag(const BatchDirs& dirs, StartFlag& out) {
+  out = {};
+  const std::wstring path = start_flag_path(dirs);
+  const DWORD attr = dirs.root.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(path.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
+    return StartFlagLook::none;
+  if (stop_requested(dirs))
+    return StartFlagLook::blocked;
+  std::string bytes;
+  std::wstring error;
+  if (!read_file(path, bytes, error) || !DeleteFileW(path.c_str()))
+    return StartFlagLook::held;
+  out = parse_start_flag(bytes);
+  return StartFlagLook::taken;
+}
+
+// --- between two jobs: what the next one would wait for ----------------------------
+// Before a job is claimed the window looks at Windows' lock, MSFS (the
+// bridge's heartbeat) and MSFS's window (read only; it is never restored or
+// touched). While one of them is not right the job stays in queue\ and no
+// camera is asked for; the batch looks again every WaitPollMs, and goes on
+// once it has been right for the settle time. A take that ended because of one
+// of them has its result written first (done\, ok false); the batch then waits.
+enum class BatchWait { none, waiting_msfs, paused_minimized, paused_locked };
+inline constexpr unsigned WaitPollMs = 1000;
+inline constexpr unsigned MsfsSettleMs = 3000;    // MSFS back: its add-ons and camera time to come up
+inline constexpr unsigned WindowSettleMs = 2000;  // the window restored
+inline constexpr unsigned UnlockSettleMs = 2000;  // Windows unlocked
+inline constexpr std::uint64_t MsfsWaitLimitMs = 2ULL * 60 * 60 * 1000;
+inline const char* batch_wait_name(BatchWait wait) noexcept {
+  switch (wait) {
+    case BatchWait::none:
+      return "none";
+    case BatchWait::waiting_msfs:
+      return "waiting_msfs";
+    case BatchWait::paused_minimized:
+      return "paused_minimized";
+    case BatchWait::paused_locked:
+      return "paused_locked";
+  }
+  return "none";
+}
+inline ViewerState viewer_state_of(BatchWait wait) noexcept {
+  switch (wait) {
+    case BatchWait::waiting_msfs:
+      return ViewerState::waiting_msfs;
+    case BatchWait::paused_minimized:
+      return ViewerState::paused_minimized;
+    case BatchWait::paused_locked:
+      return ViewerState::paused_locked;
+    case BatchWait::none:
+      break;
+  }
+  return ViewerState::starting;
+}
+inline unsigned wait_settle_ms(BatchWait wait) noexcept {
+  return wait == BatchWait::waiting_msfs ? MsfsSettleMs : wait == BatchWait::paused_locked ? UnlockSettleMs : WindowSettleMs;
+}
+// The heartbeat's failure_kind while waiting: why MSFS is waited for (sim_quit
+// after a take that saw it quit, else bridge_gone), or the window's or the lock's.
+inline FailureKind wait_failure_kind(BatchWait wait, FailureKind reason) noexcept {
+  switch (wait) {
+    case BatchWait::waiting_msfs:
+      return reason == FailureKind::sim_quit ? FailureKind::sim_quit : FailureKind::bridge_gone;
+    case BatchWait::paused_minimized:
+      return FailureKind::window_minimized;
+    case BatchWait::paused_locked:
+      return FailureKind::session_locked;
+    case BatchWait::none:
+      break;
+  }
+  return FailureKind::none;
+}
+// A take's failure that the next job would meet too, until it passes.
+inline BatchWait wait_after_failure(FailureKind kind) noexcept {
+  switch (kind) {
+    case FailureKind::sim_quit:
+    case FailureKind::bridge_gone:
+      return BatchWait::waiting_msfs;
+    case FailureKind::window_minimized:
+      return BatchWait::paused_minimized;
+    case FailureKind::session_locked:
+      return BatchWait::paused_locked;
+    default:
+      return BatchWait::none;
+  }
+}
+struct WaitInputs {
+  bool bridge = false;         // bridge_present(): MSFS with Polaris Cam's bridge
+  bool window_hidden = false;  // game_window_state(pid).hidden(), read only
+  bool locked = false;         // WTS_SESSION_LOCK
+};
+// The lock first (nothing on a locked desktop can be judged), then MSFS, then its window.
+inline BatchWait wait_needed(const WaitInputs& in) noexcept {
+  if (in.locked)
+    return BatchWait::paused_locked;
+  if (!in.bridge)
+    return BatchWait::waiting_msfs;
+  if (in.window_hidden)
+    return BatchWait::paused_minimized;
+  return BatchWait::none;
+}
+struct Waiting {
+  BatchWait state = BatchWait::none;
+  FailureKind reason = FailureKind::none;  // waiting_msfs: sim_quit or bridge_gone
+  std::uint64_t since = 0;                 // when this state began
+  bool clearing = false;                   // what was waited for is right again, since clear_since
+  std::uint64_t clear_since = 0;
+};
+inline void wait_enter(Waiting& wait, BatchWait state, FailureKind reason, std::uint64_t now) noexcept {
+  wait = {};
+  wait.state = state;
+  wait.reason = state == BatchWait::waiting_msfs ? wait_failure_kind(state, reason) : wait_failure_kind(state, FailureKind::none);
+  wait.since = now;
+}
+enum class WaitStep { go, entered, changed, waiting, settling, resumed, timed_out };
+// One look. go: nothing to wait for. entered / changed: a wait began, or
+// became another (each said once). waiting: still. settling: right again,
+// not yet for the settle time (going wrong again starts it over). resumed:
+// right for the settle time; the job may be claimed. timed_out: MSFS not back
+// within MsfsWaitLimitMs; the batch stops.
+inline WaitStep wait_step(Waiting& wait, const WaitInputs& in, std::uint64_t now) noexcept {
+  const BatchWait needed = wait_needed(in);
+  if (wait.state == BatchWait::none) {
+    if (needed == BatchWait::none)
+      return WaitStep::go;
+    wait_enter(wait, needed, FailureKind::bridge_gone, now);
+    return WaitStep::entered;
+  }
+  if (needed != BatchWait::none) {
+    wait.clearing = false;
+    wait.clear_since = 0;
+    if (needed != wait.state) {
+      wait_enter(wait, needed, FailureKind::bridge_gone, now);
+      return WaitStep::changed;
+    }
+    if (wait.state == BatchWait::waiting_msfs && now - wait.since >= MsfsWaitLimitMs)
+      return WaitStep::timed_out;
+    return WaitStep::waiting;
+  }
+  if (!wait.clearing) {
+    wait.clearing = true;
+    wait.clear_since = now;
+    return WaitStep::settling;
+  }
+  if (now - wait.clear_since < wait_settle_ms(wait.state))
+    return WaitStep::settling;
+  wait = {};
+  return WaitStep::resumed;
+}
+
+// What one look between two jobs found. stop.flag first, then the queue as it
+// is now, then (only with a job to take) what that job would wait for. No file
+// is moved here: the window claims `item` only on claim, so a batch that waits
+// leaves every job in queue\. `inputs` is asked only when there is a job.
+enum class LookAction { stop_flag, queue_empty, standby, wait, timed_out, claim };
+struct Look {
+  LookAction action = LookAction::queue_empty;
+  WaitStep step = WaitStep::go;
+  QueueItem item;
+  std::size_t left = 0;  // jobs not taken yet, this one included
+};
+template <typename Inputs>
+inline Look look_between_jobs(const BatchDirs& dirs,
+                              const std::set<std::wstring>& seen,
+                              bool watch,
+                              Waiting& wait,
+                              Inputs&& inputs,
+                              std::uint64_t now) {
+  Look look;
+  if (stop_requested(dirs)) {
+    look.action = LookAction::stop_flag;
+    return look;
+  }
+  if (!next_queue_item(dirs.queue, seen, look.item, &look.left)) {
+    // Watch: nothing to take, nothing to wait for. A single batch: done.
+    look.action = watch ? LookAction::standby : LookAction::queue_empty;
+    if (watch)
+      wait = {};
+    return look;
+  }
+  look.step = wait_step(wait, inputs(), now);
+  switch (look.step) {
+    case WaitStep::go:
+    case WaitStep::resumed:
+      look.action = LookAction::claim;
+      break;
+    case WaitStep::timed_out:
+      look.action = LookAction::timed_out;
+      break;
+    default:
+      look.action = LookAction::wait;
+      break;
+  }
+  return look;
+}
+
+// --- the breaker ---------------------------------------------------------------------
+// BreakerLimit failed jobs in a row (not cancelled) halt the batch: stop.flag
+// is written and no other job is taken until someone deletes it. A written
+// take starts the count again; a cancel neither counts nor resets. Some
+// failures halt at once: the result not stored, another add-on (ChasePlane),
+// the disk low, Frame Generation.
+inline constexpr unsigned BreakerLimit = 3;
+static_assert(BreakerLimit == 3, "batch_stop_words(BatchStop::breaker) says 3");
+struct Breaker {
+  unsigned consecutive = 0;
+  bool failed() noexcept { return ++consecutive >= BreakerLimit; }  // true: the limit is reached
+  void passed() noexcept { consecutive = 0; }
+};
+inline bool halts_at_once(BatchStop stop) noexcept {
+  return stop == BatchStop::not_stored || stop == BatchStop::chaseplane || stop == BatchStop::addon || stop == BatchStop::disk_low ||
+         stop == BatchStop::frame_generation;
+}
+// stop.flag's second line when the batch halts.
+inline const char* halt_reason(BatchStop stop) noexcept {
+  switch (stop) {
+    case BatchStop::not_stored:
+      return "not_stored";
+    case BatchStop::chaseplane:
+    case BatchStop::addon:
+      return "addon_blocked";
+    case BatchStop::disk_low:
+      return "disk_low";
+    case BatchStop::frame_generation:
+      return "frame_generation";
+    case BatchStop::breaker:
+      return "consecutive_failures";
+    default:
+      return "halted";
+  }
+}
+enum class AfterJob { next, wait, end, halt };
+struct JobVerdict {
+  AfterJob after = AfterJob::next;
+  BatchStop stop = BatchStop::go_on;  // end and halt: why (batch_stop_words)
+  BatchWait wait = BatchWait::none;   // wait: what for
+  bool counted = false;               // a failure the breaker counted
+};
+// After a job's result (a take, or a job refused before its take). Not
+// stored halts; the window closing or a cancel ends the batch, uncounted.
+// Every other failure counts; one that halts at once, or the one that reaches
+// BreakerLimit, halts; a failure the next job would meet too (MSFS gone, its
+// window minimised, Windows locked) waits; the rest go on to the next job.
+inline JobVerdict
+after_job(Breaker& breaker, bool stored, bool closing, bool cancelled, bool ok, bool chaseplane_blocked, FailureKind kind) noexcept {
+  JobVerdict verdict;
+  verdict.stop = batch_stop_after_take(stored, closing, cancelled, ok, chaseplane_blocked, kind);
+  switch (verdict.stop) {
+    case BatchStop::not_stored:
+      verdict.after = AfterJob::halt;
+      return verdict;
+    case BatchStop::closing:
+    case BatchStop::cancelled:
+      verdict.after = AfterJob::end;
+      return verdict;
+    default:
+      break;
+  }
+  if (ok) {
+    breaker.passed();
+    return verdict;
+  }
+  verdict.counted = true;
+  const bool tripped = breaker.failed();
+  if (halts_at_once(verdict.stop)) {
+    verdict.after = AfterJob::halt;
+    return verdict;
+  }
+  if (tripped) {
+    verdict.after = AfterJob::halt;
+    verdict.stop = BatchStop::breaker;
+    return verdict;
+  }
+  verdict.stop = BatchStop::go_on;
+  verdict.wait = wait_after_failure(kind);
+  verdict.after = verdict.wait == BatchWait::none ? AfterJob::next : AfterJob::wait;
+  return verdict;
+}
+
+// How a batch ended, for its batch_stopped alert.
+enum class BatchEnd { queue_empty, stop_flag, cancelled, closing, halted, waited_too_long };
+inline const char* batch_end_name(BatchEnd end) noexcept {
+  switch (end) {
+    case BatchEnd::queue_empty:
+      return "queue_empty";
+    case BatchEnd::stop_flag:
+      return "stop_flag";
+    case BatchEnd::cancelled:
+      return "cancelled";
+    case BatchEnd::closing:
+      return "closing";
+    case BatchEnd::halted:
+      return "halted";
+    case BatchEnd::waited_too_long:
+      return "waited_too_long";
+  }
+  return "stopped";
+}
+// A batch no one watches says that it stopped when a job failed, or when it
+// stopped for anything but its queue, stop.flag or a cancel. A halt has said
+// so already (halted).
+inline bool batch_stopped_alert(bool unattended, BatchEnd end, unsigned failures) noexcept {
+  if (!unattended || end == BatchEnd::halted)
+    return false;
+  if (end == BatchEnd::queue_empty || end == BatchEnd::stop_flag || end == BatchEnd::cancelled)
+    return failures > 0;
+  return true;
+}
+
+// --- batch\alerts\<stamp>-<seq>-<kind>.alert.json ----------------------------------
+// One file per event that needs someone: a wait or a pause began, it is over,
+// the batch halted or stopped, MSFS's settings could not be read. Written
+// through a .tmp of its own and a rename; read only *.alert.json.
+enum class AlertKind { waiting_msfs, paused_minimized, paused_locked, resumed, halted, batch_stopped, usercfg_missing };
+inline const char* alert_kind_name(AlertKind kind) noexcept {
+  switch (kind) {
+    case AlertKind::waiting_msfs:
+      return "waiting_msfs";
+    case AlertKind::paused_minimized:
+      return "paused_minimized";
+    case AlertKind::paused_locked:
+      return "paused_locked";
+    case AlertKind::resumed:
+      return "resumed";
+    case AlertKind::halted:
+      return "halted";
+    case AlertKind::batch_stopped:
+      return "batch_stopped";
+    case AlertKind::usercfg_missing:
+      return "usercfg_missing";
+  }
+  return "batch_stopped";
+}
+inline AlertKind alert_kind_of(BatchWait wait) noexcept {
+  return wait == BatchWait::paused_minimized ? AlertKind::paused_minimized
+         : wait == BatchWait::paused_locked  ? AlertKind::paused_locked
+                                             : AlertKind::waiting_msfs;
+}
+struct AlertEvent {
+  int schema = 1;
+  std::wstring alert_id;  // alert-<stamp>-<seq>, set by write_alert
+  AlertKind kind = AlertKind::batch_stopped;
+  FailureKind failure_kind = FailureKind::none;  // none: null
+  std::wstring batch_id;                         // empty: null
+  std::wstring job_id;                           // empty: null
+  std::wstring message;                          // for a person, UTF-8
+  std::wstring created_at;                       // local_iso8601, set by write_alert
+};
+inline std::string alert_json(const AlertEvent& event) {
+  std::string out = "{\n  \"schema\": ";
+  out += std::to_string(event.schema);
+  out += ",\n  \"alert_id\": ";
+  append_json_string(out, event.alert_id);
+  out += ",\n  \"kind\": \"";
+  out += alert_kind_name(event.kind);
+  out += "\",\n  \"failure_kind\": ";
+  out += failure_kind_json(event.failure_kind == FailureKind::none, event.failure_kind);
+  out += ",\n  \"batch_id\": ";
+  append_string_or_null(out, event.batch_id);
+  out += ",\n  \"job_id\": ";
+  append_string_or_null(out, event.job_id);
+  out += ",\n  \"message\": ";
+  append_json_string(out, event.message);
+  out += ",\n  \"created_at\": ";
+  append_json_string(out, event.created_at);
+  out += "\n}\n";
+  return out;
+}
+inline std::wstring alerts_dir(const BatchDirs& dirs) {
+  return dirs.root + L"\\alerts";
+}
+inline std::wstring alert_stamp(const SYSTEMTIME& at) {
+  wchar_t text[24];
+  std::swprintf(text, 24, L"%04u%02u%02u-%02u%02u%02u", at.wYear, at.wMonth, at.wDay, at.wHour, at.wMinute, at.wSecond);
+  return text;
+}
+// `seq` is the window's own count, one more for each alert; a stamp and seq
+// already used by any alert (a window started again within the second) takes
+// the next one, so no alert is written over another and no two share an
+// alert_id. Sets the event's alert_id and created_at.
+inline bool write_alert(const BatchDirs& dirs,
+                        AlertEvent& event,
+                        const SYSTEMTIME& at,
+                        unsigned& seq,
+                        std::wstring& path,
+                        std::wstring& error) {
+  path.clear();
+  error.clear();
+  const DWORD attr = dirs.root.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(dirs.root.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+    error = L"batch 資料夾不在。";
+    return false;
+  }
+  const std::wstring folder = alerts_dir(dirs);
+  if (!ensure_directory(folder)) {
+    error = L"alerts 資料夾建不起來。";
+    return false;
+  }
+  const std::wstring stamp = alert_stamp(at);
+  wchar_t number[16]{};
+  for (unsigned tries = 0; tries < 1000; ++tries) {
+    ++seq;
+    std::swprintf(number, 16, L"%03u", seq);
+    WIN32_FIND_DATAW found{};
+    const HANDLE used = FindFirstFileW((folder + L"\\" + stamp + L"-" + number + L"-*").c_str(), &found);
+    if (used == INVALID_HANDLE_VALUE)
+      break;
+    FindClose(used);
+  }
+  path = folder + L"\\" + stamp + L"-" + number + L"-" + utf8_to_wide(alert_kind_name(event.kind)) + L".alert.json";
+  event.alert_id = L"alert-" + stamp + L"-" + number;
+  event.created_at = iso8601_of(at);
+  const std::string json = alert_json(event);
+  bool written = false;
+  for (unsigned attempt = 0; attempt < WriteTries && !written; ++attempt) {
+    if (attempt)
+      Sleep(MoveRetryMs * 2);
+    written = write_atomic(path, json, error);
+  }
+  if (!written)
+    error = L"告警檔寫不進去：" + error;
+  return written;
+}
+// A halt on disk: batch\stop.flag with why (halt_reason), then a halted
+// alert. `event` has the job, the batch, the failure and the words; its kind
+// is set here. Both are tried whatever became of the other.
+struct HaltWritten {
+  bool flag = false;
+  bool alert = false;
+  std::wstring flag_error;
+  std::wstring alert_path;
+  std::wstring alert_error;
+};
+inline HaltWritten write_halt(const BatchDirs& dirs, BatchStop stop, AlertEvent event, const SYSTEMTIME& at, unsigned& seq) {
+  HaltWritten out;
+  out.flag = write_stop_flag(dirs, halt_reason(stop), out.flag_error);
+  event.kind = AlertKind::halted;
+  out.alert = write_alert(dirs, event, at, seq, out.alert_path, out.alert_error);
+  return out;
+}
+// A wait or pause is said once: again only after it is really over (resumed),
+// when it becomes another, or after AlertRepeatMs of the same.
+inline constexpr std::uint64_t AlertRepeatMs = 30ULL * 60 * 1000;
+struct AlertGate {
+  BatchWait said = BatchWait::none;
+  std::uint64_t said_at = 0;
+  bool due(BatchWait wait, std::uint64_t now) noexcept {
+    if (wait == BatchWait::none || (wait == said && now - said_at < AlertRepeatMs))
+      return false;
+    said = wait;
+    said_at = now;
+    return true;
+  }
+  // The wait is over. True when it had been said (a resumed alert is due).
+  bool recovered() noexcept {
+    const bool was = said != BatchWait::none;
+    said = BatchWait::none;
+    said_at = 0;
+    return was;
+  }
+};
 }  // namespace polaris_cam::motion::batch

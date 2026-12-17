@@ -213,8 +213,8 @@ orbit's or a curve's words, marks and keys are checked the same way. A mark and 
 none uses the keys marked in the window. The keys run from `key1` without a gap: a key that is not seven numbers, a
 key after a missing one, or a `keyN_world` without its `keyN` is refused (a single take's too), never read as a shorter
 curve. Each job moves `queue` → `running` → `done`, and `done\<job_id>.result.json`
-(`schema` 1) records the take path or the failure. `batch\stop.flag`, choosing the menu item again, or a ChasePlane /
-Frame Generation hard stop ends the batch and leaves whatever is still in `queue`. If any job does not set
+(`schema` 1) records the take path or the failure. `batch\stop.flag` or choosing the menu item again ends the batch
+and leaves whatever is still in `queue`; a ChasePlane / Frame Generation refusal halts it (below). If any job does not set
 `skip_confirm_dialog=1`, the window asks once before the batch; when every job skips it but MSFS's `UserCfg.opt`
 cannot be read, it still warns once that Frame Generation is unchecked. The queue is read again before every job, so a
 job Python adds while the batch runs is recorded in the same batch. A job id follows the scheduler's `SAFE_ID`
@@ -227,17 +227,42 @@ the batch. Closing the window cancels the take that is recording and ends its jo
 Every failure says why as a stable word too, `failure_kind` in `result.json` and in `failed-*.json` (`null` for a take
 that was written; `analysis/MIRAI_CONTRACT.md` lists them: `sim_quit`, `bridge_gone`, `acquire_timeout`,
 `game_controlled`, `window_minimized`, `no_frames`, `addon_blocked`, `frame_generation`, `disk_low`, `session_locked`,
-`cancelled`, `bad_job`, `encoder`, `unknown`). Before each job the window checks, and stops the batch with the job
-ended so: a locked Windows session (`session_locked`), the game window minimised, cloaked or 0 in size
-(`window_minimized`; the window is only read with `IsIconic`, `DWMWA_CLOAKED`, `GetClientRect` and
+`cancelled`, `bad_job`, `encoder`, `unknown`). Before each job is taken from `queue` the window looks, once a second
+while one of them is not right, at a locked Windows session (`paused_locked`), MSFS and its motion control
+(`waiting_msfs`: Polaris Cam's bridge and the motion block's heartbeat, as 記下起點 asks) and the game window minimised,
+cloaked or 0 in size (`paused_minimized`; the window is only read with `IsIconic`, `DWMWA_CLOAKED`, `GetClientRect` and
 `GetWindowPlacement`, never restored or touched, and no camera is asked for; the game window is the largest by the size
-it has or will have again, so a minimised game window is seen even with a smaller panel open beside it), and less than 15 GiB free on the output disk (`disk_low`, with `batch\stop.flag`
-written). A take that loses its window while recording stops at once as `window_minimized` and gives the camera
-back. While a batch or a take runs the display and the system are kept awake (`SetThreadExecutionState`), and let go
-when it ends or the window closes. `batch\viewer.heartbeat.json` (`schema` 1: `pid`, `state` idle, starting,
-recording, cooldown or stopping, `active_job_id`, `batch_id`, `failure_kind`, `updated_at`) is written when the batch
-changes state, about every 2 s while it runs, and idle when it ends or when a window that ran a batch closes. Reading
+it has or will have again, so a minimised game window is seen even with a smaller panel open beside it). While it
+waits the job stays in `queue`; it goes on once MSFS has been back for 3 s, or the window restored or Windows unlocked
+for 2 s, and stops after 2 h without MSFS. A take that ends because of one of them (`sim_quit`, `bridge_gone`,
+`window_minimized`, `session_locked`; a take that loses its window while recording stops at once and gives the camera
+back) has its result written to `done` (`ok: false`) first, and the batch then waits: a take is never picked up half
+way. The batch halts (writes `batch\stop.flag`, takes no other job, says `halted`) at once for less than 15 GiB free on
+the output disk (`disk_low`), ChasePlane or another camera add-on (`addon_blocked`), Frame Generation on
+(`frame_generation`) or a result that cannot be stored, and after 3 failed jobs in a row (a written take starts the
+count again; a cancel is not counted). While a batch or a take runs the display and the system are kept awake
+(`SetThreadExecutionState`), and let go when it ends or the window closes. `batch\viewer.heartbeat.json` (`schema` 1:
+`pid`, `state` idle, starting, recording, cooldown, stopping, standby, waiting_msfs, paused_minimized, paused_locked or
+halted, `active_job_id`, `batch_id`, `failure_kind`, `updated_at`) is written when the batch changes state, about
+every 2 s while it runs, and idle (or halted) when it ends or when a window that ran a batch closes. Reading
 `output_dir` never writes `polaris-cam.ini`; only a single take adds its missing `[motion]` keys, as before.
+
+A batch can also run with no one at the window. `polaris-cam.exe --batch` records the queue as it is and as it grows
+until it is empty; `--watch` does too and then stands by (`standby`), taking each job a scheduler adds later, until
+`batch\stop.flag` or the menu stops it. A second start with either while the window runs hands it to that window
+(`WM_COPYDATA`, `dwData` `0x50434231` batch, `0x50434232` Watch) and exits; the running window is not restored or
+brought to the front (a start without them still restores it, as before). While the window is idle it looks once a
+second at `batch\start.flag` (write it through a `.tmp` and a rename): `watch` starts Watch, `batch` or nothing a
+single batch; it is deleted before anything starts, and left alone while `batch\stop.flag` is there. The system menu's
+運動控制：常駐等待批次佇列（Watch）, checked while it runs, asks once and then runs the same way; choosing it again stops
+Watch and cancels the take that records. Started any of these ways nothing is asked and no message box is shown, not
+even the summary: the log has it, a missing `UserCfg.opt` is said as an alert and the batch goes on, and Frame
+Generation or ChasePlane still refuse the job and halt. What needs someone is written to
+`batch\alerts\<yyyyMMdd-HHmmss>-<seq>-<kind>.alert.json` (`schema` 1, `alert_id`, `kind` waiting_msfs,
+paused_minimized, paused_locked, resumed, halted, batch_stopped or usercfg_missing, `failure_kind`, `batch_id`,
+`job_id`, `message`, `created_at`): a wait once until it is over (then `resumed`), becomes another, or has lasted 30
+minutes; a halt; the end of an unattended batch that had a failure or stopped for something other than its queue,
+`stop.flag` or a cancel (`analysis/MIRAI_CONTRACT.md`).
 
 `analysis/smoke_batch.py submit` puts five jobs in the queue from the views marked in the window (read from
 `polaris-cam.ini`, which it opens read-only: UTF-16 with a BOM, UTF-8 or CP950): a line between the marks, an orbit
@@ -365,7 +390,11 @@ four bytes of the old message): the window never reads half of one and half of t
   `chaseplane_seen` beside it. Level 2, round one: `failure_kind` in `result.json` and `failed-*.json`; a batch job
   is not started (and the batch stops) when Windows is locked, the MSFS window is minimised or hidden (read only),
   or the output disk has less than 15 GiB; the display is kept awake while recording; `[motion] output_dir`; and
-  `batch\viewer.heartbeat.json`.
+  `batch\viewer.heartbeat.json`. Level 2, round two: `--batch`, `--watch` (a second start hands it over by
+  `WM_COPYDATA`), `batch\start.flag` and the system menu's Watch start a batch that asks nothing and shows no message
+  box; between jobs it waits for MSFS, a restored window or an unlocked session without taking a job from the queue;
+  it halts with `stop.flag` after 3 failures in a row or at once for the disk, an add-on, Frame Generation or a result
+  not stored; `batch\alerts\*.alert.json` say what needs someone.
 - 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
   given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
   system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.

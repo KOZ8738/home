@@ -3339,7 +3339,7 @@ void verify_level2() {
                after(false, false, FailureKind::addon_blocked) == BatchStop::addon &&
                after(false, false, FailureKind::session_locked) == BatchStop::session_locked &&
                after(false, false, FailureKind::frame_generation) == BatchStop::frame_generation,
-           "L2-10 a take failed for the disk, the window, another add-on, the lock or Frame Generation stops the batch");
+           "L2-10 a take failed for the disk, the window, another add-on, the lock or Frame Generation names what the next job meets too");
     bool goes_on = true;
     for (const FailureKind kind : {FailureKind::sim_quit, FailureKind::bridge_gone, FailureKind::acquire_timeout, FailureKind::game_controlled,
                                    FailureKind::no_frames, FailureKind::bad_job, FailureKind::encoder, FailureKind::unknown, FailureKind::none})
@@ -3409,6 +3409,450 @@ void verify_level2() {
   }
 }
 
+// Level 2, round two: a batch started from outside (--batch, --watch,
+// WM_COPYDATA, start.flag), what it waits for between two jobs without taking
+// one from the queue, the breaker, alerts, and the heartbeat's new states.
+void verify_level2_round2() {
+  std::printf("-- level 2 round 2: start.flag, waits, breaker, alerts\n");
+  namespace b = polaris_cam::motion::batch;
+  wchar_t temp[MAX_PATH]{};
+  GetTempPathW(MAX_PATH, temp);
+  const std::wstring root = std::wstring(temp) + L"polaris-cam-batch-selftest-r2-" + std::to_wstring(GetCurrentProcessId());
+  remove_tree(root);
+  {
+    // R2-1 the command line and WM_COPYDATA.
+    const wchar_t* batch[]{L"polaris-cam.exe", L"--batch"};
+    const wchar_t* watch[]{L"polaris-cam.exe", L"--watch"};
+    const wchar_t* both[]{L"polaris-cam.exe", L"--batch", L"--watch"};
+    const wchar_t* upper[]{L"polaris-cam.exe", L"--WATCH", L"--batch"};
+    const wchar_t* plain[]{L"polaris-cam.exe"};
+    const wchar_t* check[]{L"polaris-cam.exe", L"--check", L"out.txt"};
+    expect(b::launch_of_args(2, batch) == b::Launch::batch && b::launch_of_args(2, watch) == b::Launch::watch &&
+               b::launch_of_args(3, both) == b::Launch::watch && b::launch_of_args(3, upper) == b::Launch::watch &&
+               b::launch_of_args(1, plain) == b::Launch::none && b::launch_of_args(3, check) == b::Launch::none &&
+               b::launch_of_args(0, nullptr) == b::Launch::none,
+           "R2-1 --batch is a batch, --watch Watch (with --batch too, any case); none, or --check, is neither");
+    expect(b::CopyDataBatch == 0x50434231 && b::CopyDataWatch == 0x50434232 && b::launch_of_copy_data(0x50434231) == b::Launch::batch &&
+               b::launch_of_copy_data(0x50434232) == b::Launch::watch && b::launch_of_copy_data(0) == b::Launch::none &&
+               b::launch_of_copy_data(0x50434233) == b::Launch::none && b::copy_data_of(b::Launch::watch) == b::CopyDataWatch &&
+               b::copy_data_of(b::Launch::batch) == b::CopyDataBatch && b::copy_data_of(b::Launch::none) == 0,
+           "R2-1 WM_COPYDATA: 0x50434231 a batch, 0x50434232 Watch, anything else nothing");
+  }
+  {
+    // R2-2 start.flag: what it says, then taken from the disk once.
+    const auto says = [](const std::string& bytes, b::Launch launch, bool known) {
+      const auto flag = b::parse_start_flag(bytes);
+      return flag.launch == launch && flag.known == known;
+    };
+    expect(says("watch", b::Launch::watch, true) && says("WATCH\r\n", b::Launch::watch, true) &&
+               says("\xEF\xBB\xBF  Watch \r\n", b::Launch::watch, true) && says("\r\n\r\nwatch\r\n", b::Launch::watch, true),
+           "R2-2 \"watch\" (any case, blanks, a BOM, after empty lines) is Watch");
+    expect(says("batch", b::Launch::batch, true) && says("batch\r\nwatch\r\n", b::Launch::batch, true) &&
+               says("", b::Launch::batch, true) && says("\r\n \r\n", b::Launch::batch, true),
+           "R2-2 \"batch\", or nothing at all, is a single batch (only the first line that is not blank counts)");
+    const auto other = b::parse_start_flag("please go\r\n");
+    expect(other.launch == b::Launch::batch && !other.known && other.words == L"please go",
+           "R2-2 anything else is a single batch too, said as it was (known false)");
+    const b::BatchDirs dirs = b::batch_dirs(root + L"\\flag\\motion");
+    const std::wstring flag_path = b::start_flag_path(dirs);
+    b::StartFlag flag;
+    expect(flag_path == dirs.root + L"\\start.flag" && b::take_start_flag(dirs, flag) == b::StartFlagLook::none &&
+               GetFileAttributesW(dirs.root.c_str()) == INVALID_FILE_ATTRIBUTES,
+           "R2-2 no batch folder: nothing, and nothing made");
+    expect(b::ensure_dirs(dirs), "R2-2 the batch folders");
+    expect(b::take_start_flag(dirs, flag) == b::StartFlagLook::none, "R2-2 no start.flag: nothing");
+    expect(write_bytes(flag_path, "watch\r\n") && b::take_start_flag(dirs, flag) == b::StartFlagLook::taken &&
+               flag.launch == b::Launch::watch && !file_exists(flag_path) && b::take_start_flag(dirs, flag) == b::StartFlagLook::none,
+           "R2-2 start.flag saying watch: taken as Watch, deleted, and not taken twice");
+    expect(write_bytes(flag_path, "") && b::take_start_flag(dirs, flag) == b::StartFlagLook::taken && flag.launch == b::Launch::batch &&
+               !file_exists(flag_path),
+           "R2-2 an empty start.flag: a single batch, deleted");
+    std::wstring error;
+    expect(write_bytes(flag_path, "batch") && b::write_stop_flag(dirs, "test", error) &&
+               b::take_start_flag(dirs, flag) == b::StartFlagLook::blocked && file_exists(flag_path) &&
+               DeleteFileW(dirs.stop_flag.c_str()) && b::take_start_flag(dirs, flag) == b::StartFlagLook::taken &&
+               flag.launch == b::Launch::batch && !file_exists(flag_path),
+           "R2-2 with stop.flag there start.flag is left as it is; once stop.flag is deleted it starts the batch");
+    expect(write_bytes(flag_path, "watch"), "R2-2 a start.flag its writer holds");
+    const HANDLE held =
+        CreateFileW(flag_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const bool waits = held != INVALID_HANDLE_VALUE && b::take_start_flag(dirs, flag) == b::StartFlagLook::held && file_exists(flag_path);
+    if (held != INVALID_HANDLE_VALUE)
+      CloseHandle(held);
+    expect(waits && b::take_start_flag(dirs, flag) == b::StartFlagLook::taken && flag.launch == b::Launch::watch && !file_exists(flag_path),
+           "R2-2 a start.flag that cannot be deleted (held open) does not start anything; it does once it can be");
+    expect(CreateDirectoryW(flag_path.c_str(), nullptr) && b::take_start_flag(dirs, flag) == b::StartFlagLook::none &&
+               RemoveDirectoryW(flag_path.c_str()),
+           "R2-2 a folder named start.flag is not a flag");
+  }
+  {
+    // R2-3 what a job waits for, and for how long once it is right again.
+    using b::BatchWait;
+    using b::WaitStep;
+    const auto in = [](bool bridge, bool hidden, bool locked) {
+      b::WaitInputs i;
+      i.bridge = bridge;
+      i.window_hidden = hidden;
+      i.locked = locked;
+      return i;
+    };
+    expect(b::wait_needed(in(true, false, false)) == BatchWait::none && b::wait_needed(in(false, true, true)) == BatchWait::paused_locked &&
+               b::wait_needed(in(false, true, false)) == BatchWait::waiting_msfs &&
+               b::wait_needed(in(true, true, false)) == BatchWait::paused_minimized,
+           "R2-3 the lock first, then MSFS, then its window");
+    expect(b::WaitPollMs == 1000 && b::MsfsSettleMs == 3000 && b::WindowSettleMs == 2000 && b::UnlockSettleMs == 2000 &&
+               b::MsfsWaitLimitMs == 2ULL * 60 * 60 * 1000 && b::wait_settle_ms(BatchWait::waiting_msfs) == 3000 &&
+               b::wait_settle_ms(BatchWait::paused_minimized) == 2000 && b::wait_settle_ms(BatchWait::paused_locked) == 2000,
+           "R2-3 looked at every second; MSFS back for 3 s, the window or the unlock for 2 s; MSFS waited for 2 h");
+    // MSFS gone, back, gone again, back for good.
+    b::Waiting w;
+    const std::uint64_t t = 50000;
+    bool msfs = b::wait_step(w, in(false, false, false), t) == WaitStep::entered && w.state == BatchWait::waiting_msfs &&
+                w.reason == FailureKind::bridge_gone && w.since == t;
+    msfs = msfs && b::wait_step(w, in(false, false, false), t + 1000) == WaitStep::waiting;
+    msfs = msfs && b::wait_step(w, in(true, false, false), t + 2000) == WaitStep::settling && w.state == BatchWait::waiting_msfs;
+    msfs = msfs && b::wait_step(w, in(true, false, false), t + 4999) == WaitStep::settling;
+    msfs = msfs && b::wait_step(w, in(false, false, false), t + 5500) == WaitStep::waiting && !w.clearing;
+    msfs = msfs && b::wait_step(w, in(true, false, false), t + 6000) == WaitStep::settling;
+    msfs = msfs && b::wait_step(w, in(true, false, false), t + 8999) == WaitStep::settling;
+    msfs = msfs && b::wait_step(w, in(true, false, false), t + 9000) == WaitStep::resumed && w.state == BatchWait::none;
+    msfs = msfs && b::wait_step(w, in(true, false, false), t + 10000) == WaitStep::go;
+    expect(msfs, "R2-3 waiting_msfs: entered without MSFS; back for 3000 ms resumes, gone again in between starts it over");
+    // The window minimised, then MSFS gone, then all right.
+    b::Waiting m;
+    bool window = b::wait_step(m, in(true, true, false), t) == WaitStep::entered && m.state == BatchWait::paused_minimized &&
+                  b::wait_failure_kind(m.state, m.reason) == FailureKind::window_minimized;
+    window = window && b::wait_step(m, in(true, false, false), t + 1000) == WaitStep::settling;
+    window = window && b::wait_step(m, in(true, false, false), t + 2999) == WaitStep::settling;
+    window = window && b::wait_step(m, in(true, false, false), t + 3000) == WaitStep::resumed && m.state == BatchWait::none;
+    expect(window, "R2-3 paused_minimized: the window restored for 2000 ms resumes");
+    b::Waiting g;
+    bool gone = b::wait_step(g, in(true, true, false), t) == WaitStep::entered;
+    gone = gone && b::wait_step(g, in(false, false, false), t + 1000) == WaitStep::changed && g.state == BatchWait::waiting_msfs &&
+           g.since == t + 1000;
+    gone = gone && b::wait_step(g, in(true, false, false), t + 2000) == WaitStep::settling &&
+           b::wait_step(g, in(true, false, false), t + 4000) == WaitStep::settling &&
+           b::wait_step(g, in(true, false, false), t + 5000) == WaitStep::resumed;
+    expect(gone, "R2-3 paused_minimized and MSFS gone: waiting_msfs, and MSFS's 3000 ms then");
+    b::Waiting l;
+    bool lock = b::wait_step(l, in(true, false, true), t) == WaitStep::entered && l.state == BatchWait::paused_locked &&
+                b::wait_failure_kind(l.state, l.reason) == FailureKind::session_locked;
+    lock = lock && b::wait_step(l, in(true, false, true), t + 60000) == WaitStep::waiting;
+    lock = lock && b::wait_step(l, in(true, false, false), t + 61000) == WaitStep::settling &&
+           b::wait_step(l, in(true, false, false), t + 63000) == WaitStep::resumed;
+    expect(lock, "R2-3 paused_locked: unlocked for 2000 ms resumes; a lock waits for ever (no limit)");
+    b::Waiting o;
+    bool limit = b::wait_step(o, in(false, false, false), t) == WaitStep::entered;
+    limit = limit && b::wait_step(o, in(false, false, false), t + b::MsfsWaitLimitMs - 1) == WaitStep::waiting;
+    limit = limit && b::wait_step(o, in(false, false, false), t + b::MsfsWaitLimitMs) == WaitStep::timed_out;
+    expect(limit, "R2-3 MSFS not back within 2 h: timed_out (the batch stops)");
+    // After a take that saw MSFS quit: sim_quit, and 3000 ms of MSFS before the next job.
+    b::Waiting q;
+    b::wait_enter(q, BatchWait::waiting_msfs, FailureKind::sim_quit, t);
+    expect(q.state == BatchWait::waiting_msfs && b::wait_failure_kind(q.state, q.reason) == FailureKind::sim_quit &&
+               b::wait_step(q, in(true, false, false), t + 1000) == WaitStep::settling &&
+               b::wait_step(q, in(true, false, false), t + 3999) == WaitStep::settling &&
+               b::wait_step(q, in(true, false, false), t + 4000) == WaitStep::resumed,
+           "R2-3 a take ended by sim_quit waits for MSFS (sim_quit), even while its bridge still looks there, 3000 ms");
+    expect(b::wait_after_failure(FailureKind::sim_quit) == BatchWait::waiting_msfs &&
+               b::wait_after_failure(FailureKind::bridge_gone) == BatchWait::waiting_msfs &&
+               b::wait_after_failure(FailureKind::window_minimized) == BatchWait::paused_minimized &&
+               b::wait_after_failure(FailureKind::session_locked) == BatchWait::paused_locked &&
+               b::wait_after_failure(FailureKind::encoder) == BatchWait::none &&
+               b::wait_after_failure(FailureKind::bad_job) == BatchWait::none &&
+               b::wait_after_failure(FailureKind::acquire_timeout) == BatchWait::none &&
+               b::wait_after_failure(FailureKind::none) == BatchWait::none,
+           "R2-3 sim_quit and bridge_gone wait for MSFS, window_minimized and session_locked pause; the rest do not wait");
+    expect(b::viewer_state_of(BatchWait::waiting_msfs) == b::ViewerState::waiting_msfs &&
+               b::viewer_state_of(BatchWait::paused_minimized) == b::ViewerState::paused_minimized &&
+               b::viewer_state_of(BatchWait::paused_locked) == b::ViewerState::paused_locked &&
+               b::wait_failure_kind(BatchWait::waiting_msfs, FailureKind::encoder) == FailureKind::bridge_gone &&
+               b::wait_failure_kind(BatchWait::none, FailureKind::sim_quit) == FailureKind::none,
+           "R2-3 each wait is its heartbeat state; MSFS waited for is sim_quit or bridge_gone");
+  }
+  {
+    // R2-4 a look between jobs never takes a job from queue\ while it waits.
+    using b::LookAction;
+    const b::BatchDirs dirs = b::batch_dirs(root + L"\\look\\motion");
+    expect(b::ensure_dirs(dirs) && write_bytes(dirs.queue + L"\\q-1.ini", "[job]\nid=q-1\n") &&
+               write_bytes(dirs.queue + L"\\q-2.ini", "[job]\nid=q-2\n"),
+           "R2-4 two queued jobs");
+    const auto queued = [&] {
+      return file_exists(dirs.queue + L"\\q-1.ini") && file_exists(dirs.queue + L"\\q-2.ini") && b::scan_queue(dirs.running).empty();
+    };
+    unsigned asked = 0;
+    bool bridge = false;
+    const auto inputs = [&] {
+      ++asked;
+      b::WaitInputs i;
+      i.bridge = bridge;
+      return i;
+    };
+    b::Waiting w;
+    const std::set<std::wstring> none;
+    const std::uint64_t t = 90000;
+    auto look = b::look_between_jobs(dirs, none, false, w, inputs, t);
+    bool waits =
+        look.action == LookAction::wait && look.step == b::WaitStep::entered && look.item.id == L"q-1" && look.left == 2 && queued();
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 1000);
+    waits = waits && look.action == LookAction::wait && look.step == b::WaitStep::waiting && queued();
+    bridge = true;
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 2000);
+    waits = waits && look.action == LookAction::wait && look.step == b::WaitStep::settling && queued();
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 4999);
+    waits = waits && look.action == LookAction::wait && queued();
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 5000);
+    waits = waits && look.action == LookAction::claim && look.step == b::WaitStep::resumed && look.item.id == L"q-1" && queued();
+    expect(waits && asked == 5,
+           "R2-4 without MSFS the first job waits in queue\\ (nothing in running\\); MSFS back 3 s: claim q-1, still queued until claimed");
+    std::wstring error;
+    expect(b::claim_next(dirs, L"q-1", error) && file_exists(dirs.running + L"\\q-1.ini") && file_exists(dirs.queue + L"\\q-2.ini"),
+           "R2-4 only the window's claim moves it");
+    const std::set<std::wstring> seen{L"q-1"};
+    look = b::look_between_jobs(dirs, seen, false, w, inputs, t + 6000);
+    expect(look.action == LookAction::claim && look.step == b::WaitStep::go && look.item.id == L"q-2" && look.left == 1,
+           "R2-4 the next look: q-2, nothing to wait for");
+    b::Waiting o;
+    bridge = false;
+    b::look_between_jobs(dirs, seen, false, o, inputs, t);
+    look = b::look_between_jobs(dirs, seen, false, o, inputs, t + b::MsfsWaitLimitMs);
+    expect(look.action == LookAction::timed_out && file_exists(dirs.queue + L"\\q-2.ini"),
+           "R2-4 MSFS not back in 2 h: timed_out, q-2 still queued");
+    asked = 0;
+    expect(b::write_stop_flag(dirs, "test", error), "R2-4 stop.flag");
+    look = b::look_between_jobs(dirs, seen, true, w, inputs, t + 7000);
+    expect(look.action == LookAction::stop_flag && asked == 0 && file_exists(dirs.queue + L"\\q-2.ini"),
+           "R2-4 stop.flag first: the batch or Watch ends, q-2 stays queued, MSFS is not even looked at");
+    DeleteFileW(dirs.stop_flag.c_str());
+    const b::BatchDirs empty = b::batch_dirs(root + L"\\empty\\motion");
+    expect(b::ensure_dirs(empty), "R2-4 an empty queue");
+    b::Waiting s;
+    b::wait_enter(s, b::BatchWait::waiting_msfs, FailureKind::sim_quit, t);
+    look = b::look_between_jobs(empty, none, true, s, inputs, t + 1000);
+    expect(look.action == LookAction::standby && s.state == b::BatchWait::none && asked == 0,
+           "R2-4 Watch with an empty queue: standby (a wait with nothing to take is dropped; MSFS is not looked at)");
+    look = b::look_between_jobs(empty, none, false, s, inputs, t + 2000);
+    expect(look.action == LookAction::queue_empty, "R2-4 a single batch with an empty queue: done");
+    expect(write_bytes(empty.queue + L"\\new-1.ini", "[job]\nid=new-1\n"), "R2-4 a job added while Watch stands by");
+    bridge = true;
+    look = b::look_between_jobs(empty, none, true, s, inputs, t + 3000);
+    expect(look.action == LookAction::claim && look.item.id == L"new-1" && asked == 1,
+           "R2-4 Watch takes the job added later (scan_queue again)");
+  }
+  {
+    // R2-5 the breaker.
+    using b::AfterJob;
+    using b::BatchStop;
+    b::Breaker breaker;
+    const auto fail = [&](FailureKind kind) { return b::after_job(breaker, true, false, false, false, false, kind); };
+    const auto pass = [&] { return b::after_job(breaker, true, false, false, true, false, FailureKind::none); };
+    auto v = fail(FailureKind::encoder);
+    bool reset = v.after == AfterJob::next && v.counted && breaker.consecutive == 1;
+    v = fail(FailureKind::bad_job);
+    reset = reset && v.after == AfterJob::next && breaker.consecutive == 2;
+    v = pass();
+    reset = reset && v.after == AfterJob::next && !v.counted && breaker.consecutive == 0;
+    v = fail(FailureKind::no_frames);
+    reset = reset && v.after == AfterJob::next && breaker.consecutive == 1;
+    expect(reset, "R2-5 two failures, then a written take: the count is 0 again");
+    v = fail(FailureKind::acquire_timeout);
+    bool trips = v.after == AfterJob::next && breaker.consecutive == 2;
+    v = fail(FailureKind::game_controlled);
+    trips = trips && v.after == AfterJob::halt && v.stop == BatchStop::breaker && breaker.consecutive == 3;
+    expect(trips && b::BreakerLimit == 3, "R2-5 three failures in a row: halt (breaker)");
+    breaker = {};
+    v = fail(FailureKind::sim_quit);
+    bool waits = v.after == AfterJob::wait && v.wait == b::BatchWait::waiting_msfs && v.counted;
+    v = fail(FailureKind::window_minimized);
+    waits = waits && v.after == AfterJob::wait && v.wait == b::BatchWait::paused_minimized && v.stop == BatchStop::go_on;
+    v = fail(FailureKind::bridge_gone);
+    waits = waits && v.after == AfterJob::halt && v.stop == BatchStop::breaker;
+    expect(waits, "R2-5 sim_quit and window_minimized count and wait; the third failure in a row halts rather than waits");
+    breaker = {};
+    v = fail(FailureKind::session_locked);
+    expect(v.after == AfterJob::wait && v.wait == b::BatchWait::paused_locked && breaker.consecutive == 1,
+           "R2-5 session_locked counts and pauses");
+    breaker = {};
+    const auto at_once = [&](FailureKind kind, bool chaseplane, BatchStop stop) {
+      b::Breaker fresh;
+      const auto verdict = b::after_job(fresh, true, false, false, false, chaseplane, kind);
+      return verdict.after == AfterJob::halt && verdict.stop == stop && fresh.consecutive == 1;
+    };
+    expect(at_once(FailureKind::disk_low, false, BatchStop::disk_low) &&
+               at_once(FailureKind::frame_generation, false, BatchStop::frame_generation) &&
+               at_once(FailureKind::addon_blocked, false, BatchStop::addon) && at_once(FailureKind::sim_quit, true, BatchStop::chaseplane),
+           "R2-5 disk_low, frame_generation, addon_blocked and ChasePlane halt at the first failure");
+    b::Breaker kept;
+    kept.consecutive = 2;
+    const auto lost = b::after_job(kept, false, false, false, true, false, FailureKind::none);
+    const auto cancelled = b::after_job(kept, true, false, true, false, false, FailureKind::cancelled);
+    const auto closing = b::after_job(kept, true, true, true, false, false, FailureKind::cancelled);
+    expect(lost.after == AfterJob::halt && lost.stop == BatchStop::not_stored && cancelled.after == AfterJob::end &&
+               cancelled.stop == BatchStop::cancelled && !cancelled.counted && closing.after == AfterJob::end &&
+               closing.stop == BatchStop::closing && kept.consecutive == 2,
+           "R2-5 a result not stored halts (even a written take's); a cancel or the window closing ends the batch, not counted");
+    expect(b::halts_at_once(BatchStop::not_stored) && b::halts_at_once(BatchStop::disk_low) &&
+               !b::halts_at_once(BatchStop::window_minimized) && !b::halts_at_once(BatchStop::breaker) &&
+               std::string(b::halt_reason(BatchStop::not_stored)) == "not_stored" &&
+               std::string(b::halt_reason(BatchStop::chaseplane)) == "addon_blocked" &&
+               std::string(b::halt_reason(BatchStop::addon)) == "addon_blocked" &&
+               std::string(b::halt_reason(BatchStop::disk_low)) == "disk_low" &&
+               std::string(b::halt_reason(BatchStop::frame_generation)) == "frame_generation" &&
+               std::string(b::halt_reason(BatchStop::breaker)) == "consecutive_failures",
+           "R2-5 what halts at once, and stop.flag's reason for each");
+    expect(has(b::batch_stop_words(BatchStop::breaker), L"連續 3 段失敗") && has(b::batch_stop_words(BatchStop::breaker), L"stop.flag") &&
+               has(b::batch_stop_words(BatchStop::waited_too_long), L"2 小時"),
+           "R2-5 the summary says three in a row and stop.flag; a wait too long says 2 hours");
+    // On disk: stop.flag and a halted alert.
+    const b::BatchDirs dirs = b::batch_dirs(root + L"\\halt\\motion");
+    expect(b::ensure_dirs(dirs), "R2-5 the batch folders");
+    b::AlertEvent event;
+    event.failure_kind = FailureKind::encoder;
+    event.batch_id = L"batch-7";
+    event.job_id = L"batch-7-003";
+    event.message = L"連續 3 段失敗，批次已熔斷停止。";
+    SYSTEMTIME at{2026, 12, 5, 18, 7, 1, 2, 0};
+    unsigned seq = 0;
+    const auto halted = b::write_halt(dirs, BatchStop::breaker, event, at, seq);
+    std::string flag, json;
+    std::wstring error;
+    expect(halted.flag && halted.alert && b::stop_requested(dirs) && b::read_file(dirs.stop_flag, flag, error) &&
+               flag == "stop\r\nconsecutive_failures\r\n" && b::read_file(halted.alert_path, json, error) &&
+               has(halted.alert_path, L"\\alerts\\20261218-070102-001-halted.alert.json") &&
+               json.find("\"kind\": \"halted\",") != std::string::npos &&
+               json.find("\"failure_kind\": \"encoder\",") != std::string::npos &&
+               json.find("\"job_id\": \"batch-7-003\",") != std::string::npos,
+           "R2-5 a breaker halt writes stop.flag (stop, consecutive_failures) and a halted alert");
+  }
+  {
+    // R2-6 an unattended batch says it stopped when a job failed, or when it stopped unexpectedly.
+    using b::BatchEnd;
+    bool attended = true;
+    for (const auto end :
+         {BatchEnd::queue_empty, BatchEnd::stop_flag, BatchEnd::cancelled, BatchEnd::closing, BatchEnd::halted, BatchEnd::waited_too_long})
+      attended = attended && !b::batch_stopped_alert(false, end, 5);
+    expect(attended, "R2-6 a batch started from the menu (attended) writes no batch_stopped");
+    expect(!b::batch_stopped_alert(true, BatchEnd::queue_empty, 0) && b::batch_stopped_alert(true, BatchEnd::queue_empty, 1) &&
+               !b::batch_stopped_alert(true, BatchEnd::stop_flag, 0) && b::batch_stopped_alert(true, BatchEnd::stop_flag, 2) &&
+               !b::batch_stopped_alert(true, BatchEnd::cancelled, 0) && b::batch_stopped_alert(true, BatchEnd::closing, 0) &&
+               b::batch_stopped_alert(true, BatchEnd::waited_too_long, 0) && !b::batch_stopped_alert(true, BatchEnd::halted, 3),
+           "R2-6 unattended: failures, the window closing or a wait too long say batch_stopped; a halt has said halted");
+    expect(std::string(b::batch_end_name(BatchEnd::waited_too_long)) == "waited_too_long" &&
+               std::string(b::batch_end_name(BatchEnd::halted)) == "halted",
+           "R2-6 each end has a name for the log");
+  }
+  {
+    // R2-7 batch\alerts\: one file each, atomic, UTF-8, unique ids; and the gate.
+    const b::BatchDirs dirs = b::batch_dirs(root + L"\\alerts\\motion");
+    b::AlertEvent event;
+    event.kind = b::AlertKind::paused_minimized;
+    event.failure_kind = FailureKind::window_minimized;
+    event.batch_id = L"batch-20261218";
+    event.job_id = L"batch-20261218-001-orbit";
+    event.message = L"MSFS 的視窗被最小化或隱藏了，已暫停批次（沒有再送鏡頭指令）。請還原 MSFS 視窗。";
+    SYSTEMTIME at{2026, 12, 5, 18, 6, 40, 0, 0};
+    unsigned seq = 0;
+    std::wstring path, error;
+    expect(!b::write_alert(dirs, event, at, seq, path, error) && GetFileAttributesW(dirs.root.c_str()) == INVALID_FILE_ATTRIBUTES,
+           "R2-7 no batch folder: no alert, and nothing made");
+    expect(b::ensure_dirs(dirs) && b::write_alert(dirs, event, at, seq, path, error), "R2-7 an alert is written");
+    std::string json;
+    std::wstring wide;
+    const std::string message = b::wide_to_utf8(event.message);
+    const bool read = b::read_file(path, json, error);
+    expect(read && has(path, L"\\batch\\alerts\\20261218-064000-001-paused_minimized.alert.json") &&
+               event.alert_id == L"alert-20261218-064000-001" && event.created_at.rfind(L"2026-12-18T06:40:00", 0) == 0 && seq == 1,
+           "R2-7 alerts\\<stamp>-<seq>-<kind>.alert.json, alert_id alert-<stamp>-<seq>, created_at the same moment");
+    expect(json.rfind("{\n  \"schema\": 1,\n  \"alert_id\": \"alert-20261218-064000-001\",\n  \"kind\": \"paused_minimized\",\n", 0) == 0 &&
+               json.find("\"failure_kind\": \"window_minimized\",") != std::string::npos &&
+               json.find("\"batch_id\": \"batch-20261218\",") != std::string::npos &&
+               json.find("\"job_id\": \"batch-20261218-001-orbit\",") != std::string::npos &&
+               json.find("\"message\": \"" + message + "\",") != std::string::npos &&
+               json.find("\"created_at\": \"2026-12-18T06:40:00") != std::string::npos && b::utf8_to_wide_strict(json, wide) &&
+               has(wide, L"已暫停批次"),
+           "R2-7 every field: schema, alert_id, kind, failure_kind, batch_id, job_id, message (UTF-8 Chinese), created_at");
+    b::AlertEvent resumed;
+    resumed.kind = b::AlertKind::resumed;
+    resumed.message = L"MSFS 的視窗已還原，批次繼續。";
+    std::wstring second;
+    expect(b::write_alert(dirs, resumed, at, seq, second, error) && b::read_file(second, json, error) &&
+               has(second, L"20261218-064000-002-resumed.alert.json") && json.find("\"failure_kind\": null,") != std::string::npos &&
+               json.find("\"batch_id\": null,") != std::string::npos && json.find("\"job_id\": null,") != std::string::npos,
+           "R2-7 the next in the same second is 002; no failure, batch or job is null");
+    // A window started again within the second counts from 1: no alert is written over, no alert_id used twice.
+    std::string first_before;
+    b::read_file(path, first_before, error);
+    unsigned again = 0;
+    b::AlertEvent halted;
+    halted.kind = b::AlertKind::halted;
+    std::wstring third;
+    std::string first_after;
+    expect(b::write_alert(dirs, halted, at, again, third, error) && has(third, L"20261218-064000-003-halted.alert.json") &&
+               halted.alert_id == L"alert-20261218-064000-003" && b::read_file(path, first_after, error) && first_after == first_before,
+           "R2-7 an id already used (of any kind) is skipped: 003, and 001 is as it was");
+    bool no_tmp = true;
+    WIN32_FIND_DATAW found{};
+    const HANDLE look = FindFirstFileW((b::alerts_dir(dirs) + L"\\*.tmp").c_str(), &found);
+    if (look != INVALID_HANDLE_VALUE) {
+      no_tmp = false;
+      FindClose(look);
+    }
+    expect(no_tmp, "R2-7 no .tmp left (each written through a .tmp of its own and a rename)");
+    const char* kinds[]{"waiting_msfs", "paused_minimized", "paused_locked", "resumed", "halted", "batch_stopped", "usercfg_missing"};
+    bool named = true;
+    for (unsigned i = 0; i < 7; ++i)
+      named = named && std::string(b::alert_kind_name(static_cast<b::AlertKind>(i))) == kinds[i];
+    expect(named && b::alert_kind_of(b::BatchWait::waiting_msfs) == b::AlertKind::waiting_msfs &&
+               b::alert_kind_of(b::BatchWait::paused_minimized) == b::AlertKind::paused_minimized &&
+               b::alert_kind_of(b::BatchWait::paused_locked) == b::AlertKind::paused_locked,
+           "R2-7 the kinds' names; each wait's alert kind");
+    // Said once: again after it is over, when it becomes another, or after 30 minutes of the same.
+    b::AlertGate gate;
+    const std::uint64_t t = 70000;
+    bool once = gate.due(b::BatchWait::waiting_msfs, t) && !gate.due(b::BatchWait::waiting_msfs, t + 1000) &&
+                !gate.due(b::BatchWait::waiting_msfs, t + b::AlertRepeatMs - 1) &&
+                gate.due(b::BatchWait::waiting_msfs, t + b::AlertRepeatMs);
+    once = once && gate.due(b::BatchWait::paused_minimized, t + b::AlertRepeatMs + 1) &&
+           gate.due(b::BatchWait::waiting_msfs, t + b::AlertRepeatMs + 2);
+    once = once && gate.recovered() && !gate.recovered() && gate.due(b::BatchWait::waiting_msfs, t + b::AlertRepeatMs + 3) &&
+           !gate.due(b::BatchWait::none, t + b::AlertRepeatMs + 4);
+    expect(once && b::AlertRepeatMs == 30ULL * 60 * 1000,
+           "R2-7 the gate: the same wait once; again after 30 min, when it becomes another, or after it is over (resumed once)");
+  }
+  {
+    // R2-8 the heartbeat's states.
+    const char* states[]{"idle",    "starting",     "recording",        "cooldown",      "stopping",
+                         "standby", "waiting_msfs", "paused_minimized", "paused_locked", "halted"};
+    bool named = true;
+    std::set<std::string> seen;
+    for (unsigned i = 0; i < 10; ++i)
+      named = named && std::string(b::viewer_state_name(static_cast<b::ViewerState>(i))) == states[i] && seen.insert(states[i]).second;
+    expect(named && seen.size() == 10, "R2-8 the ten states, each its own name");
+    const auto beat_of = [](b::ViewerState state, FailureKind kind) {
+      b::ViewerHeartbeat beat;
+      beat.pid = 4242;
+      beat.state = state;
+      beat.failure_kind = kind;
+      beat.updated_at = L"2026-12-18T06:40:00+08:00";
+      return b::heartbeat_json(beat);
+    };
+    const auto says = [](const std::string& json, const char* state, const char* kind) {
+      return json.find(std::string("\"state\": \"") + state + "\",") != std::string::npos &&
+             json.find(std::string("\"failure_kind\": ") + kind + ",") != std::string::npos;
+    };
+    expect(says(beat_of(b::ViewerState::standby, FailureKind::none), "standby", "null") &&
+               says(beat_of(b::ViewerState::waiting_msfs, FailureKind::sim_quit), "waiting_msfs", "\"sim_quit\"") &&
+               says(beat_of(b::ViewerState::paused_minimized, FailureKind::window_minimized), "paused_minimized", "\"window_minimized\"") &&
+               says(beat_of(b::ViewerState::paused_locked, FailureKind::session_locked), "paused_locked", "\"session_locked\"") &&
+               says(beat_of(b::ViewerState::halted, FailureKind::frame_generation), "halted", "\"frame_generation\""),
+           "R2-8 heartbeat_json: standby, waiting_msfs, paused_minimized, paused_locked and halted with their failure_kind");
+    expect(std::string(b::batch_wait_name(b::BatchWait::paused_locked)) == "paused_locked" &&
+               std::string(b::batch_wait_name(b::BatchWait::none)) == "none",
+           "R2-8 the waits' names for the log");
+  }
+  remove_tree(root);
+}
+
 int verify() {
   failures = 0;
   verify_path();
@@ -3421,6 +3865,7 @@ int verify() {
   verify_batch();
   verify_words();
   verify_level2();
+  verify_level2_round2();
   return failures;
 }
 

@@ -274,6 +274,7 @@ HMENU motion_curve_look_menu = nullptr;
 // A batch of takes from batch\queue (motion_batch.hpp). 0x1300: after the curve's 0x1230..0x12F0, the low four
 // bits Windows', below SC_SIZE (0xF000).
 constexpr UINT IdMotionBatch = 0x1300;
+constexpr UINT IdMotionWatch = 0x1310;      // 常駐等待批次佇列（Watch）, checked while it runs
 constexpr UINT MotionMarked = WM_APP + 22;  // the simulator's camera has been read (or could not be)
 constexpr UINT MotionBatchDone = WM_APP + 23;  // a batch has ended: one summary is shown
 void motion_tick(std::uint64_t now);
@@ -2614,6 +2615,17 @@ struct BatchRun {
   // The last job's failure_kind, or why the batch stopped; none after a take that was written.
   motion::FailureKind last_kind = motion::FailureKind::none;
   std::uint64_t beat_at = 0;  // when viewer.heartbeat.json was last written
+  // Level 2, round 2.
+  bool unattended = false;      // --batch, --watch, start.flag, or Watch once asked: no message box at all
+  bool watch_mode = false;      // Watch: an empty queue is standby, not the end
+  bool standby = false;         // Watch, and the queue was empty at the last look
+  bool halted = false;          // stopped itself: stop.flag written, a halted alert
+  bool encoding_held = false;   // the remote and replay encoders held for the takes
+  std::uint64_t looked_at = 0;  // the last look between jobs (again every WaitPollMs while waiting)
+  motion::batch::Waiting wait;  // what the next job waits for (MSFS, its window, the lock)
+  motion::batch::AlertGate gate;
+  motion::batch::Breaker breaker;
+  std::set<std::wstring> usercfg_said;  // usercfg= whose UserCfg.opt was not found, said once
 } motion_batch;
 // The window's wait for a cancelled take to give the camera back when it closes.
 constexpr unsigned BatchCloseWaitMs = 30000;
@@ -2702,11 +2714,15 @@ void session_changed(WPARAM change) {
 motion::batch::ViewerState batch_viewer_state() {
   using motion::batch::ViewerState;
   if (!motion_batch.active || motion_batch.summary_posted)
-    return ViewerState::idle;
+    return motion_batch.halted ? ViewerState::halted : ViewerState::idle;
   if (motion_batch.abort || motion_batch.closing)
     return ViewerState::stopping;
   if (motion_batch.have_current)
     return ViewerState::recording;
+  if (motion_batch.wait.state != motion::batch::BatchWait::none)
+    return motion::batch::viewer_state_of(motion_batch.wait.state);
+  if (motion_batch.standby)
+    return ViewerState::standby;
   if (motion_batch.cool_until)
     return ViewerState::cooldown;
   return ViewerState::starting;
@@ -2714,14 +2730,18 @@ motion::batch::ViewerState batch_viewer_state() {
 void batch_beat(motion::batch::ViewerState state) {
   if (motion_batch.dirs.root.empty())
     return;
+  using motion::batch::ViewerState;
   motion::batch::ViewerHeartbeat beat;
   beat.pid = GetCurrentProcessId();
   beat.state = state;
-  if (state == motion::batch::ViewerState::recording && motion_batch.have_current)
+  if (state == ViewerState::recording && motion_batch.have_current)
     beat.active_job_id = motion_batch.job.id;
-  if (state != motion::batch::ViewerState::idle || motion_batch.taken_n)
+  if (state != ViewerState::idle || motion_batch.taken_n)
     beat.batch_id = motion_batch.job.spec.batch_id;
-  beat.failure_kind = motion_batch.last_kind;
+  // While it waits, what for: sim_quit or bridge_gone, window_minimized, session_locked.
+  const bool waiting = state == ViewerState::waiting_msfs || state == ViewerState::paused_minimized || state == ViewerState::paused_locked;
+  beat.failure_kind =
+      waiting ? motion::batch::wait_failure_kind(motion_batch.wait.state, motion_batch.wait.reason) : motion_batch.last_kind;
   beat.updated_at = motion::batch::local_iso8601();
   std::wstring error;
   if (!motion::batch::write_heartbeat(motion_batch.dirs, beat, error)) {
@@ -2736,6 +2756,34 @@ void batch_beat(motion::batch::ViewerState state) {
 void batch_beat() {
   batch_beat(batch_viewer_state());
 }
+// batch\alerts\: what needs someone, one file each (motion::batch::write_alert).
+unsigned alert_seq = 0;
+void batch_alert(motion::batch::AlertKind kind, motion::FailureKind failure, const std::wstring& job_id, const std::wstring& message) {
+  if (motion_batch.dirs.root.empty())
+    return;
+  motion::batch::AlertEvent event;
+  event.kind = kind;
+  event.failure_kind = failure;
+  event.batch_id = motion_batch.job.spec.batch_id;
+  event.job_id = job_id;
+  event.message = message;
+  SYSTEMTIME at{};
+  GetLocalTime(&at);
+  std::wstring path, error;
+  if (motion::batch::write_alert(motion_batch.dirs, event, at, alert_seq, path, error))
+    note(L"motion batch: alert %hs: %ls", motion::batch::alert_kind_name(kind), path.c_str());
+  else
+    note(L"motion batch: alert %hs not written: %ls", motion::batch::alert_kind_name(kind), error.c_str());
+}
+// The remote view's and the replay's encoders give the GPU's encoder to the
+// takes: held while a batch records, given back while it stands by or waits.
+void batch_hold_encoding(bool held) {
+  if (motion_batch.encoding_held == held)
+    return;
+  motion_batch.encoding_held = held;
+  remote_stream.set_encoding_held(held);
+  note(held ? L"motion batch: remote and replay encoding held" : L"motion batch: remote and replay encoding restored");
+}
 void batch_count() {
   motion::batch::QueueItem ignored;
   std::size_t left = 0;
@@ -2743,19 +2791,32 @@ void batch_count() {
   motion_batch.known_left = left;
   motion_batch.counted_at = GetTickCount64();
 }
-void batch_end(const std::wstring& extra) {
+// A summary in the log, line by line: a batch no one watches shows no message box.
+void note_lines(const std::wstring& text) {
+  for (std::size_t start = 0; start < text.size();) {
+    const auto end = text.find(L'\n', start);
+    const auto line = text.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+    if (!line.empty())
+      note(L"motion batch: %ls", line.c_str());
+    if (end == std::wstring::npos)
+      break;
+    start = end + 1;
+  }
+}
+void batch_end(const std::wstring& extra, motion::batch::BatchEnd why) {
   if (motion_batch.summary_posted)
     return;
   motion_batch.summary_posted = true;
   motion_batch.active = false;
   motion_batch.cool_until = 0;
   motion_batch.have_current = false;
-  remote_stream.set_encoding_held(false);
-  note(L"motion batch: remote and replay encoding restored");
+  motion_batch.standby = false;
+  motion_batch.wait = {};
+  batch_hold_encoding(false);
   batch_count();
   const bool left = motion_batch.known_left > 0;
-  std::wstring text = L"運動控制批次結束。\n成功 " + std::to_wstring(motion_batch.ok_n) + L" 段，失敗 " +
-                      std::to_wstring(motion_batch.fail_n) + L" 段。";
+  std::wstring text = std::wstring(motion_batch.watch_mode ? L"運動控制常駐（Watch）結束。" : L"運動控制批次結束。") + L"\n成功 " +
+                      std::to_wstring(motion_batch.ok_n) + L" 段，失敗 " + std::to_wstring(motion_batch.fail_n) + L" 段。";
   if (!motion_batch.recovered.empty())
     text += L"\n" + motion_batch.recovered;
   if (!extra.empty())
@@ -2763,20 +2824,117 @@ void batch_end(const std::wstring& extra) {
   if (left)
     text += L"\n剩下的 " + std::to_wstring(motion_batch.known_left) + L" 段還留在 batch\\queue。";
   motion_batch.summary = text;
-  note(L"motion batch: finished, %u ok, %u failed", motion_batch.ok_n, motion_batch.fail_n);
-  batch_beat(motion::batch::ViewerState::idle);
+  note(L"motion batch: finished (%hs), %u ok, %u failed", motion::batch::batch_end_name(why), motion_batch.ok_n, motion_batch.fail_n);
+  batch_beat(batch_viewer_state());
   keep_awake(motion_take.active());
+  if (motion::batch::batch_stopped_alert(motion_batch.unattended, why, motion_batch.fail_n))
+    batch_alert(motion::batch::AlertKind::batch_stopped, motion_batch.last_kind, {}, text);
+  if (motion_batch.unattended) {
+    // No one to show it to: the log has it, and batch\alerts when it needs someone.
+    note_lines(text);
+    motion_batch.summary.clear();
+    return;
+  }
   if (!motion_batch.closing)
     PostMessageW(app.main, MotionBatchDone, 0, 0);
 }
-void batch_consumed(bool stop, const std::wstring& extra) {
+// The batch stops itself: batch\stop.flag, so that nothing starts it again
+// until someone has looked, a halted alert, and the end. The heartbeat then
+// says halted.
+void batch_halt(motion::batch::BatchStop stop, motion::FailureKind kind, const std::wstring& job_id, std::wstring why) {
+  if (why.find(L"stop.flag") == std::wstring::npos)
+    why += L"（已寫入 batch\\stop.flag）";
+  why += L"\n處理好之後刪掉 batch\\stop.flag，再開始批次。";
+  motion::batch::AlertEvent event;
+  event.failure_kind = kind;
+  event.batch_id = motion_batch.job.spec.batch_id;
+  event.job_id = job_id;
+  event.message = why;
+  SYSTEMTIME at{};
+  GetLocalTime(&at);
+  const auto written = motion::batch::write_halt(motion_batch.dirs, stop, event, at, alert_seq);
+  note(L"motion batch: halted (%hs, %hs); stop.flag %ls; alert %ls", motion::batch::halt_reason(stop), motion::failure_kind_name(kind),
+       written.flag ? L"written" : written.flag_error.c_str(), written.alert ? written.alert_path.c_str() : written.alert_error.c_str());
+  if (!written.flag)
+    why += L"\nbatch\\stop.flag 沒寫成：" + written.flag_error;
+  motion_batch.halted = true;
+  if (kind != motion::FailureKind::none)
+    motion_batch.last_kind = kind;
+  batch_end(why, motion::batch::BatchEnd::halted);
+}
+std::wstring batch_wait_words(motion::batch::BatchWait wait) {
+  switch (wait) {
+    case motion::batch::BatchWait::waiting_msfs:
+      return L"MSFS 不在了（或 MSFS 裡的 Polaris Cam 沒有回應；剛換新版的話 MSFS 要整個關掉重開），批次在等它回來；還沒開錄的工作留在 "
+             L"batch\\queue。"
+             L"MSFS 回來穩定 3 秒後自動續錄，等超過 2 小時就停止批次。";
+    case motion::batch::BatchWait::paused_minimized:
+      return L"MSFS 的視窗被最小化或隱藏了，已暫停批次（Cam 不會去動 MSFS 的視窗，也沒有再送鏡頭指令）。"
+             L"請還原 MSFS 視窗，還原 2 秒後自動續錄。";
+    case motion::batch::BatchWait::paused_locked:
+      return L"Windows 已鎖定，已暫停批次（鎖定時擷取不到畫面）。解鎖 2 秒後自動續錄。";
+    case motion::batch::BatchWait::none:
+      break;
+  }
+  return {};
+}
+std::wstring batch_resumed_words(motion::batch::BatchWait was) {
+  switch (was) {
+    case motion::batch::BatchWait::waiting_msfs:
+      return L"MSFS 已經回來，批次繼續錄 batch\\queue 的工作。";
+    case motion::batch::BatchWait::paused_minimized:
+      return L"MSFS 的視窗已還原，批次繼續。";
+    case motion::batch::BatchWait::paused_locked:
+      return L"Windows 已解鎖，批次繼續。";
+    case motion::batch::BatchWait::none:
+      break;
+  }
+  return L"批次繼續。";
+}
+// The wait's alert, unless the same was said within AlertRepeatMs and has not ended.
+void batch_wait_alert(const std::wstring& job_id, std::uint64_t now) {
+  const auto& wait = motion_batch.wait;
+  if (motion_batch.gate.due(wait.state, now))
+    batch_alert(motion::batch::alert_kind_of(wait.state), motion::batch::wait_failure_kind(wait.state, wait.reason), job_id,
+                batch_wait_words(wait.state));
+}
+// A wait began, or became another: the log, the alert, the heartbeat.
+void batch_waiting(const std::wstring& job_id, std::uint64_t now) {
+  const auto& wait = motion_batch.wait;
+  note(L"motion batch: %hs (%hs); the queue is left as it is, no camera is asked for", motion::batch::batch_wait_name(wait.state),
+       motion::failure_kind_name(motion::batch::wait_failure_kind(wait.state, wait.reason)));
+  batch_hold_encoding(false);
+  batch_wait_alert(job_id, now);
+  batch_beat();
+}
+// After a job's result (motion::batch::after_job): the next job after the gap,
+// a wait, the end, or a halt. The result is in done\ before any of them.
+void batch_after(const motion::batch::JobVerdict& verdict, motion::FailureKind kind, const std::wstring& job_id, const std::wstring& why) {
+  using motion::batch::AfterJob;
   motion_batch.have_current = false;
-  if (stop || motion_batch.abort) {
-    batch_end(extra.empty() && motion_batch.abort ? std::wstring(L"已取消。") : extra);
+  if (verdict.counted)
+    note(L"motion batch: %u failed in a row (the batch halts at %u)", motion_batch.breaker.consecutive, motion::batch::BreakerLimit);
+  if (verdict.after == AfterJob::halt) {
+    batch_halt(verdict.stop, kind, job_id, why.empty() ? std::wstring(motion::batch::batch_stop_words(verdict.stop)) : why);
+    return;
+  }
+  if (verdict.after == AfterJob::end || motion_batch.abort) {
+    const bool closing = motion_batch.closing || verdict.stop == motion::batch::BatchStop::closing;
+    batch_end(closing ? L"視窗關閉，批次已取消。" : L"已取消。",
+              closing ? motion::batch::BatchEnd::closing : motion::batch::BatchEnd::cancelled);
+    return;
+  }
+  const std::uint64_t now = GetTickCount64();
+  if (verdict.after == AfterJob::wait) {
+    // This job has its result already; the next one waits in queue\.
+    motion::batch::wait_enter(motion_batch.wait, verdict.wait, kind, now);
+    motion_batch.cool_until = 0;
+    motion_batch.looked_at = now;
+    batch_waiting(job_id, now);
     return;
   }
   // Whether anything is left is asked of the queue after the gap: Python may add a job.
-  motion_batch.cool_until = GetTickCount64() + motion::batch::BatchGapMs;
+  motion_batch.cool_until = now + motion::batch::BatchGapMs;
   batch_beat();
 }
 motion::batch::JobResult batch_result_base(const BatchJob& job) {
@@ -2788,7 +2946,7 @@ motion::batch::JobResult batch_result_base(const BatchJob& job) {
   return result;
 }
 // False: the result could not be stored (complete_job already tried again).
-// The batch then stops, with `why` in its summary: going on would leave Python
+// The batch then halts, with `why` in its summary: going on would leave Python
 // waiting for a job that has no result.
 bool batch_store(const BatchJob& job, const motion::batch::JobResult& result, std::wstring& why) {
   std::wstring error;
@@ -2798,7 +2956,10 @@ bool batch_store(const BatchJob& job, const motion::batch::JobResult& result, st
   why = L"「" + job.id + L"」的結果存不進 batch\\done（" + error + L"），批次已停止。請檢查資料夾權限或是否被別的程式鎖住。";
   return false;
 }
-void batch_refuse(const BatchJob& job, const std::wstring& why, bool stop, const std::wstring& extra, motion::FailureKind kind) {
+// A claimed job that does not get a take: its result (ok false), then what
+// follows (after_job: a bad job goes on, MSFS gone waits, ChasePlane, Frame
+// Generation and the disk halt; every one is counted by the breaker).
+void batch_refuse(const BatchJob& job, const std::wstring& why, motion::FailureKind kind, bool chaseplane = false) {
   auto result = batch_result_base(job);
   result.ok = false;
   result.cancelled = false;
@@ -2812,14 +2973,27 @@ void batch_refuse(const BatchJob& job, const std::wstring& why, bool stop, const
   const bool stored = batch_store(job, result, store_why);
   ++motion_batch.fail_n;
   note(L"motion batch: %ls refused (%hs): %ls", job.id.c_str(), motion::failure_kind_name(kind), why.c_str());
-  if (!stored)
-    batch_consumed(true, store_why);
-  else
-    batch_consumed(stop, extra);
+  const auto verdict = motion::batch::after_job(motion_batch.breaker, stored, motion_batch.closing, false, false, chaseplane, kind);
+  batch_after(verdict, kind, job.id, stored ? std::wstring() : store_why);
 }
 std::wstring batch_title() {
   if (!motion_batch.active)
     return {};
+  const wchar_t* name = motion_batch.watch_mode ? L"運動控制常駐" : L"運動控制批次";
+  wchar_t text[256];
+  if (!motion_batch.have_current && motion_batch.wait.state != motion::batch::BatchWait::none) {
+    const auto& wait = motion_batch.wait;
+    const unsigned minutes = static_cast<unsigned>((GetTickCount64() - wait.since) / 60000);
+    const wchar_t* what = wait.state == motion::batch::BatchWait::waiting_msfs       ? L"等 MSFS 連線"
+                          : wait.state == motion::batch::BatchWait::paused_minimized ? L"暫停，MSFS 視窗最小化了"
+                                                                                     : L"暫停，Windows 已鎖定";
+    std::swprintf(text, 256, L"%ls：%ls（%u 分）%ls", name, what, minutes, wait.clearing ? L"，恢復中" : L"");
+    return text;
+  }
+  if (!motion_batch.have_current && motion_batch.standby) {
+    std::swprintf(text, 256, L"%ls：待命，等 batch\\queue 的工作（成功 %u 段，失敗 %u 段）", name, motion_batch.ok_n, motion_batch.fail_n);
+    return text;
+  }
   // Taken so far and what the queue holds now: the total grows when Python adds a job.
   unsigned total = motion_batch.taken_n + static_cast<unsigned>(motion_batch.known_left);
   unsigned index = motion_batch.have_current ? motion_batch.taken_n : motion_batch.taken_n + 1;
@@ -2829,7 +3003,6 @@ std::wstring batch_title() {
     index = 1;
   if (index > total)
     index = total;
-  wchar_t text[256];
   if (motion_batch.have_current && motion_take.active()) {
     std::wstring detail = motion_take.progress();
     const auto mark = detail.find(L'：');
@@ -2839,13 +3012,13 @@ std::wstring batch_title() {
       detail = L"錄影中";
     // The job's path and look too, e.g. 運動控制批次 2/5 繞圈(frame)：錄影中 120 / 210.
     const std::wstring tag = motion_take.tag();
-    std::swprintf(text, 256, L"運動控制批次 %u/%u%ls%ls：%ls", index, total, tag.empty() ? L"" : L" ", tag.c_str(), detail.c_str());
+    std::swprintf(text, 256, L"%ls %u/%u%ls%ls：%ls", name, index, total, tag.empty() ? L"" : L" ", tag.c_str(), detail.c_str());
     return text;
   }
   if (motion_batch.cool_until)
-    std::swprintf(text, 256, L"運動控制批次 %u/%u：間隔", index, total);
+    std::swprintf(text, 256, L"%ls %u/%u：間隔", name, index, total);
   else
-    std::swprintf(text, 256, L"運動控制批次 %u/%u：準備", index, total);
+    std::swprintf(text, 256, L"%ls %u/%u：準備", name, index, total);
   return text;
 }
 // A queue job read with the run's base [motion]. Not parsed: why, in parse_error.
@@ -2864,50 +3037,41 @@ BatchJob batch_load(const std::wstring& id, const std::wstring& path) {
   }
   return job;
 }
-void batch_start_next() {
-  if (!motion_batch.active || motion_batch.summary_posted)
-    return;
-  if (motion_batch.abort) {
-    batch_end(L"已取消。");
-    return;
-  }
-  if (motion::batch::stop_requested(motion_batch.dirs)) {
-    batch_end(L"已依 stop.flag 停止。");
-    return;
-  }
-  // The queue as it is now, not as it was when the batch began.
-  motion::batch::QueueItem item;
-  std::size_t left = 0;
-  if (!motion::batch::next_queue_item(motion_batch.dirs.queue, motion_batch.seen, item, &left)) {
-    motion_batch.known_left = 0;
-    batch_end({});
-    return;
-  }
-  motion_batch.known_left = left;
+// The job a look found, now that the lock, MSFS and its window are right:
+// claimed (queue\ to running\), read, checked, and its take started.
+void batch_claim(const motion::batch::QueueItem& item, std::size_t left) {
   const auto* link = app.link.get();
-  if (!link || !bridge_present(GetTickCount64())) {
-    motion_batch.last_kind = motion::FailureKind::bridge_gone;  // what the heartbeat says stopped it
-    batch_end(L"還沒接上 MSFS，批次停下。");
+  if (!link) {
+    // The look saw the bridge; without the shared block there is none: wait, the job stays queued.
+    const auto now = GetTickCount64();
+    motion::batch::wait_enter(motion_batch.wait, motion::batch::BatchWait::waiting_msfs, motion::FailureKind::bridge_gone, now);
+    batch_waiting(item.id, now);
     return;
   }
   motion_batch.seen.insert(item.id);
   std::wstring error;
   if (!motion::batch::claim_next(motion_batch.dirs, item.id, error)) {
     if (error == L"stop.flag") {
-      batch_end(L"已依 stop.flag 停止。");
+      batch_end(L"已依 stop.flag 停止。", motion::batch::BatchEnd::stop_flag);
       return;
     }
     if (GetFileAttributesW(item.path.c_str()) == INVALID_FILE_ATTRIBUTES) {
       // Python took it back between the look and the claim: not a failure.
       note(L"motion batch: %ls left the queue before it was claimed", item.id.c_str());
       motion_batch.known_left = left - 1;
-      motion_batch.cool_until = 0;
+      motion_batch.looked_at = 0;
       return;
     }
     note(L"motion batch: %ls not claimed: %ls", item.id.c_str(), error.c_str());
     ++motion_batch.taken_n;
     ++motion_batch.fail_n;
     motion_batch.known_left = left - 1;
+    // No result for Python, but a job this window could not take: counted.
+    if (motion_batch.breaker.failed()) {
+      batch_halt(motion::batch::BatchStop::breaker, motion::FailureKind::unknown, item.id,
+                 motion::batch::batch_stop_words(motion::batch::BatchStop::breaker));
+      return;
+    }
     motion_batch.cool_until = GetTickCount64() + motion::batch::BatchGapMs;
     return;
   }
@@ -2915,36 +3079,19 @@ void batch_start_next() {
   motion_batch.known_left = left - 1;
   motion_batch.job = batch_load(item.id, motion_batch.dirs.running + L"\\" + item.id + L".ini");
   motion_batch.have_current = true;
+  batch_hold_encoding(true);
   const auto& job = motion_batch.job;
   if (!job.parsed) {
-    batch_refuse(job, L"工作檔格式錯誤，沒有開錄：" + (job.parse_error.empty() ? std::wstring(L"讀不懂。") : job.parse_error), false, {},
+    batch_refuse(job, L"工作檔格式錯誤，沒有開錄：" + (job.parse_error.empty() ? std::wstring(L"讀不懂。") : job.parse_error),
                  motion::FailureKind::bad_job);
     return;
   }
-  // Before a job: what the next one would meet too stops the batch here, with
-  // the job ended so and no camera asked for. Round two waits instead.
-  if (session_watch.locked) {
-    batch_refuse(job, L"Windows 已鎖定（WTS_SESSION_LOCK），這一段沒有開錄。", true,
-                 motion::batch::batch_stop_words(motion::batch::BatchStop::session_locked), motion::FailureKind::session_locked);
-    return;
-  }
-  // The game window, read only: a minimised MSFS is never restored or touched.
-  const auto window = motion::game_window_state(link->status.pid);
-  if (window.hidden()) {
-    note(L"motion batch: %ls: the game window is minimised %d, cloaked %d, 0 in size %d", job.id.c_str(), window.minimized ? 1 : 0,
-         window.cloaked ? 1 : 0, window.zero_size ? 1 : 0);
-    batch_refuse(job, motion::game_window_words(window) + L"這一段沒有開錄，也沒有向 MSFS 要鏡頭。還原 MSFS 的視窗後再開始批次。", true,
-                 motion::batch::batch_stop_words(motion::batch::BatchStop::window_minimized), motion::FailureKind::window_minimized);
-    return;
-  }
+  // Windows' lock, MSFS and its window were looked at just before the claim
+  // (batch_look); what is left is the job's own and the disk's.
   std::uint64_t free_bytes = 0;
   if (motion::batch::free_disk_bytes(motion_batch.folder, free_bytes) && motion::batch::disk_low(free_bytes)) {
-    std::wstring flag_error;
-    const bool flagged = motion::batch::write_stop_flag(motion_batch.dirs, "disk_low", flag_error);
-    note(L"motion batch: %ls: %.1f GiB free on the output disk; stop.flag %ls", job.id.c_str(),
-         static_cast<double>(free_bytes) / (1024.0 * 1024 * 1024), flagged ? L"written" : flag_error.c_str());
-    batch_refuse(job, motion::batch::disk_low_words(free_bytes, motion_batch.folder), true,
-                 motion::batch::batch_stop_words(motion::batch::BatchStop::disk_low), motion::FailureKind::disk_low);
+    note(L"motion batch: %ls: %.1f GiB free on the output disk", job.id.c_str(), static_cast<double>(free_bytes) / (1024.0 * 1024 * 1024));
+    batch_refuse(job, motion::batch::disk_low_words(free_bytes, motion_batch.folder), motion::FailureKind::disk_low);
     return;
   }
   motion::TakeSettings take;
@@ -2953,23 +3100,35 @@ void batch_start_next() {
   if (!batch_prepare(job.motion, take, read, why)) {
     if (read.unknown_path)
       note(L"motion batch: %ls not started: path=%ls is not known", job.id.c_str(), read.path.c_str());
-    batch_refuse(job, why, false, {}, motion::FailureKind::bad_job);
+    batch_refuse(job, why, motion::FailureKind::bad_job);
     return;
   }
   note(L"motion batch: camera add-ons: %ls", take.camera_addons.empty() ? L"none found" : take.camera_addons.c_str());
   if (!take.camera_addons.empty()) {
-    batch_refuse(job, L"偵測到 " + take.camera_addons + L"，不能開始錄製。\n\n" + motion::ChasePlaneHelp, true,
-                 motion::batch::batch_stop_words(motion::batch::BatchStop::chaseplane), motion::FailureKind::addon_blocked);
+    batch_refuse(job, L"偵測到 " + take.camera_addons + L"，不能開始錄製。\n\n" + motion::ChasePlaneHelp,
+                 motion::FailureKind::addon_blocked, true);
     return;
   }
   if (motion::frame_generation_on(take.simulator)) {
     const auto value = widen(take.simulator.frame_generation.c_str(), take.simulator.frame_generation.size());
-    batch_refuse(job,
-                 L"畫格生成（Frame Generation）還開著，不能開始錄製。\n\nMSFS 的設定檔寫 FrameGeneration " + value +
-                     L"。\n請先到遊戲「設定 > 一般 > 圖形」關掉 NVIDIA DLSS Frame Generation／FSR Frame Generation，存檔後再試。\n\n設定檔：\n" +
-                     take.simulator_settings_path,
-                 true, motion::batch::batch_stop_words(motion::batch::BatchStop::frame_generation), motion::FailureKind::frame_generation);
+    batch_refuse(
+        job,
+        L"畫格生成（Frame Generation）還開著，不能開始錄製。\n\nMSFS 的設定檔寫 FrameGeneration " + value +
+            L"。\n請先到遊戲「設定 > 一般 > 圖形」關掉 NVIDIA DLSS Frame Generation／FSR Frame Generation，存檔後再試。\n\n設定檔：\n" +
+            take.simulator_settings_path,
+        motion::FailureKind::frame_generation);
     return;
+  }
+  // No one to ask: an unreadable UserCfg.opt leaves Frame Generation unchecked.
+  // Said once for each usercfg= (the log and an alert), and the batch goes on.
+  const std::wstring usercfg = job.motion.get(L"usercfg");
+  if (!take.simulator.found && motion_batch.unattended && motion_batch.usercfg_said.insert(usercfg).second) {
+    note(L"motion batch: %ls: MSFS's UserCfg.opt not found (usercfg=%ls); Frame Generation is not checked, the batch goes on",
+         job.id.c_str(), usercfg.c_str());
+    batch_alert(motion::batch::AlertKind::usercfg_missing, motion::FailureKind::none, job.id,
+                L"找不到 MSFS 的設定檔（UserCfg.opt），沒辦法確認畫格生成（Frame Generation）已經關閉；批次照常繼續。"
+                L"請確認遊戲「設定 > 一般 > 圖形」的 Frame Generation 是關的（DLSS 超解析度可以開），HDR 也要關。" +
+                    (usercfg.empty() ? std::wstring() : L"\n[motion] usercfg：" + usercfg));
   }
   take.process = link->status.pid;
   take.adapter = link->status.adapter;
@@ -2981,16 +3140,93 @@ void batch_start_next() {
   motion_batch.started_at = motion::batch::local_iso8601();
   motion::FailureKind refused = motion::FailureKind::none;
   if (!motion_take.start(motion_link.get(), take, why, &refused)) {
-    // A take that cannot be planned is this job's; anything else (no link,
-    // no motion control in MSFS, a take still recording) is every job's.
-    const bool broken = refused != motion::FailureKind::bad_job;
-    batch_refuse(job, L"沒有開始：" + why, broken, broken ? L"和 MSFS 的運動控制連不上，批次停下。" : L"", refused);
+    // A take that cannot be planned is this job's (bad_job, the next goes on);
+    // no motion link from MSFS (bridge_gone) ends this job and the next waits for MSFS.
+    batch_refuse(job, L"沒有開始：" + why, refused == motion::FailureKind::none ? motion::FailureKind::unknown : refused);
     return;
   }
   batch_beat(motion::batch::ViewerState::recording);
   note(L"motion batch: job %u (%u known) %ls started, path=%hs", motion_batch.taken_n,
        motion_batch.taken_n + static_cast<unsigned>(motion_batch.known_left), job.id.c_str(),
        take.kind == motion::path_orbit ? "orbit" : take.kind == motion::path_curve ? "curve" : take.marks ? "marks" : "mount");
+}
+// MSFS as a take needs it: Polaris Cam's bridge (bridge_present) and its
+// motion control (the motion block's heartbeat, of this version), as
+// 記下起點 asks. Not ready: the next job waits for MSFS and stays queued.
+bool motion_ready(std::uint64_t now) {
+  if (!app.link.get() || !bridge_present(now))
+    return false;
+  if (!motion_link.get())
+    motion_link.open();
+  const auto* block = motion_link.get();
+  return block && fresh_heartbeat(block->bridge_heartbeat_ms, now, 4000) && block->status.version == motion::MotionVersion;
+}
+// Between two jobs (after the gap, then every WaitPollMs while it waits or
+// stands by): stop.flag, the queue as it is now, and what the next job would
+// wait for. Nothing is claimed until Windows' lock, MSFS and its window are
+// right; a minimised MSFS is only looked at, never restored or touched.
+void batch_look(std::uint64_t now) {
+  using motion::batch::LookAction;
+  using motion::batch::WaitStep;
+  if (!motion_batch.active || motion_batch.summary_posted)
+    return;
+  if (motion_batch.abort) {
+    batch_end(L"已取消。", motion::batch::BatchEnd::cancelled);
+    return;
+  }
+  motion_batch.looked_at = now;
+  const auto inputs = [now] {
+    motion::batch::WaitInputs in;
+    in.locked = session_watch.locked;
+    in.bridge = motion_ready(now);
+    in.window_hidden = in.bridge && motion::game_window_state(app.link.get()->status.pid).hidden();
+    return in;
+  };
+  const auto was = motion_batch.wait.state;
+  const auto look =
+      motion::batch::look_between_jobs(motion_batch.dirs, motion_batch.seen, motion_batch.watch_mode, motion_batch.wait, inputs, now);
+  switch (look.action) {
+    case LookAction::stop_flag:
+      batch_end(L"已依 stop.flag 停止。", motion::batch::BatchEnd::stop_flag);
+      return;
+    case LookAction::queue_empty:
+      motion_batch.known_left = 0;
+      batch_end({}, motion::batch::BatchEnd::queue_empty);
+      return;
+    case LookAction::standby:
+      motion_batch.known_left = 0;
+      if (!motion_batch.standby) {
+        motion_batch.standby = true;
+        note(L"motion batch: Watch: batch\\queue is empty, standing by");
+        batch_hold_encoding(false);
+        batch_beat();
+      }
+      return;
+    case LookAction::timed_out:
+      note(L"motion batch: MSFS not back within %u minutes", static_cast<unsigned>(motion::batch::MsfsWaitLimitMs / 60000));
+      motion_batch.last_kind = motion::batch::wait_failure_kind(motion_batch.wait.state, motion_batch.wait.reason);
+      batch_end(motion::batch::batch_stop_words(motion::batch::BatchStop::waited_too_long), motion::batch::BatchEnd::waited_too_long);
+      return;
+    case LookAction::wait:
+      motion_batch.standby = false;
+      motion_batch.known_left = look.left;
+      if (look.step == WaitStep::entered || look.step == WaitStep::changed)
+        batch_waiting(look.item.id, now);
+      else
+        batch_wait_alert(look.item.id, now);  // the same wait, said again after AlertRepeatMs
+      return;
+    case LookAction::claim:
+      break;
+  }
+  motion_batch.standby = false;
+  if (look.step == WaitStep::resumed)
+    note(L"motion batch: %hs is over (right again for %u ms), the batch goes on", motion::batch::batch_wait_name(was),
+         motion::batch::wait_settle_ms(was));
+  // A wait that was said is over: said once, whether it ended here or while nothing was queued.
+  const auto said = motion_batch.gate.said;
+  if (motion_batch.gate.recovered())
+    batch_alert(motion::batch::AlertKind::resumed, motion::FailureKind::none, look.item.id, batch_resumed_words(said));
+  batch_claim(look.item, look.left);
 }
 void batch_on_take_done() {
   if (!motion_batch.have_current)
@@ -3026,28 +3262,15 @@ void batch_on_take_done() {
   std::wstring store_why;
   const bool stored = batch_store(job, result, store_why);
   // The take's flag says whether ChasePlane was found (found(), not a leftover);
-  // its failure_kind whether the next job would fail the same way.
-  const auto stop = motion::batch::batch_stop_after_take(stored, motion_batch.closing, motion_batch.abort || out.cancelled, out.ok,
-                                                         out.chaseplane_blocked, result.failure_kind);
-  switch (stop) {
-    case motion::batch::BatchStop::go_on:
-      batch_consumed(false, {});
-      break;
-    case motion::batch::BatchStop::not_stored:
-      batch_consumed(true, store_why);
-      break;
-    case motion::batch::BatchStop::disk_low: {
-      std::wstring flag_error;
-      const bool flagged = motion::batch::write_stop_flag(motion_batch.dirs, "disk_low", flag_error);
-      note(L"motion batch: %ls: the output disk is low; stop.flag %ls", job.id.c_str(), flagged ? L"written" : flag_error.c_str());
-      batch_consumed(true, motion::batch::batch_stop_words(stop));
-      break;
-    }
-    default:
-      note(L"motion batch: %ls: batch stopped (%hs)", job.id.c_str(), motion::failure_kind_name(result.failure_kind));
-      batch_consumed(true, motion::batch::batch_stop_words(stop));
-      break;
-  }
+  // its failure_kind whether the next job waits, goes on, or the batch halts.
+  // The result is in done\ (ok false) before any wait: a take is never picked
+  // up half way.
+  const auto verdict = motion::batch::after_job(motion_batch.breaker, stored, motion_batch.closing, motion_batch.abort || out.cancelled,
+                                                out.ok, out.chaseplane_blocked, result.failure_kind);
+  if (verdict.after == motion::batch::AfterJob::halt)
+    note(L"motion batch: %ls: the batch halts (%hs)", job.id.c_str(), motion::failure_kind_name(result.failure_kind));
+  const std::wstring id = job.id;
+  batch_after(verdict, result.failure_kind, id, stored ? std::wstring() : store_why);
 }
 void batch_tick(std::uint64_t now) {
   if (!motion_batch.active || motion_batch.summary_posted)
@@ -3060,13 +3283,20 @@ void batch_tick(std::uint64_t now) {
   if (motion_batch.have_current || motion_take.active() || motion_take.result_waiting())
     return;
   if (motion_batch.abort) {
-    batch_end(L"已取消。");
+    batch_end(L"已取消。", motion::batch::BatchEnd::cancelled);
     return;
   }
-  if (motion_batch.cool_until && now < motion_batch.cool_until)
+  if (motion_batch.cool_until) {
+    if (now < motion_batch.cool_until)
+      return;
+    motion_batch.cool_until = 0;
+    batch_look(now);
     return;
-  motion_batch.cool_until = 0;
-  batch_start_next();
+  }
+  // Standing by or waiting: looked at again every WaitPollMs.
+  if (motion_batch.looked_at && now - motion_batch.looked_at < motion::batch::WaitPollMs)
+    return;
+  batch_look(now);
 }
 // The window is closing while a batch runs: the take that is recording is
 // cancelled and waited for (it gives the simulator its camera back), and its job
@@ -3104,7 +3334,23 @@ void batch_close() {
     ++motion_batch.fail_n;
     motion_batch.have_current = false;
   }
-  batch_end(L"視窗關閉，批次已取消。");
+  batch_end(L"視窗關閉，批次已取消。", motion::batch::BatchEnd::closing);
+}
+// What has to be so before a batch or Watch, from MSFS's settings file.
+std::wstring batch_checklist(const motion::SimulatorSettings& simulator) {
+  const bool hdr = simulator.hdr == "1";
+  std::wstring text = L"\n開始前請確認：\n";
+  text += L"1. 別的鏡頭外掛：沒有偵測到 ChasePlane（偵測到時會停下）。\n";
+  text += L"2. 畫格生成（Frame Generation）：";
+  text += !simulator.found ? L"找不到 MSFS 的設定檔，請自己確認是關的。" : L"設定檔寫的是關閉（開著時會停下）。";
+  text += L"（DLSS 超解析度可以開。）\n";
+  text += L"3. HDR 要關：";
+  text += !simulator.found ? L"請自己確認。\n" : hdr ? L"【還開著】設定檔寫 HDR10 1，擷取到的顏色會不對。\n" : L"設定檔寫的是關閉。\n";
+  text += L"4. 遊戲介面藏起來，頭部追蹤關掉，飛機停好，MSFS 視窗不要最小化。\n";
+  text +=
+      L"MSFS 不在、視窗最小化或 Windows 鎖定時會暫停等待，工作留在 batch\\queue，恢復後自動續錄；"
+      L"連續 3 段失敗、偵測到 ChasePlane、畫格生成開著或磁碟不足時會停下並寫入 batch\\stop.flag。\n";
+  return text;
 }
 bool batch_confirm(const std::vector<BatchJob>& jobs, const motion::SimulatorSettings& simulator, const std::wstring& path) {
   const bool hdr = simulator.hdr == "1";
@@ -3123,14 +3369,7 @@ bool batch_confirm(const std::vector<BatchJob>& jobs, const motion::SimulatorSet
   if (jobs.size() > shown)
     text += L"…共 " + std::to_wstring(jobs.size()) + L" 段\n";
   text += L"批次進行中 batch\\queue 新加入的工作也會接著錄。\n";
-  text += L"\n開始前請確認：\n";
-  text += L"1. 別的鏡頭外掛：沒有偵測到 ChasePlane（偵測到時這一批會停）。\n";
-  text += L"2. 畫格生成（Frame Generation）：";
-  text += !simulator.found ? L"找不到 MSFS 的設定檔，請自己確認是關的。" : L"設定檔寫的是關閉（開著時這一批會停）。";
-  text += L"（DLSS 超解析度可以開。）\n";
-  text += L"3. HDR 要關：";
-  text += !simulator.found ? L"請自己確認。\n" : hdr ? L"【還開著】設定檔寫 HDR10 1，擷取到的顏色會不對。\n" : L"設定檔寫的是關閉。\n";
-  text += L"4. 遊戲介面藏起來，頭部追蹤關掉，飛機停好，MSFS 視窗不要最小化。\n";
+  text += batch_checklist(simulator);
   text += L"每段錄完會先把鏡頭還給 MSFS，等約一秒再錄下一段。\n";
   if (!path.empty())
     text += L"\n設定檔：" + path + L"\n";
@@ -3152,17 +3391,90 @@ bool batch_confirm_unverified(const std::wstring& usercfg) {
   text += L"\n確定已經關閉，要開始這一批嗎？（按「否」取消整批）";
   return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制批次", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
 }
+// Watch's one question, before it starts; after it, no message box at all.
+bool watch_confirm(std::size_t queued, bool connected, const motion::SimulatorSettings& simulator, const std::wstring& path) {
+  const bool hdr = simulator.hdr == "1";
+  std::wstring text =
+      L"常駐等待批次佇列（Watch）：開始後這個視窗會一直看著 batch\\queue，有工作就錄，沒有就待命；"
+      L"之後不會再跳出任何詢問或訊息，結果寫在 batch\\done，需要人處理時寫在 batch\\alerts。\n\n";
+  text += L"目前佇列裡有 " + std::to_wstring(queued) + L" 段。\n";
+  if (!connected)
+    text += L"MSFS 還沒連上：有工作時會等它連上（最多 2 小時）。\n";
+  text += batch_checklist(simulator);
+  text += L"\n停止：再點一次這個選單，或寫入 batch\\stop.flag。\n";
+  if (!path.empty())
+    text += L"\n設定檔：" + path + L"\n";
+  const bool warn = hdr || !simulator.found;
+  text += warn ? L"\n還有沒確認的項目。仍然要開始常駐等待嗎？" : L"\n要開始常駐等待嗎？";
+  return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制常駐（Watch）",
+                     MB_YESNO | (warn ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+}
+// A run's folders, base [motion] and the jobs a crashed run left in running\,
+// before anything starts. False: why (motion_batch is then not active).
+bool batch_open(bool watch, bool unattended, std::wstring& why) {
+  const auto folder = motion_folder();
+  if (folder.empty()) {
+    why = L"找不到運動控制的資料夾。";
+    return false;
+  }
+  motion_batch = {};
+  motion_batch.folder = folder;
+  motion_batch.dirs = motion::batch::batch_dirs(folder);
+  motion_batch.watch_mode = watch;
+  motion_batch.unattended = unattended;
+  if (!motion::batch::ensure_dirs(motion_batch.dirs)) {
+    why = L"批次資料夾建不起來：\n" + motion_batch.dirs.root;
+    return false;
+  }
+  std::wstring error;
+  if (!motion::batch::load_base_motion(ini_path(), motion_batch.base, error)) {
+    why = error.empty() ? L"polaris-cam.ini 的 [motion] 讀不了。" : error;
+    return false;
+  }
+  // A job a closed or crashed window left in running\ is ended first, so Python
+  // gets a result for it instead of waiting for ever.
+  const auto recovered = motion::batch::recover_running(motion_batch.dirs, motion::batch::local_iso8601());
+  for (const auto& id : recovered.ids)
+    note(L"motion batch: %ls was left in running from a run that did not finish; ended as cancelled", id.c_str());
+  if (!recovered.failed.empty()) {
+    std::wstring list;
+    for (const auto& id : recovered.failed)
+      list += L"\n" + id;
+    why = L"batch\\running 裡有上次沒有正常結束的工作，搬不到 batch\\done，批次不開始：" + list +
+          L"\n\n請確認沒有別的程式開著這些檔案後再試。";
+    return false;
+  }
+  if (!recovered.ids.empty())
+    motion_batch.recovered = L"上次沒有正常結束的 " + std::to_wstring(recovered.ids.size()) + L" 段已收尾（cancelled）。";
+  return true;
+}
+// The run batch_open made begins; from here the window's timer drives it.
+void batch_go(std::size_t queued) {
+  motion_batch.active = true;
+  motion_batch.known_left = queued;
+  note(L"motion batch: %ls, %u job(s) queued%ls", motion_batch.watch_mode ? L"Watch" : L"batch", static_cast<unsigned>(queued),
+       motion_batch.unattended ? L", unattended (no message box)" : L"");
+  batch_hold_encoding(true);
+  keep_awake(true);
+  batch_beat(motion::batch::ViewerState::starting);
+  batch_look(GetTickCount64());
+}
+// The menu item again (batch or Watch): the take that records is cancelled,
+// and nothing else starts.
+void batch_stop_command() {
+  motion_batch.abort = true;
+  note(L"motion batch: stop requested");
+  if (motion_take.active())
+    motion_take.cancel();
+  else if (!motion_batch.have_current && !motion_take.result_waiting())
+    batch_end(L"已取消。", motion::batch::BatchEnd::cancelled);
+  if (!motion_batch.summary_posted)
+    batch_beat(motion::batch::ViewerState::stopping);
+}
 bool motion_mark_busy();
 void motion_batch_command() {
   if (motion_batch.active) {
-    motion_batch.abort = true;
-    note(L"motion batch: stop requested");
-    if (motion_take.active())
-      motion_take.cancel();
-    else if (!motion_batch.have_current && !motion_take.result_waiting())
-      batch_end(L"已取消。");
-    if (!motion_batch.summary_posted)
-      batch_beat(motion::batch::ViewerState::stopping);
+    batch_stop_command();
     return;
   }
   // 記下起點 / 記下終點 owns the motion link until it finishes. The mark state
@@ -3178,49 +3490,20 @@ void motion_batch_command() {
     motion_message(L"還沒接上 MSFS：先開 MSFS、進到飛行畫面，等這個視窗顯示已連線再試。");
     return;
   }
-  const auto folder = motion_folder();
-  if (folder.empty()) {
-    motion_message(L"找不到運動控制的資料夾。");
-    return;
-  }
-  motion_batch = {};
-  motion_batch.folder = folder;
-  motion_batch.dirs = motion::batch::batch_dirs(folder);
-  if (!motion::batch::ensure_dirs(motion_batch.dirs)) {
-    motion_message(L"批次資料夾建不起來：\n" + motion_batch.dirs.root);
+  std::wstring why;
+  if (!batch_open(false, false, why)) {
     motion_batch = {};
+    motion_message(why);
     return;
   }
-  std::wstring error;
-  if (!motion::batch::load_base_motion(ini_path(), motion_batch.base, error)) {
-    motion_message(error.empty() ? L"polaris-cam.ini 的 [motion] 讀不了。" : error);
-    motion_batch = {};
-    return;
-  }
-  // A job a closed or crashed window left in running\ is ended first, so Python
-  // gets a result for it instead of waiting for ever.
-  const auto recovered = motion::batch::recover_running(motion_batch.dirs, motion::batch::local_iso8601());
-  for (const auto& id : recovered.ids)
-    note(L"motion batch: %ls was left in running from a run that did not finish; ended as cancelled", id.c_str());
-  if (!recovered.failed.empty()) {
-    std::wstring list;
-    for (const auto& id : recovered.failed)
-      list += L"\n" + id;
-    motion_message(L"batch\\running 裡有上次沒有正常結束的工作，搬不到 batch\\done，批次不開始：" + list +
-                   L"\n\n請確認沒有別的程式開著這些檔案後再試。");
-    motion_batch = {};
-    return;
-  }
-  if (!recovered.ids.empty())
-    motion_batch.recovered = L"上次沒有正常結束的 " + std::to_wstring(recovered.ids.size()) + L" 段已收尾（cancelled）。";
   // The queue as it is now, for the confirmation. Each job is read again when its turn comes.
   std::vector<BatchJob> preview;
   for (const auto& item : motion::batch::scan_queue(motion_batch.dirs.queue))
     preview.push_back(batch_load(item.id, item.path));
   if (preview.empty()) {
-    motion_message(L"batch\\queue 裡沒有待錄的工作。" + (motion_batch.recovered.empty() ? std::wstring() : L"\n" + motion_batch.recovered),
-                   MB_ICONINFORMATION);
+    const std::wstring recovered = motion_batch.recovered;
     motion_batch = {};
+    motion_message(L"batch\\queue 裡沒有待錄的工作。" + (recovered.empty() ? std::wstring() : L"\n" + recovered), MB_ICONINFORMATION);
     return;
   }
   bool ask = false;
@@ -3256,13 +3539,136 @@ void motion_batch_command() {
       break;
     }
   }
-  motion_batch.active = true;
-  motion_batch.known_left = preview.size();
-  remote_stream.set_encoding_held(true);
-  note(L"motion batch: %u job(s) queued, remote and replay encoding held", static_cast<unsigned>(preview.size()));
-  keep_awake(true);
-  batch_beat(motion::batch::ViewerState::starting);
-  batch_start_next();
+  batch_go(preview.size());
+}
+// 常駐等待批次佇列（Watch）: one question, then no message box until it is
+// stopped (this item again, or stop.flag). An empty queue is standby.
+void motion_watch_command() {
+  if (motion_batch.active) {
+    if (motion_batch.watch_mode) {
+      batch_stop_command();
+      return;
+    }
+    motion_message(L"批次佇列正在跑。要常駐等待，請等這一批結束（或先再點一次批次選單停掉它）再開 Watch。");
+    return;
+  }
+  if (motion_mark_busy())
+    return;
+  if (motion_take.active()) {
+    motion_message(L"正在錄影，錄完再開常駐等待。");
+    return;
+  }
+  std::wstring why;
+  if (!batch_open(true, false, why)) {
+    motion_batch = {};
+    motion_message(why);
+    return;
+  }
+  const auto items = motion::batch::scan_queue(motion_batch.dirs.queue);
+  std::wstring usercfg = motion_batch.base.get(L"usercfg");
+  if (!items.empty()) {
+    const auto first = batch_load(items.front().id, items.front().path);
+    if (first.parsed)
+      usercfg = first.motion.get(L"usercfg");
+  }
+  std::wstring settings_path;
+  const auto simulator = simulator_settings_in(usercfg, settings_path);
+  const auto* link = app.link.get();
+  if (!watch_confirm(items.size(), link && bridge_present(GetTickCount64()), simulator, settings_path)) {
+    note(L"motion batch: Watch not started: the question was answered no");
+    motion_batch = {};
+    return;
+  }
+  motion_batch.unattended = true;  // from here on, nothing is asked and no message box is shown
+  batch_go(items.size());
+}
+// --batch, --watch (from the command line, or a second start's WM_COPYDATA)
+// and batch\start.flag: no question and no message box; what went wrong goes
+// to the log, and to batch\alerts when the folder is there.
+void batch_launch(motion::batch::Launch launch, const wchar_t* from) {
+  const bool watch = launch == motion::batch::Launch::watch;
+  std::wstring why;
+  if (!batch_open(watch, true, why)) {
+    note(L"motion batch: %ls from %ls not started: %ls", motion::batch::launch_name(launch), from, why.c_str());
+    batch_alert(motion::batch::AlertKind::batch_stopped, motion::FailureKind::none, {}, L"無人值守批次沒有開始：" + why);
+    motion_batch = {};
+    return;
+  }
+  if (motion::batch::stop_requested(motion_batch.dirs)) {
+    // Left by a halt, or by the scheduler: nothing starts until someone deletes it.
+    note(L"motion batch: %ls from %ls not started: batch\\stop.flag is there", motion::batch::launch_name(launch), from);
+    batch_alert(motion::batch::AlertKind::batch_stopped, motion::FailureKind::none, {},
+                L"batch\\stop.flag 還在，無人值守批次沒有開始。確認上次停下的原因後刪掉 stop.flag 再試。");
+    motion_batch = {};
+    return;
+  }
+  const std::size_t queued = motion::batch::scan_queue(motion_batch.dirs.queue).size();
+  if (!watch && !queued) {
+    note(L"motion batch: batch from %ls: batch\\queue is empty, nothing to do", from);
+    motion_batch = {};
+    return;
+  }
+  note(L"motion batch: %ls from %ls", motion::batch::launch_name(launch), from);
+  batch_go(queued);
+}
+// Asked for from outside; started once the window is idle (batch_trigger_tick).
+motion::batch::Launch batch_pending = motion::batch::Launch::none;
+const wchar_t* batch_pending_from = L"";
+void batch_request(motion::batch::Launch launch, const wchar_t* from) {
+  using motion::batch::Launch;
+  if (launch == Launch::none)
+    return;
+  if (motion_batch.active && !motion_batch.summary_posted) {
+    if (launch == Launch::watch && !motion_batch.watch_mode) {
+      // The batch that runs becomes Watch: an empty queue is standby from now on.
+      motion_batch.watch_mode = true;
+      motion_batch.unattended = true;
+      note(L"motion batch: %ls: the batch that runs goes on as Watch", from);
+      batch_beat();
+    } else {
+      note(L"motion batch: %ls: a %ls is running already", from, motion_batch.watch_mode ? L"Watch" : L"batch");
+    }
+    return;
+  }
+  if (batch_pending != Launch::watch)
+    batch_pending = launch;
+  batch_pending_from = from;
+  note(L"motion batch: %ls asks for %ls; it starts when the window is idle", from, motion::batch::launch_name(launch));
+}
+// While nothing runs: a launch asked for, or batch\start.flag (looked at every
+// WaitPollMs, read only; the folder from motion_folder, which never writes
+// polaris-cam.ini). Not while a message box of the window's own is open (it
+// disables the window), nor while a batch's summary waits to be shown.
+void batch_trigger_tick(std::uint64_t now) {
+  if (motion_batch.active || motion_take.active() || motion_take.result_waiting() || motion_mark_busy())
+    return;
+  if (!motion_batch.summary.empty() || !IsWindowEnabled(app.main))
+    return;
+  if (batch_pending != motion::batch::Launch::none) {
+    const auto launch = batch_pending;
+    batch_pending = motion::batch::Launch::none;
+    batch_launch(launch, batch_pending_from);
+    return;
+  }
+  static std::uint64_t looked = 0;
+  if (looked && now - looked < motion::batch::WaitPollMs)
+    return;
+  looked = now;
+  const auto folder = motion_folder();
+  if (folder.empty())
+    return;
+  motion::batch::StartFlag flag;
+  static motion::batch::StartFlagLook said = motion::batch::StartFlagLook::none;
+  const auto found = motion::batch::take_start_flag(motion::batch::batch_dirs(folder), flag);
+  if (found != said && (found == motion::batch::StartFlagLook::blocked || found == motion::batch::StartFlagLook::held))
+    note(found == motion::batch::StartFlagLook::blocked ? L"motion batch: start.flag waits: batch\\stop.flag is there"
+                                                        : L"motion batch: start.flag is held open by its writer; looked at again");
+  said = found;
+  if (found != motion::batch::StartFlagLook::taken)
+    return;
+  if (!flag.known)
+    note(L"motion batch: start.flag says \"%ls\"; read as batch", flag.words.c_str());
+  batch_launch(flag.launch, L"start.flag");
 }
 // --- the path's ends from the simulator's own view -----------------------------------
 // 記下起點 and 記下終點: the user frames each end in MSFS with a camera of
@@ -3333,7 +3739,7 @@ unsigned motion_key_count() {
 void motion_mark_command(unsigned which) {
   auto& m = motion_mark;
   if (motion_batch.active) {
-    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    motion_message(L"批次佇列（或常駐 Watch）還在跑，先等它結束或再點一次批次／Watch 選單停掉。");
     return;
   }
   if (motion_take.active()) {
@@ -3592,7 +3998,7 @@ void motion_orbit_look_refresh() {
 }
 void motion_orbit_look_command(UINT id) {
   if (motion_batch.active) {
-    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    motion_message(L"批次佇列（或常駐 Watch）還在跑，先等它結束或再點一次批次／Watch 選單停掉。");
     return;
   }
   const wchar_t* value = id == IdMotionOrbitCenter ? L"center" : id == IdMotionOrbitFixed ? L"fixed" : L"frame";
@@ -3614,7 +4020,7 @@ void motion_curve_look_refresh() {
 }
 void motion_curve_look_command(UINT id) {
   if (motion_batch.active) {
-    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    motion_message(L"批次佇列（或常駐 Watch）還在跑，先等它結束或再點一次批次／Watch 選單停掉。");
     return;
   }
   const wchar_t* value = id == IdMotionCurveTarget ? L"target" : id == IdMotionCurveTangent ? L"tangent" : L"keys";
@@ -3625,7 +4031,7 @@ void motion_curve_look_command(UINT id) {
 // 清除曲線關鍵點: every key gone; a curve goes back to the line, or the mount.
 void motion_keys_clear_command() {
   if (motion_batch.active) {
-    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    motion_message(L"批次佇列（或常駐 Watch）還在跑，先等它結束或再點一次批次／Watch 選單停掉。");
     return;
   }
   if (motion_take.active() || motion_mark.stage || motion_mark.done) {
@@ -3659,7 +4065,7 @@ void motion_keys_clear_command() {
 // Back to a path from a camera's mount; the marks stay in the ini.
 void motion_mount_command() {
   if (motion_batch.active) {
-    motion_message(L"批次佇列還在跑，先等它結束或再點一次批次選單停掉。");
+    motion_message(L"批次佇列（或常駐 Watch）還在跑，先等它結束或再點一次批次／Watch 選單停掉。");
     return;
   }
   WritePrivateProfileStringW(L"motion", L"path", L"mount", ini_path().c_str());
@@ -3672,7 +4078,8 @@ void motion_mount_command() {
 // The system menu's 運動控制測試: a take, or, while one runs, its end.
 void motion_command() {
   if (motion_batch.active) {
-    motion_message(L"批次佇列還在跑。要停的話，再點一次「運動控制：執行批次佇列（batch）」。");
+    motion_message(
+        L"批次佇列（或常駐 Watch）還在跑。要停的話，再點一次「運動控制：執行批次佇列（batch）」或「常駐等待批次佇列（Watch）」。");
     return;
   }
   if (motion_mark.stage || motion_mark.done)
@@ -3788,6 +4195,7 @@ void motion_command() {
 void motion_tick(std::uint64_t now) {
   motion_mark_tick(now);
   batch_tick(now);
+  batch_trigger_tick(now);
   keep_awake(motion_batch.active || motion_take.active());
   static std::wstring shown;
   const std::wstring progress = motion_mark.stage ? std::wstring(L"運動控制：讀 MSFS 的鏡頭")
@@ -3964,13 +4372,31 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         motion_batch_command();
         return 0;
       }
+      if ((wparam & 0xFFF0) == IdMotionWatch) {
+        motion_watch_command();
+        return 0;
+      }
       return DefWindowProcW(window, message, wparam, lparam);
     case WM_INITMENUPOPUP:
       if (reinterpret_cast<HMENU>(wparam) == motion_orbit_look_menu)
         motion_orbit_look_refresh();
       else if (reinterpret_cast<HMENU>(wparam) == motion_curve_look_menu)
         motion_curve_look_refresh();
+      else if (HIWORD(lparam))  // the window menu: Watch is checked while it runs
+        CheckMenuItem(
+            GetSystemMenu(window, FALSE), IdMotionWatch,
+            MF_BYCOMMAND | (motion_batch.active && motion_batch.watch_mode && !motion_batch.summary_posted ? MF_CHECKED : MF_UNCHECKED));
       return DefWindowProcW(window, message, wparam, lparam);
+    case WM_COPYDATA: {
+      // A second polaris-cam.exe started with --batch or --watch: it hands the
+      // run to this window and exits. Only the two words are taken; no data is read.
+      const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+      const auto launch = data ? motion::batch::launch_of_copy_data(data->dwData) : motion::batch::Launch::none;
+      if (launch == motion::batch::Launch::none)
+        return FALSE;
+      batch_request(launch, launch == motion::batch::Launch::watch ? L"--watch (a second start)" : L"--batch (a second start)");
+      return TRUE;
+    }
     case MotionResult:
       motion_report();
       return 0;
@@ -3978,10 +4404,12 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       motion_mark_report();
       return 0;
     case MotionBatchDone:
+      // Only a batch someone started from the menu (an unattended one has none).
       if (!motion_batch.summary.empty()) {
+        const std::wstring summary = motion_batch.summary;
         const unsigned failed = motion_batch.fail_n;
-        motion_message(motion_batch.summary, failed ? MB_ICONWARNING : MB_ICONINFORMATION);
         motion_batch.summary.clear();
+        motion_message(summary, failed ? MB_ICONWARNING : MB_ICONINFORMATION);
       }
       return 0;
     case WM_CLOSE:
@@ -4005,9 +4433,10 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       keep_awake(false);
       session_watch_stop(window);
       // Only a window that has written the heartbeat in this run says idle
-      // again: one that ran no batch leaves another run's (and its failure_kind) as it is.
+      // again (or halted, after a halt): one that ran no batch leaves another
+      // run's (and its failure_kind) as it is.
       if (!motion_batch.active && motion_batch.beat_at)
-        batch_beat(motion::batch::ViewerState::idle);
+        batch_beat(batch_viewer_state());
       PostQuitMessage(0);
       return 0;
     default:
@@ -4091,6 +4520,23 @@ int check(const wchar_t* out_path) {
   close_gpu();
   return result;
 }
+// A second start with --batch or --watch while the window runs: the window is
+// told by WM_COPYDATA and starts it when idle; it is not restored or brought
+// to the front. 0: told; 2: no window found (the first may still be making
+// it: looked for up to 10 s); 3: no answer; 4: not taken.
+int send_launch(motion::batch::Launch launch) {
+  HWND existing = nullptr;
+  for (unsigned i = 0; i < 100 && !(existing = FindWindowW(MainClass, nullptr)); ++i)
+    Sleep(100);
+  if (!existing)
+    return 2;
+  COPYDATASTRUCT data{};
+  data.dwData = motion::batch::copy_data_of(launch);
+  DWORD_PTR answer = 0;
+  if (!SendMessageTimeoutW(existing, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data), SMTO_ABORTIFHUNG | SMTO_BLOCK, 10000, &answer))
+    return 3;
+  return answer ? 0 : 4;
+}
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
@@ -4099,8 +4545,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   if (argv && argc >= 3 && std::wcscmp(argv[1], L"--check") == 0)
     return check(argv[2]);
+  // --batch: the queue as it is and as it grows, unattended, until it is empty.
+  // --watch: the same, and an empty queue is standby (stop.flag or the menu ends it).
+  const auto launch = motion::batch::launch_of_args(argc, argv);
   HANDLE single = CreateMutexW(nullptr, FALSE, L"Local\\PolarisCam.Window");
   if (single && GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (launch != motion::batch::Launch::none)
+      return send_launch(launch);  // nothing is brought to the front
     if (HWND existing = FindWindowW(MainClass, nullptr)) {
       ShowWindow(existing, SW_RESTORE);
       SetForegroundWindow(existing);
@@ -4187,6 +4638,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
       }
     }
     AppendMenuW(menu, MF_STRING, IdMotionBatch, L"運動控制：執行批次佇列（batch）");
+    AppendMenuW(menu, MF_STRING, IdMotionWatch, L"運動控制：常駐等待批次佇列（Watch）");
   }
   app.panel_brush = CreateSolidBrush(look::Panel);
   app.card_brush = CreateSolidBrush(look::Card);
@@ -4232,7 +4684,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   for (unsigned index = 0; index < Feeds; ++index)
     sync_output(index);
   SetTimer(app.main, 1, USER_TIMER_MINIMUM, nullptr);
-  ShowWindow(app.main, show);
+  if (launch != motion::batch::Launch::none)
+    batch_request(launch, launch == motion::batch::Launch::watch ? L"--watch" : L"--batch");
+  // Started for a batch: shown, but the window in front (MSFS) keeps the keyboard.
+  const bool plain = show == SW_SHOWNORMAL || show == SW_SHOW || show == SW_SHOWDEFAULT;
+  ShowWindow(app.main, launch != motion::batch::Launch::none && plain ? SW_SHOWNOACTIVATE : show);
   UpdateWindow(app.main);
 
   for (;;) {

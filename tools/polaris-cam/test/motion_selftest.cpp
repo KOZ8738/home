@@ -955,6 +955,15 @@ void verify_orbit() {
     expect(plan_take(s, path, why) && path.steps == 10, "C1-14 linear: 40° a picture is taken");
     s.ease = ease_in_out;
     expect(!plan_take(s, path, why) && has(why, L"seconds") && has(why, L"45°"), "C1-14 eased in and out (about 75° at the middle): refused, seconds named");
+    // Two pictures only: 360° (or 320°) between them is not 0° (or 40°) once wrapped.
+    bool refused = true;
+    for (double sweep : {360.0, 320.0, -340.0}) {
+      TakeSettings two = orbit_settings(start, 0, 0, 0, sweep, orbit_center, ease_linear);
+      two.fps = 10;
+      two.seconds = 0.1;
+      refused = refused && !plan_take(two, path, why) && path.steps == 2 && has(why, L"45°") && has(why, L"第 2 張");
+    }
+    expect(refused, "C1-14 two pictures (seconds 0.1 at 10 fps) a sweep of 360°, 320° or -340° apart are refused");
   }
   {
     // C1-15, C1-25: the fov zooms by equal factors, and by zoom once.
@@ -968,6 +977,14 @@ void verify_orbit() {
            "C1-15 half way, tan(fov/2) is the geometric mean of the ends'");
     pose_at(path, path_pictures(path) - 1, pose, phase);
     expect(close_to(pose[pose_fov], 0.5, 1e-6), "C1-25 the last fov is the first divided by zoom once (0.5, not 0.25)");
+    // An end fov out of range is refused as one, before tan's period can
+    // bring it back within range (zoom 0.11: 9.1 rad) or make it no number (zoom 0.2: 5 rad).
+    TakeSettings wide = s;
+    wide.zoom = 0.11;
+    const bool far_out = !plan_take(wide, path, why) && has(why, L"FOV");
+    wide.zoom = 0.2;
+    expect(far_out && !plan_take(wide, path, why) && has(why, L"FOV") && has(why, L"zoom"),
+           "C1-25 zoom 0.11 and 0.2 (an end fov beyond 88.8°) are refused as a fov out of range");
   }
   {
     // C1-16: a target on the start's line of sight: center and frame are one.

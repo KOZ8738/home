@@ -2554,7 +2554,7 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
     const wchar_t* target = take.target_from == motion::target_mark    ? L"記下的目標點"
                             : take.target_from == motion::target_ahead ? L"起點正前方的目標點"
                                                                        : L"[motion] target 的目標點";
-    std::swprintf(line, 320, L"路徑：從%ls出發，繞%ls %ls %.0f°，盯住方式 %hs。\n",
+    std::swprintf(line, 320, L"路徑：從%ls出發，繞%ls %ls %g°，盯住方式 %hs。\n",
                   take.orbit_from_mark ? L"記下的起點" : L"選的那顆 Cam 鏡頭的位置", target, take.orbit_sweep > 0 ? L"順時針" : L"逆時針",
                   std::abs(take.orbit_sweep), motion::orbit_look_name(take.orbit_look));
     text += line;
@@ -2812,7 +2812,7 @@ void motion_mark_report() {
     double start_world[3]{};
     bool start_world_ok = false;
     const bool has_start = which == 1 || motion_marked(L"start", start, start_world, start_world_ok);
-    std::swprintf(text, 512, L"路徑是繞圈（path=orbit）：%ls出發，繞目標點掃 %.0f°。\n", from_mark ? L"從記下的起點" : L"從 Cam 鏡頭的位置",
+    std::swprintf(text, 512, L"路徑是繞圈（path=orbit）：%ls出發，繞目標點掃 %g°。\n", from_mark ? L"從記下的起點" : L"從 Cam 鏡頭的位置",
                   sweep);
     say += text;
     say += L"盯住方式在系統選單「運動控制：繞圈的盯住方式」切換；角度、升降、半徑改 [motion] orbit_sweep／orbit_rise／orbit_widen。\n";
@@ -3032,7 +3032,7 @@ void motion_command() {
   }
   if (take.kind == motion::path_orbit) {
     note(L"motion: orbit take from %ls around target=%ls, sweep %.1f deg, rise %.2f m, widen %.2f m, look %hs, zoom %.3f, %.2f s at %u fps",
-         take.orbit_from_mark ? L"the marked start" : L"the camera's mount", path_text.c_str(), take.orbit_sweep, take.orbit_rise,
+         take.orbit_from_mark ? L"the marked start" : L"the camera's mount", motion_value(L"target").c_str(), take.orbit_sweep, take.orbit_rise,
          take.orbit_widen, motion::orbit_look_name(take.orbit_look), take.zoom, seconds, take.fps);
     return;
   }
@@ -3381,7 +3381,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
       AppendMenuW(motion_orbit_look_menu, MF_STRING, IdMotionOrbitFrame, L"保持起點構圖（frame）");
       AppendMenuW(motion_orbit_look_menu, MF_STRING, IdMotionOrbitCenter, L"目標放正中央（center）");
       AppendMenuW(motion_orbit_look_menu, MF_STRING, IdMotionOrbitFixed, L"姿態不轉，只平移（fixed）");
-      AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(motion_orbit_look_menu), L"運動控制：繞圈的盯住方式");
+      if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(motion_orbit_look_menu), L"運動控制：繞圈的盯住方式")) {
+        DestroyMenu(motion_orbit_look_menu);
+        motion_orbit_look_menu = nullptr;
+      }
     }
   }
   app.panel_brush = CreateSolidBrush(look::Panel);

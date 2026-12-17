@@ -380,8 +380,10 @@ inline bool build_orbit(const TakeSettings& s, const Convention& c, Path& path, 
     return false;
   }
   if (!std::isfinite(s.orbit_rise) || !std::isfinite(s.orbit_widen) || std::abs(s.orbit_rise) > 2 * MaximumOffset ||
-      std::abs(s.orbit_widen) > 2 * MaximumOffset) {
-    why = L"[motion] orbit_rise 或 orbit_widen 不對（公尺，各在 ±400 以內）。";
+      std::abs(s.orbit_widen) > 3 * MaximumOffset) {
+    // (A radius within ±200 m on each axis can be up to 400·√2 m across: a
+    // widen up to 600 m is let through here, every picture's ±200 m decides.)
+    why = L"[motion] orbit_rise 或 orbit_widen 不對（公尺，orbit_rise 在 ±400、orbit_widen 在 ±600 以內）。";
     return false;
   }
   if (!std::isfinite(s.zoom) || !(s.zoom > 0)) {
@@ -429,6 +431,14 @@ inline bool build_orbit(const TakeSettings& s, const Convention& c, Path& path, 
   o.roll_span = s.orbit_roll_keep ? 0 : wrap180(s.orbit_roll - start[pose_roll]);
   o.fov0 = start[pose_fov];
   o.fov1 = start[pose_fov] / s.zoom;
+  // Checked before it is blended: tan(fov / 2) repeats every π, so an end fov
+  // far out of range could come back as one within it, or as no number.
+  if (!std::isfinite(o.fov1) || o.fov1 < MinimumFov || o.fov1 > MaximumFov) {
+    std::swprintf(text, 400, L"繞圈的終點 FOV（%.1f°，起點 %.1f° ÷ zoom %.3f）超出範圍（2.9°–88.8°）。把 [motion] zoom 調回合理範圍。",
+                  o.fov1 * 180 / 3.14159265358979323846, start[pose_fov] * 180 / 3.14159265358979323846, s.zoom);
+    why = text;
+    return false;
+  }
   std::copy(start, start + PoseValues, o.start);
 
   Path built = path;
@@ -439,6 +449,7 @@ inline bool build_orbit(const TakeSettings& s, const Convention& c, Path& path, 
   // Every picture of the move: near enough the target's side, within the
   // limits, and turned no more than MaximumTurnPerPicture from the one before.
   double before[PoseValues]{};
+  double before_e = 0;
   for (std::uint32_t k = 0; k < built.steps; ++k) {
     const double progress = built.steps > 1 ? static_cast<double>(k) / (built.steps - 1) : 1.0;
     const double e = ease(progress, built.ease);
@@ -468,8 +479,12 @@ inline bool build_orbit(const TakeSettings& s, const Convention& c, Path& path, 
       return false;
     }
     if (k > 0) {
-      const double turn = std::max({std::abs(wrap180(pose[pose_yaw] - before[pose_yaw])), std::abs(pose[pose_pitch] - before[pose_pitch]),
-                                    std::abs(wrap180(pose[pose_roll] - before[pose_roll]))});
+      // The turn as it really is, not wrapped: with few pictures a sweep near
+      // 360° would otherwise look like hardly any turn at all.
+      const double de = e - before_e;
+      const double yaw_step = std::max(o.look == orbit_fixed ? 0.0 : std::abs(o.sweep * de), std::abs(wrap180(pose[pose_yaw] - before[pose_yaw])));
+      const double roll_step = std::max(std::abs(o.roll_span * de), std::abs(wrap180(pose[pose_roll] - before[pose_roll])));
+      const double turn = std::max({yaw_step, std::abs(pose[pose_pitch] - before[pose_pitch]), roll_step});
       if (!(turn <= MaximumTurnPerPicture)) {
         std::swprintf(text, 400, L"繞圈轉得太快：第 %u 張和前一張差 %.1f°（每張最多 45°）。把 [motion] seconds 加長，或把 orbit_sweep 調小。",
                       k + 1, turn);
@@ -478,6 +493,7 @@ inline bool build_orbit(const TakeSettings& s, const Convention& c, Path& path, 
       }
     }
     std::copy(pose, pose + PoseValues, before);
+    before_e = e;
   }
   path = built;
   return true;

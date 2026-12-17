@@ -1517,7 +1517,7 @@ std::wstring MotionTake::Work::write_files() {
     }
   } else if (path.kind == path_orbit) {
     const OrbitPath& o = path.orbit;
-    text += wformat(L"路徑：繞目標點（右 %.1f、上 %.1f、前 %.1f m）%ls %.0f°，半徑 %.1f m，盯住方式 %hs。\n", o.target[0], o.target[1],
+    text += wformat(L"路徑：繞目標點（右 %.1f、上 %.1f、前 %.1f m）%ls %g°，半徑 %.1f m，盯住方式 %hs。\n", o.target[0], o.target[1],
                     o.target[2], o.sweep > 0 ? L"順時針" : L"逆時針", std::abs(o.sweep), o.radius0, orbit_look_name(o.look));
     // Only the start can be held against a marked view: the orbit's end is worked out.
     if (first_mark) {

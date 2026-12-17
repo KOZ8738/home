@@ -28,6 +28,8 @@
     decisions\<job_id>.decision.json 過／重錄決策
     mirai\outbox\<job_id>.notify.json
     mirai\outbox\batch-<batch_id>.complete.notify.json
+    reports\<batch_id>.summary.md      批次總表（人讀，batch_complete 時或 smoke_batch.py summary 寫）
+    reports\<batch_id>.summary.json    批次總表（機器讀）
 ```
 
 原子寫入：先寫同目錄、檔名含 pid 與亂數的 `*.tmp`，再 rename／replace 成正式檔名。Windows 上若目標檔正被讀取，寫入端會重試。讀取端應忽略 `.tmp`，並容忍半寫或壞掉的 JSON。
@@ -149,6 +151,16 @@ Python 維護。每個 job 的 `status`：
 
 `batch_complete`：該批次所有 **最新 attempt** 的 job 都已出結果時寫入。同一組最新 job 不重複改寫。若之後重錄產生新 attempt，等新一輪全部出結果會再寫一份（`notified` 回到 `false`）。
 
+`batch_complete` 另有三個**可選**欄位（舊的讀法不受影響；總表寫不成時為 `null`）：
+
+| 欄位 | 說明 |
+| --- | --- |
+| `summary_md` | `batch\reports\<batch_id>.summary.md` 的絕對路徑 |
+| `summary_json` | `batch\reports\<batch_id>.summary.json` 的絕對路徑 |
+| `summary_text` | 總表一行摘要，例如「總表 smoke-01：5 段，成功 4、失敗 1；PASS 3、WARN 1、FAIL 1；取景重現 一致 2、不一致 0、不適用 2、未驗證 0」 |
+
+`summary.json`：`schema` 1、`format` `polaris-cam-batch-summary`、`batch_id`、`generated_at`、`complete`、`counts`（`jobs`、`ok`、`failed`、`pending`、`PASS`、`WARN`、`FAIL`、`unanalysed`、`reproduced`）、`text`、`rows[]`（`index`、`label`、`job_id`、`attempt`、`path_mode`、`recorded`、`verdict`、`reproduced`、`reason`、`files`、`take_json`、`failed_json`、`report_json`、`result_json`）。`reproduced` 是 `一致`、`不一致`、`不適用`、`未驗證`、`失敗未產檔` 或 `未錄`，依 take `.json` 的 `marks`（沒有時依 result 的 `summary`）判斷，和 Viewer 結果的「取景重現」一行相同。
+
 ## 決策 `decisions\<job_id>.decision.json`
 
 ```json
@@ -198,6 +210,14 @@ Python 維護。每個 job 的 `status`：
 ### `process-once [--config thresholds.ini]`
 
 等同 `watch --once`。
+
+### `smoke [--ini <polaris-cam.ini> | --template <views.json>] [--export-template <out>] [--init-template <out>] [--batch-id <id>] [--seconds <n>] [--orbit-sweep <deg>]`
+
+同 `smoke_batch.py submit`：用記下的取景排 5 段 0.3.12 測試（見 `README.md`）。成功 JSON 為 `submit` 的欄位，加 `source`、`encoding`、`keys`、`warnings`、`summary_md`。
+
+### `summary [--batch-id <id>]`
+
+同 `smoke_batch.py summary`：寫 `reports\<batch_id>.summary.md`／`.json`，JSON 輸出即 `summary.json` 的內容加 `ok`。
 
 ### `stop [--clear]`
 

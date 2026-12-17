@@ -143,6 +143,17 @@ def write_batch_complete_notify(dirs: dict, state: dict) -> dict | None:
         counts.get("WARN", 0),
         counts.get("FAIL", 0),
     )
+    # The batch's table beside the notify (batch\reports\<batch_id>.summary.md
+    # and .json). Optional fields: a table that cannot be written leaves them
+    # null and the notify as it always was.
+    table = {"summary_md": None, "summary_json": None, "summary_text": None}
+    try:
+        from .smoke import write_batch_summary
+
+        written = write_batch_summary(dirs, state, batch_id)
+        table = {"summary_md": written["summary_md"], "summary_json": written["summary_json"], "summary_text": written["text"]}
+    except Exception:  # noqa: BLE001 — the notify must not depend on the table
+        pass
     payload = {
         "schema": 1,
         "event": "batch_complete",
@@ -171,6 +182,7 @@ def write_batch_complete_notify(dirs: dict, state: dict) -> dict | None:
             }
             for job in jobs
         ],
+        **table,
     }
     atomic_write_json(path, payload)
     state["complete_notified"] = False

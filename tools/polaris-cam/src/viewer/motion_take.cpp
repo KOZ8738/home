@@ -13,6 +13,7 @@
 #include "camera_addons.hpp"
 #include "h264_encoder.hpp"
 #include "motion_analysis.hpp"
+#include "motion_words.hpp"
 #include "mp4_muxer.hpp"
 #include "window_capture.hpp"
 
@@ -316,7 +317,7 @@ struct MotionTake::Work {
       last_read_step = s.on_aircraft.step;
     }
     if (s.state == bridge_failed)
-      throw Stop{L"MSFS 裡的 Polaris Cam 拿不到主畫面鏡頭：" + widen(s.error)};
+      throw Stop{bridge_failure_words(widen(s.error))};
     // The camera was ours and is not any more: the pictures from here on are
     // somebody else's view, so the take ends here and says who took it.
     if (holding && s.status_packets) {
@@ -1702,7 +1703,16 @@ std::wstring MotionTake::progress() const {
   if (state_.load() != TakeState::running)
     return {};
   const std::lock_guard lock(mutex_);
+  static const std::wstring head = L"運動控制：";
+  if (!tag_.empty() && progress_.compare(0, head.size(), head) == 0)
+    return L"運動控制 " + tag_ + L"：" + progress_.substr(head.size());
   return progress_;
+}
+std::wstring MotionTake::tag() const {
+  if (state_.load() != TakeState::running)
+    return {};
+  const std::lock_guard lock(mutex_);
+  return tag_;
 }
 bool MotionTake::result_waiting() const {
   const auto state = state_.load();
@@ -1764,6 +1774,7 @@ bool MotionTake::start(Block* block, const TakeSettings& settings, std::wstring&
   {
     const std::lock_guard lock(mutex_);
     progress_ = L"運動控制：開始";
+    tag_ = take_tag(settings);
     summary_.clear();
     take_stem_.clear();
     take_json_.clear();

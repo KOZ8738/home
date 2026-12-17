@@ -71,8 +71,11 @@ class MotionTake {
   // Stops it: nothing is written, the camera goes back.
   void cancel() noexcept;
   bool active() const noexcept;
-  // While active: e.g. "運動控制：錄影中 120 / 210".
+  // While active: e.g. "運動控制 繞圈(frame)：錄影中 120 / 210", the take's
+  // path and look (take_tag, motion_words.hpp) after 運動控制.
   std::wstring progress() const;
+  // While active: the take's path and look for a title, e.g. 繞圈(frame).
+  std::wstring tag() const;
   // A take has ended and take_result has not been asked yet.
   bool result_waiting() const;
   // Once after a take has ended: what it found (ok false: it failed), and the folder.
@@ -93,7 +96,7 @@ class MotionTake {
   std::atomic<bool> cancel_{false};
   std::thread thread_;
   mutable std::mutex mutex_;
-  std::wstring progress_, summary_;
+  std::wstring progress_, summary_, tag_;
   std::wstring take_stem_, take_json_, failed_json_;
   bool cancelled_ = false;
   bool reported_ = true;

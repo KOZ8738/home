@@ -135,6 +135,25 @@ python tools/polaris-cam/analysis/batch_run.py stop --clear
 }
 ```
 
+### 一鍵 5 段測試（0.3.12）與總表
+
+用在 MSFS 記下的取景，一次排 5 段（直線、繞圈 frame／center／fixed、曲線 catmull·keys）：
+
+```text
+python tools/polaris-cam/analysis/smoke_batch.py submit
+python tools/polaris-cam/analysis/smoke_batch.py submit --seconds 6 --orbit-sweep 180 --batch-id smoke-01
+python tools/polaris-cam/analysis/smoke_batch.py submit --export-template views.json
+python tools/polaris-cam/analysis/smoke_batch.py submit --template views.json
+python tools/polaris-cam/analysis/smoke_batch.py summary
+```
+
+- `submit` 讀 `%APPDATA%\Polaris Cam\polaris-cam.ini`（`--ini` 可換）的 `[motion]`：`start`、`end`、`target_mark`、從 `key1` 連續的 3 個以上 `keyN`，以及各自可有可無的 `_world`。**只讀**：以唯讀開檔，不改內容也不動修改時間；UTF-16LE（含 BOM）、UTF-8、CP950 都讀得懂。少了哪個點、關鍵點跳號或讀不懂，會用繁體中文列出要去 MSFS 補記哪一個，`queue\` 不留任何檔。
+- 5 段透過 `submit_batch()` 一次排入（全部 `skip_confirm_dialog=1`）：`01-line`（`path=marks`）、`02-orbit-frame`／`03-orbit-center`／`04-orbit-fixed`（`path=orbit`、`orbit_from=start`、`target=mark`）、`05-curve-catmull-keys`（`path=curve`、`curve=catmull`、`curve_look=keys`，帶全部關鍵點）。點都帶各自的 `_world`。`--seconds`、`--orbit-sweep` 有給才寫進工作檔，沒給就照 `polaris-cam.ini`。
+- 取景範本：`--export-template <out.json>` 把 ini 的取景匯出成範本（不排工作，不覆蓋已有的檔），`--init-template <out.json>` 產生空白範本，`--template <in.json>` 改從範本排 5 段（不讀 ini）。
+- `summary [--batch-id <id>]`（不給就用最新一批）把 `batch\done\*.result.json` 加上 take 的 `.json` 與已有的 `.report.json` 彙整成 `batch\reports\<batch_id>.summary.md`（人讀）與 `.summary.json`（機器讀，原子寫入）。每段一列：label／job_id、路徑與模式、錄影成功／失敗、`PASS`／`WARN`／`FAIL`（沒分析過寫「未分析」）、取景重現（一致／不一致／不適用／未驗證／失敗未產檔）、原因摘要、檔名。沒開 `watch` 也能跑。
+- 開著 `batch_run.py watch`（或跑 `process-once`）時，一批全部出結果就自動寫這份總表，`batch_complete` 通知多附 `summary_md`、`summary_json`、`summary_text`。
+- `batch_run.py smoke`、`batch_run.py summary` 與上面兩個指令相同。最短步驟見 [`ONE_CLICK_BATCH_GUIDE.txt`](ONE_CLICK_BATCH_GUIDE.txt)。
+
 ## 第 3～4 層：MIRAI 介面
 
 ```text

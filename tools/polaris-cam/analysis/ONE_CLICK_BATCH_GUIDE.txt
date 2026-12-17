@@ -1,0 +1,35 @@
+Polaris Cam 0.3.12 一鍵 5 段批次測試（短版）
+
+一次錄 5 段：直線、繞圈 frame、繞圈 center、繞圈 fixed、曲線（catmull、照關鍵點）。
+錄完自動產生一張總表。
+
+1. 開好程式
+   開 MSFS，進到飛行畫面 → 開 taxi-cam.exe 按 Connect → 開 polaris-cam.exe（0.3.12），等它顯示已連上。
+
+2. 在 MSFS 記好取景（只要做一次，之後可以重複用）
+   點 polaris-cam.exe 標題列最左邊的圖示，依序選：
+   - 「運動控制：記下目標點（繞圈中心＝MSFS 現在鏡頭的位置）」：鏡頭先移到要繞的中心
+   - 「運動控制：記下起點（MSFS 現在的畫面）」：鏡頭擺到起點、取好景
+   - 「運動控制：記下終點（MSFS 現在的畫面）」：鏡頭擺到終點
+   - 「運動控制：加一個曲線關鍵點（MSFS 現在的畫面）」：每個取景選一次，至少 3 個
+   少了哪一個點，下一步的指令會告訴你還差哪個。
+
+3. 產生 5 段工作檔（在 Polaris Cam 原始碼資料夾開命令提示字元）
+     python tools/polaris-cam/analysis/smoke_batch.py submit
+   想改秒數或繞圈角度：
+     python tools/polaris-cam/analysis/smoke_batch.py submit --seconds 6 --orbit-sweep 180
+   （可選）想邊錄邊自動分析、發 MIRAI 通知，另開一個視窗先跑：
+     python tools/polaris-cam/analysis/batch_run.py watch
+   這個指令只讀 polaris-cam.ini，不會改它。
+
+4. 開始錄
+   在 polaris-cam.exe 點「運動控制：執行批次佇列（batch）」。
+   5 段會接著錄，中間不再跳視窗；進度在標題列。錄影中不要動 MSFS 的鏡頭和視窗。
+
+5. 看總表
+   %LOCALAPPDATA%\Polaris Cam\motion\batch\reports\<batch_id>.summary.md
+   （<batch_id> 是第 3 步印出來的批次編號）
+   有開 batch_run.py watch 的話，錄完會自動寫好；沒開的話，錄完再跑：
+     python tools/polaris-cam/analysis/smoke_batch.py summary
+   總表每段一列：路徑與模式、錄影成功或失敗、PASS／WARN／FAIL、取景重現（一致／不一致／不適用）、原因、檔名。
+   沒開 watch 時判定會寫「未分析」；要補分析就跑 python tools/polaris-cam/analysis/batch_run.py process-once，再跑一次 summary。

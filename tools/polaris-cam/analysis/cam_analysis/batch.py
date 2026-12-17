@@ -951,14 +951,17 @@ def _commit_job_result(
             contact_jpg=job.get("contact_jpg"),
             failed_json=job.get("failed_json"),
         )
+        complete = None
         if batch_has_all_results(state):
-            write_batch_complete_notify(dirs, state)
+            complete = write_batch_complete_notify(dirs, state)
             state["status"] = "complete"
         else:
             state["status"] = "running"
         save_state(dirs, state)
     clear_wait(dirs, job_id)
     log("%s  %s" % (job_id, fields.get("summary") or ""))
+    if complete and complete.get("summary_md"):
+        log("批次 %s 全部出結果，總表：%s" % (batch_id, complete["summary_md"]))
     return "processed"
 
 

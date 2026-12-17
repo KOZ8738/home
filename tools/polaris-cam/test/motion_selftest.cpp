@@ -27,6 +27,7 @@
 #include "../src/viewer/motion_analysis.hpp"
 #include "../src/viewer/motion_batch.hpp"
 #include "../src/viewer/motion_plan.hpp"
+#include "../src/viewer/motion_words.hpp"
 // MSVC's rpcndr.h defines `small` as a macro. These tests use it as a name.
 #ifdef small
 #undef small
@@ -2967,6 +2968,126 @@ void verify_batch() {
   remove_tree(root);
 }
 
+// What a take says it is before, during and after it (motion_words.hpp): the
+// path, the camera's look, and whether the target is the one marked earlier.
+// Words only: no picture of any path changes (C1-1 holds the line to 0.3.10).
+void verify_words() {
+  const auto has = [](const std::wstring& text, const wchar_t* part) { return text.find(part) != std::wstring::npos; };
+  TakeSettings line;
+  expect(take_tag(line) == L"直線(mount)" && !uses_marked_target(line) && has(take_words(line), L"本次路徑：直線 mount") &&
+             !has(take_words(line), L"目標點："),
+         "W1 a line from the mount says 直線(mount), and no target");
+  TakeSettings marks;
+  marks.marks = true;
+  marks.target_from = target_mark;  // left in the ini by an orbit: a line does not use it
+  expect(take_tag(marks) == L"直線(marks)" && !uses_marked_target(marks) && has(take_words(marks), L"本次路徑：直線 marks（從記下的起點到記下的終點）") &&
+             !has(take_words(marks), L"目標點："),
+         "W1 a line between marks says 直線(marks), not the target=mark the ini still has");
+  TakeSettings orbit;
+  orbit.kind = path_orbit;
+  orbit.target_from = target_mark;
+  orbit.orbit_sweep = -120;
+  std::wstring words = take_words(orbit);
+  expect(take_tag(orbit) == L"繞圈(frame·舊目標點)" && uses_marked_target(orbit) &&
+             has(words, L"本次路徑：繞圈 orbit（從記下的起點出發，繞目標點逆時針 120°）") &&
+             has(words, L"鏡頭方向：frame（保持起點構圖）。沿用 polaris-cam.ini 的 orbit_look") &&
+             has(words, L"目標點：使用已記下的目標點（target=mark）。這是之前「運動控制：記下目標點」留下的，不會自動重設"),
+         "W2 an orbit around the marked target: 繞圈(frame·舊目標點), its look kept from the ini, the old target named");
+  orbit.orbit_look = orbit_center;
+  orbit.target_from = target_ahead;
+  orbit.target_ahead = 25;
+  orbit.orbit_from_mark = false;
+  words = take_words(orbit);
+  expect(take_tag(orbit) == L"繞圈(center)" && !uses_marked_target(orbit) && has(words, L"從選的那顆 Cam 鏡頭的位置出發，繞目標點逆時針 120°") &&
+             has(words, L"鏡頭方向：center（目標放正中央）") && has(words, L"目標點：起點正前方 25 公尺（target=ahead:25），不是記下的目標點") &&
+             !has(words, L"target=mark"),
+         "W2 an orbit from the mount around ahead:25, center: 繞圈(center), no old target");
+  orbit.orbit_look = orbit_fixed;
+  orbit.target_from = target_numbers;
+  orbit.target[1] = 1.5;
+  orbit.target[2] = 10;
+  words = take_words(orbit);
+  expect(take_tag(orbit) == L"繞圈(fixed)" && has(words, L"鏡頭方向：fixed（姿態不轉，只平移）") &&
+             has(words, L"目標點：[motion] target 的 0, 1.5, 10 公尺"),
+         "W2 an orbit around numbers, fixed: 繞圈(fixed) and the numbers");
+  TakeSettings curve;
+  curve.kind = path_curve;
+  curve.keys_data.resize(4);
+  curve.target_from = target_mark;  // still in the ini; curve_look=keys does not look at it
+  words = take_words(curve);
+  expect(take_tag(curve) == L"曲線(catmull·keys)" && !uses_marked_target(curve) && has(words, L"本次路徑：曲線 curve(catmull)（沿 4 個記下的關鍵點）") &&
+             has(words, L"鏡頭方向：keys（照每個關鍵點記下的取景）。沿用 polaris-cam.ini 的 curve_look") && !has(words, L"目標點："),
+         "W3 a Catmull-Rom curve looking as its keys: 曲線(catmull·keys), no target");
+  curve.curve_kind = curve_bezier;
+  curve.curve_look = curve_target;
+  words = take_words(curve);
+  expect(take_tag(curve) == L"曲線(bezier·target·舊目標點)" && uses_marked_target(curve) && has(words, L"本次路徑：曲線 curve(bezier)") &&
+             has(words, L"鏡頭方向：target（一路盯住目標點）") && has(words, L"目標點：使用已記下的目標點（target=mark）"),
+         "W3 a curve that keeps curve_look=target and target=mark: 曲線(bezier·target·舊目標點), the old target named");
+  curve.target_from = target_ahead;
+  curve.target_ahead = 40;
+  expect(take_tag(curve) == L"曲線(bezier·target)" && has(take_words(curve), L"目標點：第一個關鍵點正前方 40 公尺（target=ahead:40）"),
+         "W3 a curve looking at ahead:40: 曲線(bezier·target), along key 1's line of sight");
+  curve.curve_look = curve_tangent;
+  expect(take_tag(curve) == L"曲線(bezier·tangent)" && !has(take_words(curve), L"目標點："), "W3 a tangent curve: 曲線(bezier·tangent)");
+  // Keys the ini has that are not this take's path.
+  orbit.target_from = target_mark;
+  orbit.orbit_look = orbit_frame;
+  expect(has(take_words(orbit, 2), L"注意：只記了 2 個曲線關鍵點（要 3 個以上才會改成曲線），這次走的是繞圈 orbit，不是曲線") &&
+             has(take_words(line, 5), L"注意：記了 5 個曲線關鍵點，但 path 不是 curve，這次走的是直線 mount") &&
+             !has(take_words(orbit, 0), L"注意：") && !has(take_words(curve, 5), L"注意："),
+         "W4 two curve keys under path=orbit: the take says it is an orbit, not a curve (and a curve says nothing of its keys)");
+  // A connection the simulator closed.
+  const std::wstring closed = bridge_failure_words(L"the simulator closed the connection");
+  expect(has(closed, L"MSFS 裡的 Polaris Cam 拿不到主畫面鏡頭：the simulator closed the connection") && has(closed, L"SimConnect 連線斷了") &&
+             has(closed, L"failed-*.json") && has(closed, L"taxi-cam.exe 重按 Connect") &&
+             bridge_failure_words(L"SimConnect_Open failed (0x80004005)") == L"MSFS 裡的 Polaris Cam 拿不到主畫面鏡頭：SimConnect_Open failed (0x80004005)",
+         "W5 the simulator closed the connection: what happened and what to do; other bridge failures as before");
+  // As the window reads polaris-cam.ini (read_take): an orbit around the
+  // target marked before, two curve keys that do not make a curve yet.
+  const Convention c{};
+  const double start_pose[PoseValues]{2, 1.5, -15, -5, 20, 0, 0.9};
+  const double target_pose[PoseValues]{0, 1, 5, 0, 0, 0, 0.9};
+  std::vector<std::pair<std::wstring, std::wstring>> ini{{L"path", L"orbit"},
+                                                         {L"target", L"mark"},
+                                                         {L"orbit_look", L"frame"},
+                                                         {L"start", mark_text(mark_of(start_pose, c))},
+                                                         {L"target_mark", mark_text(mark_of(target_pose, c))},
+                                                         {L"key1", mark_text(mark_of(start_pose, c))},
+                                                         {L"key2", mark_text(mark_of(target_pose, c))}};
+  const auto value = [&](const wchar_t* key) -> std::wstring {
+    for (const auto& entry : ini)
+      if (entry.first == key)
+        return entry.second;
+    for (const auto& entry : MotionKeyDefaults)
+      if (std::wcscmp(entry.key, key) == 0)
+        return entry.value;
+    return {};
+  };
+  const std::array<double, 6> mounts[1]{{1, 2, -20, 0, 10, 0.9}};
+  TakeSettings take;
+  TakeRead read;
+  std::wstring why;
+  const bool got = read_take(value, mounts, 1, 0, ReadWords{L"", L""}, take, read, why);
+  say_why(got, why);
+  words = got ? take_words(take, 2) : std::wstring();
+  expect(got && take.kind == path_orbit && take_tag(take) == L"繞圈(frame·舊目標點)" && has(words, L"使用已記下的目標點（target=mark）") &&
+             has(words, L"只記了 2 個曲線關鍵點"),
+         "W6 polaris-cam.ini with path=orbit, target=mark and two keys: an orbit around the old target, and said so");
+  ini[0].second = L"curve";
+  ini.push_back({L"key3", mark_text(mark_of(start_pose, c))});
+  ini.push_back({L"curve_look", L"target"});
+  ini[5].second = mark_text(mark_of(target_pose, c));
+  const double third[PoseValues]{-3, 2, 2, -10, 40, 0, 0.8};
+  ini[6].second = mark_text(mark_of(third, c));
+  const bool curved = read_take(value, mounts, 1, 0, ReadWords{L"", L""}, take, read, why);
+  say_why(curved, why);
+  expect(curved && take.kind == path_curve && take_tag(take) == L"曲線(catmull·target·舊目標點)" &&
+             has(take_words(take, 3), L"鏡頭方向：target（一路盯住目標點）。沿用 polaris-cam.ini 的 curve_look") &&
+             has(take_words(take, 3), L"使用已記下的目標點（target=mark）"),
+         "W6 path=curve with curve_look=target left from before: 曲線(catmull·target·舊目標點), and said so");
+}
+
 int verify() {
   failures = 0;
   verify_path();
@@ -2977,6 +3098,7 @@ int verify() {
   verify_level();
   verify_session();
   verify_batch();
+  verify_words();
   return failures;
 }
 

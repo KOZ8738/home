@@ -236,6 +236,26 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   一張之間轉超過 45°，或盯住目標時離目標水平距離不到 0.25 公尺，都會在開始前拒絕並說是第幾張。
 - 要重來：選「運動控制：清除曲線關鍵點」（有起點和終點時改回 marks，否則改回 mount）。
 
+這次錄的是什麼（0.3.12 起會明確顯示）：
+- 錄前檢查清單、錄完的結果（失敗也一樣）第一段會寫：本次路徑（直線 mount／直線 marks／繞圈 orbit／
+  曲線 curve(catmull)／曲線 curve(bezier)）、鏡頭方向（繞圈 frame／center／fixed；曲線 keys／target／tangent），
+  以及有沒有用到「已記下的目標點（target=mark）」。
+- 錄影中標題列也會簡短標示，例如「運動控制 繞圈(frame·舊目標點)：錄影中 120 / 210」、
+  「運動控制 曲線(catmull·target·舊目標點)：…」。「舊目標點」就是之前記下、還留在設定裡的目標點。
+
+常見誤用與注意事項：
+- 目標點、繞圈的盯住方式（orbit_look）、曲線的鏡頭方向（curve_look）都會沿用 polaris-cam.ini 裡上次的設定，
+  不會自動重設。例如之前把曲線鏡頭方向設成 target，這次錄曲線就會一路盯著舊的目標點。
+  看檢查清單的「鏡頭方向」和「目標點」兩行；不對的話，到「運動控制：曲線的鏡頭方向」或「繞圈的盯住方式」
+  子選單改，或重新「記下目標點」。
+- 曲線關鍵點未滿 3 個時，路徑不會自動改成曲線：如果之前記過目標點，路徑還是繞圈（path=orbit），
+  按「運動控制測試」會錄成繞圈。檢查清單會寫「只記了 N 個曲線關鍵點……這次走的是繞圈 orbit，不是曲線」；
+  再加關鍵點到 3 個以上（記到第 3 個時會自動改成曲線）。
+- 錄到一半出現「the simulator closed the connection」：MSFS 和 Polaris Cam 之間的 SimConnect 連線斷了
+  （多半是 MSFS 關掉、回到主選單，或重新載入了飛行）。這一段沒有寫檔，motion 資料夾會有 failed-*.json。
+  回到飛行畫面、等 polaris-cam.exe 顯示已連上後再錄一次（下一段會重新連線）；反覆出現就在 taxi-cam.exe
+  重按 Connect，或把 MSFS 整個關掉重開。
+
 步驟：
 1. taxi-cam.exe 按 Connect，polaris-cam.exe 顯示已連上。
 2. （給法 B 才需要）在 polaris-cam.exe 選一顆鏡頭、調好位置：這顆鏡頭的位置就是運鏡的起點（不用打開直播模式）。
@@ -299,6 +319,10 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   上次當機留在 batch\running 的工作，下次開始批次時會先收尾成 cancelled。
 - 結果檔寫不進 batch\done 時，整批會停下並說明原因。
 - 單次的「運動控制測試（錄一段運鏡）」用法不變。
+- 一鍵 5 段測試：原始碼的 tools/polaris-cam/analysis/smoke_batch.py 會用你在 MSFS 記下的起點、終點、目標點、
+  曲線關鍵點，一次排好 5 段（直線、繞圈 frame／center／fixed、曲線），錄完產生總表
+  （%LOCALAPPDATA%\Polaris Cam\motion\batch\reports\<批次編號>.summary.md）。
+  它只讀 polaris-cam.ini，不會改它。步驟見 tools/polaris-cam/analysis/ONE_CLICK_BATCH_GUIDE.txt。
 
 限制：
 - 不是即時錄影：每個位置都等畫面穩定才擷取一張，所以場景裡自己會動的東西（雲、車、人、旗子）

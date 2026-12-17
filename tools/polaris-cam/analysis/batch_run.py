@@ -6,6 +6,8 @@
 #   python batch_run.py watch
 #   python batch_run.py process-once
 #   python batch_run.py stop
+#   python batch_run.py smoke      (= smoke_batch.py submit: five 0.3.12 takes from the marked views)
+#   python batch_run.py summary    (= smoke_batch.py summary: a batch's table, made from the files)
 
 from __future__ import annotations
 
@@ -26,6 +28,13 @@ from cam_analysis.batch import (  # noqa: E402
     watch_batch,
 )
 from cam_analysis.config import default_config_path  # noqa: E402
+from smoke_batch import (  # noqa: E402
+    add_submit_arguments,
+    add_summary_arguments,
+    print_result,
+    run_submit,
+    run_summary,
+)
 
 
 def _print(payload: dict, as_json: bool) -> None:
@@ -91,6 +100,16 @@ def main(argv: list[str] | None = None) -> int:
     stop.add_argument("--motion-dir", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     stop.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
+    smoke = sub.add_parser("smoke", help="用記下的取景排 5 段 0.3.12 測試（同 smoke_batch.py submit）")
+    add_submit_arguments(smoke)
+    smoke.add_argument("--motion-dir", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    smoke.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+
+    summary = sub.add_parser("summary", help="彙整批次結果成總表（同 smoke_batch.py summary）")
+    add_summary_arguments(summary)
+    summary.add_argument("--motion-dir", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    summary.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+
     args = parser.parse_args(argv)
     as_json = bool(getattr(args, "json", False))
     motion_dir = args.motion_dir
@@ -126,6 +145,12 @@ def main(argv: list[str] | None = None) -> int:
                 log=(lambda *_: None) if as_json else print,
             )
             _print({"ok": True, "command": "process-once", "counts": counts}, as_json)
+            return 0
+        if args.command == "smoke":
+            print_result(run_submit(args, motion_dir), as_json)
+            return 0
+        if args.command == "summary":
+            print_result(run_summary(args, motion_dir), as_json)
             return 0
         if args.command == "stop":
             result = set_stop_flag(motion_dir, clear=args.clear)

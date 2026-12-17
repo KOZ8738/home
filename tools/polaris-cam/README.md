@@ -217,6 +217,36 @@ defaults. Each job's ini moves to `done` before its `result.json` is written; a 
 the batch. Closing the window cancels the take that is recording and ends its job `cancelled`; a job a crash left in
 `running` is ended `cancelled` the next time a batch starts. One take from 運動控制測試 is unchanged.
 
+`analysis/smoke_batch.py submit` puts five jobs in the queue from the views marked in the window (read from
+`polaris-cam.ini`, which it opens read-only: UTF-16 with a BOM, UTF-8 or CP950): a line between the marks, an orbit
+around the marked target with each `orbit_look`, and a Catmull-Rom curve through the keys looking as they do.
+`smoke_batch.py summary` (or a running `batch_run.py watch`, once the batch has every result) writes
+`batch\reports\<batch_id>.summary.md` and `.json`: per job its path and look, whether it was recorded, the analysis'
+verdict, whether the marked view was reproduced, why, and its files (`analysis/README.md`,
+`analysis/ONE_CLICK_BATCH_GUIDE.txt`).
+
+Before, during and after a take the window says what it is: the checklist and the result (a failure's too) begin with
+the path (`mount` or `marks` line, `orbit`, `curve(catmull)` or `curve(bezier)`), which way the camera looks (the
+orbit's `frame` / `center` / `fixed`, the curve's `keys` / `target` / `tangent`, both kept from the ini until they are
+changed) and, when the take goes to `target=mark`, that it is the target marked earlier and not one made afresh. The
+title bar says it short while recording (`運動控制 繞圈(frame·舊目標點)：錄影中 120 / 210`; a batch's
+`運動控制批次 2/5 曲線(catmull·keys)：…`). Curve keys the ini has under a path that is not `curve` (fewer than three do
+not switch the path) are pointed out. A failure because the simulator closed the bridge's SimConnect connection says
+what that means and what to do. Words only (`src/viewer/motion_words.hpp`): no pose of any path changes.
+
+Common mistakes (常見誤用):
+
+- The marked target, `orbit_look` and `curve_look` stay in `polaris-cam.ini` until changed. A curve with
+  `curve_look=target` left from before looks at the old target all the way; the checklist says
+  「使用已記下的目標點（target=mark）」 and 鏡頭方向 target. Switch 曲線的鏡頭方向 to keys or tangent, or mark the target again.
+- A curve needs three keys: with one or two, 加一個曲線關鍵點 does not switch `path` to `curve`, and a target marked
+  earlier leaves `path=orbit`, so 運動控制測試 records an orbit. The checklist says how many keys there are and that
+  this take is not a curve.
+- `the simulator closed the connection` while recording: MSFS ended the SimConnect connection (it quit, went to the
+  main menu or reloaded the flight). Nothing is written but `failed-*.json`; back in the flight, once the window says
+  it is connected, record again (the next take opens a new connection). If it keeps happening, press Connect in
+  `taxi-cam.exe` again or restart MSFS.
+
 ## How a picture travels
 
 1. The bridge's worker reads the window's request from the shared block and, once the window has asked for the same
@@ -306,7 +336,9 @@ four bytes of the old message): the window never reads half of one and half of t
   submenu of the system menu. Lines and orbits are 0.3.11's bit for bit. The system menu's 運動控制：執行批次佇列
   （batch） records the jobs a scheduler puts in `batch\queue` one after another without a dialog between them, orbits
   and curves included, each read as a single take is; a job a closed window or a crash leaves unfinished is ended
-  `cancelled`.
+  `cancelled`. The checklist, the title bar and the result say the take's path, the camera's look and whether it uses
+  the target marked earlier; a connection the simulator closed is explained. `analysis/smoke_batch.py` queues five
+  test takes from the marked views and writes the batch's summary table.
 - 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
   given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
   system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.

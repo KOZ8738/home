@@ -46,6 +46,7 @@ using std::min;
 #include "motion_batch.hpp"
 #include "motion_settings.hpp"
 #include "motion_take.hpp"
+#include "motion_words.hpp"
 #include "remote_stream.hpp"
 #include "replay_buffer.hpp"
 #include "replay_choice.hpp"
@@ -255,6 +256,9 @@ replay::ReplayServer replay_server{replay_buffer};
 // the bridge, and the take, started from the window's system menu.
 motion::MotionMapping motion_link;
 motion::MotionTake motion_take;
+// The single take's path, look and target (motion_words.hpp), as the checklist
+// said them: its result and failure say them again.
+std::wstring motion_take_words;
 constexpr UINT IdMotionTake = 0x1230;       // a system-menu command: the low four bits are Windows'
 constexpr UINT MotionResult = WM_APP + 21;  // a take has ended: its summary is shown
 // The path's ends from the simulator's own view, and back to a camera's mount.
@@ -2519,34 +2523,18 @@ std::wstring camera_addons(const std::wstring& usercfg = {}) {
 // What has to be so before a take, and what MSFS's settings file says of it.
 // True when the user wants to go on.
 bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wstring& path, const std::wstring& addons,
-                      const motion::TakeSettings& take) {
+                      const motion::TakeSettings& take, const std::wstring& words) {
   // Frame Generation and ChasePlane are refused before this dialog (hard stop).
   (void)addons;
   const bool hdr = simulator.hdr == "1";
-  std::wstring text = L"Polaris Cam 會接管 MSFS 主畫面的鏡頭，錄完還回去。\n";
-  if (take.kind == motion::path_orbit) {
-    wchar_t line[320];
-    const wchar_t* target = take.target_from == motion::target_mark    ? L"記下的目標點"
-                            : take.target_from == motion::target_ahead ? L"起點正前方的目標點"
-                                                                       : L"[motion] target 的目標點";
-    std::swprintf(line, 320, L"路徑：從%ls出發，繞%ls %ls %g°，盯住方式 %hs。\n",
-                  take.orbit_from_mark ? L"記下的起點" : L"選的那顆 Cam 鏡頭的位置", target, take.orbit_sweep > 0 ? L"順時針" : L"逆時針",
-                  std::abs(take.orbit_sweep), motion::orbit_look_name(take.orbit_look));
-    text += line;
-    if (motion::start_mark(take))
-      text += L"記完起點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n";
-  } else if (take.kind == motion::path_curve) {
-    wchar_t line[320];
-    std::swprintf(line, 320, L"路徑：沿 %u 個記下的關鍵點的平滑曲線（%ls），鏡頭方向 %hs。\n", static_cast<unsigned>(take.keys_data.size()),
-                  take.curve_kind == motion::curve_bezier ? L"Bézier" : L"Catmull-Rom", motion::curve_look_name(take.curve_look));
-    text += line;
-    if (motion::start_mark(take))
-      text += L"記完最後一個關鍵點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n";
-  } else {
-    text += take.marks ? L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。記完終點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
-                       : L"路徑：從選的那顆 Cam 鏡頭的位置出發，照 [motion] move／turn／zoom 走。\n";
-  }
-  text += L"開始前請確認：\n\n";
+  // The path, the camera's look and the target first: the ini keeps the last
+  // ones (a marked target, orbit_look, curve_look) until they are changed.
+  std::wstring text = L"Polaris Cam 會接管 MSFS 主畫面的鏡頭，錄完還回去。\n\n" + words;
+  if (motion::start_mark(take))
+    text += take.kind == motion::path_orbit   ? L"記完起點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
+            : take.kind == motion::path_curve ? L"記完最後一個關鍵點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
+                                              : L"記完終點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n";
+  text += L"\n開始前請確認：\n\n";
   text += L"1. 別的鏡頭外掛：沒有偵測到 ChasePlane（程式、Community 套件或 exe.xml 項目；偵測到時 Cam 會直接拒絕開始）。\n";
   text += L"2. 畫格生成（Frame Generation）：";
   if (!simulator.found)
@@ -2707,7 +2695,9 @@ std::wstring batch_title() {
       detail.erase(0, mark + 1);
     if (detail.empty())
       detail = L"錄影中";
-    std::swprintf(text, 256, L"運動控制批次 %u/%u：%ls", index, total, detail.c_str());
+    // The job's path and look too, e.g. 運動控制批次 2/5 繞圈(frame)：錄影中 120 / 210.
+    const std::wstring tag = motion_take.tag();
+    std::swprintf(text, 256, L"運動控制批次 %u/%u%ls%ls：%ls", index, total, tag.empty() ? L"" : L" ", tag.c_str(), detail.c_str());
     return text;
   }
   if (motion_batch.cool_until)
@@ -3547,7 +3537,10 @@ void motion_command() {
     note(L"motion: not started: FrameGeneration %ls (refused)", value.c_str());
     return;
   }
-  if (confirm != 0 && !motion_checklist(take.simulator, take.simulator_settings_path, take.camera_addons, take)) {
+  motion_take_words = motion::take_words(take, motion_key_count());
+  note(L"motion: this take is %ls%ls", motion::take_tag(take).c_str(),
+       motion::uses_marked_target(take) ? L", with the target marked earlier (target=mark)" : L"");
+  if (confirm != 0 && !motion_checklist(take.simulator, take.simulator_settings_path, take.camera_addons, take, motion_take_words)) {
     note(L"motion: not started: the checklist was answered no");
     return;
   }
@@ -3631,11 +3624,13 @@ void motion_report() {
       break;
     start = end + 1;
   }
+  // What this take was (path, look, target), then what became of it.
   if (!ok) {
-    motion_message(L"運動控制測試沒有完成：" + summary);
+    motion_message(L"運動控制測試沒有完成。\n" + motion_take_words + L"\n原因：" + summary);
     return;
   }
-  if (MessageBoxW(app.main, summary.c_str(), L"Polaris Cam 運動控制測試", MB_YESNO | MB_ICONINFORMATION) == IDYES)
+  const std::wstring shown = motion_take_words.empty() ? summary : motion_take_words + L"\n" + summary;
+  if (MessageBoxW(app.main, shown.c_str(), L"Polaris Cam 運動控制測試", MB_YESNO | MB_ICONINFORMATION) == IDYES)
     ShellExecuteW(app.main, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 

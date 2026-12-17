@@ -139,7 +139,19 @@ A feasibility test, for filming the simulator as the background of a scene rende
   divided by `zoom`, by equal factors (log-tan; a line keeps its linear radians). Every picture is checked before the
   take: within the limits, at least 0.25 m from the target horizontally when it looks at it, and no more than 45°
   turned from the one before. The start and a marked target are named again whenever the take finds the convention
-  out, and so is an `ahead:` target. `path` values other than `mount`, `marks` and `orbit` are refused.
+  out, and so is an `ahead:` target.
+- Through marked views (0.3.12, `path=curve`; `docs/motion-curves-spec.md`): 3 to 16 views read one by one with
+  加一個曲線關鍵點 in the system menu (`key1` ... `key16`; 清除曲線關鍵點 deletes them) and a smooth curve through them:
+  `curve=catmull` (centripetal Catmull-Rom, α 0.5: through every key, no loops between close keys) or `curve=bezier`
+  (4, 7, 10, 13 or 16 points: anchor, handle, handle, anchor ...; a handle only pulls the curve, its view is not
+  used). The camera keeps one speed along the curve (an arc-length table; a key that turns where it stands is given
+  time as if the turn were travel) and is eased as `ease` says. `curve_look` (switched from 曲線的鏡頭方向, the value
+  ticked) is `keys` (the views blended monotonically between keys, yaw and roll the short way, fov by equal factors:
+  the first and last pictures are the first and last keys and are compared as a line's ends are), `target` (looking
+  at `target`, at least 0.25 m from it horizontally) or `tangent` (looking the way it goes). Keys less than 1 cm
+  apart are refused, and so is a picture beyond the limits, a key's fov beyond 2.9°–88.8° or a turn of more than 45°
+  between pictures; the keys and a marked target are named again whenever the take finds the convention out.
+  `path` values other than `mount`, `marks`, `orbit` and `curve` are refused.
 - Other add-ons that take the camera: a take looks for ChasePlane's programs (`ChasePlane for
   MSFS2024.exe`, `CP MSFS Bridge.exe`), the Community package `p42-util-chaseplane` / `ChasePlaneModule.wasm`, and an
   enabled ChasePlane launch in `exe.xml`. It rescans before the take, after the camera is acquired, before recording,
@@ -163,6 +175,9 @@ A feasibility test, for filming the simulator as the background of a scene rende
   `frame_generation`), MSFS's settings, the level frame and the ground's distance below it. 0.3.11 adds `path.kind`
   (`line` or `orbit`), `path.orbit` (target, radius, height, azimuth, sweep, look, fov), and in `marks` the marked
   `target`, `start_comparable` and `end_comparable`; `path.from` and `path.to` stay the move's first and last poses.
+  0.3.12 adds `path.kind` `curve` with `path.curve` (kind, alpha, look, every key's pose, `key_frames`: the picture
+  nearest each key, length, the segments' lengths, the timing weights, `speed_spread`, target) and `marks.keys`; the
+  `.csv` is unchanged and `format_version` stays 2.
 
 `blender/polaris_cam_motion_import.py` (Blender 4.2 or later; tested on 5.2) makes the camera from them: a key on
 every frame, the lens from MSFS's fov and the part recorded, the `.mp4` behind it and in the compositor, the ground
@@ -172,12 +187,13 @@ plane and a test cube.
 mount; 0 the selected one), `seconds`, `move` (right, up, forward in metres), `turn` (pitch, yaw, roll in degrees),
 `zoom`, `ease`, `lead`, `tail`, `fps`, `height`, `slate`, `slate_pitch` (the turns measured with; 0 none), `settle`
 (pictures waited after each pose; 0 as measured), `ground`, `confirm` (the checklist before a take), `usercfg`, `path`
-(`mount`, `marks` or `orbit`), `start`, `end` (a marked view: SimConnect's position, Pbh and fov on the aircraft),
+(`mount`, `marks`, `orbit` or `curve`), `start`, `end` (a marked view: SimConnect's position, Pbh and fov on the aircraft),
 `start_world`, `end_world` (latitude, longitude, altitude the simulator gave with it), `confirm_pos` (metres, default
 0.01), `confirm_deg` (degrees, default 0.05), `confirm_fov` (radians, default 0.0005), `confirm_wait` (milliseconds
 to wait for a read-back, default 3000) and `confirm_tries` (sends before the take stops, default 8); for an orbit
 `target` (default `0,0,0`), `target_mark`, `target_mark_world`, `orbit_from` (`start`), `orbit_sweep` (`90`),
-`orbit_rise` (`0`), `orbit_widen` (`0`), `orbit_look` (`frame`) and `orbit_roll` (`keep`).
+`orbit_rise` (`0`), `orbit_widen` (`0`), `orbit_look` (`frame`) and `orbit_roll` (`keep`); for a curve `curve`
+(`catmull`), `curve_look` (`keys`), `key1` ... `key16` and `key1_world` ... `key16_world`.
 
 ## How a picture travels
 
@@ -263,6 +279,9 @@ four bytes of the old message): the window never reads half of one and half of t
   the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
   changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
   block of its own.
+- 0.3.12: motion control can follow a smooth curve through 3 to 16 marked views (`path=curve`, "Motion control"
+  above): centripetal Catmull-Rom or Bézier, one speed along it, `curve_look` keys, target or tangent from a ticked
+  submenu of the system menu. Lines and orbits are 0.3.11's bit for bit.
 - 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
   given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
   system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.

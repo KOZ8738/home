@@ -4,11 +4,14 @@
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cwchar>
 #include <cwctype>
 #include <limits>
 #include <string>
+#include <vector>
 #include "../shared/motion_link.hpp"
 
 namespace polaris_cam::motion {
@@ -108,8 +111,9 @@ inline bool parse_numbers(const std::wstring& text, double* out, unsigned count)
   return *at == 0;
 }
 // [motion] path: mount (a line from a camera's mount, by move, turn and zoom),
-// marks (a line between the marked start and end), orbit (around a target).
-enum PathChoice : std::uint32_t { path_choice_mount, path_choice_marks, path_choice_orbit };
+// marks (a line between the marked start and end), orbit (around a target),
+// curve (through the marked keys).
+enum PathChoice : std::uint32_t { path_choice_mount, path_choice_marks, path_choice_orbit, path_choice_curve };
 inline bool parse_path_choice(const std::wstring& text, std::uint32_t& choice) {
   const auto word = ini_word(text);
   if (word == L"mount")
@@ -118,6 +122,32 @@ inline bool parse_path_choice(const std::wstring& text, std::uint32_t& choice) {
     choice = path_choice_marks;
   else if (word == L"orbit")
     choice = path_choice_orbit;
+  else if (word == L"curve")
+    choice = path_choice_curve;
+  else
+    return false;
+  return true;
+}
+// [motion] curve: catmull (through every key) or bezier (anchors and handles).
+inline bool parse_curve_kind(const std::wstring& text, std::uint32_t& kind) {
+  const auto word = ini_word(text);
+  if (word == L"catmull")
+    kind = curve_catmull_rom;
+  else if (word == L"bezier")
+    kind = curve_bezier;
+  else
+    return false;
+  return true;
+}
+// [motion] curve_look: keys, target or tangent.
+inline bool parse_curve_look(const std::wstring& text, std::uint32_t& look) {
+  const auto word = ini_word(text);
+  if (word == L"keys")
+    look = curve_keys;
+  else if (word == L"target")
+    look = curve_target;
+  else if (word == L"tangent")
+    look = curve_tangent;
   else
     return false;
   return true;
@@ -231,6 +261,14 @@ struct TakeSettings {
   std::uint32_t orbit_look = orbit_frame;
   bool orbit_roll_keep = true;
   double orbit_roll = 0;  // the roll it ends with, when not kept
+  // A curve: the keys as SimConnect told them (key1 .. keyN, in order), where
+  // it said each was in the world, and how the curve goes through them. Its
+  // target (curve_look=target) is the orbit's: target_from, target, ...; an
+  // ahead: target is along key 1's line of sight.
+  std::uint32_t curve_kind = curve_catmull_rom, curve_look = curve_keys;
+  std::vector<CameraData> keys_data;
+  std::vector<std::array<double, 3>> keys_world;
+  std::vector<unsigned char> keys_world_ok;
 };
 // The views a take's pictures can be held against: the marked camera its
 // first picture is (a line between marks; an orbit from the marked start
@@ -239,9 +277,13 @@ struct TakeSettings {
 inline const CameraData* start_mark(const TakeSettings& s) noexcept {
   if (s.kind == path_line)
     return s.marks ? &s.from_data : nullptr;
+  if (s.kind == path_curve)
+    return s.curve_look == curve_keys && !s.keys_data.empty() ? &s.keys_data.front() : nullptr;
   return s.kind == path_orbit && s.orbit_from_mark && s.orbit_look != orbit_center ? &s.from_data : nullptr;
 }
 inline const CameraData* end_mark(const TakeSettings& s) noexcept {
+  if (s.kind == path_curve)
+    return s.curve_look == curve_keys && !s.keys_data.empty() ? &s.keys_data.back() : nullptr;
   return s.kind == path_line && s.marks ? &s.to_data : nullptr;
 }
 // An orbit that comes back to the very view it started from.
@@ -323,6 +365,39 @@ inline std::wstring pose_problem(const double* p) {
   return text;
 }
 
+// The target of an orbit or of a curve that looks at it: numbers, the
+// marked camera's place named with the convention as known now, or
+// target_ahead metres along `start`'s line of sight.
+inline bool resolve_target(const TakeSettings& s, const Convention& c, const double* start, double* target, std::wstring& why) {
+  wchar_t text[200];
+  if (s.target_from == target_mark) {
+    if (!target_usable(s.target_data, why)) {
+      why = L"目標點：" + why;
+      return false;
+    }
+    double named[PoseValues];
+    pose_of(s.target_data, c, named);
+    std::copy(named, named + 3, target);
+  } else if (s.target_from == target_ahead) {
+    if (!std::isfinite(s.target_ahead) || !(s.target_ahead > 0)) {
+      why = L"[motion] target=ahead: 後面要接大於 0 的公尺數（起點鏡頭正前方幾公尺是目標點），例如 ahead:25。";
+      return false;
+    }
+    double forward[3];
+    forward_of(start[pose_pitch], start[pose_yaw], forward);
+    for (unsigned i = 0; i < 3; ++i)
+      target[i] = start[i] + forward[i] * s.target_ahead;
+  } else {
+    std::copy(std::begin(s.target), std::end(s.target), target);
+  }
+  for (unsigned i = 0; i < 3; ++i)
+    if (!std::isfinite(target[i]) || std::abs(target[i]) > MaximumOffset) {
+      std::swprintf(text, 200, L"目標點（右 %.1f、上 %.1f、前 %.1f m）離飛機超過 ±200 m。", target[0], target[1], target[2]);
+      why = text;
+      return false;
+    }
+  return true;
+}
 // The path's shape from the settings, with the convention as it is known now
 // (plan_take: before a take has measured it; the take again each time it
 // finds out more, so that a camera read from the simulator, the start's or
@@ -349,32 +424,8 @@ inline bool build_orbit(const TakeSettings& s, const Convention& c, Path& path, 
     }
   }
   double target[3];
-  if (s.target_from == target_mark) {
-    if (!target_usable(s.target_data, why)) {
-      why = L"目標點：" + why;
-      return false;
-    }
-    double named[PoseValues];
-    pose_of(s.target_data, c, named);
-    std::copy(named, named + 3, target);
-  } else if (s.target_from == target_ahead) {
-    if (!std::isfinite(s.target_ahead) || !(s.target_ahead > 0)) {
-      why = L"[motion] target=ahead: 後面要接大於 0 的公尺數（起點鏡頭正前方幾公尺是目標點），例如 ahead:25。";
-      return false;
-    }
-    double forward[3];
-    forward_of(start[pose_pitch], start[pose_yaw], forward);
-    for (unsigned i = 0; i < 3; ++i)
-      target[i] = start[i] + forward[i] * s.target_ahead;
-  } else {
-    std::copy(std::begin(s.target), std::end(s.target), target);
-  }
-  for (unsigned i = 0; i < 3; ++i)
-    if (!std::isfinite(target[i]) || std::abs(target[i]) > MaximumOffset) {
-      std::swprintf(text, 400, L"繞圈的目標點（右 %.1f、上 %.1f、前 %.1f m）離飛機超過 ±200 m。", target[0], target[1], target[2]);
-      why = text;
-      return false;
-    }
+  if (!resolve_target(s, c, start, target, why))
+    return false;
   if (!std::isfinite(s.orbit_sweep) || s.orbit_sweep == 0 || std::abs(s.orbit_sweep) > MaximumSweep) {
     why = L"[motion] orbit_sweep 要在 -360 到 360 度之間，而且不是 0（正的從上方看順時針）。";
     return false;
@@ -498,11 +549,183 @@ inline bool build_orbit(const TakeSettings& s, const Convention& c, Path& path, 
   path = built;
   return true;
 }
+// The net turn of the view (yaw, pitch, roll; yaw and roll not wrapped)
+// between eased progress e0 and e1, followed in small steps: what a picture
+// apart really turns, which a wrapped difference of two poses can hide.
+inline double curve_turn(const CurvePath& c, double e0, double e1) noexcept {
+  constexpr unsigned Steps = 16;
+  double was[PoseValues], now[PoseValues];
+  curve_pose(c, e0, was);
+  double yaw = 0, pitch = 0, roll = 0;
+  for (unsigned k = 1; k <= Steps; ++k) {
+    curve_pose(c, e0 + (e1 - e0) * k / Steps, now);
+    yaw += wrap180(now[pose_yaw] - was[pose_yaw]);
+    pitch += now[pose_pitch] - was[pose_pitch];
+    roll += wrap180(now[pose_roll] - was[pose_roll]);
+    std::copy(now, now + PoseValues, was);
+  }
+  return std::max({std::abs(yaw), std::abs(pitch), std::abs(roll)});
+}
+inline bool build_curve(const TakeSettings& s, const Convention& c, Path& path, std::wstring& why) {
+  wchar_t text[400];
+  const unsigned count = static_cast<unsigned>(s.keys_data.size());
+  if (s.curve_kind > curve_bezier || s.curve_look > curve_tangent) {
+    why = L"[motion] curve 要是 catmull 或 bezier，curve_look 要是 keys、target 或 tangent。";
+    return false;
+  }
+  if (count < MinimumKeys || count > MaximumKeys) {
+    std::swprintf(text, 400, L"曲線要 %u 到 %u 個關鍵點（現在 %u 個）。", MinimumKeys, MaximumKeys, count);
+    why = text;
+    return false;
+  }
+  const bool bezier = s.curve_kind == curve_bezier;
+  if (bezier && count % 3 != 1) {
+    std::swprintf(text, 400,
+                  L"curve=bezier 的點數要是 4、7、10、13 或 16（錨點、控制桿、控制桿、錨點……），現在 %u 個。", count);
+    why = text;
+    return false;
+  }
+  // The keys named with the convention as known now. An anchor (every key
+  // of a Catmull-Rom curve) is a view the camera takes; a Bézier curve's
+  // handle only pulls the curve, so only its place is checked.
+  std::vector<double> keys(static_cast<std::size_t>(count) * PoseValues);
+  for (unsigned i = 0; i < count; ++i) {
+    double* key = keys.data() + static_cast<std::size_t>(i) * PoseValues;
+    const bool anchor = !bezier || i % 3 == 0;
+    std::wstring problem;
+    if (anchor ? !mark_usable(s.keys_data[i], problem) : !target_usable(s.keys_data[i], problem)) {
+      std::swprintf(text, 400, L"第 %u 個關鍵點：", i + 1);
+      why = text + problem;
+      return false;
+    }
+    pose_of(s.keys_data[i], c, key);
+    if (anchor && !valid_pose(key)) {
+      std::swprintf(text, 400, L"第 %u 個關鍵點照這個 MSFS 的方向慣例算出來超出範圍（%ls）。換一個取景再記一次。", i + 1,
+                    pose_problem(key).c_str());
+      why = text;
+      return false;
+    }
+    // Every anchor's fov before it is taken into ln(tan(fov / 2)).
+    if (anchor && (!std::isfinite(key[pose_fov]) || key[pose_fov] < MinimumFov || key[pose_fov] > MaximumFov)) {
+      std::swprintf(text, 400, L"第 %u 個關鍵點的 FOV 超出範圍（2.9°–88.8°）。", i + 1);
+      why = text;
+      return false;
+    }
+  }
+  // Neighbouring keys (anchors, for a Bézier curve: a handle may sit on its anchor) apart.
+  const unsigned stride = bezier ? 3 : 1;
+  for (unsigned i = 0; i + stride < count; i += stride) {
+    const double gap = distance3(keys.data() + static_cast<std::size_t>(i) * PoseValues, keys.data() + static_cast<std::size_t>(i + stride) * PoseValues);
+    if (!(gap >= MinimumKeyGap)) {
+      std::swprintf(text, 400, L"第 %u 和第 %u 個關鍵點只差 %.3f m（至少 0.01 m）：同一個點記了兩次？刪掉一個（清除後重記）。", i + 1,
+                    i + stride + 1, gap);
+      why = text;
+      return false;
+    }
+  }
+  CurvePath curve;
+  shape_curve(keys.data(), count, s.curve_kind, curve);
+  curve.look = s.curve_look;
+  if (curve.look == curve_target && !resolve_target(s, c, keys.data(), curve.target, why))
+    return false;
+
+  Path built = path;
+  built.kind = path_curve;
+  built.curve = std::move(curve);
+  CurvePath& made = built.curve;
+  sample_pose(built, 0, built.from);
+  sample_pose(built, 1, built.to);
+  double before[PoseValues]{};
+  double before_e = 0;
+  for (std::uint32_t k = 0; k < built.steps; ++k) {
+    const double progress = built.steps > 1 ? static_cast<double>(k) / (built.steps - 1) : 1.0;
+    const double e = ease(progress, built.ease);
+    double pose[PoseValues];
+    std::uint32_t phase = 0;
+    pose_at(built, built.lead + k, pose, phase);
+    if (made.look == curve_target) {
+      const double across = std::hypot(made.target[0] - pose[pose_right], made.target[2] - pose[pose_forward]);
+      if (!(across >= MinimumHorizontal)) {
+        std::swprintf(text, 400,
+                      L"曲線的第 %u 張離目標的水平距離只有 %.2f m（至少 0.25 m）：鏡頭會經過目標正上方、正下方，或擦過目標。"
+                      L"把關鍵點移開目標，或改用 curve_look=keys。",
+                      k + 1, across);
+        why = text;
+        return false;
+      }
+    } else if (made.look == curve_tangent) {
+      std::size_t segment = 0;
+      double u = 0, w = 0, q = 0, velocity[3];
+      curve_locate(made, e, segment, u, w, q);
+      bezier_velocity(made.segments[segment], u, velocity);
+      if (!(std::sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]) >= MinimumTangent)) {
+        std::swprintf(text, 400,
+                      L"曲線的第 %u 張算不出行進方向（曲線在這裡停住了：Bézier 的控制桿和錨點重合？）。把控制桿移開錨點，或改用 curve_look=keys。",
+                      k + 1);
+        why = text;
+        return false;
+      }
+    }
+    if (!valid_pose(pose)) {
+      std::swprintf(text, 400, L"曲線的第 %u 張（move 的 %.0f%%）超出範圍：%ls。", k + 1, progress * 100, pose_problem(pose).c_str());
+      why = text;
+      if (made.look == curve_tangent && std::abs(pose[pose_pitch]) > MaximumPitch)
+        why += L"曲線在這裡幾乎垂直，沿行進方向看會朝正上／正下：改用 curve_look=keys。";
+      return false;
+    }
+    if (k > 0) {
+      const double turn = std::max({curve_turn(made, before_e, e), std::abs(wrap180(pose[pose_yaw] - before[pose_yaw])),
+                                    std::abs(pose[pose_pitch] - before[pose_pitch]), std::abs(wrap180(pose[pose_roll] - before[pose_roll]))});
+      if (!(turn <= MaximumTurnPerPicture)) {
+        std::swprintf(text, 400, L"曲線轉得太快：第 %u 張和前一張差 %.1f°（每張最多 45°）。把 [motion] seconds 加長，或在急轉處多記關鍵點。",
+                      k + 1, turn);
+        why = text;
+        return false;
+      }
+    }
+    std::copy(pose, pose + PoseValues, before);
+    before_e = e;
+  }
+  // The picture nearest each anchor, and how even a linear take's steps are.
+  made.key_frames.clear();
+  for (double reached : made.weight) {
+    const double e_key = made.weight.back() > 0 ? reached / made.weight.back() : 0;
+    std::uint32_t best = 0;
+    double best_off = 2;
+    for (std::uint32_t k = 0; k < built.steps; ++k) {
+      const double off = std::abs(ease(built.steps > 1 ? static_cast<double>(k) / (built.steps - 1) : 1.0, built.ease) - e_key);
+      if (off < best_off) {
+        best_off = off;
+        best = k;
+      }
+    }
+    made.key_frames.push_back(built.lead + best);
+  }
+  made.speed_spread = 0;
+  if (built.steps >= 3) {
+    std::vector<double> step(built.steps - 1);
+    double was[PoseValues], now[PoseValues], mean = 0;
+    curve_pose(made, 0, was);
+    for (std::uint32_t k = 1; k < built.steps; ++k) {
+      curve_pose(made, static_cast<double>(k) / (built.steps - 1), now);
+      step[k - 1] = distance3(was, now);
+      mean += step[k - 1];
+      std::copy(now, now + PoseValues, was);
+    }
+    mean /= static_cast<double>(step.size());
+    for (double d : step)
+      made.speed_spread = std::max(made.speed_spread, mean > 0 ? std::abs(d - mean) / mean : 0.0);
+  }
+  path = std::move(built);
+  return true;
+}
 inline bool build_path(const TakeSettings& s, const Convention& c, Path& path, std::wstring& why) {
   if (s.kind == path_orbit)
     return build_orbit(s, c, path, why);
+  if (s.kind == path_curve)
+    return build_curve(s, c, path, why);
   if (s.kind != path_line) {
-    why = L"[motion] path 要是 mount、marks 或 orbit。";
+    why = L"[motion] path 要是 mount、marks、orbit 或 curve。";
     return false;
   }
   // A line: its ends named again when they were read from the simulator.
@@ -531,8 +754,8 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
     why = L"[motion] 的秒數不對。";
     return false;
   }
-  if (s.kind != path_line && s.kind != path_orbit) {
-    why = L"[motion] path 要是 mount、marks 或 orbit。";
+  if (s.kind != path_line && s.kind != path_orbit && s.kind != path_curve) {
+    why = L"[motion] path 要是 mount、marks、orbit 或 curve。";
     return false;
   }
   const bool line = s.kind == path_line;
@@ -553,7 +776,7 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
     pose_of(s.from_data, Convention{}, from);
     pose_of(s.to_data, Convention{}, to);
   }
-  // An orbit does not use the line's end made from move, turn and zoom:
+  // An orbit or a curve does not use the line's end made from move, turn and zoom:
   // build_path checks its start and every picture instead.
   if (line && (!valid_pose(from) || !valid_pose(to))) {
     why = L"起點或終點超出範圍（位置 ±200 m、俯仰 ±89°、航向 ±180°、側傾 ±180°、FOV 2.9°–88.8°）。";
@@ -597,5 +820,70 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
   if (!line)
     return build_path(s, Convention{}, path, why);
   return true;
+}
+// --- the .json's path ---------------------------------------------------------------------
+// A piece of the .json, at most 1536 bytes as motion_take.cpp's format():
+// anything that can be longer (a curve's keys) is added piece by piece.
+inline std::string json_text(const char* pattern, ...) {
+  char text[1536];
+  va_list arguments;
+  va_start(arguments, pattern);
+  std::vsnprintf(text, sizeof(text), pattern, arguments);
+  va_end(arguments);
+  return text;
+}
+inline std::string json_pose(const double* pose) {
+  return json_text("[%.6f, %.6f, %.6f, %.6f, %.6f, %.6f, %.9f]", pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]);
+}
+inline std::string json_number(double value, int digits) {
+  return std::isfinite(value) ? json_text("%.*f", digits, value) : std::string("null");
+}
+// "path": the move's first and last poses, its kind, and an orbit's or a
+// curve's shape; the line "  \"path\": {...},\n" of a take's .json.
+inline std::string path_json(const Path& path, const TakeSettings& s) {
+  std::string json = json_text("  \"path\": {\"lead\": %u, \"steps\": %u, \"tail\": %u, \"ease\": \"%s\", \"from\": %s, \"to\": %s", path.lead,
+                 path.steps, path.tail, path.ease == ease_in_out ? "in-out" : "linear", json_pose(path.from).c_str(),
+                 json_pose(path.to).c_str());
+  json += json_text(", \"kind\": \"%s\"", path.kind == path_orbit ? "orbit" : path.kind == path_curve ? "curve" : "line");
+  if (path.kind == path_orbit) {
+    const OrbitPath& o = path.orbit;
+    json += json_text(
+        ",\n    \"orbit\": {\"target\": [%.6f, %.6f, %.6f], \"target_from\": \"%s\", \"ahead_m\": %s, \"from\": \"%s\", "
+        "\"radius_m\": [%.6f, %.6f], \"height_m\": [%.6f, %.6f], \"azimuth_deg\": [%.6f, %.6f], \"sweep_deg\": %.6f,\n"
+        "      \"look\": \"%s\", \"aim_offset_deg\": [%.6f, %.6f], \"roll\": %s, \"fov_rad\": [%.9f, %.9f], \"fov_blend\": "
+        "\"log-tan\"}",
+        o.target[0], o.target[1], o.target[2], target_from_name(s.target_from),
+        s.target_from == target_ahead ? json_number(s.target_ahead, 4).c_str() : "null",
+        s.orbit_from_mark ? "start" : "mount", o.radius0, o.radius0 + o.widen, o.height0, o.height0 + o.rise, o.azimuth0,
+        o.azimuth0 + o.sweep, o.sweep, orbit_look_name(o.look), o.look == orbit_fixed ? 0.0 : o.aim_yaw,
+        o.look == orbit_fixed ? 0.0 : o.aim_pitch, s.orbit_roll_keep ? "\"keep\"" : json_number(s.orbit_roll, 4).c_str(), o.fov0,
+        o.fov1);
+  }
+  if (path.kind == path_curve) {
+    // Piece by piece (json_text() holds 1536 bytes): sixteen keys alone are more.
+    const CurvePath& cv = path.curve;
+    json += json_text(",\n    \"curve\": {\"kind\": \"%s\", \"alpha\": %s, \"look\": \"%s\",\n      \"keys\": [", curve_kind_name(cv.kind),
+                   cv.kind == curve_catmull_rom ? "0.5" : "null", curve_look_name(cv.look));
+    for (unsigned i = 0; i < cv.count; ++i)
+      json += (i ? ",\n        " : "") + json_pose(cv.keys.data() + static_cast<std::size_t>(i) * PoseValues);
+    json += "],\n      \"key_frames\": [";
+    for (std::size_t i = 0; i < cv.key_frames.size(); ++i)
+      json += json_text(i ? ", %u" : "%u", cv.key_frames[i]);
+    double total = 0;
+    for (double l : cv.length)
+      total += l;
+    json += json_text("], \"length_m\": %.6f, \"segments_m\": [", total);
+    for (std::size_t i = 0; i < cv.length.size(); ++i)
+      json += json_text(i ? ", %.6f" : "%.6f", cv.length[i]);
+    json += "], \"weights\": [";
+    for (std::size_t i = 0; i < cv.weight.size(); ++i)
+      json += json_text(i ? ", %.6f" : "%.6f", cv.weight[i]);
+    json += json_text("],\n      \"speed_spread\": %.6f, \"target\": ", cv.speed_spread);
+    json += cv.look == curve_target ? json_text("[%.6f, %.6f, %.6f]", cv.target[0], cv.target[1], cv.target[2]) : std::string("null");
+    json += json_text(", \"target_from\": %s, \"fov_blend\": \"log-tan\"}",
+                   cv.look == curve_target ? json_text("\"%s\"", target_from_name(s.target_from)).c_str() : "null");
+  }
+  json += "},\n";
+  return json;
 }
 }  // namespace polaris_cam::motion

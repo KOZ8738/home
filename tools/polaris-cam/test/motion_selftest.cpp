@@ -1124,8 +1124,8 @@ void verify_orbit() {
               choice == path_choice_marks && parse_path_choice(L"orbit", choice) && choice == path_choice_orbit &&
               parse_path_choice(L" Orbit ", choice) && choice == path_choice_orbit;
     expect(ok, "C1-23 path: mount, marks, orbit (case and spaces aside)");
-    expect(!parse_path_choice(L"curve", choice) && !parse_path_choice(L"orbits", choice) && !parse_path_choice(L"", choice),
-           "C1-23 path: curve (not yet), a typo or nothing is refused, not taken for mount");
+    expect(!parse_path_choice(L"curves", choice) && !parse_path_choice(L"orbits", choice) && !parse_path_choice(L"", choice),
+           "C1-23 path: a typo or nothing is refused, not taken for mount (curve is C2-21's)");
     std::uint32_t look = 99;
     ok = parse_orbit_look(L"frame", look) && look == orbit_frame && parse_orbit_look(L"CENTER", look) && look == orbit_center &&
          parse_orbit_look(L"fixed ", look) && look == orbit_fixed && !parse_orbit_look(L"middle", look);
@@ -1143,6 +1143,398 @@ void verify_orbit() {
          target[0] == 1.5 && target[1] == -2 && target[2] == 30 && !parse_target(L"1,2", from, target, ahead) &&
          !parse_target(L"ahead:", from, target, ahead) && !parse_target(L"centre", from, target, ahead);
     expect(ok, "C1-27 orbit_look, orbit_roll, orbit_from and target are read; what is not theirs is refused");
+  }
+}
+
+// --- a curve through marked views (C2) --------------------------------------------------
+TakeSettings curve_settings(const double (*keys)[PoseValues], unsigned count, std::uint32_t kind, std::uint32_t look, std::uint32_t eased) {
+  TakeSettings s;
+  s.kind = path_curve;
+  s.curve_kind = kind;
+  s.curve_look = look;
+  s.ease = eased;
+  for (unsigned i = 0; i < count; ++i) {
+    s.keys_data.push_back(mark_of(keys[i], Convention{}));
+    s.keys_world.push_back({0, 0, 0});
+    s.keys_world_ok.push_back(0);
+  }
+  return s;
+}
+// A curve's path straight from poses (no marks, no float), for its arithmetic.
+Path curve_path(const double (*keys)[PoseValues], unsigned count, std::uint32_t kind, std::uint32_t look, std::uint32_t eased,
+                std::uint32_t steps) {
+  Path p;
+  p.kind = path_curve;
+  p.steps = steps;
+  p.ease = eased;
+  shape_curve(&keys[0][0], count, kind, p.curve);
+  p.curve.look = look;
+  return p;
+}
+double angle_between(const double* a, const double* b) {
+  const double dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const double la = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), lb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+  return std::acos(std::clamp(dot / (la * lb), -1.0, 1.0));
+}
+// The centripetal Catmull-Rom curve as Barry and Goldman evaluate it, at t in [t1, t2].
+void barry_goldman(const double* p0, const double* p1, const double* p2, const double* p3, double u, double* out) {
+  const double t0 = 0, t1 = std::sqrt(distance3(p0, p1)), t2 = t1 + std::sqrt(distance3(p1, p2)), t3 = t2 + std::sqrt(distance3(p2, p3));
+  const double t = t1 + u * (t2 - t1);
+  for (unsigned i = 0; i < 3; ++i) {
+    const double a1 = (t1 - t) / (t1 - t0) * p0[i] + (t - t0) / (t1 - t0) * p1[i];
+    const double a2 = (t2 - t) / (t2 - t1) * p1[i] + (t - t1) / (t2 - t1) * p2[i];
+    const double a3 = (t3 - t) / (t3 - t2) * p2[i] + (t - t2) / (t3 - t2) * p3[i];
+    const double b1 = (t2 - t) / (t2 - t0) * a1 + (t - t0) / (t2 - t0) * a2;
+    const double b2 = (t3 - t) / (t3 - t1) * a2 + (t - t1) / (t3 - t1) * a3;
+    out[i] = (t2 - t) / (t2 - t1) * b1 + (t - t1) / (t2 - t1) * b2;
+  }
+}
+
+void verify_curve() {
+  std::printf("-- motion control: a curve through marked views\n");
+  std::wstring why;
+  Path path;
+  double pose[PoseValues];
+  std::uint32_t phase = 0;
+  {
+    // C2-1: the Bézier form is the Barry-Goldman curve.
+    const double sets[3][4][3]{{{0, 0, 0}, {1, 0.5, 3}, {1.2, 0.4, 3.3}, {8, -2, 12}},
+                               {{-5, 1, 2}, {0, 0, 0}, {30, 2, 1}, {31, 2, 40}},
+                               {{0, 0, 10}, {0, 0, 0}, {1, 0, 0}, {1, 0, 10}}};
+    double worst = 0;
+    for (const auto& set : sets) {
+      const auto b = catmull_rom_bezier(set[0], set[1], set[2], set[3]);
+      for (unsigned j = 0; j <= 50; ++j) {
+        double a[3], g[3];
+        bezier_point(b, j / 50.0, a);
+        barry_goldman(set[0], set[1], set[2], set[3], j / 50.0, g);
+        worst = std::max(worst, distance3(a, g));
+      }
+    }
+    std::printf("      (largest difference %.3g m)\n", worst);
+    expect(worst <= 1e-9, "C2-1 each Catmull-Rom segment as a Bézier is the Barry-Goldman curve (<= 1e-9 m)");
+  }
+  const double five[5][PoseValues]{{0, 2, 0, 0, 0, 0, 0.9},
+                                   {4, 2.5, 6, 3, 20, 0, 0.8},
+                                   {5, 3, 15, -2, 40, 5, 0.7},
+                                   {-2, 3, 22, 0, 60, 0, 0.7},
+                                   {-6, 2, 30, 4, 80, -3, 0.9}};
+  {
+    // C2-2, C2-4: through every key; one direction at the inner keys.
+    Path p = curve_path(five, 5, curve_catmull_rom, curve_keys, ease_linear, 200);
+    bool through = true, smooth = true;
+    for (std::size_t i = 0; i < p.curve.segments.size(); ++i) {
+      double a[3], b[3];
+      bezier_point(p.curve.segments[i], 0, a);
+      bezier_point(p.curve.segments[i], 1, b);
+      through = through && distance3(a, five[i]) <= 1e-9 && distance3(b, five[i + 1]) <= 1e-9;
+      if (i + 1 < p.curve.segments.size()) {
+        double out[3], in[3];
+        bezier_velocity(p.curve.segments[i], 1, out);
+        bezier_velocity(p.curve.segments[i + 1], 0, in);
+        smooth = smooth && angle_between(out, in) < 1e-6;
+      }
+    }
+    expect(through, "C2-2 every segment starts and ends on its keys");
+    bool views = true;
+    for (unsigned k = 0; k < 5; ++k) {
+      sample_pose(p, p.curve.weight[k] / p.curve.weight.back(), pose);
+      views = views && distance3(pose, five[k]) <= 1e-6 && close_to(wrap180(pose[pose_yaw] - five[k][pose_yaw]), 0, 1e-6) &&
+              close_to(pose[pose_pitch], five[k][pose_pitch], 1e-6) && close_to(wrap180(pose[pose_roll] - five[k][pose_roll]), 0, 1e-6) &&
+              close_to(pose[pose_fov], five[k][pose_fov], 1e-9);
+    }
+    expect(views, "C2-2 at each key's time the camera is that key's view (keys)");
+    expect(smooth, "C2-4 the way it goes turns smoothly through the inner keys (directions within 1e-6 rad)");
+  }
+  {
+    // C2-3: two keys close together between two far ones: no cusp, no loop.
+    const double b[4][3]{{0, 0, 10}, {0, 0, 0}, {1, 0, 0}, {1, 0, 10}};
+    const auto seg = catmull_rom_bezier(b[0], b[1], b[2], b[3]);
+    const double chord[3]{1, 0, 0};
+    bool forward = true;
+    for (unsigned j = 0; j <= 200; ++j) {
+      double v[3];
+      bezier_velocity(seg, j / 200.0, v);
+      forward = forward && std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) > 1e-6 && v[0] * chord[0] + v[1] * chord[1] + v[2] * chord[2] > 0;
+    }
+    expect(forward, "C2-3 centripetal: between two close keys it never stops and always goes their way (no cusp, no loop)");
+  }
+  {
+    // C2-5, C2-6: one speed however the keys are spaced (0.5, 30, 2, 15 m).
+    const double uneven[5][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {0.4, 1, 0.3, 0, 0, 0, 0.8}, {20, 1, 22.7, 0, 0, 0, 0.8},
+                                       {21, 1, 24.4, 0, 0, 0, 0.8}, {30, 1, 36.5, 0, 0, 0, 0.8}};
+    Path p = curve_path(uneven, 5, curve_catmull_rom, curve_keys, ease_linear, 300);
+    std::vector<double> step;
+    double was[PoseValues], now[PoseValues];
+    pose_at(p, 0, was, phase);
+    for (std::uint32_t k = 1; k < p.steps; ++k) {
+      pose_at(p, k, now, phase);
+      step.push_back(distance3(was, now));
+      std::copy(now, now + PoseValues, was);
+    }
+    double mean = 0, spread = 0;
+    for (double d : step)
+      mean += d;
+    mean /= static_cast<double>(step.size());
+    for (double d : step)
+      spread = std::max(spread, std::abs(d - mean) / mean);
+    std::printf("      (steps of %.4f m, the most off %.3f%%)\n", mean, spread * 100);
+    expect(spread <= 0.01, "C2-5 linear: every step is the mean step within 1%, keys 0.5 to 30 m apart");
+    p.ease = ease_in_out;
+    double total = 0;
+    for (double l : p.curve.length)
+      total += l;
+    bool follows = true;
+    pose_at(p, 0, was, phase);
+    double first = 0, last = 0;
+    for (std::uint32_t k = 1; k < p.steps; ++k) {
+      pose_at(p, k, now, phase);
+      const double d = distance3(was, now);
+      const double expected = total * (ease(k / 299.0, ease_in_out) - ease((k - 1) / 299.0, ease_in_out));
+      if (expected > 1e-3)
+        follows = follows && std::abs(d - expected) <= 0.01 * expected;
+      if (k == 1)
+        first = d;
+      last = d;
+      std::copy(now, now + PoseValues, was);
+    }
+    expect(follows && first < 1e-3 * mean && last < 1e-3 * mean, "C2-6 eased: each step is the ease's share of the length within 1%; it starts and stops still");
+  }
+  {
+    // C2-7: three keys on a line, evenly, turning evenly, one fov: the line's pictures.
+    const double three[3][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {2, 1, 5, 2, 10, 1, 0.8}, {4, 1, 10, 4, 20, 2, 0.8}};
+    bool same = true;
+    for (std::uint32_t eased : {ease_linear, ease_in_out}) {
+      Path c = curve_path(three, 3, curve_catmull_rom, curve_keys, eased, 120);
+      c.lead = 5;
+      c.tail = 5;
+      Path line;
+      line.lead = 5;
+      line.tail = 5;
+      line.steps = 120;
+      line.ease = eased;
+      std::copy(three[0], three[0] + PoseValues, line.from);
+      std::copy(three[2], three[2] + PoseValues, line.to);
+      for (std::uint32_t k = 0; k < path_pictures(c); ++k) {
+        double a[PoseValues], b[PoseValues];
+        pose_at(c, k, a, phase);
+        pose_at(line, k, b, phase);
+        for (unsigned i = 0; i < pose_fov; ++i)
+          same = same && close_to(i == pose_yaw || i == pose_roll ? wrap180(a[i] - b[i]) : a[i] - b[i], 0, 1e-6);
+      }
+    }
+    expect(same, "C2-7 three even keys on a line, one fov: the line's place and Pbh at every picture (<= 1e-6)");
+  }
+  {
+    // C2-8, C2-9, C2-10: no overshoot; across ±180; the fov by equal factors.
+    const double keys[3][PoseValues]{{0, 1, 0, 80, 170, 0, 60 * Radians}, {0, 1, 8, 89, -170, 0, 30 * Radians},
+                                     {0, 1, 16, 85, -150, 0, 30 * Radians}};
+    Path p = curve_path(keys, 3, curve_catmull_rom, curve_keys, ease_in_out, 150);
+    bool within = true, across = true, monotone = true, held = true;
+    double was[PoseValues];
+    pose_at(p, 0, was, phase);
+    for (std::uint32_t k = 0; k < p.steps; ++k) {
+      pose_at(p, k, pose, phase);
+      within = within && pose[pose_pitch] <= 89 + 1e-12 && valid_pose(pose);
+      across = across && std::abs(pose[pose_yaw]) >= 150 - 1e-9 && std::abs(wrap180(pose[pose_yaw] - was[pose_yaw])) < 2;
+      monotone = monotone && pose[pose_fov] <= was[pose_fov] + 1e-12;
+      const double e = ease(k / 149.0, ease_in_out) * p.curve.weight.back();
+      if (e >= p.curve.weight[1])
+        held = held && close_to(pose[pose_fov], static_cast<double>(static_cast<float>(30 * Radians)), 1e-7);
+      std::copy(pose, pose + PoseValues, was);
+    }
+    expect(within, "C2-8 pitch keys 80, 89, 85: never beyond 89 between them");
+    expect(across, "C2-9 yaw keys 170, -170, -150: through 180, not round by 0, every step small");
+    sample_pose(p, p.curve.weight[1] / 2 / p.curve.weight.back(), pose);
+    expect(monotone && held, "C2-10 fov keys 60, 30, 30: it only narrows, then stays");
+    expect(pose[pose_fov] < 60 * Radians && pose[pose_fov] > 30 * Radians, "C2-10 and is between them on the way");
+  }
+  const double line3[3][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {3, 1, 6, 0, 10, 0, 0.8}, {0, 1, 12, 0, 20, 0, 0.8}};
+  {
+    // C2-11: how many keys.
+    std::vector<std::array<double, PoseValues>> many;
+    for (unsigned i = 0; i < 17; ++i)
+      many.push_back({std::sin(i * 0.7) * 5, 1, i * 3.0, 0, 0, 0, 0.8});
+    const auto keys_of = [&](unsigned) { return reinterpret_cast<const double(*)[PoseValues]>(many.data()->data()); };
+    TakeSettings two = curve_settings(keys_of(2), 2, curve_catmull_rom, curve_keys, ease_in_out);
+    TakeSettings seventeen = curve_settings(keys_of(17), 17, curve_catmull_rom, curve_keys, ease_in_out);
+    TakeSettings three = curve_settings(keys_of(3), 3, curve_catmull_rom, curve_keys, ease_in_out);
+    TakeSettings sixteen = curve_settings(keys_of(16), 16, curve_catmull_rom, curve_keys, ease_in_out);
+    const bool count_ok = !plan_take(two, path, why) && has(why, L"3 到 16") && !plan_take(seventeen, path, why) &&
+                          plan_take(three, path, why) && plan_take(sixteen, path, why);
+    TakeSettings six = curve_settings(keys_of(6), 6, curve_bezier, curve_keys, ease_in_out);
+    TakeSettings seven = curve_settings(keys_of(7), 7, curve_bezier, curve_keys, ease_in_out);
+    expect(count_ok && !plan_take(six, path, why) && has(why, L"4、7、10、13 或 16") && plan_take(seven, path, why),
+           "C2-11 2 and 17 keys refused, 3 and 16 taken; a Bézier curve of 6 refused, of 7 taken");
+    // C2-17: the picture of each key.
+    plan_take(sixteen, path, why);
+    bool frames = path.curve.key_frames.size() == 16 && path.curve.key_frames.front() == path.lead &&
+                  path.curve.key_frames.back() == path.lead + path.steps - 1;
+    for (std::size_t i = 1; i < path.curve.key_frames.size(); ++i)
+      frames = frames && path.curve.key_frames[i] >= path.curve.key_frames[i - 1];
+    expect(frames, "C2-17 each key's picture: in order, the first the move's first, the last its last");
+    // C2-20: sixteen keys in the .json, whole.
+    const std::string json = path_json(path, sixteen);
+    const auto keys_at = json.find("\"keys\": ["), frames_at = json.find("\"key_frames\"");
+    const bool balanced = std::count(json.begin(), json.end(), '[') == std::count(json.begin(), json.end(), ']') &&
+                          std::count(json.begin(), json.end(), '{') == std::count(json.begin(), json.end(), '}');
+    const auto inner = keys_at == std::string::npos || frames_at == std::string::npos
+                           ? 0
+                           : std::count(json.begin() + static_cast<std::ptrdiff_t>(keys_at), json.begin() + static_cast<std::ptrdiff_t>(frames_at), '[');
+    std::printf("      (path is %zu bytes)\n", json.size());
+    expect(json.size() > 1536 && balanced && inner == 17 && json.find("\"kind\": \"curve\"") != std::string::npos &&
+               json.compare(json.size() - 3, 3, "},\n") == 0 && json.find("\"fov_blend\": \"log-tan\"}") != std::string::npos,
+           "C2-20 a curve of 16 keys is written whole (over 1536 bytes, brackets balanced, all 16 keys)");
+  }
+  {
+    // C2-12: keys on top of each other; a key beyond the limits.
+    double close[3][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {0, 1, 0.005, 0, 0, 0, 0.8}, {0, 1, 10, 0, 0, 0, 0.8}};
+    TakeSettings s = curve_settings(close, 3, curve_catmull_rom, curve_keys, ease_in_out);
+    expect(!plan_take(s, path, why) && has(why, L"至少 0.01 m"), "C2-12 two keys 5 mm apart are refused");
+    close[1][pose_forward] = 5;
+    close[1][pose_pitch] = 95;
+    s = curve_settings(close, 3, curve_catmull_rom, curve_keys, ease_in_out);
+    expect(!plan_take(s, path, why) && has(why, L"第 2 個關鍵點"), "C2-12 a key looking 95° up is refused, which one said");
+    close[1][pose_pitch] = 0;
+    close[1][pose_fov] = 1.6;
+    s = curve_settings(close, 3, curve_catmull_rom, curve_keys, ease_in_out);
+    expect(!plan_take(s, path, why) && has(why, L"FOV"), "C2-12 a key's fov beyond 88.8° is refused before it is zoomed in log-tan");
+    // C2-13: the keys within 200 m, the curve not.
+    const double edge[4][PoseValues]{{150, 1, 0, 0, 0, 0, 0.8}, {199.5, 1, 10, 0, 0, 0, 0.8}, {199.5, 1, 20, 0, 0, 0, 0.8},
+                                     {150, 1, 30, 0, 0, 0, 0.8}};
+    s = curve_settings(edge, 4, curve_catmull_rom, curve_keys, ease_in_out);
+    expect(!plan_take(s, path, why) && has(why, L"超過 ±200 m") && has(why, L"第 "), "C2-13 a curve bulging beyond 200 m between keys within it is refused");
+  }
+  {
+    // C2-14, C2-14b: Bézier anchors are passed; a handle's view does not count.
+    double bez[4][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {5, 1, 2, 0, 0, 0, 0.8}, {5, 1, 8, 0, 0, 0, 0.8}, {0, 1, 10, 0, 30, 0, 0.6}};
+    Path a = curve_path(bez, 4, curve_bezier, curve_keys, ease_in_out, 100);
+    bez[1][pose_pitch] = 120;
+    bez[2][pose_fov] = 3.0;
+    bez[1][pose_yaw] = -90;
+    Path b = curve_path(bez, 4, curve_bezier, curve_keys, ease_in_out, 100);
+    bool same = a.curve.segments.size() == 1;
+    for (std::uint32_t k = 0; k < 100; ++k) {
+      double x[PoseValues], y[PoseValues];
+      pose_at(a, k, x, phase);
+      pose_at(b, k, y, phase);
+      for (unsigned i = 0; i < PoseValues; ++i)
+        same = same && x[i] == y[i];
+    }
+    pose_at(a, 0, pose, phase);
+    double end[PoseValues];
+    pose_at(a, 99, end, phase);
+    expect(same && distance3(pose, bez[0]) <= 1e-9 && distance3(end, bez[3]) <= 1e-9,
+           "C2-14 a Bézier curve passes its anchors; its handles' views change nothing");
+    TakeSettings s = curve_settings(bez, 4, curve_bezier, curve_keys, ease_in_out);
+    expect(plan_take(s, path, why), "C2-14b a handle looking 120° up with a 3-radian fov is taken: only its place is used");
+  }
+  {
+    // C2-15: along the way it goes.
+    const double ess[4][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {10, 1, 10, 0, 0, 0, 0.8}, {0, 1, 20, 0, 0, 0, 0.8}, {10, 1, 30, 0, 0, 0, 0.8}};
+    Path p = curve_path(ess, 4, curve_catmull_rom, curve_tangent, ease_linear, 600);
+    bool along = true;
+    double was[PoseValues], now[PoseValues];
+    for (std::uint32_t k = 1; k + 1 < p.steps; ++k) {
+      pose_at(p, k - 1, was, phase);
+      pose_at(p, k + 1, now, phase);
+      pose_at(p, k, pose, phase);
+      const double way = std::atan2(now[pose_right] - was[pose_right], now[pose_forward] - was[pose_forward]) / Radians;
+      along = along && std::abs(wrap180(pose[pose_yaw] - way)) <= 0.5;
+    }
+    expect(along, "C2-15 tangent: the yaw is the way it goes (B'(u)), within 0.5°");
+    const double up[3][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {0, 51, 0.1, 0, 0, 0, 0.8}, {0, 101, 0.2, 0, 0, 0, 0.8}};
+    TakeSettings s = curve_settings(up, 3, curve_catmull_rom, curve_tangent, ease_in_out);
+    expect(!plan_take(s, path, why) && has(why, L"俯仰"), "C2-15 tangent: a curve going straight up is refused");
+    const double stop[4][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {0, 1, 0, 0, 0, 0, 0.8}, {5, 1, 10, 0, 0, 0, 0.8}, {10, 1, 10, 0, 0, 0, 0.8}};
+    s = curve_settings(stop, 4, curve_bezier, curve_tangent, ease_in_out);
+    expect(!plan_take(s, path, why) && has(why, L"行進方向"), "C2-15 tangent: a handle on its anchor (B'(0) = 0) is refused");
+    // C2-15b: looking at a target the curve passes 0.1 m beside (pitch 88°).
+    const double past[3][PoseValues]{{0, 1, -10, 0, 0, 0, 0.8}, {0, 1, 0, 0, 0, 0, 0.8}, {0, 1, 10, 0, 0, 0, 0.8}};
+    s = curve_settings(past, 3, curve_catmull_rom, curve_target, ease_linear);
+    s.target_from = target_numbers;
+    s.target[0] = 0.1;
+    s.target[1] = -3;
+    s.target[2] = 0;
+    expect(!plan_take(s, path, why) && has(why, L"水平距離") && has(why, L"第 "), "C2-15b target: passing 0.1 m beside it is refused, which picture said");
+    s.target[0] = 20;
+    expect(plan_take(s, path, why) && !start_mark(s) && !end_mark(s), "C2-15b and 20 m beside it is taken, its ends not compared");
+  }
+  {
+    // C2-16: a key that turns where it stands gets time to turn.
+    const double turn[3][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {0, 1, 0.02, 0, 60, 0, 0.8}, {0, 1, 5, 0, 60, 0, 0.8}};
+    Path p = curve_path(turn, 3, curve_catmull_rom, curve_keys, ease_linear, 300);
+    bool numbers = true;
+    unsigned turning = 0;
+    for (std::uint32_t k = 0; k < p.steps; ++k) {
+      pose_at(p, k, pose, phase);
+      for (double v : pose)
+        numbers = numbers && std::isfinite(v);
+      if (k / 299.0 * p.curve.weight.back() < p.curve.weight[1])
+        ++turning;
+    }
+    const double share = 3 / (3 + p.curve.length[1]);
+    std::printf("      (%u of 300 pictures turn, %.0f expected)\n", turning, share * 300);
+    expect(numbers && std::abs(turning - share * 300) <= 3, "C2-16 60° turned in 2 cm is timed as 3 m of travel, with no number lost");
+  }
+  {
+    // A whole turn of yaw between two pictures: not 0° once wrapped.
+    const double round[4][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {0, 1, 10, 0, 120, 0, 0.8}, {0, 1, 20, 0, -120, 0, 0.8}, {0, 1, 30, 0, 0, 0, 0.8}};
+    TakeSettings s = curve_settings(round, 4, curve_catmull_rom, curve_keys, ease_linear);
+    s.fps = 10;
+    s.seconds = 0.1;
+    expect(!plan_take(s, path, why) && has(why, L"45°"), "C2-19 a curve whose yaw goes round 360° between two pictures is refused (45° per picture)");
+    s.seconds = 3;
+    expect(plan_take(s, path, why), "C2-19 and in 30 pictures it is taken");
+  }
+  {
+    // C2-18: named again with what a take finds.
+    TakeSettings s = curve_settings(five, 5, curve_catmull_rom, curve_keys, ease_in_out);
+    Path first;
+    bool ok = plan_take(s, first, why);
+    Convention flipped;
+    flip_yaw_fields(flipped);
+    Path again = first;
+    ok = ok && build_path(s, flipped, again, why);
+    double expected[PoseValues];
+    pose_of(s.keys_data[0], flipped, expected);
+    for (unsigned i = 0; i < PoseValues; ++i)
+      ok = ok && again.curve.keys[i] == expected[i];
+    Convention mirrored;
+    mirrored.sign_x = 1;
+    Path third = first;
+    ok = ok && build_path(s, mirrored, third, why);
+    double total_a = 0, total_b = 0;
+    for (double l : first.curve.length)
+      total_a += l;
+    for (double l : third.curve.length)
+      total_b += l;
+    expect(ok && close_to(total_a, total_b, 1e-9) && close_to(third.curve.keys[pose_right], -first.curve.keys[pose_right], 1e-9),
+           "C2-18 the keys named again (yaw fields flipped, x the other way): the curve rebuilt, as long as before");
+    // C2-2 (ends): its first and last pictures are the first and last keys, which are compared.
+    double a[PoseValues], b[PoseValues];
+    pose_at(first, 0, a, phase);
+    pose_at(first, path_pictures(first) - 1, b, phase);
+    double k0[PoseValues], k4[PoseValues];
+    pose_of(s.keys_data[0], Convention{}, k0);
+    pose_of(s.keys_data[4], Convention{}, k4);
+    bool ends = true;
+    for (unsigned i = 0; i < pose_fov; ++i)
+      ends = ends && a[i] == k0[i] && b[i] == k4[i];
+    expect(ends && start_mark(s) == &s.keys_data.front() && end_mark(s) == &s.keys_data.back() && !s.marks,
+           "C2-2 keys: the first and last pictures are the first and last keys, both compared");
+  }
+  {
+    // C2-21: [motion]'s words for a curve.
+    std::uint32_t choice = 99, kind = 99, look = 99;
+    const bool ok = parse_path_choice(L"curve", choice) && choice == path_choice_curve && parse_curve_kind(L"catmull", kind) &&
+                    kind == curve_catmull_rom && parse_curve_kind(L" Bezier", kind) && kind == curve_bezier &&
+                    !parse_curve_kind(L"spline", kind) && parse_curve_look(L"keys", look) && look == curve_keys &&
+                    parse_curve_look(L"TARGET", look) && look == curve_target && parse_curve_look(L"tangent", look) && look == curve_tangent &&
+                    !parse_curve_look(L"forward", look) && !parse_curve_look(L"", look);
+    expect(ok, "C2-21 path=curve, curve (catmull, bezier) and curve_look (keys, target, tangent) are read; others refused");
+    TakeSettings s = curve_settings(line3, 3, 7, curve_keys, ease_in_out);
+    expect(!plan_take(s, path, why), "C2-21 a curve of no known kind is refused");
   }
 }
 
@@ -1714,6 +2106,7 @@ int verify() {
   verify_path();
   verify_line_regression();
   verify_orbit();
+  verify_curve();
   verify_pictures();
   verify_level();
   verify_session();

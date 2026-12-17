@@ -67,9 +67,6 @@ std::string escape(const std::string& text) {
 std::string number(double value, int digits) {
   return std::isfinite(value) ? format("%.*f", digits, value) : std::string("null");
 }
-std::string pose_json(const double* pose) {
-  return format("[%.6f, %.6f, %.6f, %.6f, %.6f, %.6f, %.9f]", pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]);
-}
 const char* truth(bool value) {
   return value ? "true" : "false";
 }
@@ -1287,10 +1284,14 @@ std::wstring MotionTake::Work::write_files() {
       return std::sqrt((now[0] - was.position[0]) * (now[0] - was.position[0]) + (now[1] - was.position[1]) * (now[1] - was.position[1]) +
                        (now[2] - was.position[2]) * (now[2] - was.position[2]));
     };
+    // A curve's ends are its first and last keys, with their own world's places.
+    const bool keyed = settings.kind == path_curve && !settings.keys_data.empty();
     if (first_mark)
-      world_start = world_off(settings.from_world_ok, settings.from_world, 0);
+      world_start = keyed ? world_off(settings.keys_world_ok.front() != 0, settings.keys_world.front().data(), 0)
+                          : world_off(settings.from_world_ok, settings.from_world, 0);
     if (last_mark)
-      world_end = world_off(settings.to_world_ok, settings.to_world, count ? count - 1 : 0);
+      world_end = keyed ? world_off(settings.keys_world_ok.back() != 0, settings.keys_world.back().data(), count ? count - 1 : 0)
+                        : world_off(settings.to_world_ok, settings.to_world, count ? count - 1 : 0);
   }
 
   // The log: line N is picture N of the .mp4.
@@ -1362,25 +1363,7 @@ std::wstring MotionTake::Work::write_files() {
       "  \"view\": {\"width\": %u, \"height\": %u, \"crop\": [%u, %u, %u, %u], \"scale\": %.6f, \"note\": \"the game window's client area "
       "MSFS's fov spans, and the part of it in the .mp4 (x, y, width, height)\"},\n",
       view_width, view_height, crop.x, crop.y, crop.width, crop.height, static_cast<double>(crop.height) / out_height);
-  json += format("  \"path\": {\"lead\": %u, \"steps\": %u, \"tail\": %u, \"ease\": \"%s\", \"from\": %s, \"to\": %s", path.lead,
-                 path.steps, path.tail, path.ease == ease_in_out ? "in-out" : "linear", pose_json(path.from).c_str(),
-                 pose_json(path.to).c_str());
-  json += format(", \"kind\": \"%s\"", path.kind == path_orbit ? "orbit" : "line");
-  if (path.kind == path_orbit) {
-    const OrbitPath& o = path.orbit;
-    json += format(
-        ",\n    \"orbit\": {\"target\": [%.6f, %.6f, %.6f], \"target_from\": \"%s\", \"ahead_m\": %s, \"from\": \"%s\", "
-        "\"radius_m\": [%.6f, %.6f], \"height_m\": [%.6f, %.6f], \"azimuth_deg\": [%.6f, %.6f], \"sweep_deg\": %.6f,\n"
-        "      \"look\": \"%s\", \"aim_offset_deg\": [%.6f, %.6f], \"roll\": %s, \"fov_rad\": [%.9f, %.9f], \"fov_blend\": "
-        "\"log-tan\"}",
-        o.target[0], o.target[1], o.target[2], target_from_name(settings.target_from),
-        settings.target_from == target_ahead ? number(settings.target_ahead, 4).c_str() : "null",
-        settings.orbit_from_mark ? "start" : "mount", o.radius0, o.radius0 + o.widen, o.height0, o.height0 + o.rise, o.azimuth0,
-        o.azimuth0 + o.sweep, o.sweep, orbit_look_name(o.look), o.look == orbit_fixed ? 0.0 : o.aim_yaw,
-        o.look == orbit_fixed ? 0.0 : o.aim_pitch, settings.orbit_roll_keep ? "\"keep\"" : number(settings.orbit_roll, 4).c_str(), o.fov0,
-        o.fov1);
-  }
-  json += "},\n";
+  json += path_json(path, settings);
   json += format(
       "  \"response\": {\"measured\": %s, \"latency_pictures\": [%u, %u], \"latency_ms\": %.1f, \"settled\": %s, \"last_moving_picture\": "
       "%u, "
@@ -1417,17 +1400,21 @@ std::wstring MotionTake::Work::write_files() {
   // The cameras read from the simulator for this path: a line's ends, an
   // orbit's start and target.
   const bool orbit_marked = settings.kind == path_orbit && (settings.orbit_from_mark || settings.target_from == target_mark);
-  if (settings.marks || orbit_marked) {
+  const bool curve_marked = settings.kind == path_curve && !settings.keys_data.empty();
+  if (settings.marks || orbit_marked || curve_marked) {
     const auto reproduced_json = [](const Reproduced& r) {
       return r.tried ? format("{\"measured\": %s, \"same\": %s, \"difference\": %.3f, \"shift_px\": [%.2f, %.2f], \"match\": [%.3f, %.3f]}",
                               truth(r.measured), truth(r.ok), r.difference, r.dx, r.dy, r.qx, r.qy)
                      : std::string("null");
     };
     const bool from_marked = settings.marks || (settings.kind == path_orbit && settings.orbit_from_mark);
+    const CameraData& from_camera = curve_marked ? settings.keys_data.front() : settings.from_data;
+    const CameraData& to_camera = curve_marked ? settings.keys_data.back() : settings.to_data;
     json += format(
         "  \"marks\": {\"from\": %s,\n    \"to\": %s,\n    \"view_before\": \"%s\", \"view_read\": %s,\n    \"start_picture\": %s, "
         "\"end_picture\": %s, \"start_world_off_m\": %s, \"end_world_off_m\": %s,\n",
-        from_marked ? camera_json(settings.from_data).c_str() : "null", settings.marks ? camera_json(settings.to_data).c_str() : "null",
+        from_marked || curve_marked ? camera_json(from_camera).c_str() : "null",
+        settings.marks || curve_marked ? camera_json(to_camera).c_str() : "null",
         view_before == view_at_end      ? "end"
         : view_before == view_at_start  ? "start"
         : view_before == view_elsewhere ? "elsewhere"
@@ -1435,9 +1422,20 @@ std::wstring MotionTake::Work::write_files() {
         view_before == view_unknown ? "null" : camera_json(view_read).c_str(), reproduced_json(same_start).c_str(),
         reproduced_json(same_end).c_str(), world_start >= 0 ? number(world_start, 4).c_str() : "null",
         world_end >= 0 ? number(world_end, 4).c_str() : "null");
-    json += format("    \"target\": %s, \"start_comparable\": %s, \"end_comparable\": %s},\n",
-                   settings.kind == path_orbit && settings.target_from == target_mark ? camera_json(settings.target_data).c_str() : "null",
-                   truth(first_mark != nullptr), truth(last_mark != nullptr));
+    const bool target_marked = (settings.kind == path_orbit || (curve_marked && settings.curve_look == curve_target)) &&
+                               settings.target_from == target_mark;
+    json += format("    \"target\": %s, \"start_comparable\": %s, \"end_comparable\": %s, \"keys\": ",
+                   target_marked ? camera_json(settings.target_data).c_str() : "null", truth(first_mark != nullptr),
+                   truth(last_mark != nullptr));
+    if (curve_marked) {
+      json += "[";
+      for (std::size_t i = 0; i < settings.keys_data.size(); ++i)
+        json += (i ? ",\n      " : "\n      ") + camera_json(settings.keys_data[i]);
+      json += "]";
+    } else {
+      json += "null";
+    }
+    json += "},\n";
   }
   json += format("  \"camera_addons\": \"%s\",\n", escape(utf8(settings.camera_addons)).c_str());
   json += format(
@@ -1486,13 +1484,26 @@ std::wstring MotionTake::Work::write_files() {
       wformat(L"錄好了：%zu 張（%.2f 秒），%u×%u，檔名 %ls.mp4 / .csv / .json\n擷取 MSFS 視窗 %u×%u 的中間 %u×%u，縮成 %u×%u。\n\n", count,
               count / static_cast<double>(settings.fps), out_width, out_height, base.c_str(), view_width, view_height, crop.width,
               crop.height, out_width, out_height);
-  if (settings.marks) {
-    text += L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。\n";
+  const bool curve_ends = path.kind == path_curve && first_mark;
+  if (settings.marks || curve_ends) {
+    // A line between marks; or a curve whose first and last keys are views
+    // its first and last pictures are, held against them as a line's ends.
+    const std::wstring start_name = curve_ends ? L"第 1 個關鍵點" : L"起點";
+    const std::wstring end_name = curve_ends ? wformat(L"第 %u 個關鍵點", path.curve.count) : L"終點";
+    if (curve_ends) {
+      double total = 0;
+      for (double l : path.curve.length)
+        total += l;
+      text += wformat(L"路徑：沿 %u 個關鍵點的平滑曲線（%ls），全長 %.1f m，鏡頭方向照關鍵點。\n", path.curve.count,
+                      path.curve.kind == curve_bezier ? L"Bézier" : L"Catmull-Rom", total);
+    } else {
+      text += L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。\n";
+    }
     // The end the user's view still stood on, or, not known which, the one
     // whose picture fits.
     const bool at_end = view_before == view_at_end, at_start = view_before == view_at_start;
     const Reproduced& r = at_end ? same_end : at_start ? same_start : same_end.ok || !same_start.ok ? same_end : same_start;
-    const wchar_t* which = &r == &same_end ? L"終點" : L"起點";
+    const wchar_t* which = &r == &same_end ? end_name.c_str() : start_name.c_str();
     if ((at_end || at_start) && r.tried && r.ok)
       text += wformat(L"取景重現：錄影前 MSFS 的畫面還停在%ls的取景上，Cam 跑到%ls時畫面和它一致（差 %.1f、%.1f px）。\n", which, which,
                       r.dx, r.dy);
@@ -1505,14 +1516,19 @@ std::wstring MotionTake::Work::write_files() {
       text += wformat(L"取景重現：錄影前 MSFS 的畫面和 Cam 跑到%ls時一致（差 %.1f、%.1f px）；讀不到錄影前的鏡頭位置，只比了畫面。\n",
                       which, r.dx, r.dy);
     else
-      text += view_before == view_elsewhere
-                  ? L"取景重現：沒有驗（錄影前 MSFS 的畫面不在起點或終點的取景上）。記下終點後不要動鏡頭、直接開始錄，Cam 就會比對。\n"
-                  : L"取景重現：沒有驗到（讀不到錄影前的鏡頭位置，畫面也對不上起點或終點）。記下終點後不要動鏡頭、直接開始錄，再看一次。\n";
+      text += curve_ends ? (view_before == view_elsewhere
+                                ? L"取景重現：沒有驗（錄影前 MSFS 的畫面不在第一個或最後一個關鍵點的取景上）。記下最後一個關鍵點後不要動鏡頭、"
+                                  L"直接開始錄，Cam 就會比對。\n"
+                                : L"取景重現：沒有驗到（讀不到錄影前的鏡頭位置，畫面也對不上第一個或最後一個關鍵點）。記下最後一個關鍵點後不要動"
+                                  L"鏡頭、直接開始錄，再看一次。\n")
+            : view_before == view_elsewhere
+                ? L"取景重現：沒有驗（錄影前 MSFS 的畫面不在起點或終點的取景上）。記下終點後不要動鏡頭、直接開始錄，Cam 就會比對。\n"
+                : L"取景重現：沒有驗到（讀不到錄影前的鏡頭位置，畫面也對不上起點或終點）。記下終點後不要動鏡頭、直接開始錄，再看一次。\n";
     if (world_start >= 0 || world_end >= 0) {
       const double worst = std::max(world_start, world_end);
-      text += wformat(L"MSFS 回報的鏡頭位置（世界座標）和記下時比：起點差 %ls、終點差 %ls%ls。\n",
+      text += wformat(L"MSFS 回報的鏡頭位置（世界座標）和記下時比：%ls差 %ls、%ls差 %ls%ls。\n", start_name.c_str(),
                       world_start >= 0 ? wformat(L"%.1f cm", world_start * 100).c_str() : L"（沒有）",
-                      world_end >= 0 ? wformat(L"%.1f cm", world_end * 100).c_str() : L"（沒有）",
+                      end_name.c_str(), world_end >= 0 ? wformat(L"%.1f cm", world_end * 100).c_str() : L"（沒有）",
                       worst > 0.05 ? L"。注意：差超過 5 cm，飛機在記下之後動過，或取景沒有重現" : L"");
     }
   } else if (path.kind == path_orbit) {
@@ -1548,6 +1564,16 @@ std::wstring MotionTake::Work::write_files() {
                   ? L"取景重現：這段繞圈的第一張不是記下的取景（盯住方式 center 會先把目標轉到正中央），不比對。\n"
                   : L"取景重現：這段繞圈從 Cam 鏡頭的位置出發，沒有記下的取景可比，不比對。\n";
     }
+  } else if (path.kind == path_curve) {
+    // A curve that looks at the target or along its way: its first and last
+    // pictures are not the keys' views.
+    double total = 0;
+    for (double l : path.curve.length)
+      total += l;
+    text += wformat(L"路徑：沿 %u 個關鍵點的平滑曲線（%ls），全長 %.1f m，鏡頭方向 %hs。\n", path.curve.count,
+                    path.curve.kind == curve_bezier ? L"Bézier" : L"Catmull-Rom", total, curve_look_name(path.curve.look));
+    text += path.curve.look == curve_target ? L"取景重現：鏡頭一路盯著目標點，第一張和最後一張不是記下的取景，不比對。\n"
+                                            : L"取景重現：鏡頭沿行進方向看，第一張和最後一張不是記下的取景，不比對。\n";
   }
   if (response_measured) {
     text += wformat(L"延遲：送出新位置後第 %u", latency_least);

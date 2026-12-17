@@ -222,6 +222,20 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 - 也可以不記目標點：target=三個數字（飛機的右、上、前，公尺），或 target=ahead:25（起點鏡頭正前方 25 公尺）。
 - 要回到直線：再記一次終點（有起點時就改回 marks），或選「運動控制：改回從 Cam 鏡頭出發」。
 
+曲線（依序經過記下的關鍵點，path=curve）：
+1. 把 MSFS 的鏡頭擺到第一個取景，選「運動控制：加一個曲線關鍵點（MSFS 現在的畫面）」。
+2. 把鏡頭移到下一個取景，再選一次。共 3～16 個；記到第 3 個時路徑會改成曲線（[motion] path=curve）。
+   記完最後一個不要動鏡頭，直接開始錄，Cam 會比對最後一個關鍵點的取景有沒有重現。
+3. 鏡頭方向在「運動控制：曲線的鏡頭方向」子選單切換（打勾的是現在的設定）：
+   照關鍵點（keys，預設：每個關鍵點的取景，中間平順過渡）、盯住目標點（target）、沿行進方向（tangent）。
+4. 選「運動控制測試（錄一段運鏡）」。
+- curve=catmull（預設）：曲線一定經過每個關鍵點，靠得很近的兩點之間也不會打結。
+  curve=bezier：點數要 4、7、10、13 或 16（錨點、控制桿、控制桿、錨點……）；只經過錨點，控制桿只拉彎曲線，它的取景不用。
+- 整條曲線等速（ease 照設定緩入緩出）；在原地轉向的關鍵點會分到轉向的時間。
+- 相鄰關鍵點至少差 1 公分；每一張都先算過：超出 200 公尺、俯仰超過 ±89°、FOV 超出 2.9°～88.8°、
+  一張之間轉超過 45°，或盯住目標時離目標水平距離不到 0.25 公尺，都會在開始前拒絕並說是第幾張。
+- 要重來：選「運動控制：清除曲線關鍵點」（有起點和終點時改回 marks，否則改回 mount）。
+
 步驟：
 1. taxi-cam.exe 按 Connect，polaris-cam.exe 顯示已連上。
 2. （給法 B 才需要）在 polaris-cam.exe 選一顆鏡頭、調好位置：這顆鏡頭的位置就是運鏡的起點（不用打開直播模式）。
@@ -241,7 +255,7 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   settle=0         每個位置等幾張才擷取（0＝照量到的）；懷疑有拖影時調大
   ground=          地面在飛機基準點下方幾公尺（空白＝用 MSFS 回報的離地高度）
   path=mount       mount＝給法 B（上面的 move／turn／zoom）；marks＝給法 A（記下的起點和終點，這時 move／turn／zoom 不用）；
-                   orbit＝繞圈。其他的值會被拒絕（不會當成 mount）
+                   orbit＝繞圈；curve＝曲線。其他的值會被拒絕（不會當成 mount）
   target=0,0,0     繞圈的目標點：右,上,前（公尺）、mark（記下的目標點）或 ahead:公尺（起點正前方）
   orbit_from=start 繞圈從記下的起點出發；mount＝從 Cam 鏡頭的位置
   orbit_sweep=90   繞幾度（正的從上方看順時針，最多 ±360）
@@ -249,6 +263,9 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   orbit_look=frame frame／center／fixed（也可以從選單切換）
   orbit_roll=keep  keep＝保持起點的側傾；數字＝繞完時的側傾（0＝收水平）
   繞圈的 FOV 從起點的 FOV 等比變到 起點÷zoom。
+  curve=catmull    catmull＝經過每個關鍵點；bezier＝錨點和控制桿（4、7、10、13 或 16 點）
+  curve_look=keys  keys／target／tangent（也可以從選單切換）；target 用上面的 target
+  key1=…key16=     記下的曲線關鍵點（MSFS 回報的數字，不要手改）
   start= end=      記下的起點和終點（MSFS 回報的數字，不要手改）
   confirm_pos=0.01     讀回位置容差（公尺）
   confirm_deg=0.05     讀回角度容差（度）

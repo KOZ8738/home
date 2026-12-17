@@ -256,6 +256,10 @@ constexpr UINT IdMotionStart = 0x1240, IdMotionEnd = 0x1250, IdMotionMount = 0x1
 // An orbit's target, and the submenu of where its camera looks ([motion] orbit_look).
 constexpr UINT IdMotionTarget = 0x1270, IdMotionOrbitFrame = 0x1280, IdMotionOrbitCenter = 0x1290, IdMotionOrbitFixed = 0x12A0;
 HMENU motion_orbit_look_menu = nullptr;
+// A curve's keys, and the submenu of where its camera looks ([motion] curve_look).
+constexpr UINT IdMotionKey = 0x12B0, IdMotionKeysClear = 0x12C0, IdMotionCurveKeys = 0x12D0, IdMotionCurveTarget = 0x12E0,
+               IdMotionCurveTangent = 0x12F0;
+HMENU motion_curve_look_menu = nullptr;
 constexpr UINT MotionMarked = WM_APP + 22;  // the simulator's camera has been read (or could not be)
 void motion_tick(std::uint64_t now);
 
@@ -2448,7 +2452,10 @@ constexpr MotionIni MotionDefaults[]{
     // marked start (or the camera's mount), `orbit_sweep` degrees (+ clockwise seen from above), rising and widening
     // by so many metres, looking as `orbit_look` says, its roll kept or ending at `orbit_roll`; the fov by `zoom`.
     {L"target", L"0,0,0"}, {L"target_mark", L""}, {L"target_mark_world", L""}, {L"orbit_from", L"start"}, {L"orbit_sweep", L"90"},
-    {L"orbit_rise", L"0"}, {L"orbit_widen", L"0"}, {L"orbit_look", L"frame"}, {L"orbit_roll", L"keep"}};
+    {L"orbit_rise", L"0"}, {L"orbit_widen", L"0"}, {L"orbit_look", L"frame"}, {L"orbit_roll", L"keep"},
+    // path=curve: through key1 .. key16 (marked with 加一個曲線關鍵點; written only when marked, so none are defaults),
+    // `curve` catmull or bezier, the camera looking as `curve_look` says (keys, target or tangent).
+    {L"curve", L"catmull"}, {L"curve_look", L"keys"}};
 std::wstring motion_value(const wchar_t* key) {
   const auto path = ini_path();
   wchar_t text[MAX_PATH + 1]{};
@@ -2560,6 +2567,13 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
     text += line;
     if (motion::start_mark(take))
       text += L"記完起點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n";
+  } else if (take.kind == motion::path_curve) {
+    wchar_t line[320];
+    std::swprintf(line, 320, L"路徑：沿 %u 個記下的關鍵點的平滑曲線（%ls），鏡頭方向 %hs。\n", static_cast<unsigned>(take.keys_data.size()),
+                  take.curve_kind == motion::curve_bezier ? L"Bézier" : L"Catmull-Rom", motion::curve_look_name(take.curve_look));
+    text += line;
+    if (motion::start_mark(take))
+      text += L"記完最後一個關鍵點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n";
   } else {
     text += take.marks ? L"路徑：從記下的起點到記下的終點（MSFS 自己的鏡頭取的景）。記完終點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
                        : L"路徑：從選的那顆 Cam 鏡頭的位置出發，照 [motion] move／turn／zoom 走。\n";
@@ -2593,7 +2607,7 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
 // the camera has not been acquired": so when nothing is read, the camera is
 // asked for, read and given back at once.
 struct MotionMark {
-  unsigned which = 0;  // 1: the start, 2: the end, 3: an orbit's target; 0: nothing is being read
+  unsigned which = 0;  // 1: the start, 2: the end, 3: the target, 4: a curve's next key; 0: nothing is being read
   unsigned stage = 0;  // 1: looking; 2: with the camera asked for
   std::uint32_t session = 0;
   std::uint64_t began_ms = 0, beat_ms = 0, acquired_at = 0;
@@ -2634,6 +2648,19 @@ void motion_mark_end(bool ok, const std::wstring& why) {
   m.stage = 0;
   PostMessageW(app.main, MotionMarked, 0, 0);
 }
+bool motion_marked(const wchar_t* key, motion::CameraData& data, double* world, bool& world_ok);
+// A curve's keys as the ini has them: key1, key2, ... up to the first missing.
+unsigned motion_key_count() {
+  unsigned count = 0;
+  for (; count < motion::MaximumKeys; ++count) {
+    motion::CameraData data{};
+    double world[3]{};
+    bool world_ok = false;
+    if (!motion_marked((L"key" + std::to_wstring(count + 1)).c_str(), data, world, world_ok))
+      break;
+  }
+  return count;
+}
 void motion_mark_command(unsigned which) {
   auto& m = motion_mark;
   if (motion_take.active()) {
@@ -2642,6 +2669,10 @@ void motion_mark_command(unsigned which) {
   }
   if (m.stage || m.done)
     return;
+  if (which == 4 && motion_key_count() >= motion::MaximumKeys) {
+    motion_message(L"已經有 16 個關鍵點（最多 16 個）。要重來的話先選「運動控制：清除曲線關鍵點」。");
+    return;
+  }
   if (!motion_link.get())
     motion_link.open();
   auto* block = motion_link.get();
@@ -2656,7 +2687,8 @@ void motion_mark_command(unsigned which) {
   m = {};
   m.which = which;
   motion_mark_stage(1, now);
-  note(L"motion: reading the simulator's camera for the path's %ls", which == 1 ? L"start" : which == 2 ? L"end" : L"target");
+  note(L"motion: reading the simulator's camera for the path's %ls",
+       which == 1 ? L"start" : which == 2 ? L"end" : which == 3 ? L"target" : L"next key");
 }
 // Each pass while a camera is being read.
 void motion_mark_tick(std::uint64_t now) {
@@ -2739,12 +2771,24 @@ void motion_mark_report() {
   if (!m.done)
     return;
   const unsigned which = m.which;
-  const wchar_t* name = which == 1 ? L"起點" : which == 2 ? L"終點" : L"目標點";
-  const wchar_t* key = which == 1 ? L"start" : which == 2 ? L"end" : L"target_mark";
+  // A curve's key goes after the ones there are.
+  const unsigned key_number = which == 4 ? motion_key_count() + 1 : 0;
+  const std::wstring key_name = L"key" + std::to_wstring(key_number);
+  const std::wstring key_label = L"第 " + std::to_wstring(key_number) + L" 個關鍵點";
+  const wchar_t* name = which == 1 ? L"起點" : which == 2 ? L"終點" : which == 3 ? L"目標點" : key_label.c_str();
+  const wchar_t* key = which == 1 ? L"start" : which == 2 ? L"end" : which == 3 ? L"target_mark" : key_name.c_str();
   const MotionMark got = m;
   m = {};
   std::wstring why = got.why;
-  if (!got.ok || !(which == 3 ? motion::target_usable(got.data, why) : motion::mark_usable(got.data, why))) {
+  // A Bézier curve's key may be a handle, of which only the place is used:
+  // its view is checked when the curve is.
+  std::uint32_t curve_kind = motion::curve_catmull_rom;
+  motion::parse_curve_kind(motion_value(L"curve"), curve_kind);
+  const bool place_only = which == 3 || (which == 4 && curve_kind == motion::curve_bezier);
+  if (which == 4 && key_number > motion::MaximumKeys)
+    why = L"已經有 16 個關鍵點（最多 16 個）。";
+  if (!got.ok || (which == 4 && key_number > motion::MaximumKeys) ||
+      !(place_only ? motion::target_usable(got.data, why) : motion::mark_usable(got.data, why))) {
     note(L"motion: %ls not marked: %ls", key, why.c_str());
     motion_message(std::wstring(L"沒有記下") + name + L"：" + why);
     return;
@@ -2764,24 +2808,37 @@ void motion_mark_report() {
   // start: the line between them. A start, with an end: the line too, unless
   // the path is an orbit (whose start it then is).
   std::uint32_t choice = motion::path_choice_mount;
-  const bool orbit = motion::parse_path_choice(motion_value(L"path"), choice) && choice == motion::path_choice_orbit;
+  const bool known_path = motion::parse_path_choice(motion_value(L"path"), choice);
+  const bool orbit = known_path && choice == motion::path_choice_orbit;
+  const bool curve = known_path && choice == motion::path_choice_curve;
   bool both = false;
   const wchar_t* switched = L"";
-  if (which == 3) {
+  if (which == 4) {
+    // A curve once it has three keys.
+    if (key_number >= motion::MinimumKeys && !curve) {
+      WritePrivateProfileStringW(L"motion", L"path", L"curve", path.c_str());
+      switched = L"; path=curve";
+    }
+  } else if (which == 3) {
+    // The target of an orbit; or of a curve that looks at it, which stays one.
     WritePrivateProfileStringW(L"motion", L"target", L"mark", path.c_str());
-    WritePrivateProfileStringW(L"motion", L"path", L"orbit", path.c_str());
-    switched = L"; target=mark, path=orbit";
+    if (!curve) {
+      WritePrivateProfileStringW(L"motion", L"path", L"orbit", path.c_str());
+      switched = L"; target=mark, path=orbit";
+    } else {
+      switched = L"; target=mark";
+    }
   } else {
     motion::CameraData other{};
     double other_world[3]{};
     bool other_world_ok = false;
     both = motion_marked(which == 1 ? L"end" : L"start", other, other_world, other_world_ok);
-    if (both && (which == 2 || !orbit)) {
+    if (both && (which == 2 || (!orbit && !curve))) {
       WritePrivateProfileStringW(L"motion", L"path", L"marks", path.c_str());
       switched = L"; path=marks";
     }
   }
-  const bool now_orbit = which == 3 || (which == 1 && orbit);
+  const bool now_orbit = (which == 3 && !curve) || (which == 1 && orbit);
   note(L"motion: %ls marked%ls: position %.3f, %.3f, %.3f m, Pbh %.3f, %.3f, %.3f deg, fov %.3f deg%ls%ls", key,
        got.taken ? L" (with the camera asked for)" : L"", d.position[0], d.position[1], d.position[2], double{d.pbh[0]}, double{d.pbh[1]},
        double{d.pbh[2]}, d.fov * 180 / Pi, got.world_ok ? L", the world's with it" : L", no world's", switched);
@@ -2789,6 +2846,19 @@ void motion_mark_report() {
   if (motion_numbers(L"confirm", &confirm, 1) && confirm == 0)
     return;
   std::wstring say = std::wstring(L"已記下") + name + (which == 3 ? L"（MSFS 現在鏡頭的位置）。\n\n" : L"（MSFS 現在的畫面）。\n\n");
+  if (which == 4) {
+    // Three keys make a curve; a Bézier curve needs 3k + 1 of them.
+    if (key_number < motion::MinimumKeys)
+      say += L"再記 " + std::to_wstring(motion::MinimumKeys - key_number) + L" 個就能錄曲線（把 MSFS 的鏡頭移到下一個取景，再選「運動控制：加一個曲線關鍵點」）。";
+    else
+      say += L"選「運動控制測試（錄一段運鏡）」就會沿曲線通過這 " + std::to_wstring(key_number) + L" 點（path=curve）。";
+    if (curve_kind == motion::curve_bezier && key_number % 3 != 1)
+      say += L"\ncurve=bezier 要 4、7、10、13 或 16 點（錨點、控制桿、控制桿、錨點……），下一個可以錄的點數是 " +
+             std::to_wstring(key_number + (3 - (key_number - 1) % 3) % 3) + L"。";
+    say += L"\n記完最後一個關鍵點後不要再動 MSFS 的鏡頭，直接開始錄，Cam 會比對畫面有沒有重現。";
+    motion_message(say, MB_ICONINFORMATION);
+    return;
+  }
   // MSFS's own numbers, named as such: its x is to the aircraft's left, not
   // the right of [motion] target's r,u,f.
   if (which == 3)
@@ -2847,6 +2917,54 @@ void motion_orbit_look_command(UINT id) {
   WritePrivateProfileStringW(L"motion", L"orbit_look", value, ini_path().c_str());
   note(L"motion: orbit_look=%ls", value);
   motion_orbit_look_refresh();
+}
+// The curve_look submenu, the same way.
+void motion_curve_look_refresh() {
+  if (!motion_curve_look_menu)
+    return;
+  std::uint32_t look = motion::curve_keys;
+  const bool known = motion::parse_curve_look(motion_value(L"curve_look"), look);
+  const UINT ids[]{IdMotionCurveKeys, IdMotionCurveTarget, IdMotionCurveTangent};
+  for (UINT id : ids)
+    CheckMenuItem(motion_curve_look_menu, id, MF_BYCOMMAND | MF_UNCHECKED);
+  if (known)
+    CheckMenuRadioItem(motion_curve_look_menu, IdMotionCurveKeys, IdMotionCurveTangent, ids[look], MF_BYCOMMAND);
+}
+void motion_curve_look_command(UINT id) {
+  const wchar_t* value = id == IdMotionCurveTarget ? L"target" : id == IdMotionCurveTangent ? L"tangent" : L"keys";
+  WritePrivateProfileStringW(L"motion", L"curve_look", value, ini_path().c_str());
+  note(L"motion: curve_look=%ls", value);
+  motion_curve_look_refresh();
+}
+// 清除曲線關鍵點: every key gone; a curve goes back to the line, or the mount.
+void motion_keys_clear_command() {
+  if (motion_take.active() || motion_mark.stage || motion_mark.done) {
+    motion_message(L"正在錄影或讀鏡頭，結束後再清除。");
+    return;
+  }
+  const auto path = ini_path();
+  const unsigned had = motion_key_count();
+  for (unsigned i = 1; i <= motion::MaximumKeys; ++i) {
+    const std::wstring key = L"key" + std::to_wstring(i);
+    WritePrivateProfileStringW(L"motion", key.c_str(), nullptr, path.c_str());
+    WritePrivateProfileStringW(L"motion", (key + L"_world").c_str(), nullptr, path.c_str());
+  }
+  std::uint32_t choice = motion::path_choice_mount;
+  std::wstring now = L"";
+  if (motion::parse_path_choice(motion_value(L"path"), choice) && choice == motion::path_choice_curve) {
+    motion::CameraData data{};
+    double world[3]{};
+    bool world_ok = false;
+    const bool ends = motion_marked(L"start", data, world, world_ok) && motion_marked(L"end", data, world, world_ok);
+    now = ends ? L"marks" : L"mount";
+    WritePrivateProfileStringW(L"motion", L"path", now.c_str(), path.c_str());
+  }
+  note(L"motion: %u keys cleared%ls%ls", had, now.empty() ? L"" : L"; path=", now.c_str());
+  motion_message(std::wstring(L"已清除曲線關鍵點（原本 ") + std::to_wstring(had) + L" 個）。" +
+                     (now == L"marks"   ? L"\n路徑改回起點到終點的直線（path=marks）。"
+                      : now == L"mount" ? L"\n路徑改回從 Cam 鏡頭出發（path=mount）。"
+                                        : L""),
+                 MB_ICONINFORMATION);
 }
 // Back to a path from a camera's mount; the marks stay in the ini.
 void motion_mount_command() {
@@ -2929,7 +3047,7 @@ void motion_command() {
   const auto path_text = motion_value(L"path");
   std::uint32_t choice = motion::path_choice_mount;
   if (!motion::parse_path_choice(path_text, choice)) {
-    motion_message(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\npath=" + path_text + L"（可以用 mount、marks、orbit）\n" + ini_path());
+    motion_message(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\npath=" + path_text + L"（可以用 mount、marks、orbit、curve）\n" + ini_path());
     note(L"motion: not started: path=%ls is not known", path_text.c_str());
     return;
   }
@@ -2966,6 +3084,42 @@ void motion_command() {
       motion_message(
           L"[motion] target=mark，但目標點還沒有記下（或讀不懂）。\n"
           L"在 MSFS 把鏡頭移到要繞的中心，選「運動控制：記下目標點」；或把 target 改成三個數字、ahead:公尺。");
+      return;
+    }
+  } else if (choice == motion::path_choice_curve) {
+    take.kind = motion::path_curve;
+    const wchar_t* unread = nullptr;
+    if (!motion::parse_curve_kind(motion_value(L"curve"), take.curve_kind))
+      unread = L"curve（catmull 或 bezier）";
+    else if (!motion::parse_curve_look(motion_value(L"curve_look"), take.curve_look))
+      unread = L"curve_look（keys、target 或 tangent）";
+    else if (take.curve_look == motion::curve_target &&
+             !motion::parse_target(motion_value(L"target"), take.target_from, take.target, take.target_ahead))
+      unread = L"target（r,u,f 三個數字、mark，或 ahead:公尺）";
+    if (unread) {
+      motion_message(std::wstring(L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n") + unread + L"\n" + ini_path());
+      return;
+    }
+    for (unsigned i = 1; i <= motion::MaximumKeys; ++i) {
+      motion::CameraData data{};
+      std::array<double, 3> world{};
+      bool world_ok = false;
+      if (!motion_marked((L"key" + std::to_wstring(i)).c_str(), data, world.data(), world_ok))
+        break;
+      take.keys_data.push_back(data);
+      take.keys_world.push_back(world);
+      take.keys_world_ok.push_back(world_ok ? 1 : 0);
+    }
+    if (take.keys_data.size() < motion::MinimumKeys) {
+      motion_message(L"[motion] path=curve，但只有 " + std::to_wstring(take.keys_data.size()) +
+                     L" 個關鍵點（至少 3 個）。\n在 MSFS 把鏡頭擺到每個取景，依序選「運動控制：加一個曲線關鍵點」。");
+      return;
+    }
+    if (take.curve_look == motion::curve_target && take.target_from == motion::target_mark &&
+        !motion_marked(L"target_mark", take.target_data, take.target_world, take.target_world_ok)) {
+      motion_message(
+          L"[motion] curve_look=target、target=mark，但目標點還沒有記下（或讀不懂）。\n"
+          L"在 MSFS 把鏡頭移到要盯住的地方，選「運動控制：記下目標點」；或把 target 改成三個數字、ahead:公尺。");
       return;
     }
   } else if (choice == motion::path_choice_marks) {
@@ -3028,6 +3182,13 @@ void motion_command() {
     remote_stream.set_encoding_held(false);
     motion_message(L"沒有開始：" + why);
     note(L"motion: not started: %ls", why.c_str());
+    return;
+  }
+  if (take.kind == motion::path_curve) {
+    note(L"motion: curve take through %u keys, curve=%hs, curve_look=%hs%ls%ls, %.2f s at %u fps", static_cast<unsigned>(take.keys_data.size()),
+         motion::curve_kind_name(take.curve_kind), motion::curve_look_name(take.curve_look),
+         take.curve_look == motion::curve_target ? L", target=" : L"",
+         take.curve_look == motion::curve_target ? motion_value(L"target").c_str() : L"", seconds, take.fps);
     return;
   }
   if (take.kind == motion::path_orbit) {
@@ -3205,10 +3366,24 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         motion_orbit_look_command(static_cast<UINT>(wparam & 0xFFF0));
         return 0;
       }
+      if ((wparam & 0xFFF0) == IdMotionKey) {
+        motion_mark_command(4);
+        return 0;
+      }
+      if ((wparam & 0xFFF0) == IdMotionKeysClear) {
+        motion_keys_clear_command();
+        return 0;
+      }
+      if ((wparam & 0xFFF0) == IdMotionCurveKeys || (wparam & 0xFFF0) == IdMotionCurveTarget || (wparam & 0xFFF0) == IdMotionCurveTangent) {
+        motion_curve_look_command(static_cast<UINT>(wparam & 0xFFF0));
+        return 0;
+      }
       return DefWindowProcW(window, message, wparam, lparam);
     case WM_INITMENUPOPUP:
       if (reinterpret_cast<HMENU>(wparam) == motion_orbit_look_menu)
         motion_orbit_look_refresh();
+      else if (reinterpret_cast<HMENU>(wparam) == motion_curve_look_menu)
+        motion_curve_look_refresh();
       return DefWindowProcW(window, message, wparam, lparam);
     case MotionResult:
       motion_report();
@@ -3384,6 +3559,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
       if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(motion_orbit_look_menu), L"運動控制：繞圈的盯住方式")) {
         DestroyMenu(motion_orbit_look_menu);
         motion_orbit_look_menu = nullptr;
+      }
+    }
+    AppendMenuW(menu, MF_STRING, IdMotionKey, L"運動控制：加一個曲線關鍵點（MSFS 現在的畫面）");
+    AppendMenuW(menu, MF_STRING, IdMotionKeysClear, L"運動控制：清除曲線關鍵點");
+    if ((motion_curve_look_menu = CreatePopupMenu()) != nullptr) {
+      AppendMenuW(motion_curve_look_menu, MF_STRING, IdMotionCurveKeys, L"照關鍵點（keys）");
+      AppendMenuW(motion_curve_look_menu, MF_STRING, IdMotionCurveTarget, L"盯住目標點（target）");
+      AppendMenuW(motion_curve_look_menu, MF_STRING, IdMotionCurveTangent, L"沿行進方向（tangent）");
+      if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(motion_curve_look_menu), L"運動控制：曲線的鏡頭方向")) {
+        DestroyMenu(motion_curve_look_menu);
+        motion_curve_look_menu = nullptr;
       }
     }
   }

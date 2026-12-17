@@ -217,14 +217,16 @@ inline bool valid_pose(const double* p) noexcept {
 }
 // A take's path: held at its first pose for lead pictures, moved in steps
 // pictures, held at its last for tail pictures. A line (kind path_line) goes
-// from `from` to `to`; an orbit (path_orbit) around `orbit`'s target, `from`
-// and `to` then its first and last poses (for the .json).
+// from `from` to `to`; an orbit (path_orbit) around `orbit`'s target, a curve
+// (path_curve) along `curve`; `from` and `to` then their first and last poses
+// (for the .json).
 struct Path {
   std::uint32_t lead = 0, steps = 0, tail = 0;
   std::uint32_t ease = ease_in_out;
   double from[PoseValues]{}, to[PoseValues]{};
   std::uint32_t kind = path_line;
   OrbitPath orbit;
+  CurvePath curve;
 };
 inline std::uint32_t path_pictures(const Path& p) noexcept {
   return p.lead + p.steps + p.tail;
@@ -236,6 +238,10 @@ inline void sample_pose(const Path& p, double progress, double* out) noexcept {
   const double t = ease(progress, p.ease);
   if (p.kind == path_orbit) {
     orbit_pose(p.orbit, t, out);
+    return;
+  }
+  if (p.kind == path_curve) {
+    curve_pose(p.curve, t, out);
     return;
   }
   // A line: the yaw and the roll go the short way round.

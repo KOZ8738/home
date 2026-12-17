@@ -64,8 +64,8 @@ Polaris Cam 0.3.12 起另可寫繞圈（`path=orbit`）與曲線（`path=curve`�
 - `path`：`mount`、`marks`、`orbit`、`curve`（小寫；其他值直接拒絕，不會當成 `mount`）。
 - 繞圈：`target`（`r,u,f` 三個數字、各在 ±200 公尺內；`mark`；或 `ahead:<大於 0 的公尺>`）、`target_mark`、`target_mark_world`、`orbit_from`（`start`／`mount`）、`orbit_sweep`（-360～360、不可為 0）、`orbit_rise`（±400）、`orbit_widen`（±600）、`orbit_look`（`frame`／`center`／`fixed`）、`orbit_roll`（`keep` 或 -180～180）。
 - 曲線：`curve`（`catmull`／`bezier`）、`curve_look`（`keys`／`target`／`tangent`）、`key1`～`key16`、`key1_world`～`key16_world`。
-- 記下的點（`start`、`end`、`target_mark`、`key1`～`key16`）是 7 個 ASCII 數字（位置 3、Pbh 3、fov 1），`*_world` 是 3 個（緯度、經度、高度）；可留空。`*_world` 要和它的點一起寫。Viewer 端一個點和它的 `_world` 是一組：只寫其中一個，另一個不沿用 `polaris-cam.ini` 的。
-- 曲線關鍵點要從 `key1` 連續寫、3～16 個（`curve=bezier` 時 4、7、10、13 或 16 個）。工作檔只要寫了任何一個 `keyN`／`keyN_world`，Viewer 就只用工作檔的整條曲線，不會混進 `polaris-cam.ini` 記的其他點；一個都沒寫時用視窗裡記下的。
+- 記下的點（`start`、`end`、`target_mark`、`key1`～`key16`）是 7 個 ASCII 數字（位置 3、Pbh 3、fov 1），`*_world` 是 3 個（緯度、經度、高度）。`start`、`end`、`target_mark` 和它們的 `_world` 可留空；`keyN`／`keyN_world` 不可留空（`submit` 與 `decide --override` 都會拒絕）——不想改曲線就整個不寫。`*_world` 要和它的點一起寫。Viewer 端一個點和它的 `_world` 是一組：只寫其中一個，另一個不沿用 `polaris-cam.ini` 的。
+- 曲線關鍵點要從 `key1` 連續寫、3～16 個（`curve=bezier` 時 4、7、10、13 或 16 個）；中間跳號、某個點讀不懂、或 `keyN_world` 沒有 `keyN`，Viewer 都會拒絕整個 job，不會只錄前面幾個點。工作檔只要寫了任何一個 `keyN`／`keyN_world`，Viewer 就只用工作檔的整條曲線，不會混進 `polaris-cam.ini` 記的其他點；一個都沒寫時用視窗裡記下的。
 - 所有數值只收 ASCII 有限數字（不收 `nan`、`inf`、全形數字），值不可含換行、`[`、`]`。
 
 重錄產生的 job 會多一行 `parent_job_id=<舊 job_id>`。Viewer 可忽略不認識的 `[job]` 鍵。

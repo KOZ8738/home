@@ -86,7 +86,10 @@ TRIPLE_KEYS = {"move", "turn"}
 # fov on the aircraft; and where the simulator said it was in the world (3).
 MARK_KEYS = {"start", "end", "target_mark"} | set(CURVE_KEYS)
 WORLD_KEYS = {"%s_world" % key for key in MARK_KEYS}
-EMPTY_OK = {"ground", "usercfg"} | MARK_KEYS | WORLD_KEYS
+# A start / end / target mark (or its _world) may be left blank. A curve key
+# may not: leave it out to keep the job's curve; a blank one would be a hole
+# the Viewer refuses.
+EMPTY_OK = {"ground", "usercfg"} | ((MARK_KEYS | WORLD_KEYS) - set(CURVE_KEYS) - set(CURVE_WORLD_KEYS))
 # The words the Viewer's [motion] knows (motion_plan.hpp). Anything else is
 # refused there too, never taken for a default.
 WORD_VALUES = {
@@ -292,6 +295,8 @@ def validate_motion(motion: dict | None, *, partial: bool = False) -> dict[str, 
             raise BatchError("未知的 motion 鍵：%s" % key)
         value = assert_ini_text(_as_text(raw_value), "motion.%s" % key)
         if not value and key not in EMPTY_OK:
+            if key in CURVE_KEYS or key in CURVE_WORLD_KEYS:
+                raise BatchError("motion.%s 不能空白：不要曲線的這個點就不要寫這個鍵" % key)
             raise BatchError("motion.%s 不能空白" % key)
         if not value:
             cleaned[key] = value
@@ -1324,11 +1329,6 @@ def enqueue_rerecord(
                 "attempt": int(next_job.get("attempt") or (int(job.get("attempt") or 1) + 1)),
             }
 
-        if force:
-            # Drop any earlier attempt that is still only queued, so the Viewer
-            # records just the newest one. Refuses if one already started.
-            cancel_queued_descendants(dirs, state, job_id)
-
         ini_path = find_job_ini(dirs, job_id)
         motion = dict(job.get("motion") or {})
         label = job.get("label") or job_id
@@ -1339,7 +1339,14 @@ def enqueue_rerecord(
             label = parsed["job"].get("label") or label
         # Laid over the job as the Viewer lays a job over polaris-cam.ini: a
         # mark goes with its _world, and a curve key replaces the whole curve.
+        # Checked before anything is cancelled, so a refused rerecord leaves
+        # the queue exactly as it was.
         motion = validate_motion(merge_motion(motion, overrides))
+
+        if force:
+            # Drop any earlier attempt that is still only queued, so the Viewer
+            # records just the newest one. Refuses if one already started.
+            cancel_queued_descendants(dirs, state, job_id)
 
         attempt = int(job.get("attempt") or 1) + 1
         index = int(job.get("index") or 1)

@@ -2609,9 +2609,31 @@ void verify_batch_paths(const std::wstring& root) {
                         {L"key1", mark_text(mark_of(keys[0], c))},
                         {L"key2", mark_text(mark_of(keys[1], c))},
                         {L"key4", mark_text(mark_of(keys[3], c))}},
-                       L"只有 2 個關鍵點") &&
-               refused(L"bad-12", {{L"path", L"curve"}, {L"key1", L"1,2,3"}}, L"只有 0 個關鍵點"),
+                       L"key4（關鍵點要從 key1 連續寫，key3 是空的）") &&
+               refused(L"bad-12", {{L"path", L"curve"}, {L"key1", L"1,2,3"}}, L"key1（7 個數字"),
            "B12-8 a job's keys are its curve: two keys, a gap, or a key that is not seven numbers are not filled from the base");
+    // Three good keys and then something wrong: refused, never a curve through the three.
+    const auto three = [&](const Pairs& more) {
+      Pairs motion{{L"path", L"curve"}};
+      for (unsigned i = 0; i < 3; ++i)
+        motion.push_back({curve_key(i + 1), mark_text(mark_of(keys[i], c))});
+      motion.insert(motion.end(), more.begin(), more.end());
+      return motion;
+    };
+    expect(refused(L"bad-18", three({{L"key5", mark_text(mark_of(keys[4], c))}}),
+                   L"key5（關鍵點要從 key1 連續寫，key4 是空的）") &&
+               refused(L"bad-19", three({{L"key16", mark_text(mark_of(keys[5], c))}}),
+                       L"key16（關鍵點要從 key1 連續寫，key4 是空的）"),
+           "B12-12 key1, key2, key3 and then key5 (or key16): the hole is refused, not a three-key curve");
+    expect(refused(L"bad-20", three({{L"key4", L"1,2,3"}}), L"key4（7 個數字") &&
+               refused(L"bad-21", three({{L"key4", L"x"}, {L"key4_world", L"26,3,41"}}), L"key4（7 個數字"),
+           "B12-12 key1..key3 and a fourth key that is not seven numbers: refused as that key, not a three-key curve");
+    expect(refused(L"bad-22", three({{L"key4_world", L"26,3,41"}}), L"key4_world（沒有 key4）") &&
+               refused(L"bad-23", three({{L"key9_world", L"26,8,41"}}), L"key9_world（沒有 key9）") &&
+               refused(L"bad-24", {{L"path", L"curve"}, {L"key1_world", L"26,0,41"}}, L"key1_world（沒有 key1）"),
+           "B12-12 a keyN_world without its keyN (just after the keys, further on, or with no key at all): refused");
+    expect(take_job(L"three-01", three({}), t, r, w) && t.keys_data.size() == 3 && plan_take(t, path, w) && path.curve.count == 3,
+           "B12-12 and three good keys alone are still a curve");
     expect(refused(L"bad-13", {{L"path", L"orbit"}, {L"start", L""}}, L"起點還沒有記下") &&
                refused(L"bad-14", {{L"path", L"orbit"}, {L"target", L"mark"}, {L"target_mark", L"0,0"}}, L"目標點還沒有記下") &&
                refused(L"bad-15", {{L"path", L"marks"}, {L"end", L"x"}}, L"起點或終點還沒有記下"),
@@ -2619,6 +2641,53 @@ void verify_batch_paths(const std::wstring& root) {
     expect(refused(L"bad-16", {{L"path", L"orbit"}, {L"seconds", L"1e999"}}, L"seconds") &&
                refused(L"bad-17", {{L"path", L"curve"}, {L"zoom", L"0"}}, L"zoom 要大於 0"),
            "B12-8 the numbers are checked before the path");
+  }
+  {
+    // The window's own take reads polaris-cam.ini through the same read_take: a
+    // curve key that is not there is empty (it has no default), every other key
+    // its default. The same holes, broken keys and lone _world are refused.
+    using Pairs = std::vector<std::pair<std::wstring, std::wstring>>;
+    const auto single = [&](const Pairs& ini, TakeSettings& t, std::wstring& w) {
+      const auto value = [&](const wchar_t* key) -> std::wstring {
+        for (const auto& entry : ini)
+          if (entry.first == key)
+            return entry.second;
+        for (const auto& entry : MotionKeyDefaults)
+          if (std::wcscmp(entry.key, key) == 0)
+            return entry.value;
+        return {};
+      };
+      TakeRead r;
+      return read_take(value, mounts.data(), static_cast<unsigned>(mounts.size()), 0,
+                       ReadWords{L"polaris-cam.ini 的 [motion] 有一項讀不懂：\n", L"\npolaris-cam.ini"}, t, r, w);
+    };
+    Pairs ini{{L"path", L"curve"}};
+    for (unsigned i = 0; i < 3; ++i) {
+      ini.push_back({curve_key(i + 1), mark_text(mark_of(keys[i], c))});
+      ini.push_back({curve_key(i + 1, true), L"25," + std::to_wstring(i) + L",40"});
+    }
+    TakeSettings t;
+    std::wstring w;
+    const bool three = single(ini, t, w);
+    say_why(three, w);
+    expect(three && t.keys_data.size() == 3 && t.keys_world_ok.size() == 3 && t.keys_world_ok[2] == 1,
+           "B12-13 the window's take: key1..key3 with their world places are a three-key curve");
+    // Blank keys after the last are the same as none (a hand-edited key4= ), and so is a blank _world.
+    Pairs blank = ini;
+    blank.push_back({L"key4", L""});
+    blank.push_back({L"key4_world", L"  "});
+    expect(single(blank, t, w) && t.keys_data.size() == 3, "B12-13 a blank key4 and key4_world after them change nothing");
+    Pairs gap = ini, broken = ini, lone = ini;
+    gap.push_back({L"key5", mark_text(mark_of(keys[4], c))});
+    broken.push_back({L"key4", L"1,2,3"});
+    lone.push_back({L"key4_world", L"25,3,40"});
+    expect(!single(gap, t, w) && w.find(L"key5（關鍵點要從 key1 連續寫，key4 是空的）") != std::wstring::npos &&
+               w.find(L"polaris-cam.ini 的 [motion]") == 0,
+           "B12-13 the window's take refuses key1, key2, key3, key5, naming key5 and polaris-cam.ini");
+    expect(!single(broken, t, w) && w.find(L"key4（7 個數字") != std::wstring::npos,
+           "B12-13 the window's take refuses a fourth key that is not seven numbers");
+    expect(!single(lone, t, w) && w.find(L"key4_world（沒有 key4）") != std::wstring::npos,
+           "B12-13 the window's take refuses key4_world without key4");
   }
   {
     // A mark and its world place are one value.
@@ -2744,8 +2813,21 @@ void verify_batch() {
   expect(merged.get(L"fps") == L"24" && merged.get(L"height") == L"1080" && merged.get(L"zoom") == L"1",
          "a missing key falls back to the built-in default");
   expect(merged.values.count(L"not_a_key") == 0, "an unknown key is not merged");
-  const auto numbers = read_motion_numbers(merged);
-  expect(numbers.ok && numbers.seconds == 4 && numbers.fps == 24 && numbers.camera == 2 && numbers.height == 1080, "merged numbers parse");
+  {
+    // The merged [motion] read as the window reads a job (read_job_take): the job's
+    // seconds and fps, the base's camera=2, the default height.
+    std::array<std::array<double, 6>, 4> job_mounts{};
+    job_mounts[1] = {0, 1.5, -10, 0, 0, 0.85};
+    TakeSettings job_take;
+    TakeRead job_read;
+    std::wstring job_why;
+    const bool read_ok =
+        read_job_take(merged, job_mounts.data(), static_cast<unsigned>(job_mounts.size()), 0, job_take, job_read, job_why);
+    say_why(read_ok, job_why);
+    expect(read_ok && job_take.seconds == 4 && job_take.fps == 24 && job_read.feed == 1 && job_take.height == 1080 &&
+               job_take.kind == path_line,
+           "merged numbers parse (read_job_take: seconds and fps from the job, camera from the base, height the default)");
+  }
   std::string base_after;
   expect(polaris_cam::motion::batch::read_file(base_path, base_after, error) && base_after == base_before, "reading and merging does not rewrite the base ini");
 

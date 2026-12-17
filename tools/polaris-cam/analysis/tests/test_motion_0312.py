@@ -58,11 +58,18 @@ def _failed_job(motion_dir: Path, shot_motion: dict, label: str = "curve-a") -> 
     return job_id
 
 
-def _decide(motion_dir: Path, job_id: str, overrides: list[str]) -> tuple[int, dict]:
+def _decide(motion_dir: Path, job_id: str, overrides: list[str], force: bool = False) -> tuple[int, dict]:
     argv = ["decide", "--job-id", job_id, "--decision", "rerecord"]
     for item in overrides:
         argv += ["--override", item]
+    if force:
+        argv.append("--force")
     return _run(argv + ["--motion-dir", str(motion_dir), "--json"])
+
+
+def _job_state(motion_dir: Path, job_id: str) -> dict:
+    state = json.loads((motion_dir / "batch" / "state" / "batch-0312.json").read_text(encoding="utf-8"))
+    return state["jobs"][job_id]
 
 
 class SubmitOrbitCurveTest(unittest.TestCase):
@@ -169,6 +176,11 @@ class SubmitOrbitCurveTest(unittest.TestCase):
             {"curve_look": "target\n[job]\nid=evil"},
             {"key1": "1,2,3,4,5,6,7]\n[job"},
             {"target": "mark[x]"},
+            # A blank curve key is a hole, not "use the default": leave the key out instead.
+            {"path": "curve", "key1": ""},
+            {"key1_world": ""},
+            curve(3, key3_world=""),
+            curve(3, key4=""),
         ]
         for n, motion_value in enumerate(bad):
             with self.subTest(motion=motion_value), tempfile.TemporaryDirectory() as tmp:
@@ -190,6 +202,14 @@ class SubmitOrbitCurveTest(unittest.TestCase):
             parse_overrides(["orbit_look=sideways"])
         with self.assertRaises(BatchError):
             parse_overrides(["key2=1,2,3"])
+        # Returned as validate_motion keeps them, the form a submitted job is saved in.
+        self.assertEqual(parse_overrides(["seconds= 6 ", "path=orbit"]), {"seconds": "6", "path": "orbit"})
+        # A start / end mark may still be blanked (back to the Viewer's own); a curve key may not.
+        self.assertEqual(parse_overrides(["start=", "end_world="]), {"start": "", "end_world": ""})
+        for blank in ("key1=", "key3_world=", "key16= "):
+            with self.subTest(override=blank), self.assertRaises(BatchError):
+                parse_overrides([blank])
+        self.assertEqual(validate_motion({"start": "", "start_world": ""}), {"start": "", "start_world": ""})
 
     def test_merge_motion_keeps_marks_and_curves_whole(self):
         job = {"path": "curve", "seconds": "5", "start": _key_text(0), "start_world": "1,2,3"}
@@ -268,12 +288,43 @@ class DecideOverrideOrbitCurveTest(unittest.TestCase):
                 ["key1=%s]" % _key_text(0)],
                 ["key17=%s" % _key_text(0)],
                 ["target_world=1,2,3"],
+                ["key1="],
+                ["key2_world="],
             ):
                 with self.subTest(override=bad):
                     code, payload = _decide(motion, job_id, bad)
                     self.assertEqual(code, 1)
                     self.assertFalse(payload["ok"])
                     self.assertFalse(list((motion / "batch" / "queue").glob("*-a2.ini")))
+
+    def test_refused_forced_rerecord_keeps_the_queued_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            motion = Path(tmp)
+            shot = {"path": "curve", "curve": "catmull", "seconds": 6, "fps": 10}
+            for n in range(5):
+                shot["key%d" % (n + 1)] = KEYS[n]
+            job_id = _failed_job(motion, shot)
+            code, payload = _decide(motion, job_id, [])
+            self.assertEqual(code, 0, payload)
+            queued = payload["new_job_id"]
+            queue_ini = motion / "batch" / "queue" / ("%s.ini" % queued)
+            self.assertTrue(queue_ini.is_file())
+            self.assertEqual(_job_state(motion, queued)["status"], "queued")
+            # --force would cancel the queued a2 for a new attempt; curve=bezier with five
+            # keys is refused, and the refusal must come before anything is cancelled.
+            code, payload = _decide(motion, job_id, ["curve=bezier"], force=True)
+            self.assertEqual(code, 1, payload)
+            self.assertFalse(payload["ok"])
+            self.assertTrue(queue_ini.is_file())
+            self.assertEqual(_job_state(motion, queued)["status"], "queued")
+            self.assertEqual(_job_state(motion, job_id)["next_job_id"], queued)
+            self.assertEqual(sorted(p.name for p in (motion / "batch" / "queue").glob("*.ini")), [queue_ini.name])
+            # A good forced rerecord still replaces it.
+            code, payload = _decide(motion, job_id, ["curve_look=tangent"], force=True)
+            self.assertEqual(code, 0, payload)
+            self.assertFalse(queue_ini.exists())
+            self.assertEqual(_job_state(motion, queued)["status"], "cancelled")
+            self.assertTrue(Path(payload["queue_ini"]).is_file())
 
 
 if __name__ == "__main__":

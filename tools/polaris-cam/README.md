@@ -203,7 +203,9 @@ its take is read as 運動控制測試 reads the ini (`src/viewer/motion_setting
 orbit's or a curve's words, marks and keys are checked the same way. A mark and its `_world` (`start`, `end`,
 `target_mark`) go together: a job that names one does not keep the ini's other. A job that names any of `key1` ...
 `key16` (or their `_world`) replaces the ini's whole curve, so four keys in a job are a curve of four; a job that names
-none uses the keys marked in the window. Each job moves `queue` → `running` → `done`, and `done\<job_id>.result.json`
+none uses the keys marked in the window. The keys run from `key1` without a gap: a key that is not seven numbers, a
+key after a missing one, or a `keyN_world` without its `keyN` is refused (a single take's too), never read as a shorter
+curve. Each job moves `queue` → `running` → `done`, and `done\<job_id>.result.json`
 (`schema` 1) records the take path or the failure. `batch\stop.flag`, choosing the menu item again, or a ChasePlane /
 Frame Generation hard stop ends the batch and leaves whatever is still in `queue`. If any job does not set
 `skip_confirm_dialog=1`, the window asks once before the batch; when every job skips it but MSFS's `UserCfg.opt`

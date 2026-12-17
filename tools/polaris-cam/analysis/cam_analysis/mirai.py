@@ -316,7 +316,9 @@ def parse_overrides(pairs: list[str] | None) -> dict[str, str]:
     if overrides:
         # Each key alone here; what keys say together is checked once they are
         # laid over the job (enqueue_rerecord).
-        validate_motion(overrides, partial=True)
+        # The values as validate_motion keeps them (stripped, numbers as
+        # written), the same form a submitted job's [motion] is saved in.
+        overrides = validate_motion(overrides, partial=True)
     return overrides
 
 

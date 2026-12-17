@@ -272,15 +272,29 @@ bool read_take(const Value& value, const std::array<double, 6>* mounts, unsigned
       bad = L"target（r,u,f 三個數字、mark，或 ahead:公尺）";
     if (bad)
       return unread(bad);
-    for (unsigned i = 1; i <= MaximumKeys; ++i) {
+    // key1, key2, ... in turn, up to the first blank one. A key that is there
+    // but not read, one after a hole, or a _world without its key refuses the
+    // take: never a shorter curve than the one written.
+    const auto blank = [&](const std::wstring& key) {
+      const std::wstring text = value(key.c_str());
+      return text.find_first_not_of(L" \t") == std::wstring::npos;
+    };
+    unsigned next = 1;
+    for (; next <= MaximumKeys && !blank(curve_key(next)); ++next) {
       CameraData data{};
       std::array<double, 3> world{};
       bool world_ok = false;
-      if (!read_mark(value, curve_key(i), data, world.data(), world_ok))
-        break;
+      if (!read_mark(value, curve_key(next), data, world.data(), world_ok))
+        return unread(curve_key(next) + L"（7 個數字：位置 3、Pbh 3、fov 1）");
       take.keys_data.push_back(data);
       take.keys_world.push_back(world);
       take.keys_world_ok.push_back(world_ok ? 1 : 0);
+    }
+    for (unsigned later = next; later <= MaximumKeys; ++later) {
+      if (!blank(curve_key(later)))
+        return unread(curve_key(later) + L"（關鍵點要從 key1 連續寫，" + curve_key(next) + L" 是空的）");
+      if (!blank(curve_key(later, true)))
+        return unread(curve_key(later, true) + L"（沒有 " + curve_key(later) + L"）");
     }
     if (take.keys_data.size() < MinimumKeys) {
       why = L"[motion] path=curve，但只有 " + std::to_wstring(take.keys_data.size()) +

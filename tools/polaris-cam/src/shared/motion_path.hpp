@@ -212,7 +212,11 @@ inline std::vector<double> monotone_slopes(const std::vector<double>& x, const s
 inline double hermite(const std::vector<double>& y, const std::vector<double>& d, const std::vector<double>& x, std::size_t i,
                       double t) noexcept {
   const double h = x[i + 1] - x[i], t2 = t * t, t3 = t2 * t;
-  return (2 * t3 - 3 * t2 + 1) * y[i] + (t3 - 2 * t2 + t) * h * d[i] + (-2 * t3 + 3 * t2) * y[i + 1] + (t3 - t2) * h * d[i + 1];
+  // From y[i] by the difference, so two equal keys (pitch 89 and 89) give
+  // exactly theirs; a monotone piece stays between its keys, which the
+  // clamp keeps through rounding.
+  const double v = y[i] + (-2 * t3 + 3 * t2) * (y[i + 1] - y[i]) + (t3 - 2 * t2 + t) * h * d[i] + (t3 - t2) * h * d[i + 1];
+  return std::clamp(v, std::min(y[i], y[i + 1]), std::max(y[i], y[i + 1]));
 }
 // The curve's shape from its keys' poses (count * PoseValues), which
 // build_path (motion_plan.hpp) has checked: their number, their gaps and

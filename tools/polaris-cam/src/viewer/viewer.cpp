@@ -2811,6 +2811,8 @@ void motion_mark_report() {
   const bool known_path = motion::parse_path_choice(motion_value(L"path"), choice);
   const bool orbit = known_path && choice == motion::path_choice_orbit;
   const bool curve = known_path && choice == motion::path_choice_curve;
+  std::uint32_t curve_look = motion::curve_keys;
+  const bool looks_at_target = motion::parse_curve_look(motion_value(L"curve_look"), curve_look) && curve_look == motion::curve_target;
   bool both = false;
   const wchar_t* switched = L"";
   if (which == 4) {
@@ -2822,7 +2824,7 @@ void motion_mark_report() {
   } else if (which == 3) {
     // The target of an orbit; or of a curve that looks at it, which stays one.
     WritePrivateProfileStringW(L"motion", L"target", L"mark", path.c_str());
-    if (!curve) {
+    if (!curve || !looks_at_target) {
       WritePrivateProfileStringW(L"motion", L"path", L"orbit", path.c_str());
       switched = L"; target=mark, path=orbit";
     } else {
@@ -2838,7 +2840,9 @@ void motion_mark_report() {
       switched = L"; path=marks";
     }
   }
-  const bool now_orbit = (which == 3 && !curve) || (which == 1 && orbit);
+  const bool now_orbit = (which == 3 && !(curve && looks_at_target)) || (which == 1 && orbit);
+  // Still a curve after a target, start or end: what the dialog says is what path= is.
+  const bool still_curve = curve && ((which == 3 && looks_at_target) || which == 1 || (which == 2 && !both));
   note(L"motion: %ls marked%ls: position %.3f, %.3f, %.3f m, Pbh %.3f, %.3f, %.3f deg, fov %.3f deg%ls%ls", key,
        got.taken ? L" (with the camera asked for)" : L"", d.position[0], d.position[1], d.position[2], double{d.pbh[0]}, double{d.pbh[1]},
        double{d.pbh[2]}, d.fov * 180 / Pi, got.world_ok ? L", the world's with it" : L", no world's", switched);
@@ -2847,14 +2851,16 @@ void motion_mark_report() {
     return;
   std::wstring say = std::wstring(L"已記下") + name + (which == 3 ? L"（MSFS 現在鏡頭的位置）。\n\n" : L"（MSFS 現在的畫面）。\n\n");
   if (which == 4) {
-    // Three keys make a curve; a Bézier curve needs 3k + 1 of them.
-    if (key_number < motion::MinimumKeys)
-      say += L"再記 " + std::to_wstring(motion::MinimumKeys - key_number) + L" 個就能錄曲線（把 MSFS 的鏡頭移到下一個取景，再選「運動控制：加一個曲線關鍵點」）。";
+    // Three keys make a curve; a Bézier curve needs 3k + 1 of them (4 at least).
+    const bool bezier = curve_kind == motion::curve_bezier;
+    const unsigned needed = bezier ? (key_number < 4 ? 4 : key_number + (3 - (key_number - 1) % 3) % 3) : motion::MinimumKeys;
+    if (bezier ? (key_number < 4 || key_number % 3 != 1) : key_number < motion::MinimumKeys)
+      say += L"再記 " + std::to_wstring(needed - key_number) + L" 個就能錄" + (bezier ? L" curve=bezier 的" : L"") +
+             L"曲線（把 MSFS 的鏡頭移到下一個取景，再選「運動控制：加一個曲線關鍵點」）。";
     else
       say += L"選「運動控制測試（錄一段運鏡）」就會沿曲線通過這 " + std::to_wstring(key_number) + L" 點（path=curve）。";
-    if (curve_kind == motion::curve_bezier && key_number % 3 != 1)
-      say += L"\ncurve=bezier 要 4、7、10、13 或 16 點（錨點、控制桿、控制桿、錨點……），下一個可以錄的點數是 " +
-             std::to_wstring(key_number + (3 - (key_number - 1) % 3) % 3) + L"。";
+    if (bezier)
+      say += L"\ncurve=bezier 要 4、7、10、13 或 16 點（錨點、控制桿、控制桿、錨點……）。";
     say += L"\n記完最後一個關鍵點後不要再動 MSFS 的鏡頭，直接開始錄，Cam 會比對畫面有沒有重現。";
     motion_message(say, MB_ICONINFORMATION);
     return;
@@ -2873,7 +2879,17 @@ void motion_mark_report() {
     say +=
         L"注意：這個 MSFS 要先接管鏡頭才讀得到位置，剛才接管了一下又還回去。如果畫面跳了一下，讀到的可能不是你取的景；"
         L"錄完看結果裡「取景重現」那一行。\n\n";
-  if (now_orbit) {
+  if (still_curve) {
+    if (which == 3)
+      say += L"目標點已設為 target=mark；路徑仍是曲線（path=curve），曲線盯住目標點（curve_look=target）時會盯這裡。\n"
+             L"若要改錄繞圈，先選「運動控制：清除曲線關鍵點」，或把 [motion] path 改成 orbit。";
+    else if (which == 1)
+      say += L"已記下起點，但目前路徑仍是曲線（path=curve）。\n"
+             L"如果要改錄兩點直線，請再記一次終點，或先選「運動控制：清除曲線關鍵點」。";
+    else
+      say += L"已記下終點，但目前路徑仍是曲線（path=curve）。\n"
+             L"如果要改錄兩點直線，請再記起點，接著再記一次終點，或先選「運動控制：清除曲線關鍵點」。";
+  } else if (now_orbit) {
     double sweep = 90;
     motion_numbers(L"orbit_sweep", &sweep, 1);
     bool from_mark = true;

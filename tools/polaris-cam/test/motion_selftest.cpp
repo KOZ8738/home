@@ -1488,6 +1488,42 @@ void verify_curve() {
     expect(plan_take(s, path, why), "C2-19 and in 30 pictures it is taken");
   }
   {
+    // Two neighbouring keys both at the pitch limit: never a rounding beyond it.
+    for (double limit : {89.0, -89.0}) {
+      const double edge[4][PoseValues]{{0, 1, 0, limit, 0, 0, 0.8}, {1, 1, 7, limit, 10, 0, 0.8}, {3, 1, 13, limit, 20, 0, 0.8},
+                                       {2, 1, 21, limit * 0.9, 30, 0, 0.8}};
+      for (std::uint32_t kind : {curve_catmull_rom, curve_bezier}) {
+        TakeSettings s = curve_settings(edge, 4, kind, curve_keys, ease_in_out);
+        s.fps = 60;
+        s.seconds = 7;
+        bool within = plan_take(s, path, why);
+        for (std::uint32_t k = 0; within && k < path_pictures(path); ++k) {
+          pose_at(path, k, pose, phase);
+          within = std::abs(pose[pose_pitch]) <= 89;
+        }
+        std::printf("      (pitch %g, %s: %s)\n", limit, kind == curve_bezier ? "bezier" : "catmull", within ? "taken" : "refused");
+        expect(within, limit > 0 ? "C2-22 neighbouring keys at pitch 89: taken, no picture beyond 89"
+                                 : "C2-22 neighbouring keys at pitch -89: taken, no picture beyond -89");
+      }
+    }
+    std::vector<double> y{89, 89, 40}, x{0, 1, 2};
+    const auto d = monotone_slopes(x, y);
+    bool exact = true;
+    for (unsigned j = 0; j <= 1000; ++j)
+      exact = exact && hermite(y, d, x, 0, j / 1000.0) == 89;
+    expect(exact, "C2-22 between two equal keys the blend is exactly theirs");
+  }
+  {
+    // C2-23: a turn there and back between two pictures is a turn.
+    const double back[3][PoseValues]{{0, 1, 0, 0, 0, 0, 0.8}, {0, 1, 5, 0, 40, 0, 0.8}, {0, 1, 10, 0, 0, 0, 0.8}};
+    TakeSettings s = curve_settings(back, 3, curve_catmull_rom, curve_keys, ease_linear);
+    s.fps = 10;
+    s.seconds = 0.1;
+    expect(!plan_take(s, path, why) && has(why, L"45°"), "C2-23 yaw 0, 40, 0 in two pictures: 80° turned, refused though they look alike");
+    s.seconds = 3;
+    expect(plan_take(s, path, why), "C2-23 and in 30 pictures it is taken");
+  }
+  {
     // C2-18: named again with what a take finds.
     TakeSettings s = curve_settings(five, 5, curve_catmull_rom, curve_keys, ease_in_out);
     Path first;

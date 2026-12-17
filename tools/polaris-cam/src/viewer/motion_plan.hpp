@@ -549,9 +549,10 @@ inline bool build_orbit(const TakeSettings& s, const Convention& c, Path& path, 
   path = built;
   return true;
 }
-// The net turn of the view (yaw, pitch, roll; yaw and roll not wrapped)
-// between eased progress e0 and e1, followed in small steps: what a picture
-// apart really turns, which a wrapped difference of two poses can hide.
+// How far the view turns (yaw, pitch, roll) between eased progress e0 and
+// e1, followed in small steps and every step counted whichever way it goes:
+// what a picture apart really turns, which a wrapped difference of two
+// poses can hide, and a turn there and back too.
 inline double curve_turn(const CurvePath& c, double e0, double e1) noexcept {
   constexpr unsigned Steps = 16;
   double was[PoseValues], now[PoseValues];
@@ -559,9 +560,9 @@ inline double curve_turn(const CurvePath& c, double e0, double e1) noexcept {
   double yaw = 0, pitch = 0, roll = 0;
   for (unsigned k = 1; k <= Steps; ++k) {
     curve_pose(c, e0 + (e1 - e0) * k / Steps, now);
-    yaw += wrap180(now[pose_yaw] - was[pose_yaw]);
-    pitch += now[pose_pitch] - was[pose_pitch];
-    roll += wrap180(now[pose_roll] - was[pose_roll]);
+    yaw += std::abs(wrap180(now[pose_yaw] - was[pose_yaw]));
+    pitch += std::abs(now[pose_pitch] - was[pose_pitch]);
+    roll += std::abs(wrap180(now[pose_roll] - was[pose_roll]));
     std::copy(now, now + PoseValues, was);
   }
   return std::max({std::abs(yaw), std::abs(pitch), std::abs(roll)});

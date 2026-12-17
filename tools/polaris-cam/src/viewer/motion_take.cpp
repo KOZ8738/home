@@ -1285,7 +1285,9 @@ std::wstring MotionTake::Work::write_files() {
                        (now[2] - was.position[2]) * (now[2] - was.position[2]));
     };
     // A curve's ends are its first and last keys, with their own world's places.
-    const bool keyed = settings.kind == path_curve && !settings.keys_data.empty();
+    const bool keyed = settings.kind == path_curve && !settings.keys_data.empty() &&
+                       settings.keys_world.size() == settings.keys_data.size() &&
+                       settings.keys_world_ok.size() == settings.keys_data.size();
     if (first_mark)
       world_start = keyed ? world_off(settings.keys_world_ok.front() != 0, settings.keys_world.front().data(), 0)
                           : world_off(settings.from_world_ok, settings.from_world, 0);

@@ -777,4 +777,22 @@ inline std::wstring local_iso8601() {
                 local.wSecond, sign, absolute / 60, absolute % 60);
   return text;
 }
+
+// After a job's take: whether the batch goes on, and if not, why. ChasePlane
+// stops it only when the take says it found it (TakeOutput::chaseplane_blocked,
+// from found()); the take's words are never searched for the name, so a
+// disabled exe.xml leftover, or a failure that names ChasePlane only as an
+// example, lets the next job run.
+enum class BatchStop { go_on, not_stored, closing, cancelled, chaseplane };
+inline BatchStop batch_stop_after_take(bool stored, bool closing, bool cancelled, bool ok, bool chaseplane_blocked) noexcept {
+  if (!stored)
+    return BatchStop::not_stored;
+  if (closing)
+    return BatchStop::closing;
+  if (cancelled)
+    return BatchStop::cancelled;
+  if (!ok && chaseplane_blocked)
+    return BatchStop::chaseplane;
+  return BatchStop::go_on;
+}
 }  // namespace polaris_cam::motion::batch

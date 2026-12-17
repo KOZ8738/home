@@ -51,7 +51,7 @@ def _ready_failed_job(motion: Path) -> tuple[str, str, Path]:
         job_id,
         "batch-mirai",
         "shot-a",
-        failed={"reason": "沒有開始", "camera_addons": "ChasePlane"},
+        failed={"reason": "沒有開始", "chaseplane": True, "chaseplane_seen": True, "camera_addons": "ChasePlane"},
     )
     watch_batch(motion_dir=motion, config_path=cfg, once=True, log=lambda *_: None)
     return job_id, "batch-mirai", cfg

@@ -26,6 +26,7 @@ from .batch import (
     BatchError,
     assert_safe_id,
     batch_dirs,
+    chaseplane_blocked,
     ensure_batch_dirs,
     find_job_ini,
     latest_jobs,
@@ -576,6 +577,7 @@ def summary_row(dirs: dict, job: dict, index: int) -> dict:
         "reproduced": "未錄",
         "reason": "還沒有結果（queue 裡等待，或正在錄）",
         "files": "—",
+        "chaseplane_blocked": False,
         "take_json": None,
         "failed_json": None,
         "report_json": None,
@@ -587,13 +589,19 @@ def summary_row(dirs: dict, job: dict, index: int) -> dict:
     ok = bool(result.get("ok")) and not bool(result.get("cancelled"))
     if not ok:
         failed = _inside(result.get("failed_json"), motion_root)
+        # Blocked only on failed-*.json's chaseplane: true; a leftover (chaseplane_seen) is not.
+        blocked = chaseplane_blocked(read_json_object(failed) if failed else None)
+        reason = _failure_reason(result, failed)
+        if blocked and "ChasePlane" not in reason:
+            reason = _one_line("ChasePlane 擋住鏡頭：" + reason, 200)
         row.update(
             {
                 "recorded": "取消" if result.get("cancelled") else "失敗",
                 "verdict": "FAIL",
                 "reproduced": "失敗未產檔",
-                "reason": _failure_reason(result, failed),
+                "reason": reason,
                 "files": failed.name if failed else "—",
+                "chaseplane_blocked": blocked,
                 "failed_json": str(failed.resolve()) if failed else None,
             }
         )

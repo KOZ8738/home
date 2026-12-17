@@ -188,7 +188,7 @@ class BatchWatchTest(unittest.TestCase):
                 job_id,
                 "batch-fail",
                 "refuse-01",
-                failed={"reason": "拒絕開始", "camera_addons": "ChasePlane"},
+                failed={"reason": "拒絕開始", "chaseplane": True, "chaseplane_seen": True, "camera_addons": "ChasePlane"},
             )
             counts = watch_batch(motion_dir=motion, config_path=cfg, once=True, log=lambda *_: None)
             self.assertEqual(counts.get("errors"), 0)

@@ -159,6 +159,10 @@ A feasibility test, for filming the simulator as the background of a scene rende
   that loses the camera (`SIMCONNECT_RECV_CAMERA_STATUS`: another add-on's, the simulator's own for a menu or a pause,
   or disabled by the user) stops there, writes nothing and says which it was. A failed take also writes
   `failed-<date>-<time>.json` (`"format": "polaris-cam-motion-failed"`, `"ok": false`); that file is not a take.
+  There `chaseplane` is whether a scan in the take found ChasePlane (what blocks: a program, an enabled `exe.xml`
+  launch, or the package with no disabled `exe.xml`), `chaseplane_seen` whether any trace was seen, a disabled
+  `exe.xml` leftover too, and `camera_addons` what was seen. A leftover is not said in the failure's words, and a
+  batch stops for ChasePlane only on the take's flag, never because the words name it.
 
 `%LOCALAPPDATA%\Polaris Cam\motion\take-<date>-<time>` gets three files:
 
@@ -338,7 +342,9 @@ four bytes of the old message): the window never reads half of one and half of t
   and curves included, each read as a single take is; a job a closed window or a crash leaves unfinished is ended
   `cancelled`. The checklist, the title bar and the result say the take's path, the camera's look and whether it uses
   the target marked earlier; a connection the simulator closed is explained. `analysis/smoke_batch.py` queues five
-  test takes from the marked views and writes the batch's summary table.
+  test takes from the marked views and writes the batch's summary table. A batch no longer stops, and a failure no
+  longer says ChasePlane, for a disabled `exe.xml` leftover: `failed-*.json`'s `chaseplane` is now found, with
+  `chaseplane_seen` beside it.
 - 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
   given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
   system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.

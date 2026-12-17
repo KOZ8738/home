@@ -142,7 +142,7 @@ struct MotionTake::Work {
   bool confirm = false;  // the read-back camera is waited for
   std::wstring stage = L"open";
   std::uint32_t record_n = 0, record_total = 0;
-  std::wstring addons_now;
+  AddonWatch addons;  // every scan of this take (camera_addons.hpp)
   CameraData last_read{};
   std::uint32_t last_read_step = 0;
   // Set only after the file is on disk. stem is take-<date>-<time>, not a path.
@@ -212,7 +212,7 @@ struct MotionTake::Work {
   void nap() const { Sleep(1); }
   CameraAddonHit rescan_addons() {
     const CameraAddonHit hit = scan_camera_addons(settings.simulator_settings_path);
-    addons_now = hit.summary();
+    addons.take(hit);
     return hit;
   }
   // Who may have taken the camera. Said first. Rescans every time it is asked.
@@ -220,6 +220,11 @@ struct MotionTake::Work {
     const CameraAddonHit hit = rescan_addons();
     if (!hit.found() && settings.camera_addons.empty())
       return {};
+    // settings.camera_addons is only ever what found() said before the take.
+    if (!hit.found()) {
+      addons.found = true;
+      addons.summary = settings.camera_addons;
+    }
     const std::wstring who = hit.found() ? hit.summary() : settings.camera_addons;
     return L"偵測到 " + who + L"。\n" + ChasePlaneHelp + L"\n\n";
   }
@@ -1053,7 +1058,7 @@ struct MotionTake::Work {
 };
 
 std::wstring MotionTake::Work::diagnose() {
-  const CameraAddonHit hit = rescan_addons();
+  rescan_addons();
   const bool same_step = last_read_step == step && step != 0;
   double pos_m = 0, angle_deg = 0;
   if (same_step)
@@ -1063,7 +1068,6 @@ std::wstring MotionTake::Work::diagnose() {
     phase = wformat(L"錄影中 %u / %u", record_n, record_total);
   else if (stage.rfind(L"slate", 0) == 0)
     phase = L"校正拍板";
-  const wchar_t* chase = hit.seen() ? addons_now.c_str() : L"沒有出現";
   std::wstring text = wformat(
       L"\n\n診斷：階段 %ls\n"
       L"送出 step %u 位置 %.4f, %.4f, %.4f　pbh %.4f, %.4f, %.4f　fov %.5f\n"
@@ -1076,10 +1080,11 @@ std::wstring MotionTake::Work::diagnose() {
   else
     text += L"差：讀回不是這一張（step 不同），不把這個差當成這一張的誤差。\n";
   text += wformat(
-      L"acquired %u　game_controlled %u　applied_result 0x%08lX　exceptions %u　last_exception %u　ChasePlane：%ls\n"
+      L"acquired %u　game_controlled %u　applied_result 0x%08lX　exceptions %u　last_exception %u%ls\n"
       L"confirm %ls　confirm_retries %u　grab_retries %u　yaw_field %u　read_yaw_field %u",
       status.acquired, status.game_controlled, static_cast<unsigned long>(status.applied_result), status.exceptions, status.last_exception,
-      chase, confirm ? L"開" : L"關", confirm_retries, grab_retries, convention.yaw_field, convention.read_yaw_field);
+      addon_diagnosis(addons).c_str(), confirm ? L"開" : L"關", confirm_retries, grab_retries, convention.yaw_field,
+      convention.read_yaw_field);
   return text;
 }
 
@@ -1091,7 +1096,7 @@ bool MotionTake::Work::write_failed(const std::wstring& why) {
   const std::wstring path =
       settings.folder + wformat(L"\\failed-%04u%02u%02u-%02u%02u%02u.json", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute,
                                 time.wSecond);
-  const CameraAddonHit hit = rescan_addons();
+  rescan_addons();
   const bool same_step = last_read_step == step && step != 0;
   double pos_m = 0, angle_deg = 0;
   if (same_step)
@@ -1116,7 +1121,7 @@ bool MotionTake::Work::write_failed(const std::wstring& why) {
   json += format(
       "  \"acquired\": %u,\n  \"game_controlled\": %u,\n  \"applied_result\": %d,\n  \"exceptions\": %u,\n  \"last_exception\": %u,\n",
       status.acquired, status.game_controlled, status.applied_result, status.exceptions, status.last_exception);
-  json += format("  \"chaseplane\": %s,\n  \"camera_addons\": \"%s\",\n", truth(hit.seen()), escape(utf8(addons_now)).c_str());
+  json += addon_json_fields(addons);
   json += format("  \"confirm\": %s,\n  \"confirm_retries\": %u,\n  \"grab_retries\": %u,\n", truth(confirm), confirm_retries,
                  grab_retries);
   json += format("  \"convention\": {\"yaw_field\": %u, \"read_yaw_field\": %u}\n}\n", convention.yaw_field, convention.read_yaw_field);
@@ -1737,6 +1742,7 @@ bool MotionTake::take_result(TakeOutput& out) {
   out.take_stem = take_stem_;
   out.take_json = take_json_;
   out.failed_json = failed_json_;
+  out.chaseplane_blocked = chaseplane_blocked_;
   return true;
 }
 bool MotionTake::take_result(std::wstring& summary, bool& ok, std::wstring& folder) {
@@ -1780,6 +1786,7 @@ bool MotionTake::start(Block* block, const TakeSettings& settings, std::wstring&
     take_json_.clear();
     failed_json_.clear();
     cancelled_ = false;
+    chaseplane_blocked_ = false;
     reported_ = false;
   }
   state_ = TakeState::running;
@@ -1793,7 +1800,7 @@ void MotionTake::run() {
   std::wstring text;
   bool ok = false;
   std::wstring stem, json, failed;
-  bool cancelled = false;
+  bool cancelled = false, chaseplane = false;
   {
     Work work(*this);
     try {
@@ -1829,8 +1836,10 @@ void MotionTake::run() {
       }
     }
     work.write(false);
-    if (!ok)
+    if (!ok) {
       failed = work.failed_path;
+      chaseplane = work.addons.found;
+    }
   }
   timeEndPeriod(1);
   if (SUCCEEDED(com))
@@ -1842,11 +1851,13 @@ void MotionTake::run() {
     take_json_ = json;
     failed_json_.clear();
     cancelled_ = false;
+    chaseplane_blocked_ = false;
   } else {
     take_stem_.clear();
     take_json_.clear();
     failed_json_ = failed;
     cancelled_ = cancelled;
+    chaseplane_blocked_ = chaseplane;
   }
   state_ = ok ? TakeState::done : TakeState::failed;
 }

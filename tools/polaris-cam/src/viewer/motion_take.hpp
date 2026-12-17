@@ -57,6 +57,9 @@ struct TakeOutput {
   std::wstring take_stem;
   std::wstring take_json;
   std::wstring failed_json;
+  // The take failed and a scan in it found ChasePlane (CameraAddonHit::found(),
+  // never a disabled exe.xml leftover). A batch stops on this, not on words.
+  bool chaseplane_blocked = false;
 };
 
 class MotionTake {
@@ -99,6 +102,7 @@ class MotionTake {
   std::wstring progress_, summary_, tag_;
   std::wstring take_stem_, take_json_, failed_json_;
   bool cancelled_ = false;
+  bool chaseplane_blocked_ = false;
   bool reported_ = true;
 };
 }  // namespace polaris_cam::motion

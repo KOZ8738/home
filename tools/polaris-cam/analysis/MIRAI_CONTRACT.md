@@ -107,12 +107,24 @@ Polaris Cam 0.3.12 起另可寫繞圈（`path=orbit`）與曲線（`path=curve`�
 ```json
 {
   "reason": "拒絕開始",
-  "camera_addons": "ChasePlane",
+  "chaseplane": true,
+  "chaseplane_seen": true,
+  "camera_addons": "ChasePlane（Community\\p42-util-chaseplane、ChasePlaneModule.wasm、exe.xml）",
   "summary": "偵測到 ChasePlane"
 }
 ```
 
-Python 也會讀 `error`／`why`／`message`。
+Python 也會讀 `error`／`why`／`message`。Viewer 寫的 `failed-*.json` 原因在 `why`。
+
+ChasePlane 三個欄位（Viewer 0.3.12 起）：
+
+| 欄位 | 意思 |
+|------|------|
+| `chaseplane` | 這段錄影中有一次掃描 **found**（真的擋鏡頭）：ChasePlane 程式在跑、`exe.xml` 有啟用的 ChasePlane 項目，或 Community 套件／`ChasePlaneModule.wasm` 在且 `exe.xml` 沒有停用它。Viewer 只在這個為 `true` 時因 ChasePlane 停批。 |
+| `chaseplane_seen` | 有沒有看到任何痕跡（**seen**），包含 `exe.xml` 已停用的殘留。只是紀錄，**不**代表被擋。 |
+| `camera_addons` | 掃到的內容文字，例如 `ChasePlane（Community\p42-util-chaseplane、ChasePlaneModule.wasm、exe.xml 已停用）`；殘留也會寫，所以**不能**用它有沒有值、或文字裡有沒有 `ChasePlane` 判斷被擋。 |
+
+Python 只在 `chaseplane` 是 JSON `true` 時把這個 job 當成被 ChasePlane 擋住：`take_failed` 的 `summary` 才會加「ChasePlane 擋住鏡頭（camera_addons：…）」，總表那一列的 `chaseplane_blocked` 才是 `true`。`chaseplane` 是 `false`、沒有這個欄位（0.3.12 以前的檔）、或是字串／數字時都不算；只有 `chaseplane_seen: true` 與 `camera_addons` 的殘留不會出現在失敗摘要裡。
 
 ## `state\<batch_id>.json`
 
@@ -159,7 +171,7 @@ Python 維護。每個 job 的 `status`：
 | `summary_json` | `batch\reports\<batch_id>.summary.json` 的絕對路徑 |
 | `summary_text` | 總表一行摘要，例如「總表 smoke-01：5 段，成功 4、失敗 1；PASS 3、WARN 1、FAIL 1；取景重現 一致 2、不一致 0、不適用 2、未驗證 0」 |
 
-`summary.json`：`schema` 1、`format` `polaris-cam-batch-summary`、`batch_id`、`generated_at`、`complete`、`counts`（`jobs`、`ok`、`failed`、`pending`、`PASS`、`WARN`、`FAIL`、`unanalysed`、`reproduced`）、`text`、`rows[]`（`index`、`label`、`job_id`、`attempt`、`path_mode`、`recorded`、`verdict`、`reproduced`、`reason`、`files`、`take_json`、`failed_json`、`report_json`、`result_json`）。`reproduced` 是 `一致`、`不一致`、`不適用`、`未驗證`、`失敗未產檔` 或 `未錄`，依 take `.json` 的 `marks`（沒有時依 result 的 `summary`）判斷，和 Viewer 結果的「取景重現」一行相同。
+`summary.json`：`schema` 1、`format` `polaris-cam-batch-summary`、`batch_id`、`generated_at`、`complete`、`counts`（`jobs`、`ok`、`failed`、`pending`、`PASS`、`WARN`、`FAIL`、`unanalysed`、`reproduced`）、`text`、`rows[]`（`index`、`label`、`job_id`、`attempt`、`path_mode`、`recorded`、`verdict`、`reproduced`、`reason`、`files`、`chaseplane_blocked`、`take_json`、`failed_json`、`report_json`、`result_json`）。`chaseplane_blocked` 只在 job 失敗且 `failed-*.json` 的 `chaseplane` 為 `true` 時是 `true`（見上方 ChasePlane 欄位）。`reproduced` 是 `一致`、`不一致`、`不適用`、`未驗證`、`失敗未產檔` 或 `未錄`，依 take `.json` 的 `marks`（沒有時依 result 的 `summary`）判斷，和 Viewer 結果的「取景重現」一行相同。
 
 ## 決策 `decisions\<job_id>.decision.json`
 

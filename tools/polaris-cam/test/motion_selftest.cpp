@@ -647,6 +647,65 @@ void verify_path() {
            "Community leftover with exe.xml disabled and no process does not block");
     const CameraAddonHit none = scan_addon_files(root + L"\\missing", root + L"\\missing.xml");
     expect(!none.found(), "no Community folder and no exe.xml: nothing found");
+    const CameraAddonHit bare = scan_addon_files(root, root + L"\\missing.xml");
+    expect(bare.community && bare.wasm && !bare.exe_xml_disabled && bare.found(),
+           "Community package with no disabled exe.xml launch is found");
+
+    std::printf("-- motion control: ChasePlane as a take's flag, not its words\n");
+    using polaris_cam::motion::batch::BatchStop;
+    using polaris_cam::motion::batch::batch_stop_after_take;
+    const auto has_text = [](const std::string& text, const char* part) { return text.find(part) != std::string::npos; };
+    {
+      // A disabled exe.xml leftover only; the take fails for another reason
+      // (the simulator closed the connection).
+      AddonWatch leftover;
+      leftover.take(off);
+      leftover.take(off);
+      const std::string json = addon_json_fields(leftover);
+      expect(off.seen() && !off.found() && !leftover.found && leftover.seen,
+             "CP1 a disabled exe.xml leftover is seen, not found: the take's flag stays false");
+      expect(has_text(json, "\"chaseplane\": false,") && has_text(json, "\"chaseplane_seen\": true,") &&
+                 has_text(json, "exe.xml 已停用") && has_text(json, "Community\\\\p42-util-chaseplane"),
+             "CP1 failed-*.json: chaseplane false, chaseplane_seen true, the leftover kept in camera_addons");
+      expect(addon_diagnosis(leftover).empty(), "CP1 the diagnosis does not say a leftover as ChasePlane found");
+      expect(batch_stop_after_take(true, false, false, false, leftover.found) == BatchStop::go_on,
+             "CP1 a failure beside a leftover lets the batch go on");
+    }
+    {
+      // ChasePlane really there: an enabled exe.xml launch, or a package with
+      // no disabled exe.xml.
+      for (const CameraAddonHit* hit : {&on, &bare}) {
+        AddonWatch found;
+        found.take(*hit);
+        const std::string json = addon_json_fields(found);
+        expect(found.found && found.seen, "CP2 ChasePlane found: the take's flag is true");
+        expect(has_text(json, "\"chaseplane\": true,") && has_text(json, "\"chaseplane_seen\": true,"),
+               "CP2 failed-*.json: chaseplane true, chaseplane_seen true");
+        const std::wstring words = addon_diagnosis(found);
+        expect(words.find(L"ChasePlane：偵測到 ChasePlane（") != std::wstring::npos,
+               "CP2 the diagnosis says ChasePlane found, with what was found");
+        expect(batch_stop_after_take(true, false, false, false, found.found) == BatchStop::chaseplane,
+               "CP2 a take that found ChasePlane stops the batch");
+      }
+      // Found during the take, then only the leftover: found stays, with its words.
+      AddonWatch later;
+      later.take(on);
+      later.take(off);
+      expect(later.found && addon_diagnosis(later).find(L"exe.xml）") != std::wstring::npos,
+             "CP2 a later scan of only the leftover does not take back what was found");
+      AddonWatch clean;
+      clean.take(none);
+      const std::string json = addon_json_fields(clean);
+      expect(!clean.found && !clean.seen && has_text(json, "\"chaseplane\": false,") && has_text(json, "\"chaseplane_seen\": false,") &&
+                 has_text(json, "\"camera_addons\": \"\","),
+             "CP3 nothing there: both false, camera_addons empty");
+    }
+    expect(batch_stop_after_take(false, true, true, false, true) == BatchStop::not_stored &&
+               batch_stop_after_take(true, true, true, false, true) == BatchStop::closing &&
+               batch_stop_after_take(true, false, true, false, true) == BatchStop::cancelled &&
+               batch_stop_after_take(true, false, false, true, true) == BatchStop::go_on &&
+               batch_stop_after_take(true, false, false, false, false) == BatchStop::go_on,
+           "CP4 the batch stops for a result not stored, closing and cancelling first; a take that ended ok goes on");
     DeleteFileW(wasm.c_str());
     DeleteFileW(xml_on.c_str());
     DeleteFileW(xml_off.c_str());

@@ -744,6 +744,14 @@ def _contact_for_notify(path: Path | None) -> str | None:
     return str(path.resolve())
 
 
+def chaseplane_blocked(failed: dict | None) -> bool:
+    """Whether a failed take was stopped by ChasePlane: only failed-*.json's
+    ``chaseplane: true`` (the Viewer's found(): running, enabled in exe.xml, or a
+    package with no disabled exe.xml). ``chaseplane_seen`` and ``camera_addons``
+    alone are any trace, a disabled exe.xml leftover too, and never mean that."""
+    return isinstance(failed, dict) and failed.get("chaseplane") is True
+
+
 def summarize_failed(result: dict, failed_path: Path | None) -> str:
     parts = []
     summary = str(result.get("summary") or "").strip()
@@ -756,9 +764,10 @@ def summarize_failed(result: dict, failed_path: Path | None) -> str:
             if text and text not in parts:
                 parts.append(text)
                 break
-        addons = data.get("camera_addons")
-        if addons:
-            text = "camera_addons：%s" % addons
+        # camera_addons names leftovers too; it is said only when ChasePlane blocked the take.
+        if chaseplane_blocked(data):
+            addons = str(data.get("camera_addons") or "").strip()
+            text = "ChasePlane 擋住鏡頭（camera_addons：%s）" % addons if addons else "ChasePlane 擋住鏡頭"
             if text not in parts:
                 parts.append(text)
     if result.get("cancelled"):

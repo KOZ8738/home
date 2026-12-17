@@ -311,6 +311,9 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 - 進度在標題列（運動控制批次 2/5：錄影中 120 / 210）。再點一次同一個選單會停掉目前這段，並且不再錄後面的。
 - 每一段結束後，工作檔會到 batch\done，旁邊有 <工作編號>.result.json（成功、失敗或取消都有）。
   畫格生成開著、偵測到 ChasePlane，或 batch\stop.flag 存在，整批會停，還沒錄的留在 queue。
+  「偵測到 ChasePlane」只算真的擋鏡頭的（程式在跑、exe.xml 開著，或套件在且 exe.xml 沒停用）；
+  exe.xml 已停用的殘留不會讓整批停，失敗原因也不會把它說成 ChasePlane。
+  failed-*.json 裡 chaseplane 是「有沒有擋」，chaseplane_seen 是「有沒有看到痕跡（含殘留）」。
 - 批次進行中再放進 batch\queue 的工作（例如重錄）會接著錄，標題列的總段數會跟著變。
 - 工作編號只能用英數字開頭，之後只有英數字、點、底線、連字號（最多 120 字，不能有 ..）。
   工作檔要是 UTF-8、有 [job] 區段且每行都是 key=value，否則直接記為失敗放到 done，不會用預設值開錄。

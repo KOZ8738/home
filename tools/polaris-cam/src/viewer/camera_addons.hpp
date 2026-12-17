@@ -5,6 +5,10 @@
 // loads (p42-util-chaseplane / ChasePlaneModule.wasm), and as an enabled
 // exe.xml launch. Closing only CP MSFS Bridge.exe is not enough: the in-sim
 // module starts it again.
+//
+// found() blocks a take or a batch; seen() is any trace, a disabled exe.xml
+// leftover too. A take keeps what its scans said (AddonWatch) and says it as
+// a flag (TakeOutput::chaseplane_blocked), never as words to be searched.
 #pragma once
 #include <windows.h>
 #include <shlobj.h>
@@ -184,6 +188,71 @@ inline CameraAddonHit scan_addon_files(const std::wstring& packages, const std::
   addon_detail::consider_community(packages, hit);
   addon_detail::consider_exe_xml(exe_xml, hit);
   return hit;
+}
+
+// What a take's scans have said about ChasePlane, kept from its start to its
+// end. found is what blocks, and only found(): a scan that found it running,
+// enabled in exe.xml, or a package with no disabled exe.xml. A disabled
+// exe.xml leftover is seen and never found. Once a scan has found it, a later
+// scan that sees only leftovers does not take that back, and its words stay.
+struct AddonWatch {
+  std::wstring summary;  // the words of the scan that found it, else of the last scan
+  bool found = false;    // some scan in this take found() ChasePlane: it is what stopped the take
+  bool seen = false;     // some scan saw a trace of it (seen()), leftovers included
+  void take(const CameraAddonHit& hit) {
+    if (hit.found() || !found)
+      summary = hit.summary();
+    found = found || hit.found();
+    seen = seen || hit.seen();
+  }
+};
+
+namespace addon_detail {
+inline std::string json_text(const std::wstring& text) {
+  std::string utf8;
+  if (!text.empty()) {
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (size > 0) {
+      utf8.assign(static_cast<std::size_t>(size), '\0');
+      WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), utf8.data(), size, nullptr, nullptr);
+    }
+  }
+  std::string out;
+  for (const char c : utf8) {
+    const auto byte = static_cast<unsigned char>(c);
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if (byte < 0x20) {
+      static constexpr char hex[] = "0123456789abcdef";
+      out += "\\u00";
+      out += hex[byte >> 4];
+      out += hex[byte & 15];
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+}  // namespace addon_detail
+
+// failed-*.json's add-on lines: chaseplane is found (it blocked), chaseplane_seen
+// is seen (a leftover too), camera_addons the scan's words.
+inline std::string addon_json_fields(const AddonWatch& watch) {
+  std::string json = "  \"chaseplane\": ";
+  json += watch.found ? "true" : "false";
+  json += ",\n  \"chaseplane_seen\": ";
+  json += watch.seen ? "true" : "false";
+  json += ",\n  \"camera_addons\": \"" + addon_detail::json_text(watch.summary) + "\",\n";
+  return json;
+}
+
+// The diagnosis's ChasePlane words: only when it was found. A leftover that
+// does not block is not said; failed-*.json keeps it.
+inline std::wstring addon_diagnosis(const AddonWatch& watch) {
+  if (!watch.found)
+    return {};
+  return L"　ChasePlane：偵測到 " + watch.summary;
 }
 
 inline CameraAddonHit scan_camera_addons(const std::wstring& usercfg_hint = {}) {

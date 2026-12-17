@@ -2849,17 +2849,26 @@ void batch_on_take_done() {
   }
   std::wstring store_why;
   const bool stored = batch_store(job, result, store_why);
-  const bool chase = !out.ok && out.summary.find(L"ChasePlane") != std::wstring::npos;
-  if (!stored)
-    batch_consumed(true, store_why);
-  else if (motion_batch.closing)
-    batch_consumed(true, L"視窗關閉，批次已取消。");
-  else if (motion_batch.abort || out.cancelled)
-    batch_consumed(true, L"已取消。");
-  else if (chase)
-    batch_consumed(true, L"偵測到 ChasePlane，批次已停止。");
-  else
-    batch_consumed(false, {});
+  // The take's flag says whether ChasePlane was found (found(), not a leftover).
+  switch (motion::batch::batch_stop_after_take(stored, motion_batch.closing, motion_batch.abort || out.cancelled, out.ok,
+                                               out.chaseplane_blocked)) {
+    case motion::batch::BatchStop::not_stored:
+      batch_consumed(true, store_why);
+      break;
+    case motion::batch::BatchStop::closing:
+      batch_consumed(true, L"視窗關閉，批次已取消。");
+      break;
+    case motion::batch::BatchStop::cancelled:
+      batch_consumed(true, L"已取消。");
+      break;
+    case motion::batch::BatchStop::chaseplane:
+      note(L"motion batch: %ls: ChasePlane found, batch stopped", job.id.c_str());
+      batch_consumed(true, L"偵測到 ChasePlane，批次已停止。");
+      break;
+    case motion::batch::BatchStop::go_on:
+      batch_consumed(false, {});
+      break;
+  }
 }
 void batch_tick(std::uint64_t now) {
   if (!motion_batch.active || motion_batch.summary_posted)

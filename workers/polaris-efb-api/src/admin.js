@@ -235,6 +235,7 @@ main#ot{max-width:1380px;grid-template-columns:minmax(0,1fr)}main#ot[hidden]{dis
 .ot-t{font:500 12.5px "IBM Plex Mono",ui-monospace,monospace;color:var(--ink);white-space:nowrap}.ot-t i{font:500 10.5px Jost,system-ui,sans-serif;letter-spacing:.06em;color:var(--label);margin-right:5px;font-style:normal}.ot-t.no{color:var(--off)}
 .ot-d{font-weight:600;font-family:"IBM Plex Mono",ui-monospace,monospace}.ot-d.late{color:var(--red)}.ot-d.ok{color:var(--green)}
 .ot-na{color:var(--off)}
+.ot-est{cursor:help;text-decoration:underline dotted;text-underline-offset:2px}
 #otFind{max-width:280px;width:100%;margin:0;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:4px;padding:7px 10px;box-sizing:border-box}
 .ot-tw{overflow-x:auto;margin-top:10px;-webkit-overflow-scrolling:touch}
 .ot-tb{width:100%;border-collapse:collapse;font-size:13px}
@@ -1212,7 +1213,7 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
 </main>
 <main id="ot" hidden>
 <section>
- <div class="ot-bar"><h2>On-time performance</h2><details class="help"><summary aria-label="How on-time is counted">?</summary><div><p>The Worker looks at every Polaris flight on the vAMSYS flight map and VATSIM every minute, so each time is within about a minute. <b>OUT</b>: first moves off the gate (pushback or taxi, or moving on two looks in a row). <b>OFF</b>: airborne. <b>ON</b>: landed. <b>IN</b>: stopped at the gate for 3 minutes (or vAMSYS says it arrived). The schedule (STD, STA) is the vAMSYS booking. A departure is on time when OUT is within 15 minutes of STD (D15), an arrival when IN is within 15 minutes of STA (A15). Flights are kept 90 days.</p></div></details><div class="kf" role="group" aria-label="Period"><button type="button" data-otp="1" aria-pressed="true">Today</button><button type="button" data-otp="7" aria-pressed="false">7 days</button><button type="button" data-otp="30" aria-pressed="false">30 days</button><button type="button" data-otp="90" aria-pressed="false">90 days</button></div><button type="button" id="otNeed" aria-pressed="false" title="Late flights with no delay reason">Late, no reason</button><button type="button" id="otCsv">Download CSV</button><button type="button" id="otReload">Refresh</button></div>
+ <div class="ot-bar"><h2>On-time performance</h2><details class="help"><summary aria-label="How on-time is counted">?</summary><div><p>The Worker looks at every Polaris flight on the vAMSYS flight map and VATSIM every minute, so each time is within about a minute. <b>OUT</b>: first moves off the gate (pushback or taxi, or moving on two looks in a row). <b>OFF</b>: airborne. <b>ON</b>: landed. <b>IN</b>: stopped at the gate for 3 minutes (or vAMSYS says it arrived). The schedule (STD, STA) is the vAMSYS booking. A departure is on time when OUT is within 15 minutes of STD (D15), an arrival when IN is within 15 minutes of STA (A15). A flight first seen already in the air has an estimated OUT, when it was first seen (shown as ~09:33Z, its block time too): it counts as off the gate, but is left out of D15 and the departure delay. Flights are kept 90 days.</p></div></details><div class="kf" role="group" aria-label="Period"><button type="button" data-otp="1" aria-pressed="true">Today</button><button type="button" data-otp="7" aria-pressed="false">7 days</button><button type="button" data-otp="30" aria-pressed="false">30 days</button><button type="button" data-otp="90" aria-pressed="false">90 days</button></div><button type="button" id="otNeed" aria-pressed="false" title="Late flights with no delay reason">Late, no reason</button><button type="button" id="otCsv">Download CSV</button><button type="button" id="otReload">Refresh</button></div>
  <div class="ot-kpi" id="otKpi"></div>
  <div class="ot-why" id="otWhy"></div>
  <div id="otErr"></div>
@@ -1246,7 +1247,7 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
 <main id="settings" hidden>
 <div class="pg-top"><div><h1>Settings</h1><p>Who can sign in, and what each role sees.</p></div><div class="pg-st" id="rlMail"></div></div>
 <section id="rlCard">
- <div class="set-h"><div class="pg-h"><h2>People</h2><details class="help"><summary aria-label="About people">?</summary><div><p>Everyone who signs in gets a role, which decides the pages they see and what they may change; the server checks every change. Who can reach this admin at all is still set in Cloudflare Access.</p><p><b>Pilot ID</b> links someone to their EFB: signed in there as that pilot, the EFB’s Calendar shows the open tasks with a due time that are theirs or their department’s.</p><p>Task and AIRAC emails go to these addresses. They are sent with Cloudflare Email Sending, which delivers to any address, so no address has to be verified in Cloudflare first.</p><p><b>Last signed in</b> is kept from 24 Nov 2026.</p></div></details></div><span class="lbl" id="rlCount"></span></div>
+ <div class="set-h"><div class="pg-h"><h2>People</h2><details class="help"><summary aria-label="About people">?</summary><div><p>Everyone who signs in gets a role, which decides the pages they see and what they may change; the server checks every change. Who can reach this admin at all is still set in Cloudflare Access.</p><p><b>Pilot ID</b> links someone to their EFB: signed in there as that pilot, the EFB’s Calendar shows the open tasks with a due time that are theirs or their department’s.</p><p>Task and AIRAC emails go to these addresses. They are sent with Cloudflare Email Sending, which sends to any address, so no address has to be verified in Cloudflare first.</p><p><b>Last signed in</b> is kept from 24 Nov 2026.</p></div></details></div><span class="lbl" id="rlCount"></span></div>
  <p class="rl-note" id="rlNote"></p>
  <div id="rlList"><span class="empty">Loading…</span></div>
  <div class="rl-add"><input type="email" id="rlEmail" placeholder="Email they sign in with" autocomplete="off" spellcheck="false" aria-label="Email"><select id="rlRole" aria-label="Role"></select><input type="text" id="rlPilot" class="rl-pid" placeholder="Pilot ID (optional)" maxlength="10" autocomplete="off" spellcheck="false" aria-label="Pilot ID, optional"><button class="primary" id="rlAdd" type="button">Add</button></div>
@@ -2295,24 +2296,31 @@ const otLate=(a,s)=>a&&s?Math.round((a-s)/6e4):null;
    tested with !=null, never as true or false) and may have no OUT (a finished row, or one the cron has not stepped
    since): it is never "still at the gate", and its departure delay is not known rather than counted on from STD */
 const otLeft=r=>!!(r&&(r.out||r.off!=null||r.on!=null||r.in!=null));
+/* an estimated OUT (oe: first seen already in the air, OUT set to when it was first seen, ooo.js) says the flight left,
+   not when: it is never a departure delay nor counted in D15 (otOut: the OUT that was seen, else null), and it and the
+   block time from it are shown as estimates (~09:33Z) */
+const otOut=r=>r&&r.out&&!r.oe?r.out:null;
+const otEst=s=>'<span class="ot-est" title="Estimated: first seen in the air, so the real OUT was not seen">~'+s+"</span>";
+const otOutAlt=r=>r&&r.out&&r.oe?otEst(otZ(r.out)):otLeft(r)?"not seen":"";
 const otDur=(a,b)=>{if(!a||!b||b<a)return "–";const m=Math.round((b-a)/6e4);return Math.floor(m/60)+":"+String(m%60).padStart(2,"0")};
+const otBlock=r=>{const b=otDur(r.out,r.in);return r.oe&&b!=="–"?otEst(b):b};
 const otDelta=m=>m==null?'<span class="ot-na">–</span>':'<span class="ot-d '+(m>15?"late":"ok")+'" title="'+(m>15?"Late":"On time")+'">'+(m>0?"+":m<0?"−":"±")+Math.abs(m)+"</span>";
 const otFrom=()=>{if(OT.p===1){const d=new Date();return Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())}return Date.now()-OT.p*864e5};
 const otReason=k=>(OT.reasons.find(x=>x[0]===(k||""))||["","Not given"])[1];
 function otRows(){const from=otFrom(),q=OT.q.trim().toUpperCase();
- return OT.log.filter(r=>(r.in||r.done)>=from&&(!q||[r.cs,r.pilot,r.name,r.dep,r.arr,r.ac].some(v=>String(v||"").toUpperCase().includes(q)))&&(!OT.need||((otLate(r.out,r.std)>15||otLate(r.in,r.sta)>15)&&!r.reason))).sort((a,b)=>(b.in||b.done)-(a.in||a.done))}
-function otStats(L){const sd=L.filter(r=>r.std&&r.out),sa=L.filter(r=>r.sta&&r.in);
+ return OT.log.filter(r=>(r.in||r.done)>=from&&(!q||[r.cs,r.pilot,r.name,r.dep,r.arr,r.ac].some(v=>String(v||"").toUpperCase().includes(q)))&&(!OT.need||((otLate(otOut(r),r.std)>15||otLate(r.in,r.sta)>15)&&!r.reason))).sort((a,b)=>(b.in||b.done)-(a.in||a.done))}
+function otStats(L){const sd=L.filter(r=>r.std&&otOut(r)),sa=L.filter(r=>r.sta&&r.in);
  const avg=(A,f)=>A.length?Math.round(A.reduce((s,r)=>s+Math.max(0,f(r)),0)/A.length):null;
- return {n:L.length,sd:sd.length,sa:sa.length,d15:sd.filter(r=>otLate(r.out,r.std)<=15).length,a15:sa.filter(r=>otLate(r.in,r.sta)<=15).length,
-  dAvg:avg(sd,r=>otLate(r.out,r.std)),aAvg:avg(sa,r=>otLate(r.in,r.sta)),nos:L.filter(r=>!r.std).length}}
+ return {n:L.length,sd:sd.length,sa:sa.length,d15:sd.filter(r=>otLate(otOut(r),r.std)<=15).length,a15:sa.filter(r=>otLate(r.in,r.sta)<=15).length,
+  dAvg:avg(sd,r=>otLate(otOut(r),r.std)),aAvg:avg(sa,r=>otLate(r.in,r.sta)),nos:L.filter(r=>!r.std).length,de:L.filter(r=>r.std&&r.out&&r.oe).length}}
 function otCard(k,v,sub,frac){return '<div class="ot-k'+(frac==null?"":frac>=.8?" good":frac>=.6?" mid":" bad")+'"><span>'+esc(k)+"</span><b>"+esc(v)+"</b><small>"+esc(sub)+"</small></div>"}
 function otKpiUi(L){const s=otStats(L),pc=(a,b)=>b?Math.round(a*100/b)+"%":"–",per=OT.p===1?"today (UTC)":"in the last "+OT.p+" days";
  $("#otKpi").innerHTML=otCard("Flights",String(s.n),"finished "+per+(OT.live.length?" · "+OT.live.length+" in progress now":""))+
-  otCard("On-time departures",pc(s.d15,s.sd),s.sd?s.d15+" of "+s.sd+" off the gate within 15 min of STD":"No flight with a schedule yet",s.sd?s.d15/s.sd:null)+
+  otCard("On-time departures",pc(s.d15,s.sd),(s.sd?s.d15+" of "+s.sd+" off the gate within 15 min of STD"+(s.de?" · ":""):s.de?"":"No flight with a schedule yet")+(s.de?s.de+" first seen in the air, left out":""),s.sd?s.d15/s.sd:null)+
   otCard("On-time arrivals",pc(s.a15,s.sa),s.sa?s.a15+" of "+s.sa+" at the gate within 15 min of STA":"No flight with a schedule yet",s.sa?s.a15/s.sa:null)+
   otCard("Average delay",s.dAvg==null?"–":"+"+s.dAvg+" min","per departure (early counts as 0) · arrivals "+(s.aAvg==null?"–":"+"+s.aAvg+" min"))+
   (s.nos?otCard("No schedule",String(s.nos),"flights without booking times, left out of the percentages"):"")}
-function otWhyUi(L){const late=L.filter(r=>otLate(r.out,r.std)>15||otLate(r.in,r.sta)>15),el=$("#otWhy");
+function otWhyUi(L){const late=L.filter(r=>otLate(otOut(r),r.std)>15||otLate(r.in,r.sta)>15),el=$("#otWhy");
  if(!late.length){el.innerHTML=L.length?'<p class="hint">No flight was more than 15 minutes late '+(OT.p===1?"today":"in this period")+".</p>":"";return}
  const c={};late.forEach(r=>{const k=r.reason||"";c[k]=(c[k]||0)+1});const max=Math.max(1,...Object.values(c));
  el.innerHTML="<h3>Why flights were late ("+late.length+")</h3>"+'<div class="ot-bars">'+OT.reasons.filter(x=>c[x[0]]).sort((a,b)=>c[b[0]]-c[a[0]]).map(x=>'<div class="ot-b1"><span>'+esc(x[1])+'</span><i style="--w:'+Math.round(c[x[0]]*100/max)+'%"></i><b>'+c[x[0]]+"</b></div>").join("")+"</div>"}
@@ -2320,16 +2328,16 @@ function otStage(r){return r.in?"Parked":r.still?"Stopped":r.on?"Landed · taxii
 function otT(k,t,alt){return '<span class="ot-t'+(t?"":" no")+'"><i>'+k+"</i>"+(t?otZ(t):alt||"–")+"</span>"}
 function otLiveUi(){const now=Date.now(),L=OT.live.slice().sort((a,b)=>(a.std||a.first)-(b.std||b.first)),el=$("#otLive");if(!el)return;
  if(!L.length){el.innerHTML='<span class="empty">'+(OT.loaded?"No Polaris flight is on the map right now.":"Loading…")+"</span>";return}
- el.innerHTML=L.map(r=>{const dl=r.out?otLate(r.out,r.std):!otLeft(r)&&r.std&&now>r.std?otLate(now,r.std):null;
+ el.innerHTML=L.map(r=>{const o=otOut(r),dl=o?otLate(o,r.std):!otLeft(r)&&r.std&&now>r.std?otLate(now,r.std):null;
   return '<div class="ot-f"><div class="ot-fh"><b>'+esc(r.cs)+"</b><span>"+esc((r.dep||"?")+" → "+r.arr)+"</span><small>"+esc([r.pilot,r.name,r.ac].filter(Boolean).join(" · "))+'</small><em class="ot-st">'+otStage(r)+'</em></div><div class="ot-ts">'+
-   otT("STD",r.std,r.std?"":"no booking")+otT("OUT",r.out,otLeft(r)?"not seen":"")+otT("OFF",r.off||null,r.off===0?"seen in the air":"")+otT("ON",r.on)+otT("IN",r.in)+otT("STA",r.sta)+
-   (dl!=null&&(r.out||dl>15)?'<span class="ot-t"><i>'+(r.out?"DEP":"NOT OUT")+"</i>"+otDelta(dl)+"</span>":"")+"</div></div>"}).join("")}
+   otT("STD",r.std,r.std?"":"no booking")+otT("OUT",o,otOutAlt(r))+otT("OFF",r.off||null,r.off===0?"seen in the air":"")+otT("ON",r.on)+otT("IN",r.in)+otT("STA",r.sta)+
+   (dl!=null&&(o||dl>15)?'<span class="ot-t"><i>'+(o?"DEP":"NOT OUT")+"</i>"+otDelta(dl)+"</span>":"")+"</div></div>"}).join("")}
 function otLogUi(L){const el=$("#otLog");
  if(!L.length){el.innerHTML='<span class="empty">'+(!OT.loaded?"Loading…":OT.log.length?(OT.need?"No late flight without a delay reason ":"No finished flight ")+(OT.p===1?"today":"in this period")+(OT.q?" that matches":"")+".":"No finished flight yet. A flight shows here once it has landed and parked.")+"</span>";return}
  const opts=r=>OT.reasons.map(x=>'<option value="'+esc(x[0])+'"'+((r.reason||"")===x[0]?" selected":"")+">"+esc(x[1])+"</option>").join("");
  el.innerHTML='<div class="ot-tw"><table class="ot-tb"><thead><tr><th>Date</th><th>Flight</th><th>Route</th><th>STD</th><th>OUT</th><th>OFF</th><th>ON</th><th>IN</th><th>STA</th><th>Block</th><th>Dep.</th><th>Arr.</th><th>Delay reason</th></tr></thead><tbody>'+
-  L.map(r=>{const dl=otLate(r.out,r.std),al=otLate(r.in,r.sta),late=dl>15||al>15;
-   return "<tr><td>"+esc(otDay(r.in||r.done))+"</td><td><b>"+esc(r.cs)+"</b><small>"+esc([r.pilot,r.ac].filter(Boolean).join(" · "))+'</small></td><td class="m">'+esc((r.dep||"?")+" → "+r.arr)+'</td><td class="m">'+otZ(r.std)+'</td><td class="m">'+otZ(r.out)+'</td><td class="m">'+(r.off?otZ(r.off):"–")+'</td><td class="m">'+otZ(r.on)+'</td><td class="m">'+otZ(r.in)+'</td><td class="m">'+otZ(r.sta)+'</td><td class="m">'+otDur(r.out,r.in)+"</td><td>"+otDelta(dl)+"</td><td>"+otDelta(al)+"</td><td>"+
+  L.map(r=>{const dl=otLate(otOut(r),r.std),al=otLate(r.in,r.sta),late=dl>15||al>15;
+   return "<tr><td>"+esc(otDay(r.in||r.done))+"</td><td><b>"+esc(r.cs)+"</b><small>"+esc([r.pilot,r.ac].filter(Boolean).join(" · "))+'</small></td><td class="m">'+esc((r.dep||"?")+" → "+r.arr)+'</td><td class="m">'+otZ(r.std)+'</td><td class="m">'+(r.oe&&r.out?otEst(otZ(r.out)):otZ(r.out))+'</td><td class="m">'+(r.off?otZ(r.off):"–")+'</td><td class="m">'+otZ(r.on)+'</td><td class="m">'+otZ(r.in)+'</td><td class="m">'+otZ(r.sta)+'</td><td class="m">'+otBlock(r)+"</td><td>"+otDelta(dl)+"</td><td>"+otDelta(al)+"</td><td>"+
     (late||r.reason?'<select data-otr="'+esc(r.k)+'" data-otf="'+esc(r.first)+'" aria-label="Delay reason for '+esc(r.cs)+'">'+opts(r)+"</select>":'<span class="ot-na">–</span>')+"</td></tr>"}).join("")+"</tbody></table></div>"}
 function otUi(){const L=otRows();otKpiUi(L);otWhyUi(L);otLiveUi();otLogUi(L);$("#otErr").innerHTML=OT.err?'<div class="msg err">'+esc(OT.err)+"</div>":""}
 async function otLoad(){if(!pgHas("reports"))return;try{const j=await api("/admin/api/ooo");OT.live=j.live||[];OT.log=j.log||[];OT.reasons=j.reasons||[];OT.err=""}catch(e){OT.err=e.message}OT.loaded=true;
@@ -2337,8 +2345,8 @@ async function otLoad(){if(!pgHas("reports"))return;try{const j=await api("/admi
 /* a cell that starts with = + - @ (or a tab or a return) is read as a formula by a spreadsheet: a callsign or a name
    from vAMSYS must never run as one, so it gets a ' in front (numbers, a negative delay, stay numbers) */
 function otCsv(){const L=otRows(),iso=t=>t?new Date(t).toISOString().slice(0,16).replace("T"," "):"",q=v=>{let s=String(v==null?"":v);if(typeof v!=="number"&&/^[=+@\\t\\r-]/.test(s))s="'"+s;return /[",]/.test(s)?'"'+s.split('"').join('""')+'"':s};
- const head=["date","callsign","pilot","name","aircraft","dep","arr","std_utc","out_utc","off_utc","on_utc","in_utc","sta_utc","block_min","dep_delay_min","arr_delay_min","delay_reason"];
- const rows=L.map(r=>[iso(r.in||r.done).slice(0,10),r.cs,r.pilot,r.name,r.ac,r.dep,r.arr,iso(r.std),iso(r.out),iso(r.off),iso(r.on),iso(r.in),iso(r.sta),r.out&&r.in?Math.round((r.in-r.out)/6e4):"",otLate(r.out,r.std),otLate(r.in,r.sta),r.reason?otReason(r.reason):""]);
+ const head=["date","callsign","pilot","name","aircraft","dep","arr","std_utc","out_utc","out_estimated","off_utc","on_utc","in_utc","sta_utc","block_min","dep_delay_min","arr_delay_min","delay_reason"];
+ const rows=L.map(r=>[iso(r.in||r.done).slice(0,10),r.cs,r.pilot,r.name,r.ac,r.dep,r.arr,iso(r.std),iso(r.out),r.out&&r.oe?"yes":"",iso(r.off),iso(r.on),iso(r.in),iso(r.sta),r.out&&r.in?Math.round((r.in-r.out)/6e4):"",otLate(otOut(r),r.std),otLate(r.in,r.sta),r.reason?otReason(r.reason):""]);
  const txt=[head,...rows].map(a=>a.map(q).join(",")).join(String.fromCharCode(10)),a=document.createElement("a");
  a.href=URL.createObjectURL(new Blob([txt],{type:"text/csv;charset=utf-8"}));a.download="polaris-on-time-"+new Date().toISOString().slice(0,10)+".csv";document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)}
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-otp],#otCsv,#otReload,#otNeed");if(!t)return;
@@ -2537,14 +2545,15 @@ async function foLoad(force){const age=force?0:20000;await Promise.allSettled([o
 const foErr=k=>{const o=OPS[k];return o&&o.err?'<div class="msg err fo-err">'+esc(o.err)+(o.v?" (showing what came before)":"")+' <button type="button" class="lnk" data-foretry>Retry</button></div>':""};
 const foWait=(k,h)=>OPS[k]&&OPS[k].err?foErr(k):'<p class="hint" style="margin:0">'+(h||"Loading…")+"</p>";
 function foOooiHtml(f,r){
- if(!r)return '<div class="fo-s"><h4>OOOI <small>UTC</small></h4>'+(opsV("ooo")?foErr("ooo")+'<p class="hint" style="margin:0">No times yet: the Worker picks a flight up within two minutes of it showing on the map.</p>':foWait("ooo"))+"</div>";
+ if(!r)return '<div class="fo-s"><h4>OOOI <small>UTC</small></h4>'+(opsV("ooo")?foErr("ooo")+'<p class="hint" style="margin:0">No times yet: the Worker picks a flight up within about a minute of it showing on the map.</p>':foWait("ooo"))+"</div>";
  const now=Date.now(),cell=(k,t,sch,alt)=>'<div class="'+(t?"":"no ")+(sch?"sch":"")+'"><span>'+k+"</span><b>"+(t?foZ(t):alt||"–")+"</b></div>";
- const dl=r.out?otLate(r.out,r.std):!otLeft(r)&&r.std&&now>r.std?otLate(now,r.std):null,eta=r.in?null:f.eta,al=r.in?otLate(r.in,r.sta):r.sta&&eta?otLate(eta,r.sta):null;
- /* gone from the gate with no OUT (first seen in the air): when is not known, so no delay is made up for it */
- const dep=!r.std?"no booking, so no STD":r.out?"off the gate "+foChip(dl):otLeft(r)?"off the gate, OUT not seen"+(r.off===0&&r.first?" (first seen in the air "+foZ(r.first)+")":""):now>r.std?'<span class="'+(dl>15?"late":"")+'">still at the gate, '+foMin(dl)+"</span>":"STD in "+Math.max(1,Math.round((r.std-now)/6e4))+" min";
+ const o=otOut(r),dl=o?otLate(o,r.std):!otLeft(r)&&r.std&&now>r.std?otLate(now,r.std):null,eta=r.in?null:f.eta,al=r.in?otLate(r.in,r.sta):r.sta&&eta?otLate(eta,r.sta):null;
+ /* gone from the gate with no OUT seen (first seen in the air; its OUT, if any, an estimate): when is not known, so no
+    delay is made up for it */
+ const dep=!r.std?"no booking, so no STD":o?"off the gate "+foChip(dl):otLeft(r)?"off the gate, OUT not seen"+(r.off===0&&r.first?" (first seen in the air "+foZ(r.first)+")":""):now>r.std?'<span class="'+(dl>15?"late":"")+'">still at the gate, '+foMin(dl)+"</span>":"STD in "+Math.max(1,Math.round((r.std-now)/6e4))+" min";
  const arr=r.in?"at the gate "+foChip(al):eta?"ETA <b>"+foZ(eta)+"</b>"+(al!=null?" · "+foChip(al)+" expected":""):"–";
  const late=dl>15||al>15||r.reason,R=(opsV("ooo")||{}).reasons||[];
- return '<div class="fo-s"><h4>OOOI <small>UTC</small></h4>'+foErr("ooo")+'<div class="fo-t">'+cell("STD",r.std,1,"–")+cell("OUT",r.out)+cell("OFF",r.off||null,0,r.off===0?"air":"")+cell("ON",r.on)+cell("IN",r.in)+cell("STA",r.sta,1,"–")+"</div>"+
+ return '<div class="fo-s"><h4>OOOI <small>UTC</small></h4>'+foErr("ooo")+'<div class="fo-t">'+cell("STD",r.std,1,"–")+cell("OUT",o,0,otOutAlt(r))+cell("OFF",r.off||null,0,r.off===0?"air":"")+cell("ON",r.on)+cell("IN",r.in)+cell("STA",r.sta,1,"–")+"</div>"+
   '<div class="fo-d"><span><b>Departure</b> '+dep+"</span><span><b>Arrival</b> "+arr+"</span></div>"+
   (late&&R.length?'<div class="fo-r"><label for="foReason">Delay reason</label><select id="foReason">'+R.map(x=>'<option value="'+esc(x[0])+'"'+((r.reason||"")===x[0]?" selected":"")+">"+esc(x[1])+"</option>").join("")+"</select></div>":"")+"</div>"}
 function foGatesHtml(f){if(!opsV("stands"))return '<div class="fo-s"><h4>Gates</h4>'+foWait("stands")+'<div id="foGSay"></div></div>';const G=foGates(f),plan=(opsV("stands")||{}).plan,lead=(plan&&plan.lead)||30,E=FO.edit;
@@ -2585,7 +2594,7 @@ function foUi(){const box=$("#lvOps");if(!box)return;const f=FO.f;if(!f){box.inn
 /* the flight list: how late a flight is, beside its altitude */
 function foRows(){fwCamRows();const o=opsV("ooo");if(!o)return;const now=Date.now(),F=window.pmLive?window.pmLive.flights():[];
  document.querySelectorAll("#lvList [data-cs]").forEach(row=>{const cs=row.dataset.cs,r=(o.live||[]).find(x=>x.cs===cs&&!x.tomb);let t="";
-  if(r&&r.std&&r.off==null){const dl=r.out?otLate(r.out,r.std):!otLeft(r)&&now>r.std?otLate(now,r.std):null;if(dl>15)t="DEP +"+dl}
+  if(r&&r.std&&r.off==null){const o=otOut(r),dl=o?otLate(o,r.std):!otLeft(r)&&now>r.std?otLate(now,r.std):null;if(dl>15)t="DEP +"+dl}
   else if(r&&r.sta&&r.in==null){const f=F.find(x=>x.cs===cs),al=f&&f.eta?otLate(f.eta,r.sta):null;if(al>15)t="ARR +"+al}
   let s=row.querySelector(".fo-x");if(!t){if(s)s.remove();return}
   if(!s){s=document.createElement("span");s.className="fo-x late";(row.querySelector(".lv-al")||row).appendChild(s)}s.textContent=t})}
@@ -2699,17 +2708,25 @@ document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest
  if(d.cmclose!=null){if(CM.pane==="compose"&&cmDirty()){if(!confirm("Discard this message?"))return;reset();say("")}if(CM.pane==="set"&&SE.dirty){if(!confirm("Discard the changes to the From names and templates?"))return;SE.dirty=false;SE.tpl=null}cmPane("empty");return}
  if(d.ib){CM.pane="thread";CM.item="";cmUi();listUi();if(innerWidth<900)setTimeout(()=>$("#ibView").scrollIntoView({behavior:"smooth",block:"start"}),30);return}
  if(d.edit){CM.pane="compose";CM.item="";cmUi();return}});
-/* a flight's route by its callsign, from what the page already has: Flight Watch's map (empty until that page has been
-   opened), the shared live list (Home, Pilots), the OOOI watch list and the pilots' check-ins. Not known: null, and
-   {DEP} and {ARR} stay ___ */
+/* a flight's route by its callsign, from what the page has, the freshest first: Flight Watch's map while that is the
+   page shown (a snapshot once it is not), the shared live list (read again when a template is chosen), the OOOI watch
+   list (the newest first) and check-ins of the last 24 hours that have an STD. Not known: null, and {DEP} and {ARR}
+   stay ___ */
 const acCs=v=>String(v||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
-function acRoute(cs){cs=acCs(cs);if(!cs)return null;
- const F=[...(window.pmLive?window.pmLive.flights():[]),...((opsV("live")||{}).flights||[]),...((opsV("ooo")||{}).live||[]).filter(r=>!r.tomb).sort((a,b)=>(b.first||0)-(a.first||0))];
- const f=F.find(x=>!x.sample&&acCs(x.cs)===cs&&(x.dep||x.arr))||(PL.ci||[]).map(c=>({cs:c.fl,dep:c.from,arr:c.to})).find(x=>acCs(x.cs)===cs&&(x.dep||x.arr));
+function acRoute(cs){cs=acCs(cs);if(!cs)return null;const now=Date.now();
+ const F=[...(pgNow==="fw"&&window.pmLive?window.pmLive.flights():[]),...((opsV("live")||{}).flights||[]),...((opsV("ooo")||{}).live||[]).filter(r=>!r.tomb).sort((a,b)=>(b.first||0)-(a.first||0)),
+  ...(PL.ci||[]).filter(c=>c.std&&c.at&&now-c.at<864e5).sort((a,b)=>b.at-a.at).map(c=>({cs:c.fl,dep:c.from,arr:c.to}))];
+ const f=F.find(x=>!x.sample&&acCs(x.cs)===cs&&(x.dep||x.arr));
  return f?{dep:f.dep||"",arr:f.arr||""}:null}
-/* a template fills in the title and the message (Messages › From names and templates) */
-$("#acTpl").addEventListener("change",e=>{const t=SETV.tpl[+e.target.value];e.target.value="";if(!t)return;
+/* a template fills in the title and the message (Messages › From names and templates). The live list is read again
+   first (kept 20 s; what the page has when that fails). Each choice is numbered: one a later choice overtook, or whose
+   title or message was changed while it waited, is dropped, never written over them */
+let acTplN=0;
+$("#acTpl").addEventListener("change",async e=>{const t=SETV.tpl[+e.target.value];e.target.value="";if(!t)return;
  if($("#acBody").value.trim()&&$("#acBody").value.trim()!==tplFill(t.body,{}).trim()&&!confirm("Replace what you wrote with the "+t.title+" template?"))return;
+ const n=++acTplN,wt=$("#acTitle").value,wb=$("#acBody").value;
+ if(opsOk("live"))await opsGet("live",2e4).catch(()=>null);
+ if(n!==acTplN||$("#acTitle").value!==wt||$("#acBody").value!==wb)return;
  const to=toGet(),cs=acCs(to&&to.cs),f=acRoute(cs);
  $("#acTitle").value=t.title;$("#acBody").value=tplFill(t.body,{cs,dep:f&&f.dep,arr:f&&f.arr});acPreview();tplCaret($("#acBody"))});
 PG_LOAD.comms=()=>{ibLoad();load();cmUi()};
@@ -2750,8 +2767,8 @@ async function hmLoad(){const age={live:15000,ooo:30000,stands:30000,aoc:30000,n
 function hmUi(){if(pgNow!=="home")return;const P=pgHas,N=hmNeed(),v=k=>N.includes(k)?opsV(k):null;
  const lv=v("live"),oo=v("ooo"),st=v("stands"),F=(lv&&lv.flights)||[],now=Date.now(),d0=hmDay0();
  const air=F.filter(f=>!hmGround(f)).length,logs=(oo&&oo.log)||[],live=((oo&&oo.live)||[]).filter(r=>!r.tomb);
- const deps=[...logs,...live].filter(r=>r.std&&r.out&&r.out>=d0),arrs=logs.filter(r=>r.sta&&r.in&&r.in>=d0);
- const d15=deps.filter(r=>otLate(r.out,r.std)<=15).length,a15=arrs.filter(r=>otLate(r.in,r.sta)<=15).length;
+ const deps=[...logs,...live].filter(r=>r.std&&otOut(r)&&otOut(r)>=d0),arrs=logs.filter(r=>r.sta&&r.in&&r.in>=d0);
+ const d15=deps.filter(r=>otLate(otOut(r),r.std)<=15).length,a15=arrs.filter(r=>otLate(r.in,r.sta)<=15).length;
  const al=P("fw")?fwShown():[],red=al.some(a=>a.sev==="red");
  const card=(href,k,v,sub,cls)=>'<a class="hm-c'+(cls?" "+cls:"")+'" href="'+href+'"><span>'+k+"</span><b>"+v+"</b><small>"+sub+"</small></a>";
  const pc=(a,b)=>b?Math.round(a*100/b)+"%":"–",fr=(a,b)=>b?(a/b>=.8?"good":a/b>=.6?"mid":"bad"):"";
@@ -2780,7 +2797,7 @@ function hmUi(){if(pgNow!=="home")return;const P=pgHas,N=hmNeed(),v=k=>N.include
  /* navigation data that is not current, or a source that is not answering (Nav Data) */
  const nv=v("nav");if(nv){ndBadge(nv);(nv.src||[]).filter(x=>x.state==="bad"||x.state==="warn").forEach(x=>A.push({sev:x.state==="bad"?"red":"amber",t:"<b>"+esc(x.region)+"</b> "+esc(x.name)+": "+esc(x.line),s:esc(x.by)+" · "+esc(x.how),go:"nav:"+x.id,l:"Nav Data"}))}
  (P("comms")&&IB.threads||[]).filter(t=>!t.done&&t.waiting).forEach(t=>{const last=t.msgs[t.msgs.length-1];A.push({sev:"info",t:"<b>"+esc(t.pilot)+"</b> → "+esc(t.dept)+": "+esc(t.subj),s:"Waiting for a reply · "+esc(ago(last.t)),go:"ib:"+t.th,l:"Reply"})});
- const need=logs.filter(r=>(r.in||r.done)>=now-7*864e5&&(otLate(r.out,r.std)>15||otLate(r.in,r.sta)>15)&&!r.reason);
+ const need=logs.filter(r=>(r.in||r.done)>=now-7*864e5&&(otLate(otOut(r),r.std)>15||otLate(r.in,r.sta)>15)&&!r.reason);
  if(P("reports")&&need.length)A.push({sev:"info",t:need.length+" late flight"+(need.length>1?"s have":" has")+" no delay reason",s:"The last 7 days: "+esc(need.slice(0,5).map(r=>r.cs).join(", "))+(need.length>5?" …":""),go:"need",l:"Reports"});
  const errs=["live","ooo","stands"].filter(k=>N.includes(k)).map(k=>OPS[k]&&OPS[k].err).filter(Boolean);
  const ready=N.every(k=>OPS[k]&&(OPS[k].v||OPS[k].err))&&(!P("comms")||IB.threads||IB.err);
@@ -3652,7 +3669,7 @@ function plProfUi(){const el=$("#plProf"),u=PL.sel,m=$("#pilots");if(!el)return;
   '<div class="actions" style="margin-top:12px"><button type="button" class="primary" data-plmail="'+esc(p.u)+'" data-cid="'+esc(p.cid||"")+'" data-name="'+esc(p.name||"")+'">Message</button>'+(p.devices?'<button type="button" class="warn" data-plout="'+esc(p.u)+'">Sign out</button>':"")+"</div>"+
   '<div class="fo-s"><h4>Now</h4>'+(fl?'<button type="button" class="hm-f" data-hmgo="fw:'+esc(fl.cs)+'"><span class="cs">'+esc(fl.cs)+'</span><span class="rt">'+esc((fl.dep||"····")+" → "+(fl.arr||"····"))+'</span><span class="st"><b>'+(hmGround(fl)?"On the ground":"In the air")+"</b>Flight Watch ›</span></button>"
    :ci?'<p class="pf-p">Checked in for <b>'+esc(ci.fl||"a flight")+"</b> "+esc((ci.from?ci.from+" → ":"")+(ci.to||""))+(ci.std?" · STD "+otZ(ci.std):"")+"</p>":'<p class="hint" style="margin:0">'+(oo&&PL.ci?"Not flying and not checked in.":"Loading…")+"</p>")+"</div>"+
-  '<div class="fo-s"><h4>Recent flights <small>'+(F.length?F.length+" in 90 days":"")+"</small></h4>"+(F.length?'<table class="pf-t"><tbody>'+F.slice(0,8).map(r=>{const al=otLate(r.in,r.sta),dl=otLate(r.out,r.std);return "<tr><td>"+esc(otDay(r.in||r.done))+"</td><td><b>"+esc(r.cs)+"</b></td><td>"+esc((r.dep||"?")+" → "+r.arr)+'</td><td class="m">'+otDur(r.out,r.in)+"</td><td>"+otDelta(al!=null?al:dl)+"</td></tr>"}).join("")+"</tbody></table>":'<p class="hint" style="margin:0">'+(oo?"No finished flight in the last 90 days.":"Loading…")+"</p>")+"</div>"+
+  '<div class="fo-s"><h4>Recent flights <small>'+(F.length?F.length+" in 90 days":"")+"</small></h4>"+(F.length?'<table class="pf-t"><tbody>'+F.slice(0,8).map(r=>{const al=otLate(r.in,r.sta),dl=otLate(otOut(r),r.std);return "<tr><td>"+esc(otDay(r.in||r.done))+"</td><td><b>"+esc(r.cs)+"</b></td><td>"+esc((r.dep||"?")+" → "+r.arr)+'</td><td class="m">'+otBlock(r)+"</td><td>"+otDelta(al!=null?al:dl)+"</td></tr>"}).join("")+"</tbody></table>":'<p class="hint" style="margin:0">'+(oo?"No finished flight in the last 90 days.":"Loading…")+"</p>")+"</div>"+
   (!pgHas("comms")?"":'<div class="fo-s"><h4>Messages</h4>'+(msgs.length?msgs.map(x=>'<div class="pf-m"><span class="cm-k">'+x.k+"</span><span>"+esc(x.s)+"</span><time>"+cmWhen(x.t)+"</time></div>").join(""):'<p class="hint" style="margin:0">Nothing to or from '+esc(p.u)+" yet, apart from notices to all pilots.</p>")+"</div>")+
   (pgHas("docs")&&D.length?'<div class="fo-s"><h4>Documents to confirm</h4>'+D.map(d=>{const r=(A[d.id]||{})[u],ok=r&&r.v===d.v;return '<div class="pf-m"><span class="pf-d '+(ok?"ok":"no")+'">'+(ok?"✓":"–")+"</span><span>"+esc(d.title)+"</span><time>"+(ok?cmWhen(r.t):r?"read v"+r.v:"not read")+"</time></div>"}).join("")+"</div>":"")}
 document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-plp],[data-plx]");if(!b)return;

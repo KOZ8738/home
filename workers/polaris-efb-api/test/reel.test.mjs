@@ -421,8 +421,13 @@ await test('the list\'s Landed is the touchdown (t0 + the touchdown on the recor
   assert.equal(b.t0, null); assert.equal(b.tdAt, null, 'no start time: no touchdown time');
   const full = (await (await adminApi(W, 'fw@p.test', '/admin/api/reels/' + j.id)).json()).reel; assert.equal(full.tdAt, a.tdAt);
   /* the view itself: both numbers or nothing */
-  const v = (meta) => RM.reelView({ id: 'AAAAAAAAAAAAAAAA', meta: JSON.stringify(meta), clips: '[]' }, false).tdAt;
-  assert.equal(v({ t0: 1797052596000, summary: { tdT: 504000 } }), 1797053100000);
+  /* the view itself: both numbers or nothing; and only a time that can be: t0 is the simulator PC's own clock, so a
+     touchdown more than 5 minutes after the reel came in, or more than 30 hours before, is a clock that is off */
+  const TD = 1797053100000, v = (meta, t = TD + 20 * 60_000) => RM.reelView({ id: 'AAAAAAAAAAAAAAAA', t, meta: JSON.stringify(meta), clips: '[]' }, false).tdAt;
+  assert.equal(v({ t0: 1797052596000, summary: { tdT: 504000 } }), TD);
+  for (const [t, want] of [[TD, TD], [TD - 5 * 60_000, TD], [TD - 5 * 60_000 - 1, null], [TD + 30 * 3600_000, TD], [TD + 30 * 3600_000 + 1, null], [null, null]])
+    assert.equal(v({ t0: 1797052596000, summary: { tdT: 504000 } }, t), want, 'received ' + (t == null ? '?' : (t - TD) / 60_000 + ' min after the touchdown'));
+  assert.equal(v({ t0: 1797052596000 + 3 * 3600_000, summary: { tdT: 504000 } }), null, 'a PC clock 3 hours fast: the touchdown would be after the reel came in');
   assert.equal(v({ t0: 1797052596000, summary: { tdT: null } }), null); assert.equal(v({ summary: { tdT: 504000 } }), null); assert.equal(v({ t0: 1797052596000 }), null); assert.equal(v({ t0: '1797052596000', summary: { tdT: 5 } }), null);
   /* the page: Landed shows tdAt; without it, the time it was received, said so */
   const S = [...ADMIN_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n'), i = S.indexOf('function bxRow('), e = S.indexOf('function bxListUi(');

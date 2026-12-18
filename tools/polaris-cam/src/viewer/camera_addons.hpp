@@ -136,15 +136,22 @@ inline bool disabled_token(const std::string& addon, std::size_t disabled) {
     return false;
   return addon.compare(value, 4, "true") == 0 || addon.compare(value, 1, "1") == 0 || addon.compare(value, 3, "yes") == 0;
 }
+// What kind of drive a root (X:\) is (GetDriveTypeW); tests give their own.
+inline unsigned drive_type(const std::wstring& root) {
+  return GetDriveTypeW(root.c_str());
+}
 // The program an exe.xml launch names is not on disk. Only for a path that
-// can be checked: a drive letter's (X:\...), with no %VARIABLE% in it, and
-// Windows says that it, its folder or its drive is not there. A program (or
-// a folder by that name) that is there, a path that cannot be checked
-// (relative, or \\server's: a share that is away would hold every rescan up)
-// or any other error (access denied) is not missing: the launch still counts.
-inline bool program_missing(const std::wstring& path) {
+// can be checked: a drive letter's (X:\...) on a drive that is not a network
+// one, with no %VARIABLE% in it, and Windows says that it, its folder or its
+// drive is not there. A program (or a folder by that name) that is there, a
+// path that cannot be checked (relative, \\server's, or on a mapped network
+// drive: a share that is away would hold every rescan up for seconds) or any
+// other error (access denied) is not missing: the launch still counts.
+inline bool program_missing_on(const std::wstring& path, unsigned (*type_of)(const std::wstring& root)) {
   const bool drive = path.size() >= 3 && iswalpha(path[0]) && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/');
   if (!drive || path.find(L'%') != std::wstring::npos)
+    return false;
+  if (type_of(std::wstring{path[0], L':', L'\\'}) == DRIVE_REMOTE)
     return false;
   if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
     return false;
@@ -159,6 +166,9 @@ inline bool program_missing(const std::wstring& path) {
     default:
       return false;
   }
+}
+inline bool program_missing(const std::wstring& path) {
+  return program_missing_on(path, drive_type);
 }
 // An element's text as written, the five predefined entities read, trimmed.
 inline std::string xml_text(const std::string& raw) {
@@ -202,7 +212,9 @@ inline bool utf8_wide(const std::string& text, std::wstring& wide) {
 }
 // A launch's <Path> names a program that is not on disk (missing). addon is
 // the entry as written, lower the same bytes in lower case. No <Path>, an
-// empty one, or one that is not UTF-8 cannot be checked: not missing.
+// empty one, one that is not UTF-8, or one with a character reference
+// (&#233; &#x738B;, which xml_text does not read) cannot be checked: not
+// missing.
 inline bool launch_program_missing(const std::string& addon, const std::string& lower, bool (*missing)(const std::wstring&)) {
   const auto open = lower.find("<path>");
   if (open == std::string::npos)
@@ -211,8 +223,11 @@ inline bool launch_program_missing(const std::string& addon, const std::string& 
   const auto close = lower.find("</path>", from);
   if (close == std::string::npos)
     return false;
+  const std::string raw = addon.substr(from, close - from);
+  if (raw.find("&#") != std::string::npos)
+    return false;
   std::wstring path;
-  if (!utf8_wide(xml_text(addon.substr(from, close - from)), path) || path.empty())
+  if (!utf8_wide(xml_text(raw), path) || path.empty())
     return false;
   return missing(path);
 }

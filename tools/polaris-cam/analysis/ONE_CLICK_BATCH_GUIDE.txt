@@ -1,4 +1,4 @@
-Polaris Cam 0.3.12 一鍵 5 段批次測試（短版）
+Polaris Cam 0.3.13 一鍵 5 段批次測試（短版）
 
 一次錄 5 段：直線、繞圈 frame、繞圈 center、繞圈 fixed、曲線（catmull、照關鍵點）。
 錄完自動產生一張總表。

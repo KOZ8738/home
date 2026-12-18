@@ -501,16 +501,16 @@ inline unsigned key_to_write(unsigned count, unsigned chosen, std::wstring& why)
 // from the simulator would be checked (mark_usable; target_usable for a
 // target or a Bézier curve's key, of which only the place may be used),
 // except that the reference point itself looking straight ahead, which a
-// take takes for a simulator that told nothing, is said in the Cam's words;
-// a target there is kept (target_usable, not told).
-inline bool cam_mark_usable(const CameraData& d, bool place_only, std::wstring& why) {
-  if (place_only)
-    return target_usable(d, why, false);
-  if (told_nothing(d)) {
+// take takes for a simulator that told nothing, is said in the Cam's words.
+// Only the target (`target`: target_mark) is kept there, as a take keeps it
+// (resolve_target); a start, an end or any curve's key there, a Bézier
+// curve's handle included, a take refuses, so it is not written.
+inline bool cam_mark_usable(const CameraData& d, bool place_only, bool target, std::wstring& why) {
+  if (told_nothing(d) && !target) {
     why = L"Cam 鏡頭正好在飛機的原點、角度全是 0：這樣的記號會被當成「MSFS 沒有回報位置」而不能錄。把鏡頭稍微移一點（例如前後 +0.1 m）再寫入。";
     return false;
   }
-  return mark_usable(d, why);
+  return place_only ? target_usable(d, why, false) : mark_usable(d, why);
 }
 // What a mark does to path= (and target=), as 記下… has done since 0.3.10:
 // a target makes an orbit around it, or stays a curve's that looks at it; an

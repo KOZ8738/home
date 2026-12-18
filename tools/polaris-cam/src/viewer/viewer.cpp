@@ -1492,9 +1492,11 @@ std::size_t input_count = 0;
 // The framing panel (取景微調面板, framing_open): a window of its own with the
 // panel's look, owned by the main one. Its client area at 96 DPI, its cards
 // (two columns), and its text fields' boxes, as the main window's.
-constexpr int FramingWidth = 664, FramingHeight = 604;
+// The two lower cards leave room for a point's or the target's longest words
+// (5 and 4 lines of the small font): 664x640 is 830x800 at 125%.
+constexpr int FramingWidth = 664, FramingHeight = 640;
 constexpr std::array<RECT, 5> FramingCards{
-    {{12, 12, 324, 300}, {12, 308, 324, 414}, {12, 422, 324, 540}, {336, 12, 652, 300}, {336, 308, 652, 540}}};
+    {{12, 12, 324, 300}, {12, 308, 324, 414}, {12, 422, 324, 576}, {336, 12, 652, 300}, {336, 308, 652, 576}}};
 struct FramingPanel {
   HWND window = nullptr;
   std::array<InputBox, 9> boxes{};
@@ -2552,9 +2554,27 @@ std::wstring motion_folder() {
     return {};
   return std::wstring(folder) + L"\\Polaris Cam\\motion";
 }
+// A message box over the main window. The framing panel is owned by the main
+// window, not disabled with it: it waits too, disabled until the box is
+// answered, so that nothing is written from it that a take or a batch read
+// before the question would not see (the checklist, a batch's or Watch's
+// question), and no mark is written while a message about one is shown.
+int main_box(const std::wstring& text, const wchar_t* title, UINT type) {
+  const HWND panel = framing.window;
+  const bool held = panel && IsWindowEnabled(panel);
+  if (held)
+    EnableWindow(panel, FALSE);
+  const int answer = MessageBoxW(app.main, text.c_str(), title, type);
+  if (held && IsWindow(panel))
+    EnableWindow(panel, TRUE);
+  return answer;
+}
 // Shown over the main window, or over `owner` (the framing panel's own messages).
 void motion_message(const std::wstring& text, UINT icon = MB_ICONWARNING, HWND owner = nullptr) {
-  MessageBoxW(owner ? owner : app.main, text.c_str(), L"Polaris Cam 運動控制測試", MB_OK | icon);
+  if (owner && owner != app.main)
+    MessageBoxW(owner, text.c_str(), L"Polaris Cam 運動控制測試", MB_OK | icon);
+  else
+    main_box(text, L"Polaris Cam 運動控制測試", MB_OK | icon);
 }
 // MSFS 2024's own settings file, read and never written: the one given in
 // the ini, or the newer of the Steam and the Microsoft Store editions'.
@@ -2636,8 +2656,7 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
   if (!path.empty())
     text += L"\n設定檔：" + path + L"（MSFS 存設定時才更新）\n";
   text += hdr ? L"\n還有沒關的項目。仍然要開始嗎？" : L"\n要開始嗎？";
-  return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制測試",
-                     MB_YESNO | (hdr ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+  return main_box(text, L"Polaris Cam 運動控制測試", MB_YESNO | (hdr ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
 }
 // --- a batch of takes, from batch\queue, without a dialog between them ---------------
 // One confirmation before the first job, then a timer drives the rest. Choosing the
@@ -3497,8 +3516,7 @@ bool batch_confirm(const std::vector<BatchJob>& jobs, const motion::SimulatorSet
     text += L"\n設定檔：" + path + L"\n";
   const bool warn = hdr || !simulator.found;
   text += warn ? L"\n還有沒確認的項目。仍然要開始這一批嗎？" : L"\n要開始這一批嗎？";
-  return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制批次",
-                     MB_YESNO | (warn ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+  return main_box(text, L"Polaris Cam 運動控制批次", MB_YESNO | (warn ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
 }
 // Every job says skip_confirm_dialog=1, but MSFS's UserCfg.opt cannot be read,
 // so Frame Generation cannot be checked: one warning before the batch anyway.
@@ -3511,7 +3529,7 @@ bool batch_confirm_unverified(const std::wstring& usercfg) {
   if (!usercfg.empty())
     text += L"\n[motion] usercfg：" + usercfg + L"\n";
   text += L"\n確定已經關閉，要開始這一批嗎？（按「否」取消整批）";
-  return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制批次", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+  return main_box(text, L"Polaris Cam 運動控制批次", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
 }
 // Watch's one question, before it starts; after it, no message box at all.
 bool watch_confirm(std::size_t queued, bool connected, const motion::SimulatorSettings& simulator, const std::wstring& path) {
@@ -3528,8 +3546,7 @@ bool watch_confirm(std::size_t queued, bool connected, const motion::SimulatorSe
     text += L"\n設定檔：" + path + L"\n";
   const bool warn = hdr || !simulator.found;
   text += warn ? L"\n還有沒確認的項目。仍然要開始常駐等待嗎？" : L"\n要開始常駐等待嗎？";
-  return MessageBoxW(app.main, text.c_str(), L"Polaris Cam 運動控制常駐（Watch）",
-                     MB_YESNO | (warn ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
+  return main_box(text, L"Polaris Cam 運動控制常駐（Watch）", MB_YESNO | (warn ? MB_ICONWARNING | MB_DEFBUTTON2 : MB_ICONQUESTION)) == IDYES;
 }
 // A run's folders, base [motion] and the jobs a crashed run left in running\,
 // before anything starts. False: why (motion_batch is then not active).
@@ -4285,7 +4302,7 @@ void framing_create() {
   label(L"載入已記的點", 24, 432, 200, 20, -1, app.bold, look::Text);
   combo(24, 458, 170, FxPoint);
   button(L"載入到目前鏡頭", 198, 457, 114, 26, FxLoad);
-  label(L"", 24, 490, 288, 42, FxPointWords, app.small, look::Muted);
+  label(L"", 24, 490, 288, 80, FxPointWords, app.small, look::Muted);
   // The camera's place written as a mark.
   label(L"寫入標記", 348, 22, 120, 20, -1, app.bold, look::Text);
   label(L"用目前 Cam 鏡頭寫入，規則同「記下…」", 348, 44, 292, 18, -1, app.small, look::Faint);
@@ -4312,8 +4329,8 @@ void framing_create() {
   }
   button(L"套用為目標點", 348, 436, 144, 28, FxTargetApply);
   label(L"寫入 target=mark 和 target_mark（角度 0, 0, 0），單段和批次都讀得到", 348, 470, 292, 34, -1, app.small, look::Faint);
-  label(L"", 348, 506, 292, 30, FxTargetNow, app.small, look::Muted);
-  label(L"", 24, 552, 616, 40, FxStatus, nullptr, look::Muted);
+  label(L"", 348, 506, 292, 64, FxTargetNow, app.small, look::Muted);
+  label(L"", 24, 588, 616, 40, FxStatus, nullptr, look::Muted);
 }
 // The selected camera's numbers, as the main window shows them.
 void framing_fill() {
@@ -4519,7 +4536,7 @@ void framing_store(unsigned which, unsigned key_number, unsigned keys_now, const
   const bool place_only = which == motion::mark_target || (which == motion::mark_key && curve_kind == motion::curve_bezier);
   const std::wstring name = motion::mark_name(which, key_number);
   std::wstring why;
-  if (!motion::cam_mark_usable(d, place_only, why)) {
+  if (!motion::cam_mark_usable(d, place_only, which == motion::mark_target, why)) {
     note(L"motion: %ls not written from the framing panel: %ls", motion::mark_key_name(which, key_number).c_str(), why.c_str());
     framing_refuse(L"沒有寫入" + name + L"：" + why);
     return;
@@ -4748,8 +4765,8 @@ void motion_command() {
   if (motion_mark.stage || motion_mark.done)
     return;
   if (motion_take.active()) {
-    if (MessageBoxW(app.main, L"運動控制測試正在錄影，要停下來嗎？（停下來就不會寫檔）", L"Polaris Cam 運動控制測試",
-                    MB_YESNO | MB_ICONQUESTION) == IDYES) {
+    if (main_box(L"運動控制測試正在錄影，要停下來嗎？（停下來就不會寫檔）", L"Polaris Cam 運動控制測試", MB_YESNO | MB_ICONQUESTION) ==
+        IDYES) {
       motion_take.cancel();
       note(L"motion: take stopped by the user");
     }
@@ -4903,7 +4920,7 @@ void motion_report() {
     return;
   }
   const std::wstring shown = motion_take_words.empty() ? summary : motion_take_words + L"\n" + summary;
-  if (MessageBoxW(app.main, shown.c_str(), L"Polaris Cam 運動控制測試", MB_YESNO | MB_ICONINFORMATION) == IDYES)
+  if (main_box(shown, L"Polaris Cam 運動控制測試", MB_YESNO | MB_ICONINFORMATION) == IDYES)
     ShellExecuteW(app.main, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 

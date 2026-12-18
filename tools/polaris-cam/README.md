@@ -167,11 +167,16 @@ A feasibility test, for filming the simulator as the background of a scene rende
   writes a place (機身中段 0,0,0, 駕駛艙 0,1.5,16, 機頭 0,0.2,20, 尾翼 0,6,-18, or typed) as `target=mark` with
   `target_mark` at angles 0,0,0, which a take and `analysis/smoke_batch.py` read alike; at take time a `target_mark` of
   all 0 is the reference point, while a target read from MSFS as all 0 is still refused as a simulator that told
-  nothing. 記下… in the system menu is unchanged.
+  nothing. Only the target is kept there: a start, an end or a curve's key (a Bézier curve's anchor or handle too) at
+  the reference point looking straight ahead is refused by the panel in its own words, as a take would refuse it.
+  While the main window asks or says something in a message box (the checklist, a batch's or Watch's question), the
+  panel waits, disabled, so nothing is written that a take read before the question would not see. 記下… in the system
+  menu is unchanged.
 - Other add-ons that take the camera: a take looks for ChasePlane's programs (`ChasePlane for
   MSFS2024.exe`, `CP MSFS Bridge.exe`), the Community package `p42-util-chaseplane` / `ChasePlaneModule.wasm`, and an
   enabled ChasePlane launch in `exe.xml`. An enabled launch whose `<Path>` names a program no longer on disk (the
-  package deleted or moved away; only a drive letter's path without `%` is checked) starts nothing: it is a leftover,
+  package deleted or moved away; only a drive letter's path without `%` or a character reference is checked, and not
+  on a mapped network drive, which could hold the rescan up) starts nothing: it is a leftover,
   seen and never blocking, and not a disabled launch either, so a package still in Community beside it blocks.
   It rescans before the take, after the camera is acquired, before recording,
   and on every failure. Closing only `CP MSFS Bridge.exe` is not enough: the in-sim module starts it again. A take
@@ -328,7 +333,11 @@ window's alerts become MIRAI notifications in `batch\mirai\outbox\`, each a syst
 while MIRAI is offline and is sent when it is back, and the summary table (each label's own notifications over every
 attempt; system alerts counted apart above it) and `mirai_bridge.py batch-status` say 通知未送達 until then
 (`analysis/README.md`). A take whose aircraft is more than 2 m from where its views were marked
-(`marks.start_world_off_m` / `end_world_off_m`) is WARN, more than 20 m FAIL.
+(`marks.start_world_off_m` / `end_world_off_m`) is WARN, more than 20 m FAIL. An occluded start is told by the CSV
+readback first and the picture's flow beside it: a picture that hardly moves while the readback follows the path is a
+night sky or the sea, unless the picture breaks out of it mid-move. So a start inside a textured wall that the camera
+never leaves before the move slows to a stop (or pauses) gives no such break-out and raises no occlusion warning; it
+is rare, and the thresholds are as they were.
 
 `analysis/smoke_batch.py submit` puts five jobs in the queue from the views marked in the window (read from
 `polaris-cam.ini`, which it opens read-only: UTF-16 with a BOM, UTF-8 or CP950): a line between the marks, an orbit
@@ -447,8 +456,11 @@ four bytes of the old message): the window never reads half of one and half of t
 - 0.3.13: the framing panel (取景微調面板, "Motion control" above): 取景… in the window or 運動控制：打開取景微調面板 in the
   system menu; the selected camera moved by steps, turned to the target, a marked point loaded into it, and its place
   written as a start, an end, a curve's key or the target in 記下…'s own way; 目標點設定 writes the target's place
-  (機身中段, 駕駛艙, 機頭, 尾翼 or typed) for a take and for `smoke_batch.py`. The bridge, the link (still version 4) and
-  motion control's block are unchanged; 記下… is as it was.
+  (機身中段, 駕駛艙, 機頭, 尾翼 or typed) for a take and for `smoke_batch.py`. After its review: only the target is
+  written at the reference point (a Bézier curve's key there was written and then refused by the take as MSFS's all
+  0); the panel waits while the main window's message boxes are up; its point and target lines have room for their
+  longest words; a ChasePlane `<Path>` on a mapped network drive or with a character reference is not looked at. The
+  bridge, the link (still version 4) and motion control's block are unchanged; 記下… is as it was.
 - 0.3.12: motion control can follow a smooth curve through 3 to 16 marked views (`path=curve`, "Motion control"
   above): centripetal Catmull-Rom or Bézier, one speed along it, `curve_look` keys, target or tangent from a ticked
   submenu of the system menu. Lines and orbits are 0.3.11's bit for bit. The system menu's 運動控制：執行批次佇列

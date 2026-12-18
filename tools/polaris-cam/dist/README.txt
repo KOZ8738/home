@@ -191,6 +191,7 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   程式、Community 裡的 p42-util-chaseplane／ChasePlaneModule.wasm，以及 exe.xml 的 ChasePlane 項目。
   程式在跑、exe.xml 還開著，或套件還在且 exe.xml 沒停用，就不能錄。
   exe.xml 項目開著、但它 <Path> 指的程式已不在磁碟上（套件已刪除或移走）時，那只是殘留，不會擋；
+  （<Path> 在網路磁碟機上、或用 &#… 寫法的，不去檢查，照舊當成開著。）
   它也不算「已停用」，所以 Community 裡如果還有 p42-util-chaseplane 套件，照樣不能錄。
   程式沒在跑且 exe.xml 已停用時，Community 資料夾還在也可以開始；鏡頭仍被搶再移出套件並重開 MSFS。
   請在 MSFS 上方 ChasePlane 面板停用鏡頭接管，或把 p42-util-chaseplane 暫時移出 Community，
@@ -254,6 +255,8 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 - 寫入標記：用目前 Cam 鏡頭的位置寫入起點、終點、曲線關鍵點（追加在最後，或選一個覆寫；key1～keyN 不會跳號）、
   目標點；寫法和「記下…」一樣（同樣的精度，路徑一樣自動切換 marks／orbit／curve），也可以在面板清除曲線關鍵點。
   用 Cam 寫入的點，MSFS 的畫面不在那裡：錄完「取景重現」會寫沒有驗，這是正常的。
+  鏡頭剛好在飛機原點（0, 0, 0）、角度全是 0 時，只有目標點寫得進去；起點、終點、關鍵點（含 curve=bezier）
+  會請你先把鏡頭移開一點（例如前後 +0.1 m）。主視窗跳出確認或訊息時，面板會先暫停，按完才能再用。
 - 目標點設定：機身中段（0, 0, 0，預設）、駕駛艙（0, 1.5, 16）、機頭（0, 0.2, 20）、尾翼（垂尾）（0, 6, -18），
   或自己打右／上／前（公尺），按「套用為目標點」寫入 target=mark 和 target_mark（角度 0, 0, 0）。
   單段錄影和 analysis\smoke_batch.py 的 5 段批次都讀得到。

@@ -808,6 +808,28 @@ void verify_path() {
       expect(exe_xml_chaseplane("<Launch.Addon><Name>ChasePlane</Name><Path>bin\\CP MSFS Bridge.exe</Path></Launch.Addon>").enabled &&
                  exe_xml_chaseplane("<Launch.Addon><Name>ChasePlane</Name><Path>D:\\\xE9\\CP.exe</Path></Launch.Addon>", all_gone).enabled,
              "CP6 a launch whose <Path> cannot be checked (relative, not UTF-8) still counts as enabled");
+      asked.clear();
+      const auto referenced = exe_xml_chaseplane(
+          "<Launch.Addon><Name>ChasePlane</Name><Path>D:\\&#x738B;\\CP MSFS Bridge.exe</Path></Launch.Addon>", all_gone);
+      expect(asked.empty() && referenced.enabled && !referenced.missing,
+             "CP6 a <Path> with a character reference (&#x738B;, not read) cannot be checked: the launch still counts as enabled");
+      // A drive letter on a network drive is not looked at: one that is away
+      // would hold the rescan up. The root asked about is the path's own.
+      using polaris_cam::motion::addon_detail::program_missing_on;
+      static std::wstring drive_asked;
+      const auto network = [](const std::wstring& at) -> unsigned {
+        drive_asked = at;
+        return DRIVE_REMOTE;
+      };
+      const auto local = [](const std::wstring& at) -> unsigned {
+        drive_asked = at;
+        return DRIVE_FIXED;
+      };
+      const bool away = program_missing_on(root + L"\\gone.exe", network);
+      const std::wstring away_root = drive_asked;
+      expect(!away && away_root == root.substr(0, 2) + L"\\" && program_missing_on(root + L"\\gone.exe", local) &&
+                 !program_missing_on(L"Z:/gone/CP MSFS Bridge.exe", network) && drive_asked == L"Z:\\",
+             "CP6 a drive letter on a network drive is not looked at (not missing); on a local drive the same path is missing");
     }
     for (const std::wstring& path : xml_more)
       DeleteFileW(path.c_str());
@@ -4624,13 +4646,55 @@ void verify_framing() {
            "F9 smoke_batch.py's five takes (line, orbit frame/center/fixed, curve) read and planned, the orbits around 0,0,0");
     std::wstring told, kept;
     const CameraData zero = target_mark_of(TargetPresets[0].place);
-    expect(!target_usable(zero, told) && has(told, L"全是 0") && target_usable(zero, kept, false) && cam_mark_usable(zero, true, kept),
+    expect(!target_usable(zero, told) && has(told, L"全是 0") && target_usable(zero, kept, false) &&
+               cam_mark_usable(zero, true, true, kept),
            "F9 a camera read from MSFS that says all 0 is still refused as a target; the panel's 機身中段 is not");
     std::wstring origin;
     const CameraData at_origin = mark_of_mount(Mount{0, 0, 0, 0, 0, 1.0});
-    expect(!cam_mark_usable(at_origin, false, origin) && has(origin, L"原點") && !has(origin, L"MSFS 回報") &&
-               cam_mark_usable(mark_of_mount(Mount{0, 0, 0.1, 0, 0, 1.0}), false, origin),
+    const CameraData ahead_of_it = mark_of_mount(Mount{0, 0, 0.1, 0, 0, 1.0});
+    expect(!cam_mark_usable(at_origin, false, false, origin) && has(origin, L"原點") && !has(origin, L"MSFS 回報") &&
+               cam_mark_usable(ahead_of_it, false, false, origin),
            "F9 a start at the reference point looking straight ahead is refused in the Cam's words (a take would take it for no answer)");
+    // The panel's own choice (framing_store): only its place is used for the
+    // target and a Bézier curve's keys, but only the target is kept at the
+    // reference point; a start, an end or a key there, of a Catmull-Rom or a
+    // Bézier curve, is refused in the Cam's words before it is written.
+    bool refused = true;
+    unsigned asked = 0;
+    for (const bool bezier : {false, true})
+      for (const unsigned which : {unsigned{mark_start}, unsigned{mark_end}, unsigned{mark_key}}) {
+        const bool place_only = which == mark_key && bezier;
+        std::wstring said;
+        refused = refused && !cam_mark_usable(at_origin, place_only, which == mark_target, said) && has(said, L"原點") &&
+                  !has(said, L"MSFS 回報") && cam_mark_usable(ahead_of_it, place_only, which == mark_target, said);
+        ++asked;
+      }
+    std::wstring target_said;
+    const bool target_kept = cam_mark_usable(at_origin, true, true, target_said) &&
+                             cam_mark_usable(target_mark_of(TargetPresets[0].place), true, true, target_said);
+    expect(refused && asked == 6 && target_kept,
+           "F9 a curve's key at the reference point looking straight ahead (curve=bezier too: anchor or handle) is refused in the panel, "
+           "as a start or an end is; 目標點設定's 機身中段 0,0,0 is still written");
+    // What the panel refuses, a take refuses: a Bézier curve with its anchor
+    // (key1) or a handle (key2) there is not recorded, said as MSFS's all 0;
+    // the same key 0.1 m ahead, which the panel writes, is.
+    Ini bezier{{L"path", L"curve"}, {L"curve", L"bezier"}, {L"curve_look", L"keys"}};
+    for (unsigned n = 1; n <= 4; ++n)
+      bezier[curve_key(n)] = mark_ini_text(mark_of_mount(mount_of(keys[n - 1])));
+    bool agrees = true;
+    for (const unsigned n : {1u, 2u}) {
+      Ini there = bezier, ahead = bezier;
+      there[curve_key(n)] = mark_ini_text(at_origin);
+      ahead[curve_key(n)] = mark_ini_text(ahead_of_it);
+      TakeSettings take;
+      Path path;
+      std::wstring why_there, why_ahead;
+      const bool there_taken = take_of(there, take, path, why_there);
+      const bool ahead_taken = take_of(ahead, take, path, why_ahead);
+      say_why(ahead_taken, why_ahead);
+      agrees = agrees && !there_taken && has(why_there, L"全是 0") && ahead_taken && take.kind == path_curve;
+    }
+    expect(agrees, "F9 and a take agrees: a Bézier curve with key1 or key2 at the reference point is refused, 0.1 m ahead of it taken");
   }
 
   // --- path= as 記下… has switched it.

@@ -145,7 +145,7 @@ export class Crew {
       case 'checkout': return this.checkout(a.u);
       case 'ciOfp': { const r = await this.dispQ(String(a.u || ''), () => this.ciOfp(a)); await this.wake(); return r; }
       case 'dispCapt': { const r = await this.dispQ(String(a.u || ''), () => this.dispCapt(a)); await this.wake(); return r; }
-      case 'ciList': return { list: this.rows('SELECT u, data FROM ci').map((r) => { const d = JSON.parse(r.data); return { u: r.u, to: d.to || '', altn: d.altn || '', std: d.std || null, sta: d.sta || null, fl: d.callsign || d.flight || '', from: d.from || '', at: r.at,
+      case 'ciList': return { list: this.rows('SELECT u, data, at FROM ci').map((r) => { const d = JSON.parse(r.data); return { u: r.u, to: d.to || '', altn: d.altn || '', std: d.std || null, sta: d.sta || null, fl: d.callsign || d.flight || '', from: d.from || '', at: r.at,
         disp: d.disp ? { res: d.disp.res, rel: d.disp.rel ? d.disp.rel.no : '', capt: !!d.disp.capt, at: d.disp.at } : null }; }) };
       /* Documents: a pilot's "I have read it" on a Polaris document that asks for it (docs.js): kv ack:<doc id>:<pilot> -> { v, t } */
       case 'docAck': {

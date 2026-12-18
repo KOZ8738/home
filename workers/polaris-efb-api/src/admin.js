@@ -2345,8 +2345,8 @@ async function otLoad(){if(!pgHas("reports"))return;try{const j=await api("/admi
 /* a cell that starts with = + - @ (or a tab or a return) is read as a formula by a spreadsheet: a callsign or a name
    from vAMSYS must never run as one, so it gets a ' in front (numbers, a negative delay, stay numbers) */
 function otCsv(){const L=otRows(),iso=t=>t?new Date(t).toISOString().slice(0,16).replace("T"," "):"",q=v=>{let s=String(v==null?"":v);if(typeof v!=="number"&&/^[=+@\\t\\r-]/.test(s))s="'"+s;return /[",]/.test(s)?'"'+s.split('"').join('""')+'"':s};
- const head=["date","callsign","pilot","name","aircraft","dep","arr","std_utc","out_utc","out_estimated","off_utc","on_utc","in_utc","sta_utc","block_min","dep_delay_min","arr_delay_min","delay_reason"];
- const rows=L.map(r=>[iso(r.in||r.done).slice(0,10),r.cs,r.pilot,r.name,r.ac,r.dep,r.arr,iso(r.std),iso(r.out),r.out&&r.oe?"yes":"",iso(r.off),iso(r.on),iso(r.in),iso(r.sta),r.out&&r.in?Math.round((r.in-r.out)/6e4):"",otLate(otOut(r),r.std),otLate(r.in,r.sta),r.reason?otReason(r.reason):""]);
+ const head=["date","callsign","pilot","name","aircraft","dep","arr","std_utc","out_utc","off_utc","on_utc","in_utc","sta_utc","block_min","dep_delay_min","arr_delay_min","delay_reason","out_estimated"];
+ const rows=L.map(r=>[iso(r.in||r.done).slice(0,10),r.cs,r.pilot,r.name,r.ac,r.dep,r.arr,iso(r.std),iso(r.out),iso(r.off),iso(r.on),iso(r.in),iso(r.sta),r.out&&r.in?Math.round((r.in-r.out)/6e4):"",otLate(otOut(r),r.std),otLate(r.in,r.sta),r.reason?otReason(r.reason):"",r.out&&r.oe?"yes":""]);
  const txt=[head,...rows].map(a=>a.map(q).join(",")).join(String.fromCharCode(10)),a=document.createElement("a");
  a.href=URL.createObjectURL(new Blob([txt],{type:"text/csv;charset=utf-8"}));a.download="polaris-on-time-"+new Date().toISOString().slice(0,10)+".csv";document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)}
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-otp],#otCsv,#otReload,#otNeed");if(!t)return;
@@ -2708,25 +2708,32 @@ document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest
  if(d.cmclose!=null){if(CM.pane==="compose"&&cmDirty()){if(!confirm("Discard this message?"))return;reset();say("")}if(CM.pane==="set"&&SE.dirty){if(!confirm("Discard the changes to the From names and templates?"))return;SE.dirty=false;SE.tpl=null}cmPane("empty");return}
  if(d.ib){CM.pane="thread";CM.item="";cmUi();listUi();if(innerWidth<900)setTimeout(()=>$("#ibView").scrollIntoView({behavior:"smooth",block:"start"}),30);return}
  if(d.edit){CM.pane="compose";CM.item="";cmUi();return}});
-/* a flight's route by its callsign, from what the page has, the freshest first: Flight Watch's map while that is the
-   page shown (a snapshot once it is not), the shared live list (read again when a template is chosen), the OOOI watch
-   list (the newest first) and check-ins of the last 24 hours that have an STD. Not known: null, and {DEP} and {ARR}
-   stay ___ */
+/* a flight's route by its callsign, from what the page has, the freshest first: the shared live list (read again when a
+   template is chosen), the OOOI watch list (the newest first) and the crew's check-ins (Pilots: crew.js ciList) whose
+   STD is from 12 hours ago to a day ahead, the latest check-in first (at; without it, the STD nearest now). Flight
+   Watch's own AOC needs none of this: it writes to the flight it shows. Not known: null, and {DEP} and {ARR} stay ___ */
 const acCs=v=>String(v||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
-function acRoute(cs){cs=acCs(cs);if(!cs)return null;const now=Date.now();
- const F=[...(pgNow==="fw"&&window.pmLive?window.pmLive.flights():[]),...((opsV("live")||{}).flights||[]),...((opsV("ooo")||{}).live||[]).filter(r=>!r.tomb).sort((a,b)=>(b.first||0)-(a.first||0)),
-  ...(PL.ci||[]).filter(c=>c.std&&c.at&&now-c.at<864e5).sort((a,b)=>b.at-a.at).map(c=>({cs:c.fl,dep:c.from,arr:c.to}))];
+function acRoute(cs){cs=acCs(cs);if(!cs)return null;const now=Date.now(),near=c=>Math.abs(c.std-now);
+ const F=[...((opsV("live")||{}).flights||[]),...((opsV("ooo")||{}).live||[]).filter(r=>!r.tomb).sort((a,b)=>(b.first||0)-(a.first||0)),
+  ...(PL.ci||[]).filter(c=>c.std>now-432e5&&c.std<now+864e5).sort((a,b)=>(b.at||0)-(a.at||0)||near(a)-near(b)).map(c=>({cs:c.fl,dep:c.from,arr:c.to}))];
  const f=F.find(x=>!x.sample&&acCs(x.cs)===cs&&(x.dep||x.arr));
  return f?{dep:f.dep||"",arr:f.arr||""}:null}
 /* a template fills in the title and the message (Messages › From names and templates). The live list is read again
-   first (kept 20 s; what the page has when that fails). Each choice is numbered: one a later choice overtook, or whose
-   title or message was changed while it waited, is dropped, never written over them */
-let acTplN=0;
-$("#acTpl").addEventListener("change",async e=>{const t=SETV.tpl[+e.target.value];e.target.value="";if(!t)return;
+   first (kept 20 s), and the check-ins when the page has none yet (Pilots), for 3 s at most: then, or when a read
+   fails, what the page has. Meanwhile the menu says "Filling in…" and cannot be used. Each choice is numbered: one a
+   later choice overtook is dropped; one whose title or message was changed while it waited is dropped with a note
+   (say), never written over them */
+let acTplN=0,acSaid=0;
+const acWait=(P,ms)=>new Promise(r=>{const t=setTimeout(r,ms),z=()=>{clearTimeout(t);r()};Promise.all(P).then(z,z)});
+$("#acTpl").addEventListener("change",async e=>{const s=e.target,t=SETV.tpl[+s.value],o=()=>s.options&&s.options[0];s.value="";if(!t)return;
  if($("#acBody").value.trim()&&$("#acBody").value.trim()!==tplFill(t.body,{}).trim()&&!confirm("Replace what you wrote with the "+t.title+" template?"))return;
- const n=++acTplN,wt=$("#acTitle").value,wb=$("#acBody").value;
- if(opsOk("live"))await opsGet("live",2e4).catch(()=>null);
- if(n!==acTplN||$("#acTitle").value!==wt||$("#acBody").value!==wb)return;
+ const n=++acTplN,wt=$("#acTitle").value,wb=$("#acBody").value,P=[];
+ if(opsOk("live"))P.push(opsGet("live",2e4).catch(()=>null));
+ if(!PL.ci&&pgHas("pilots"))P.push(api("/admin/api/checkins").then(j=>{if(!PL.ci)PL.ci=j.list||[]},()=>null));
+ if(P.length){s.disabled=true;if(o())o().text="Filling in…";await acWait(P,3e3);if(n!==acTplN)return;s.disabled=false;if(o())o().text="Fill in from a template…"}
+ if(n!==acTplN)return;
+ if($("#acTitle").value!==wt||$("#acBody").value!==wb){acSaid=1;say("The "+t.title+" template was not used: the message was changed while it was being filled in.");return}
+ if(acSaid){acSaid=0;say("")}
  const to=toGet(),cs=acCs(to&&to.cs),f=acRoute(cs);
  $("#acTitle").value=t.title;$("#acBody").value=tplFill(t.body,{cs,dep:f&&f.dep,arr:f&&f.arr});acPreview();tplCaret($("#acBody"))});
 PG_LOAD.comms=()=>{ibLoad();load();cmUi()};
@@ -2762,18 +2769,22 @@ function hmClock(){const c=$("#hmClock");if(!c||pgNow!=="home")return;const d=ne
 (function hmTick(){hmClock();setTimeout(hmTick,1005-Date.now()%1000)})();
 /* what Home shows of each page the role sees */
 const hmNeed=()=>{const f=pgHas("fw");return [f&&"live",(f||pgHas("reports"))&&"ooo",f&&"stands",(f||pgHas("comms"))&&"aoc",pgHas("navdata")&&"nav"].filter(Boolean)};
+/* today's departures for the D15 card, counted as Reports does: an OUT that was seen. One first seen already in the
+   air (an estimated OUT) is left out, and the card says so */
+function hmD15(R,d0){const deps=R.filter(r=>r.std&&otOut(r)&&otOut(r)>=d0),de=R.filter(r=>r.std&&r.out&&r.oe&&r.out>=d0).length,n=deps.length,d15=deps.filter(r=>otLate(otOut(r),r.std)<=15).length;
+ return {n,d15,sub:n?d15+" of "+n+" today (D15)"+(de?" · "+de+" left out":""):de?de+" first seen in the air":"none today yet"}}
 async function hmLoad(){const age={live:15000,ooo:30000,stands:30000,aoc:30000,nav:600000};
  await Promise.allSettled(hmNeed().map(k=>opsGet(k,age[k])).concat([ibLoad(),CA.loaded?null:caLoad(),tkLoad()]));hmUi()}
 function hmUi(){if(pgNow!=="home")return;const P=pgHas,N=hmNeed(),v=k=>N.includes(k)?opsV(k):null;
  const lv=v("live"),oo=v("ooo"),st=v("stands"),F=(lv&&lv.flights)||[],now=Date.now(),d0=hmDay0();
  const air=F.filter(f=>!hmGround(f)).length,logs=(oo&&oo.log)||[],live=((oo&&oo.live)||[]).filter(r=>!r.tomb);
- const deps=[...logs,...live].filter(r=>r.std&&otOut(r)&&otOut(r)>=d0),arrs=logs.filter(r=>r.sta&&r.in&&r.in>=d0);
- const d15=deps.filter(r=>otLate(otOut(r),r.std)<=15).length,a15=arrs.filter(r=>otLate(r.in,r.sta)<=15).length;
+ const dp=hmD15([...logs,...live],d0),arrs=logs.filter(r=>r.sta&&r.in&&r.in>=d0);
+ const a15=arrs.filter(r=>otLate(r.in,r.sta)<=15).length;
  const al=P("fw")?fwShown():[],red=al.some(a=>a.sev==="red");
  const card=(href,k,v,sub,cls)=>'<a class="hm-c'+(cls?" "+cls:"")+'" href="'+href+'"><span>'+k+"</span><b>"+v+"</b><small>"+sub+"</small></a>";
  const pc=(a,b)=>b?Math.round(a*100/b)+"%":"–",fr=(a,b)=>b?(a/b>=.8?"good":a/b>=.6?"mid":"bad"):"";
  $("#hmK").innerHTML=(P("fw")?card("#fw","In the air",lv?String(air):"–",!lv?"loading…":F.length?(F.length-air)+" on the ground":"no Polaris flight now"):"")+
-  (P("reports")?card("#reports","On-time departures",pc(d15,deps.length),deps.length?d15+" of "+deps.length+" today (D15)":"none today yet",fr(d15,deps.length))+
+  (P("reports")?card("#reports","On-time departures",pc(dp.d15,dp.n),dp.sub,fr(dp.d15,dp.n))+
   card("#reports","On-time arrivals",pc(a15,arrs.length),arrs.length?a15+" of "+arrs.length+" today (A15)":"none today yet",fr(a15,arrs.length)):"")+
   (P("fw")?card("#fw","Flight Watch",FW.loaded?(al.length?String(al.length):"Normal"):"–",FW.loaded?(al.length?"alert"+(al.length>1?"s":"")+" to look at":"no alerts"):"loading…",al.length?(red?"red":"mid"):FW.loaded?"good":""):"")+
   (()=>{const L=TK.list||[],op=L.filter(t=>t.state!=="done"),lt=op.filter(t=>tkLate(t,now)).length;

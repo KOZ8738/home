@@ -443,47 +443,88 @@ await test('7e Gates: the airport list and the map sit in a box of their own (.g
   assert.doesNotMatch(ADMIN_HTML, /main#stands>\.gt-log/);
 });
 
-await test('7f AOC templates: {DEP}-{ARR} for a callsign typed by hand (any case, spaces) from what the page has, the freshest first (Flight Watch\'s map only while it is shown, recent check-ins with an STD); unknown stays ___', () => {
+await test('7f AOC templates: {DEP}-{ARR} for a callsign typed by hand (any case, spaces) from what the page has, the freshest first: the live list, the OOOI list, then the check-ins as the crew object sends them (an STD from 12 h ago to a day ahead, the latest check-in first; without at, the STD nearest now); unknown stays ___', async () => {
   const live = { flights: [{ cs: 'PAW502', dep: 'ZSSS', arr: 'RCSS' }, { cs: 'PAW806', dep: 'KSFO', arr: 'RJTT', sample: true }] };
   const ooo = { live: [{ cs: 'PAW1366', dep: 'ZGHA', arr: 'ZJHK', first: 2 }, { cs: 'PAW1366', dep: 'ZJHK', arr: 'ZGHA', first: 1 }, { cs: 'PAW9', dep: 'RJAA', arr: 'RCTP', tomb: 1 }] };
-  const C = { live: null, ooo: null }, PL = { ci: null }, pm = { flights: () => [] };
-  const { acRoute, tplFill, setPg } = run7('var pgNow="comms";\n' + slice('const tplFill=', '\n') + '\n' + slice('const acCs=', '/* a template fills in'), 'acRoute,tplFill,setPg:(p)=>{pgNow=p}', { opsV: (k) => C[k], PL, pmLive: pm });
+  const C = { live: null, ooo: null }, PL = { ci: null };
+  const { acRoute, tplFill } = run7(slice('const tplFill=', '\n') + '\n' + slice('const acCs=', '/* a template fills in'), 'acRoute,tplFill', { opsV: (k) => C[k], PL });
   const body = (cs) => { const f = acRoute(cs); return tplFill('{CS} {DEP}-{ARR}', { cs: String(cs).toUpperCase().replace(/[^A-Z0-9]/g, ''), dep: f && f.dep, arr: f && f.arr }); };
   assert.equal(body('paw502'), 'PAW502 ___-___', 'nothing on the page yet');
   C.live = live; assert.equal(body('paw 502'), 'PAW502 ZSSS-RCSS', 'the shared live list (Home, Pilots)');
   C.ooo = ooo; assert.equal(body('Paw1366'), 'PAW1366 ZGHA-ZJHK', 'the OOOI watch list, its latest');
   assert.equal(body('PAW9'), 'PAW9 ___-___', 'a finished row is not a flight now');
   assert.equal(body('PAW806'), 'PAW806 ___-___', 'a sample flight is made up');
-  const now = Date.now(), H = 3600_000;
-  PL.ci = [{ u: 'PAW0002', fl: 'PAW77', from: 'RJBB', to: 'RCTP', std: now - 30 * H, at: now - 30 * H }, { u: 'PAW0001', fl: 'paw77', from: 'RCTP', to: 'RJBB', std: now + H, at: now - H }, { u: 'PAW0003', fl: 'PAW78', from: 'RCTP', to: 'RJAA', std: null, at: now - H }];
-  assert.equal(body('PAW77'), 'PAW77 RCTP-RJBB', 'a check-in of the last 24 hours, not an older one under the callsign');
+  /* the check-ins as /admin/api/checkins sends them: made in the crew Durable Object (node:sqlite for its SQLite), read back with ciList */
+  const { Crew } = await import('../src/crew.js'), { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:'), sql = { exec(q, ...b) { const st = db.prepare(q); if (/^\s*(SELECT|PRAGMA)/i.test(q)) { const rows = st.all(...b); return { toArray: () => rows }; } st.run(...b); return { toArray: () => [] }; } };
+  const kv = new Map(), crew = new Crew({ storage: { sql, getAlarm: async () => null, setAlarm: async () => {} } }, { STORE: { async get(k) { return kv.get(k) ?? null; }, async put(k, v) { kv.set(k, v); }, async delete(k) { kv.delete(k); } } });
+  const real = Date.now, now = real(), H = 3600_000, iso = (t) => new Date(t).toISOString();
+  const checkin = async (u, at, b) => { Date.now = () => at; try { await crew.call({ op: 'checkin', u, booking: { id: u, ...b } }); } finally { Date.now = real; } };
+  await checkin('PAW0002', now - 31 * H, { callsign: 'PAW77', from: 'RJBB', to: 'RCTP', departureTime: iso(now - 30 * H) });   // yesterday's PAW77, the other way
+  await checkin('PAW0001', now - H, { callsign: 'paw77', from: 'RCTP', to: 'RJBB', departureTime: iso(now + H) });
+  await checkin('PAW0003', now - H, { callsign: 'PAW78', from: 'RCTP', to: 'RJAA' });                                         // no STD
+  await checkin('PAW0004', now - 3 * H, { callsign: 'PAW79', from: 'RCTP', to: 'RJAA', departureTime: iso(now + 2 * H) });
+  await checkin('PAW0005', now - 20 * M7, { callsign: 'PAW79', from: 'RCTP', to: 'RJFF', departureTime: iso(now + 5 * H) });
+  await checkin('PAW0006', now - 14 * H, { callsign: 'PAW80', from: 'RCTP', to: 'RJAA', departureTime: iso(now - 13 * H) });  // STD over 12 h ago
+  await checkin('PAW0007', now - H, { callsign: 'PAW81', from: 'RCTP', to: 'RJAA', departureTime: iso(now + 25 * H) });       // STD over a day ahead
+  const { list } = await crew.call({ op: 'ciList' });
+  assert.deepEqual(Object.keys(list[0]).sort(), ['altn', 'at', 'disp', 'fl', 'from', 'sta', 'std', 'to', 'u']);
+  assert.deepEqual(Object.fromEntries(list.map((c) => [c.u, c.at])), { PAW0001: now - H, PAW0002: now - 31 * H, PAW0003: now - H, PAW0004: now - 3 * H, PAW0005: now - 20 * M7, PAW0006: now - 14 * H, PAW0007: now - H }, 'ciList sends when each pilot checked in');
+  PL.ci = list;
+  assert.equal(body('PAW77'), 'PAW77 RCTP-RJBB', 'today\'s check-in, not yesterday\'s under the callsign');
   assert.equal(body('PAW78'), 'PAW78 ___-___', 'a check-in with no STD is not used');
-  PL.ci[1].at = now - 25 * H; assert.equal(body('PAW77'), 'PAW77 ___-___', 'check-ins older than a day are not used');
-  pm.flights = () => [{ cs: 'PAW502', dep: 'ZSSS', arr: 'RCKH' }]; assert.equal(body('paw502'), 'PAW502 ZSSS-RCSS', 'Flight Watch\'s map is a snapshot while another page is shown: the live list first');
-  setPg('fw'); assert.equal(body('paw502'), 'PAW502 ZSSS-RCKH', 'Flight Watch\'s map first while it is the page shown'); setPg('comms');
+  assert.equal(body('PAW79'), 'PAW79 RCTP-RJFF', 'the latest check-in first');
+  assert.equal(body('PAW80'), 'PAW80 ___-___', 'an STD more than 12 hours ago'); assert.equal(body('PAW81'), 'PAW81 ___-___', 'an STD more than a day ahead');
+  /* from a server that sends no at: the STD alone, the one nearest now first */
+  PL.ci = list.map(({ at, ...c }) => c);
+  assert.equal(body('PAW77'), 'PAW77 RCTP-RJBB'); assert.equal(body('PAW79'), 'PAW79 RCTP-RJAA', 'the STD nearest now'); assert.equal(body('PAW80'), 'PAW80 ___-___');
+  C.live = { flights: [{ cs: 'PAW77', dep: 'RCTP', arr: 'RJAA' }] }; assert.equal(body('PAW77'), 'PAW77 RCTP-RJAA', 'a flight on the map before a check-in');
   assert.equal(acRoute(''), null); assert.equal(body('PAW123'), 'PAW123 ___-___');
+  assert.doesNotMatch(slice('const acCs=', '/* a template fills in'), /pmLive|pgNow/, 'only the Messages composer uses it (Flight Watch\'s AOC writes to its own flight)');
   assert.ok(ADMIN_HTML.includes('const to=toGet(),cs=acCs(to&&to.cs),f=acRoute(cs);'), 'the template uses it, for a crew and for one pilot');
 });
 
-await test('7h AOC templates: the live list is read again first (20 s), the cache used when that fails; a choice overtaken by another, or whose text was typed over meanwhile, is dropped', async () => {
-  const h = slice('let acTplN=0;', 'PG_LOAD.comms='), el = { acTpl: { value: '' }, acTitle: { value: 'CREW MESSAGE' }, acBody: { value: '' } }, calls = [], waits = [];
-  let change = null, fail = false;
+await test('7h AOC templates: the live list is read again first (20 s), and the check-ins when the page has none; 3 s at most, then what the page has (a failed read too); the menu says "Filling in…" meanwhile; a choice overtaken by another is dropped, one whose text was typed over meanwhile is dropped with a note', async () => {
+  const h = slice('let acTplN=0', 'PG_LOAD.comms='), calls = [], waits = [], said = [], timers = [], PL = { ci: [] };
+  const el = { acTpl: { value: '', disabled: false, options: [{ text: 'Fill in from a template…' }] }, acTitle: { value: 'CREW MESSAGE' }, acBody: { value: '' } };
+  let change = null, fail = false, live = true, pilots = false;
+  const later = (v) => new Promise((ok, no) => waits.push(() => (fail ? no(new Error('offline')) : ok(v))));
   const g = { $: (s) => (s === '#acTpl' ? { addEventListener: (t, f) => { change = f; } } : el[s.slice(1)]), SETV: { tpl: [{ title: 'GATE CHANGE', body: '{CS} {DEP}-{ARR} GATE ___' }, { title: 'DELAY', body: '{CS} {DEP}-{ARR} DELAY ___' }] },
-    tplFill: (b, f) => b.replace('{CS}', f.cs || '___').replace('{DEP}', f.dep || '___').replace('{ARR}', f.arr || '___'), confirm: () => true, opsOk: () => true,
-    opsGet: (k, age) => { calls.push([k, age]); return new Promise((ok, no) => waits.push(() => (fail ? no(new Error('offline')) : ok({})))); },
+    tplFill: (b, f) => b.replace('{CS}', f.cs || '___').replace('{DEP}', f.dep || '___').replace('{ARR}', f.arr || '___'), confirm: () => true, opsOk: () => live,
+    opsGet: (k, age) => { calls.push([k, age]); return later({}); }, api: (u) => { calls.push([u]); return later({ list: [{ u: 'PAW0001', fl: 'PAW77' }] }); },
+    PL, pgHas: (p) => p === 'pilots' && pilots, say: (t) => said.push(t),
+    setTimeout: (f, ms) => timers.push({ f, ms }), clearTimeout: (i) => { if (timers[i - 1]) timers[i - 1].f = null; },
     toGet: () => ({ crew: true, cs: 'PAW502' }), acCs: (v) => String(v || '').toUpperCase(), acRoute: () => ({ dep: 'ZSSS', arr: 'RCSS' }), acPreview() {}, tplCaret() {} };
   run7(h, 'x:1', g);
-  const pick = (i) => { el.acTpl.value = String(i); return change({ target: el.acTpl }); }, settle = () => new Promise((r) => setTimeout(r, 0));
-  /* two choices while the first read is on its way: only the second is written, once */
-  const a = pick(0), b = pick(1); assert.deepEqual(calls, [['live', 20000], ['live', 20000]]); assert.equal(el.acBody.value, '', 'nothing before the read');
-  waits.splice(0).forEach((f) => f()); await a; await b; await settle();
+  const pick = (i) => { el.acTpl.value = String(i); return change({ target: el.acTpl }); }, settle = () => new Promise((r) => setTimeout(r, 0)), go = () => waits.splice(0).forEach((f) => f());
+  /* two choices while the first read is on its way: only the second is written, once; the menu waits meanwhile */
+  const a = pick(0), b = pick(1); assert.deepEqual(calls, [['live', 20000], ['live', 20000]], 'the live list (the check-ins are there already)'); assert.equal(el.acBody.value, '', 'nothing before the read');
+  assert.equal(el.acTpl.disabled, true); assert.equal(el.acTpl.options[0].text, 'Filling in…'); assert.deepEqual(timers.map((t) => t.ms), [3000, 3000]);
+  go(); await a; await b; await settle();
   assert.equal(el.acTitle.value, 'DELAY'); assert.equal(el.acBody.value, 'PAW502 ZSSS-RCSS DELAY ___');
-  /* typed over while it waited: what was typed stays */
-  el.acBody.value = ''; el.acTitle.value = 'CREW MESSAGE'; const c = pick(0); el.acBody.value = 'PAW502 HOLD AT GATE'; waits.splice(0).forEach((f) => f()); await c; await settle();
-  assert.equal(el.acBody.value, 'PAW502 HOLD AT GATE'); assert.equal(el.acTitle.value, 'CREW MESSAGE');
-  /* the read fails: the template goes in all the same, from what the page has */
-  el.acBody.value = ''; fail = true; const d = pick(0); waits.splice(0).forEach((f) => f()); await d; await settle();
-  assert.equal(el.acBody.value, 'PAW502 ZSSS-RCSS GATE ___'); assert.equal(el.acTitle.value, 'GATE CHANGE');
+  assert.equal(el.acTpl.disabled, false); assert.equal(el.acTpl.options[0].text, 'Fill in from a template…'); assert.deepEqual(said, []); assert.ok(timers.every((t) => !t.f), 'the 3 s timers stopped');
+  /* typed over while it waited: what was typed stays, and a note says the template was not used */
+  el.acBody.value = ''; el.acTitle.value = 'CREW MESSAGE'; const c = pick(0); el.acBody.value = 'PAW502 HOLD AT GATE'; go(); await c; await settle();
+  assert.equal(el.acBody.value, 'PAW502 HOLD AT GATE'); assert.equal(el.acTitle.value, 'CREW MESSAGE'); assert.equal(el.acTpl.disabled, false);
+  assert.deepEqual(said, ['The GATE CHANGE template was not used: the message was changed while it was being filled in.']);
+  /* the read fails: the template goes in all the same, from what the page has, and the note goes */
+  el.acBody.value = ''; fail = true; const d = pick(0); go(); await d; await settle();
+  assert.equal(el.acBody.value, 'PAW502 ZSSS-RCSS GATE ___'); assert.equal(el.acTitle.value, 'GATE CHANGE'); assert.deepEqual(said.slice(1), ['']);
+  /* a slow read: after 3 s, what the page has; the late answer (here a failure) changes nothing and is handled */
+  const unh = [], onU = (e) => unh.push(e); process.on('unhandledRejection', onU);
+  el.acBody.value = ''; timers.length = 0; const e1 = pick(1); assert.equal(el.acTpl.disabled, true); timers[0].f(); await e1; await settle();
+  assert.equal(el.acBody.value, 'PAW502 ZSSS-RCSS DELAY ___', 'filled in after 3 s'); assert.equal(el.acTpl.disabled, false);
+  el.acBody.value = 'PAW502 DELAY 30 MIN'; go(); await settle(); await settle();
+  process.off('unhandledRejection', onU); fail = false;
+  assert.equal(el.acBody.value, 'PAW502 DELAY 30 MIN', 'the late answer changes nothing'); assert.deepEqual(unh, [], 'no unhandled rejection');
+  /* the check-ins: read when the page has none and the role sees Pilots, kept for the Pilots page, not read again */
+  PL.ci = null; pilots = true; calls.length = 0; timers.length = 0; el.acBody.value = ''; const f1 = pick(0);
+  assert.deepEqual(calls, [['live', 20000], ['/admin/api/checkins']]); go(); await f1; await settle();
+  assert.deepEqual(PL.ci, [{ u: 'PAW0001', fl: 'PAW77' }]); assert.equal(el.acTitle.value, 'GATE CHANGE');
+  calls.length = 0; el.acBody.value = ''; const f2 = pick(0); assert.deepEqual(calls, [['live', 20000]], 'not again'); go(); await f2;
+  /* a role that sees neither: no read, no wait */
+  PL.ci = null; pilots = false; live = false; calls.length = 0; timers.length = 0; el.acBody.value = '';
+  await pick(1); assert.deepEqual(calls, []); assert.deepEqual(timers, []); assert.equal(el.acTpl.disabled, false); assert.equal(el.acBody.value, 'PAW502 ZSSS-RCSS DELAY ___');
 });
 
 await test('7i the row the server makes (oooStep, first seen at FL350, STD two hours before: OFF 0, an estimated OUT): off the gate, no departure delay, ~OUT, left out of D15, in the panel, Reports, the finished table and the CSV', async () => {
@@ -522,12 +563,16 @@ await test('7i the row the server makes (oooStep, first seen at FL350, STD two h
   assert.match(td[10], /<span class="ot-na">–<\/span>/, 'Dep.: no delay'); assert.doesNotMatch(row, /<select/, 'no delay reason asked for (arrival on time)');
   /* the CSV: the OUT and block time are kept, said to be estimated; no departure delay */
   T.otCsv(); const lines = csv.text.split('\n').map((l) => l.split(',')), h = lines[0], a = lines.find((l) => l[1] === 'PAW502'), b = lines.find((l) => l[1] === 'PAW760');
-  assert.equal(h[h.indexOf('out_utc') + 1], 'out_estimated'); assert.equal(a.length, h.length, 'parseable: one cell per column');
+  assert.deepEqual(h, ['date', 'callsign', 'pilot', 'name', 'aircraft', 'dep', 'arr', 'std_utc', 'out_utc', 'off_utc', 'on_utc', 'in_utc', 'sta_utc', 'block_min', 'dep_delay_min', 'arr_delay_min', 'delay_reason', 'out_estimated'], 'the columns where they were, out_estimated last'); assert.equal(a.length, h.length, 'parseable: one cell per column');
   assert.equal(a[h.indexOf('out_estimated')], 'yes'); assert.equal(a[h.indexOf('dep_delay_min')], ''); assert.match(a[h.indexOf('out_utc')], /^\d{4}-\d\d-\d\d \d\d:\d\d$/); assert.ok(+a[h.indexOf('block_min')] > 0);
   assert.equal(b[h.indexOf('out_estimated')], ''); assert.equal(b[h.indexOf('dep_delay_min')], '30');
   /* Home and the Pilots page count the same way: no departure delay or D15 from an estimated OUT anywhere */
   assert.doesNotMatch(ADMIN_HTML, /otLate\(r\.out,r\.std\)/);
-  assert.ok(ADMIN_HTML.includes('const deps=[...logs,...live].filter(r=>r.std&&otOut(r)&&otOut(r)>=d0)')); assert.ok(ADMIN_HTML.includes('const need=logs.filter(r=>(r.in||r.done)>=now-7*864e5&&(otLate(otOut(r),r.std)>15||'));
+  const { hmD15 } = run7(OT_HELP + slice('function hmD15(', 'async function hmLoad('), 'hmD15');
+  assert.deepEqual({ ...hmD15([done, seen], now - 4 * H) }, { n: 1, d15: 0, sub: '0 of 1 today (D15) · 1 left out' }, 'Home\'s D15 card counts as Reports does');
+  assert.deepEqual({ ...hmD15([done], now - 4 * H) }, { n: 0, d15: 0, sub: '1 first seen in the air' }, 'not "none today yet"');
+  assert.equal(hmD15([done, seen], now + H).sub, 'none today yet', 'only today\'s');
+  assert.ok(ADMIN_HTML.includes('const dp=hmD15([...logs,...live],d0)') && ADMIN_HTML.includes('card("#reports","On-time departures",pc(dp.d15,dp.n),dp.sub,fr(dp.d15,dp.n))')); assert.ok(ADMIN_HTML.includes('const need=logs.filter(r=>(r.in||r.done)>=now-7*864e5&&(otLate(otOut(r),r.std)>15||'));
   assert.match(ADMIN_HTML, /A flight first seen already in the air has an estimated OUT[^<]*left out of D15 and the departure delay\./, 'the Reports help says so');
 });
 

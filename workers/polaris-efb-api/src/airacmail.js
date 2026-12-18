@@ -11,8 +11,8 @@
    page (KV nav:v1:remind).
 
    Sending uses Cloudflare Email Service: the send_email binding EMAIL (wrangler.toml), from MAIL_FROM (a [vars] entry,
-   an address on a domain set up for email in Cloudflare). On the Workers Free plan it can send only to addresses
-   verified under Email Routing › Destination addresses; a person whose address is not verified is shown on the page. */
+   an address on a domain set up for email in Cloudflare). The domain is onboarded to Email Sending (wrangler.toml), so
+   the binding sends to any address: none has to be verified first. A send that fails is shown on the page. */
 import { navRecipients } from './mail.js';
 import { AIPCH } from './jpcharts.js';
 import { kvJson } from './kvread.js';

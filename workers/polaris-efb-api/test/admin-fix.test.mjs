@@ -14,8 +14,13 @@
       a 409; the chart uploads have an upload id and stop at the first failure; the smaller fixes.
    6. The second review: the mail index trimmed by UTF-8 bytes; attachments let go only once KV's copy of the index
       has the change; the AOC wording's Discard after a 409; a cover POST's network error not remembered.
+   7. Seven reports (Dec 2026): a flight first seen in the air (OFF 0, no OUT) is never "still at the gate" (Home,
+      Flight Watch, Reports); Reports lists the flights in progress again; the People help says no address needs
+      verifying; the Gates airport list no longer slides over the gate log; an AOC template fills {DEP}-{ARR} for a
+      callsign typed by hand from what the page has; the stand assignment runs every minute.
    Cloudflare Access, KV and the ledger are stood in for; time is the test's (Date.now). */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 let NOW = Date.now();
 const realNow = Date.now; Date.now = () => NOW;
@@ -373,6 +378,94 @@ await test('6d covers: a cover POST that fails on the network is not remembered 
   const f = SCRIPT2.match(/async function dcCovFill\(\)\{[\s\S]*?\r?\n\{const _l=dcLoad/); assert.ok(f);
   assert.match(f[0], /if\(!blob\)\{dcCovFail\.add\(key\);continue\}got=false;const p=await fetch\("\/admin\/api\/docs\/cover/);
   assert.match(f[0], /catch\(e\)\{if\(got\)dcCovFail\.add\(key\)\}/, 'only a failure reading or drawing the PDF is remembered');
+});
+
+/* ================= 7. seven reports (Dec 2026) ================= */
+const esc7 = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/* the page's own helpers, as the page has them */
+const run7 = (src, names, g = {}) => { const ctx = vm.createContext({ Date, Math, String, Object, Array, JSON, esc: esc7, ...g }); ctx.window = ctx; vm.runInContext(src + '\n;globalThis.__x={' + names + '};', ctx); return ctx.__x; };
+const OT_HELP = slice('const otZ=', 'function otRows(') + slice('function otStage(', '\n') + '\n' + slice('function otT(', '\n') + '\n';
+const M7 = 60_000;
+
+await test('7a a flight that has OFF (0 too: first seen in the air), ON or IN has left the gate, with or without an OUT; none of them, and no OUT: still there', () => {
+  const { otLeft } = run7(OT_HELP, 'otLeft');
+  for (const r of [{ out: 5 }, { off: 0 }, { off: 0, first: 5 }, { off: 7 }, { on: 9 }, { in: 9 }, { off: 0, on: 9, in: 12 }]) assert.equal(otLeft(r), true, JSON.stringify(r));
+  for (const r of [{}, { std: 5 }, { off: null }, { out: 0 }, null, undefined]) assert.equal(otLeft(r), false, JSON.stringify(r));
+  /* every "still at the gate" / "NOT OUT" goes by it, never by OUT alone */
+  assert.doesNotMatch(ADMIN_HTML, /!r\.out&&/);
+  assert.ok(ADMIN_HTML.includes('live.filter(r=>r.std&&!otLeft(r)&&now-r.std>15*6e4)'), 'Home › Action needed');
+  assert.equal((ADMIN_HTML.match(/:!otLeft\(r\)&&(r\.std&&)?now>r\.std\?otLate\(now,r\.std\):null/g) || []).length, 3, 'Reports, the Flight Watch panel and its list count no delay from STD for a flight gone');
+  assert.doesNotMatch(ADMIN_HTML, /r\.out\?otLate\(r\.out,r\.std\):(r\.std&&)?now>r\.std/);
+});
+
+await test('7b Flight Watch: a flight first seen in the air with no OUT is "off the gate, OUT not seen", with no delay made up from STD; one with no times past STD is still at the gate', () => {
+  const now = Date.now(), reasons = [['', 'Not given'], ['wx', '71–79 Weather']];
+  const { foOooiHtml } = run7(OT_HELP + slice('const foZ=', '\n') + '\n' + slice('const foMin=', 'function foRec(') + slice('function foOooiHtml(f,r){', 'function foGatesHtml(f){'), 'foOooiHtml',
+    { opsV: () => ({ reasons }), foErr: () => '', foWait: () => '' });
+  const air = foOooiHtml({ eta: now + 50 * M7 }, { std: now - 40 * M7, sta: now + 60 * M7, first: now - 20 * M7, off: 0 });
+  assert.doesNotMatch(air, /still at the gate/); assert.match(air, /off the gate, OUT not seen \(first seen in the air \d\d:\d\dZ\)/);
+  assert.doesNotMatch(air, /id="foReason"/, 'not late: its departure delay is not known, its arrival on time');
+  const landed = foOooiHtml({}, { std: now - 90 * M7, sta: now - 5 * M7, first: now - 80 * M7, off: 0, on: now - 6 * M7 });
+  assert.doesNotMatch(landed, /still at the gate/); assert.match(landed, /OUT not seen/);
+  const gate = foOooiHtml({}, { std: now - 40 * M7, sta: now + 60 * M7, first: now - 50 * M7 });
+  assert.match(gate, /still at the gate, \+40 min/); assert.match(gate, /id="foReason"/);
+  assert.match(foOooiHtml({}, { std: now - 40 * M7, out: now - 30 * M7, off: now - 20 * M7 }), /off the gate <span class="ok">\+10 min/);
+});
+
+await test('7c Reports: "In progress" is on the page again (between the figures and the finished flights) and drawn with each load; an airborne flight with no OUT is not NOT OUT', () => {
+  const page = ADMIN_HTML.slice(ADMIN_HTML.indexOf('<main id="ot" hidden>'), ADMIN_HTML.indexOf('</main>', ADMIN_HTML.indexOf('<main id="ot" hidden>')));
+  assert.match(page, /<section><div class="lh"><h2>In progress<\/h2><span class="hint">Times are UTC<\/span><\/div><div id="otLive"><span class="empty">Loading…<\/span><\/div><\/section>/);
+  const i = page.indexOf('id="otKpi"'), j = page.indexOf('id="otLive"'), k = page.indexOf('id="otLog"'); assert.ok(i > 0 && i < j && j < k, 'figures, in progress, finished');
+  for (const c of ['.ot-f{', '.ot-fh{', '.ot-st{', '.ot-ts{', '.ot-t{']) assert.ok(ADMIN_HTML.includes(c), c + ' is styled');
+  assert.match(ADMIN_HTML, /function otUi\(\)\{const L=otRows\(\);otKpiUi\(L\);otWhyUi\(L\);otLiveUi\(\);/); assert.ok(ADMIN_HTML.includes('PG_TICK.reports=[otLoad,60000]'), 'every minute with the page');
+  const now = Date.now(), el = { innerHTML: '' };
+  const OT = { loaded: true, live: [{ cs: 'PAW502', dep: 'ZSSS', arr: 'RCSS', std: now - 40 * M7, sta: now + 60 * M7, first: now - 20 * M7, off: 0 }, { cs: 'PAW75', dep: 'ZGHA', arr: 'RJCC', std: now - 30 * M7, sta: now + 200 * M7, first: now - 60 * M7 }] };
+  const { otLiveUi } = run7(OT_HELP + slice('function otLiveUi(', 'function otLogUi('), 'otLiveUi', { OT, $: (s) => (s === '#otLive' ? el : null) });
+  otLiveUi(); const F = el.innerHTML.split('<div class="ot-f">').slice(1), a = F.find((x) => x.includes('<b>PAW75</b>')), b = F.find((x) => x.includes('<b>PAW502</b>'));
+  assert.equal(F.length, 2); assert.match(a, /At the gate/); assert.match(a, /NOT OUT<\/i><span class="ot-d late"[^>]*>\+30/);
+  assert.match(b, /Airborne/); assert.doesNotMatch(b, /NOT OUT/); assert.match(b, /<i>OUT<\/i>not seen/); assert.match(b, /<i>OFF<\/i>seen in the air/);
+});
+
+await test('7d Settings › People: the help says how task and AIRAC emails are sent (Email Sending, any address), with no Workers plan in it; nothing on the page names the free plan', () => {
+  assert.match(ADMIN_HTML, /Task and AIRAC emails go to these addresses\. They are sent with Cloudflare Email Sending, which delivers to any address, so no address has to be verified in Cloudflare first\./);
+  assert.doesNotMatch(ADMIN_HTML, /free (Workers )?plan|Workers Free|free Workers/i);
+  const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+  assert.match(toml, /\[\[send_email\]\]\r?\nname = "EMAIL"\r?\n/); assert.doesNotMatch(toml.slice(toml.indexOf('[[send_email]]'), toml.indexOf('[[send_email]]') + 120), /destination_address/, 'the binding is not tied to verified addresses');
+});
+
+await test('7e Gates: the airport list and the map sit in a box of their own (.gt-top), so the sticky list stops above the gate log instead of sliding over it', () => {
+  const page = ADMIN_HTML.slice(ADMIN_HTML.indexOf('<main id="stands" hidden>'), ADMIN_HTML.indexOf('</main>', ADMIN_HTML.indexOf('<main id="stands" hidden>')));
+  assert.match(page, /<div class="gt-top"><section class="gt-apts">[\s\S]*?<\/section>\r?\n<section class="gt-main" id="stMain">[\s\S]*?<\/section><\/div>\r?\n<section class="gt-log">/);
+  assert.ok(ADMIN_HTML.includes('main#stands{max-width:1380px;grid-template-columns:minmax(0,1fr)}'));
+  assert.ok(ADMIN_HTML.includes('.gt-top{display:grid;grid-template-columns:240px minmax(0,1fr);gap:inherit;align-items:start}'));
+  assert.ok(ADMIN_HTML.includes('.gt-apts{padding:14px;position:sticky;top:83px}'), 'still sticky beside the map');
+  assert.match(ADMIN_HTML, /@media\(max-width:900px\)\{\.gt-top\{grid-template-columns:minmax\(0,1fr\)\}\.gt-apts\{position:static\}/);
+  assert.doesNotMatch(ADMIN_HTML, /main#stands>\.gt-log/);
+});
+
+await test('7f AOC templates: {DEP}-{ARR} for a callsign typed by hand (any case, spaces) from what the page has, Flight Watch open or not; unknown stays ___', () => {
+  const live = { flights: [{ cs: 'PAW502', dep: 'ZSSS', arr: 'RCSS' }, { cs: 'PAW806', dep: 'KSFO', arr: 'RJTT', sample: true }] };
+  const ooo = { live: [{ cs: 'PAW1366', dep: 'ZGHA', arr: 'ZJHK', first: 2 }, { cs: 'PAW1366', dep: 'ZJHK', arr: 'ZGHA', first: 1 }, { cs: 'PAW9', dep: 'RJAA', arr: 'RCTP', tomb: 1 }] };
+  const C = { live: null, ooo: null }, PL = { ci: null }, pm = { flights: () => [] };
+  const { acRoute, tplFill } = run7(slice('const tplFill=', '\n') + '\n' + slice('const acCs=', '/* a template fills in'), 'acRoute,tplFill', { opsV: (k) => C[k], PL, pmLive: pm });
+  const body = (cs) => { const f = acRoute(cs); return tplFill('{CS} {DEP}-{ARR}', { cs: String(cs).toUpperCase().replace(/[^A-Z0-9]/g, ''), dep: f && f.dep, arr: f && f.arr }); };
+  assert.equal(body('paw502'), 'PAW502 ___-___', 'nothing on the page yet');
+  C.live = live; assert.equal(body('paw 502'), 'PAW502 ZSSS-RCSS', 'the shared live list (Home, Pilots)');
+  C.ooo = ooo; assert.equal(body('Paw1366'), 'PAW1366 ZGHA-ZJHK', 'the OOOI watch list, its latest');
+  assert.equal(body('PAW9'), 'PAW9 ___-___', 'a finished row is not a flight now');
+  assert.equal(body('PAW806'), 'PAW806 ___-___', 'a sample flight is made up');
+  PL.ci = [{ u: 'PAW0001', fl: 'paw77', from: 'RCTP', to: 'RJBB' }]; assert.equal(body('PAW77'), 'PAW77 RCTP-RJBB', 'a check-in');
+  pm.flights = () => [{ cs: 'PAW502', dep: 'ZSSS', arr: 'RCKH' }]; assert.equal(body('paw502'), 'PAW502 ZSSS-RCKH', 'Flight Watch\'s map first, when it has the flight');
+  assert.equal(acRoute(''), null); assert.equal(body('PAW123'), 'PAW123 ___-___');
+  assert.ok(ADMIN_HTML.includes('const to=toGet(),cs=acCs(to&&to.cs),f=acRoute(cs);'), 'the template uses it, for a crew and for one pilot');
+});
+
+await test('7g the stand assignment\'s header says every minute: the every-minute cron runs opsTick, which runs it', () => {
+  const st = readFileSync(new URL('../src/stands.js', import.meta.url), 'utf8'), idx = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8'), toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+  assert.doesNotMatch(st, /Every 2 minutes/); assert.match(st, /Every minute \(the live cron: opsTick in index\.js\)/);
+  assert.match(toml, /crons = \["\* \* \* \* \*"/); assert.match(idx, /const LIVE_CRON = '\* \* \* \* \*'/);
+  assert.match(idx, /if \(event\.cron === LIVE_CRON\) \{ for \(const p of liveTick\(env, ctx\)\)/); assert.match(idx, /return \[opsTick\(env, ctx, live\), trackTick\(env, ctx, live\)\];/);
+  assert.match(idx, /if \(plan\) await step\('stands', \(\) => standWatch\(/);
 });
 
 console.log(passed + ' passed');

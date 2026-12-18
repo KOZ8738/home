@@ -7,9 +7,9 @@
    flight and is free is taken; when the airport's map (OpenStreetMap) is at hand, only gates on it are given, so a range
    that covers a number the airport does not have never sends a crew there. A stand is not free while
    a pilot on VATSIM sits on it (within 45 m of the stand on the OpenStreetMap airport map, at walking speed), or while
-   another Polaris arrival has it within 45 minutes either side. Every 2 minutes (a cron) the Worker reads the Polaris
-   flights in the air (vAMSYS ACARS, and PAW flights seen only on VATSIM, as the admin's Live tab), and sends one
-   message per flight once the time to go falls under the lead time. Off until staff turn it on.
+   another Polaris arrival has it within 45 minutes either side. Every minute (the live cron: opsTick in index.js) the
+   Worker reads the Polaris flights in the air (vAMSYS ACARS, and PAW flights seen only on VATSIM, as the admin's Live
+   tab), and sends one message per flight once the time to go falls under the lead time. Off until staff turn it on.
 
    KV (STORE):  stands:v1:plan -> { on, dep, ls, sig, inr, lead, miss: 'skip' | 'ground', apts: { ICAO: [{ stands, fl: 'all'|'dom'|'intl', ac: 'all'|'narrow'|'wide', term }] }, at, swAt, aptsAt, by }
                 (ac: 'narrow' is shown as Normal, 'wide' as Heavy; swAt and aptsAt: when the switches and the gates last

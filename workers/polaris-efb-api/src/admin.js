@@ -485,8 +485,10 @@ table.gt-t{border-collapse:collapse;width:100%;font-size:14px}
 .gt-t b{font-weight:500}
 
 /* ---------- Gates (Nov 2026): the airports, the map and rules of one, the gates sent ---------- */
-main#stands{max-width:1380px;grid-template-columns:240px minmax(0,1fr);align-items:start}main#stands[hidden]{display:none!important}
-main#stands>.gt-log{grid-column:1/-1}
+main#stands{max-width:1380px;grid-template-columns:minmax(0,1fr)}main#stands[hidden]{display:none!important}
+/* the airports beside the map and rules, in a box of their own: a sticky grid item is held inside its grid container,
+   not its row, so with the gate log in the same grid the airport list slid down over the log's top as the page scrolled */
+.gt-top{display:grid;grid-template-columns:240px minmax(0,1fr);gap:inherit;align-items:start}
 main#stands{--r0:#2a78d6;--r1:#eb6834;--r2:#1baf7a;--r3:#eda100;--r4:#e87ba4;--r5:#008300;--r6:#6250d6;--r7:#e34948;--rx:#7B8A8C;--rn:#BAC5C6;--n0:#fff;--n1:#fff;--n2:#0F2A2E;--n3:#0F2A2E;--n4:#0F2A2E;--n5:#fff;--n6:#fff;--n7:#fff;--nx:#fff;
  --m-bg:#E8EDEC;--m-f:#DFE7E1;--m-a:#D2DADA;--m-r:#9CA8A9;--m-t:#BAC4C4;--m-b:#C6CFCF;--m-bt:#B4C1C2;--m-tx:#51696C;--m-no:#B1BCBD;--m-ink:#0F2A2E;--m-ring:#FFFFFF}
 :root[data-theme=dark] main#stands{--r0:#3987e5;--r1:#d95926;--r2:#199e70;--r3:#c98500;--r4:#d55181;--r5:#0ca30c;--r6:#9085e9;--r7:#e66767;--rx:#6C7477;--rn:#4C5457;--n3:#1A1A1C;--n6:#1A1A1C;--n7:#1A1A1C;--n2:#fff;--n4:#fff;
@@ -577,7 +579,7 @@ main#stands{--r0:#2a78d6;--r1:#eb6834;--r2:#1baf7a;--r3:#eda100;--r4:#e87ba4;--r
 .st-lb{display:flex;gap:8px;align-items:center}.st-lb button#stReload{padding:5px 12px;font-size:13px}
 .gt-lt .mono b,.gt-lt b.mono{font-weight:600}
 .gt-chg>td{background:var(--soft)}.chg{display:flex;gap:6px;flex-wrap:wrap}.chg input{width:120px;margin:0;text-transform:uppercase}.chg button{margin:0}
-@media(max-width:900px){main#stands{grid-template-columns:minmax(0,1fr)}.gt-apts{position:static}.gt-al{flex-direction:row;overflow-x:auto;max-height:none;min-height:0;padding-bottom:4px}.ga{grid-template-columns:auto auto;width:auto;flex:none}.ga span{display:none}}
+@media(max-width:900px){.gt-top{grid-template-columns:minmax(0,1fr)}.gt-apts{position:static}.gt-al{flex-direction:row;overflow-x:auto;max-height:none;min-height:0;padding-bottom:4px}.ga{grid-template-columns:auto auto;width:auto;flex:none}.ga span{display:none}}
 @media(max-width:600px){.gt-e3{grid-template-columns:1fr}.gm-pop{width:220px}}
 
 /* ---------- Automatic messages (Nov 2026) ---------- */
@@ -1215,6 +1217,7 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
  <div class="ot-why" id="otWhy"></div>
  <div id="otErr"></div>
 </section>
+<section><div class="lh"><h2>In progress</h2><span class="hint">Times are UTC</span></div><div id="otLive"><span class="empty">Loading…</span></div></section>
 <section><div class="lh"><h2>Finished flights</h2><input type="search" id="otFind" placeholder="Callsign, pilot or airport" autocomplete="off" spellcheck="false"></div><div id="otLog"><span class="empty">Loading…</span></div>
  </section>
 </main>
@@ -1230,8 +1233,8 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
 </main>
 <main id="stands" hidden>
 <div class="pg-top"><div><h1>Gates</h1><p>Which gate an arriving or departing flight is given.</p></div><div class="pg-st" id="stState"></div></div>
-<section class="gt-apts"><input type="text" id="stFind" aria-label="Find or add an airport" placeholder="Find or add an airport" autocomplete="off" spellcheck="false"><div class="gt-al" id="stApts"></div><p class="hint">Airports with no rules get no gate.</p></section>
-<section class="gt-main" id="stMain"><p class="empty">Loading…</p></section>
+<div class="gt-top"><section class="gt-apts"><input type="text" id="stFind" aria-label="Find or add an airport" placeholder="Find or add an airport" autocomplete="off" spellcheck="false"><div class="gt-al" id="stApts"></div><p class="hint">Airports with no rules get no gate.</p></section>
+<section class="gt-main" id="stMain"><p class="empty">Loading…</p></section></div>
 <section class="gt-log"><div class="lh"><h2>Sent in the last two days</h2><div class="st-lb"><div class="kf" role="group" aria-label="Show"><button type="button" data-stv="apt" aria-pressed="true">This airport</button><button type="button" data-stv="all" aria-pressed="false">All airports</button></div><button type="button" id="stReload">Refresh</button></div></div><p class="hint" style="margin:6px 0 10px">By the time the gate is used. <b>Change</b> sends the crew a GATE CHANGE.</p><div id="stLog"><span class="empty">Loading…</span></div></section>
 </main>
 <main id="auto" hidden>
@@ -1243,7 +1246,7 @@ html.in-efb header{padding:0 14px;gap:10px}html.in-efb .brand .logo{height:24px}
 <main id="settings" hidden>
 <div class="pg-top"><div><h1>Settings</h1><p>Who can sign in, and what each role sees.</p></div><div class="pg-st" id="rlMail"></div></div>
 <section id="rlCard">
- <div class="set-h"><div class="pg-h"><h2>People</h2><details class="help"><summary aria-label="About people">?</summary><div><p>Everyone who signs in gets a role, which decides the pages they see and what they may change; the server checks every change. Who can reach this admin at all is still set in Cloudflare Access.</p><p><b>Pilot ID</b> links someone to their EFB: signed in there as that pilot, the EFB’s Calendar shows the open tasks with a due time that are theirs or their department’s.</p><p>Task and AIRAC emails go to these addresses. On the free Workers plan each must first be verified in Cloudflare › Email Routing › Destination addresses.</p><p><b>Last signed in</b> is kept from 24 Nov 2026.</p></div></details></div><span class="lbl" id="rlCount"></span></div>
+ <div class="set-h"><div class="pg-h"><h2>People</h2><details class="help"><summary aria-label="About people">?</summary><div><p>Everyone who signs in gets a role, which decides the pages they see and what they may change; the server checks every change. Who can reach this admin at all is still set in Cloudflare Access.</p><p><b>Pilot ID</b> links someone to their EFB: signed in there as that pilot, the EFB’s Calendar shows the open tasks with a due time that are theirs or their department’s.</p><p>Task and AIRAC emails go to these addresses. They are sent with Cloudflare Email Sending, which delivers to any address, so no address has to be verified in Cloudflare first.</p><p><b>Last signed in</b> is kept from 24 Nov 2026.</p></div></details></div><span class="lbl" id="rlCount"></span></div>
  <p class="rl-note" id="rlNote"></p>
  <div id="rlList"><span class="empty">Loading…</span></div>
  <div class="rl-add"><input type="email" id="rlEmail" placeholder="Email they sign in with" autocomplete="off" spellcheck="false" aria-label="Email"><select id="rlRole" aria-label="Role"></select><input type="text" id="rlPilot" class="rl-pid" placeholder="Pilot ID (optional)" maxlength="10" autocomplete="off" spellcheck="false" aria-label="Pilot ID, optional"><button class="primary" id="rlAdd" type="button">Add</button></div>
@@ -1699,7 +1702,9 @@ async function bxLoad(){if(!pgHas("replays"))return;const n=++BX.seq;BX.err="";i
  bxListUi()}
 function bxRow(r){const route=[r.dep,r.arr].filter(Boolean).join(" → ")||"—",td=r.tdVs!=null?bxFpm(r.tdVs)+" fpm"+(r.tdG!=null?" · "+(+r.tdG).toFixed(2)+" G":""):"—";
  const codes=(r.codes||[]).filter(c=>c!=="TOUCHDOWN").map(c=>'<span class="bx-code">'+esc(c)+"</span>").join("");
- return '<tr tabindex="0" data-bxid="'+esc(r.id)+'"><td>'+esc(fmt(r.t))+'</td><td class="pl-p"><b>'+esc(r.flight||r.fid||"—")+"</b></td><td>"+esc(route)+"</td><td>"+esc(r.ac||"—")+'</td><td class="pl-p"><span>'+esc(r.u)+"</span></td><td>"+esc(td)+"</td><td>"+bxSevTag(r.worst,r.score)+codes+"</td><td>"+(r.clips?(+r.clips)+" clip"+(r.clips===1?"":"s"):'<span class="hint">none</span>')+"</td></tr>"}
+ /* Landed: the touchdown (reel.js tdAt); r.t is only when the server received the recording, so it is marked as that */
+ const when=r.tdAt?esc(fmt(r.tdAt)):'<span class="hint" title="No touchdown time in this recording: when the server received it">Received '+esc(fmt(r.t))+"</span>";
+ return '<tr tabindex="0" data-bxid="'+esc(r.id)+'"><td>'+when+'</td><td class="pl-p"><b>'+esc(r.flight||r.fid||"—")+"</b></td><td>"+esc(route)+"</td><td>"+esc(r.ac||"—")+'</td><td class="pl-p"><span>'+esc(r.u)+"</span></td><td>"+esc(td)+"</td><td>"+bxSevTag(r.worst,r.score)+codes+"</td><td>"+(r.clips?(+r.clips)+" clip"+(r.clips===1?"":"s"):'<span class="hint">none</span>')+"</td></tr>"}
 function bxListUi(){const el=$("#bxTbl");if(!el)return;const L=BX.list,q=BX.q.toUpperCase();
  if(BX.err){el.innerHTML='<div class="msg err">'+esc(BX.err)+"</div>";$("#bxSum").textContent="";return}
  if(!L){el.innerHTML='<p class="empty">Loading…</p>';return}
@@ -1717,7 +1722,7 @@ async function bxOpen(id){const n=++BX.seq;bxRelease(true);$("#bxList").hidden=t
  let j;try{j=await api("/admin/api/reels/"+encodeURIComponent(id))}catch(e){if(n!==BX.seq)return;$("#bxTitle").textContent="Replay";$("#bxPMsg").innerHTML='<div class="msg err">'+esc(e.message)+"</div>";return}
  if(n!==BX.seq)return;const R=BX.reel=j.reel,S=BX.S=bxDecode(j.telemetry);
  $("#bxTitle").textContent=(R.flight||R.fid||"Flight")+" · "+([R.dep,R.arr].filter(Boolean).join(" → ")||"—")+(R.ac?" · "+R.ac:"");
- $("#bxBadge").innerHTML=bxSevTag(R.worst,R.score)+' <span class="hint">'+esc(R.u)+" · "+esc(fmt(R.t))+(R.vapp?" · Vapp "+(+R.vapp)+" kt":"")+(R.rwy&&R.rwy.id?" · RWY "+esc(R.rwy.id):"")+"</span>";
+ $("#bxBadge").innerHTML=bxSevTag(R.worst,R.score)+' <span class="hint">'+esc(R.u)+" · "+esc(R.tdAt?"landed "+fmt(R.tdAt):"received "+fmt(R.t))+(R.vapp?" · Vapp "+(+R.vapp)+" kt":"")+(R.rwy&&R.rwy.id?" · RWY "+esc(R.rwy.id):"")+"</span>";
  if(!S.length){$("#bxPMsg").innerHTML='<div class="msg err">The recording of this flight could not be read.</div>';return}
  BX.t1=S[0].t;BX.t2=S[S.length-1].t;const sm=R.summary||{};BX.td=sm.tdT!=null?sm.tdT:-1;
  const clips=(R.clips||[]).map(c=>Object.assign({},c,bxClipSpan(c)));
@@ -2286,6 +2291,10 @@ const OT={live:[],log:[],reasons:[],p:1,q:"",err:"",timer:0,loaded:false};
 const otZ=t=>t?new Date(t).toISOString().slice(11,16)+"Z":"–";
 const otDay=t=>new Date(t).toLocaleDateString("en-GB",{day:"numeric",month:"short",timeZone:"UTC"});
 const otLate=(a,s)=>a&&s?Math.round((a-s)/6e4):null;
+/* off the gate: an OUT, or any of OFF, ON and IN. A flight first seen already in the air has OFF 0 ("not seen", so
+   tested with !=null, never as true or false) and may have no OUT (a finished row, or one the cron has not stepped
+   since): it is never "still at the gate", and its departure delay is not known rather than counted on from STD */
+const otLeft=r=>!!(r&&(r.out||r.off!=null||r.on!=null||r.in!=null));
 const otDur=(a,b)=>{if(!a||!b||b<a)return "–";const m=Math.round((b-a)/6e4);return Math.floor(m/60)+":"+String(m%60).padStart(2,"0")};
 const otDelta=m=>m==null?'<span class="ot-na">–</span>':'<span class="ot-d '+(m>15?"late":"ok")+'" title="'+(m>15?"Late":"On time")+'">'+(m>0?"+":m<0?"−":"±")+Math.abs(m)+"</span>";
 const otFrom=()=>{if(OT.p===1){const d=new Date();return Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())}return Date.now()-OT.p*864e5};
@@ -2311,9 +2320,9 @@ function otStage(r){return r.in?"Parked":r.still?"Stopped":r.on?"Landed · taxii
 function otT(k,t,alt){return '<span class="ot-t'+(t?"":" no")+'"><i>'+k+"</i>"+(t?otZ(t):alt||"–")+"</span>"}
 function otLiveUi(){const now=Date.now(),L=OT.live.slice().sort((a,b)=>(a.std||a.first)-(b.std||b.first)),el=$("#otLive");if(!el)return;
  if(!L.length){el.innerHTML='<span class="empty">'+(OT.loaded?"No Polaris flight is on the map right now.":"Loading…")+"</span>";return}
- el.innerHTML=L.map(r=>{const dl=r.out?otLate(r.out,r.std):r.std&&now>r.std?otLate(now,r.std):null;
+ el.innerHTML=L.map(r=>{const dl=r.out?otLate(r.out,r.std):!otLeft(r)&&r.std&&now>r.std?otLate(now,r.std):null;
   return '<div class="ot-f"><div class="ot-fh"><b>'+esc(r.cs)+"</b><span>"+esc((r.dep||"?")+" → "+r.arr)+"</span><small>"+esc([r.pilot,r.name,r.ac].filter(Boolean).join(" · "))+'</small><em class="ot-st">'+otStage(r)+'</em></div><div class="ot-ts">'+
-   otT("STD",r.std,r.std?"":"no booking")+otT("OUT",r.out)+otT("OFF",r.off||null,r.off===0?"seen in the air":"")+otT("ON",r.on)+otT("IN",r.in)+otT("STA",r.sta)+
+   otT("STD",r.std,r.std?"":"no booking")+otT("OUT",r.out,otLeft(r)?"not seen":"")+otT("OFF",r.off||null,r.off===0?"seen in the air":"")+otT("ON",r.on)+otT("IN",r.in)+otT("STA",r.sta)+
    (dl!=null&&(r.out||dl>15)?'<span class="ot-t"><i>'+(r.out?"DEP":"NOT OUT")+"</i>"+otDelta(dl)+"</span>":"")+"</div></div>"}).join("")}
 function otLogUi(L){const el=$("#otLog");
  if(!L.length){el.innerHTML='<span class="empty">'+(!OT.loaded?"Loading…":OT.log.length?(OT.need?"No late flight without a delay reason ":"No finished flight ")+(OT.p===1?"today":"in this period")+(OT.q?" that matches":"")+".":"No finished flight yet. A flight shows here once it has landed and parked.")+"</span>";return}
@@ -2530,8 +2539,9 @@ const foWait=(k,h)=>OPS[k]&&OPS[k].err?foErr(k):'<p class="hint" style="margin:0
 function foOooiHtml(f,r){
  if(!r)return '<div class="fo-s"><h4>OOOI <small>UTC</small></h4>'+(opsV("ooo")?foErr("ooo")+'<p class="hint" style="margin:0">No times yet: the Worker picks a flight up within two minutes of it showing on the map.</p>':foWait("ooo"))+"</div>";
  const now=Date.now(),cell=(k,t,sch,alt)=>'<div class="'+(t?"":"no ")+(sch?"sch":"")+'"><span>'+k+"</span><b>"+(t?foZ(t):alt||"–")+"</b></div>";
- const dl=r.out?otLate(r.out,r.std):r.std&&now>r.std?otLate(now,r.std):null,eta=r.in?null:f.eta,al=r.in?otLate(r.in,r.sta):r.sta&&eta?otLate(eta,r.sta):null;
- const dep=!r.std?"no booking, so no STD":r.out?"off the gate "+foChip(dl):now>r.std?'<span class="'+(dl>15?"late":"")+'">still at the gate, '+foMin(dl)+"</span>":"STD in "+Math.max(1,Math.round((r.std-now)/6e4))+" min";
+ const dl=r.out?otLate(r.out,r.std):!otLeft(r)&&r.std&&now>r.std?otLate(now,r.std):null,eta=r.in?null:f.eta,al=r.in?otLate(r.in,r.sta):r.sta&&eta?otLate(eta,r.sta):null;
+ /* gone from the gate with no OUT (first seen in the air): when is not known, so no delay is made up for it */
+ const dep=!r.std?"no booking, so no STD":r.out?"off the gate "+foChip(dl):otLeft(r)?"off the gate, OUT not seen"+(r.off===0&&r.first?" (first seen in the air "+foZ(r.first)+")":""):now>r.std?'<span class="'+(dl>15?"late":"")+'">still at the gate, '+foMin(dl)+"</span>":"STD in "+Math.max(1,Math.round((r.std-now)/6e4))+" min";
  const arr=r.in?"at the gate "+foChip(al):eta?"ETA <b>"+foZ(eta)+"</b>"+(al!=null?" · "+foChip(al)+" expected":""):"–";
  const late=dl>15||al>15||r.reason,R=(opsV("ooo")||{}).reasons||[];
  return '<div class="fo-s"><h4>OOOI <small>UTC</small></h4>'+foErr("ooo")+'<div class="fo-t">'+cell("STD",r.std,1,"–")+cell("OUT",r.out)+cell("OFF",r.off||null,0,r.off===0?"air":"")+cell("ON",r.on)+cell("IN",r.in)+cell("STA",r.sta,1,"–")+"</div>"+
@@ -2575,7 +2585,7 @@ function foUi(){const box=$("#lvOps");if(!box)return;const f=FO.f;if(!f){box.inn
 /* the flight list: how late a flight is, beside its altitude */
 function foRows(){fwCamRows();const o=opsV("ooo");if(!o)return;const now=Date.now(),F=window.pmLive?window.pmLive.flights():[];
  document.querySelectorAll("#lvList [data-cs]").forEach(row=>{const cs=row.dataset.cs,r=(o.live||[]).find(x=>x.cs===cs&&!x.tomb);let t="";
-  if(r&&r.std&&r.off==null){const dl=r.out?otLate(r.out,r.std):now>r.std?otLate(now,r.std):null;if(dl>15)t="DEP +"+dl}
+  if(r&&r.std&&r.off==null){const dl=r.out?otLate(r.out,r.std):!otLeft(r)&&now>r.std?otLate(now,r.std):null;if(dl>15)t="DEP +"+dl}
   else if(r&&r.sta&&r.in==null){const f=F.find(x=>x.cs===cs),al=f&&f.eta?otLate(f.eta,r.sta):null;if(al>15)t="ARR +"+al}
   let s=row.querySelector(".fo-x");if(!t){if(s)s.remove();return}
   if(!s){s=document.createElement("span");s.className="fo-x late";(row.querySelector(".lv-al")||row).appendChild(s)}s.textContent=t})}
@@ -2689,10 +2699,18 @@ document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest
  if(d.cmclose!=null){if(CM.pane==="compose"&&cmDirty()){if(!confirm("Discard this message?"))return;reset();say("")}if(CM.pane==="set"&&SE.dirty){if(!confirm("Discard the changes to the From names and templates?"))return;SE.dirty=false;SE.tpl=null}cmPane("empty");return}
  if(d.ib){CM.pane="thread";CM.item="";cmUi();listUi();if(innerWidth<900)setTimeout(()=>$("#ibView").scrollIntoView({behavior:"smooth",block:"start"}),30);return}
  if(d.edit){CM.pane="compose";CM.item="";cmUi();return}});
+/* a flight's route by its callsign, from what the page already has: Flight Watch's map (empty until that page has been
+   opened), the shared live list (Home, Pilots), the OOOI watch list and the pilots' check-ins. Not known: null, and
+   {DEP} and {ARR} stay ___ */
+const acCs=v=>String(v||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
+function acRoute(cs){cs=acCs(cs);if(!cs)return null;
+ const F=[...(window.pmLive?window.pmLive.flights():[]),...((opsV("live")||{}).flights||[]),...((opsV("ooo")||{}).live||[]).filter(r=>!r.tomb).sort((a,b)=>(b.first||0)-(a.first||0))];
+ const f=F.find(x=>!x.sample&&acCs(x.cs)===cs&&(x.dep||x.arr))||(PL.ci||[]).map(c=>({cs:c.fl,dep:c.from,arr:c.to})).find(x=>acCs(x.cs)===cs&&(x.dep||x.arr));
+ return f?{dep:f.dep||"",arr:f.arr||""}:null}
 /* a template fills in the title and the message (Messages › From names and templates) */
 $("#acTpl").addEventListener("change",e=>{const t=SETV.tpl[+e.target.value];e.target.value="";if(!t)return;
  if($("#acBody").value.trim()&&$("#acBody").value.trim()!==tplFill(t.body,{}).trim()&&!confirm("Replace what you wrote with the "+t.title+" template?"))return;
- const to=toGet(),cs=to&&to.crew?to.cs:to&&to.cs||"",f=cs&&window.pmLive?window.pmLive.flights().find(x=>x.cs===cs):null;
+ const to=toGet(),cs=acCs(to&&to.cs),f=acRoute(cs);
  $("#acTitle").value=t.title;$("#acBody").value=tplFill(t.body,{cs,dep:f&&f.dep,arr:f&&f.arr});acPreview();tplCaret($("#acBody"))});
 PG_LOAD.comms=()=>{ibLoad();load();cmUi()};
 /* who accepted: looked at again while the page is open (not over a message being written) */
@@ -2748,7 +2766,7 @@ function hmUi(){if(pgNow!=="home")return;const P=pgHas,N=hmNeed(),v=k=>N.include
  /* what needs someone, the most urgent first */
  const A=[];
  al.slice().sort((a,b)=>(a.sev==="red"?0:1)-(b.sev==="red"?0:1)).forEach(a=>A.push({sev:a.sev,t:"<b>"+esc(a.cs)+"</b> "+esc(a.title),s:esc(a.detail),go:"fw:"+a.cs,l:"Flight Watch"}));
- if(P("fw"))live.filter(r=>r.std&&!r.out&&now-r.std>15*6e4).forEach(r=>A.push({sev:"amber",t:"<b>"+esc(r.cs)+"</b> still at the gate",s:Math.round((now-r.std)/6e4)+" min after STD "+otZ(r.std)+" · "+esc((r.dep||"?")+" → "+r.arr)+(r.reason?"":" · no delay reason yet"),go:"fw:"+r.cs,l:"Flight Watch"}));
+ if(P("fw"))live.filter(r=>r.std&&!otLeft(r)&&now-r.std>15*6e4).forEach(r=>A.push({sev:"amber",t:"<b>"+esc(r.cs)+"</b> still at the gate",s:Math.round((now-r.std)/6e4)+" min after STD "+otZ(r.std)+" · "+esc((r.dep||"?")+" → "+r.arr)+(r.reason?"":" · no delay reason yet"),go:"fw:"+r.cs,l:"Flight Watch"}));
  const plan=st&&st.plan,slog=(st&&st.log)||[],lead=(plan&&plan.lead)||30;
  if(st)F.forEach(f=>{const m=hmTtg(f,lv&&lv.apts);if(m==null||m<-5||m>Math.max(45,lead+15)||!f.arr)return;if(slog.some(x=>x.kind!=="dep"&&x.cs===f.cs&&x.arr===f.arr))return;
   const has=plan&&plan.apts&&(plan.apts[f.arr]||[]).length;

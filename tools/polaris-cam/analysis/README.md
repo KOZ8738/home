@@ -142,15 +142,17 @@ python tools/polaris-cam/analysis/batch_run.py stop --clear
 2. **告警轉通知**：Viewer 寫的 `batch\alerts\*.alert.json`（等 MSFS、視窗縮小、鎖定、恢復、熔斷、停批、找不到 UserCfg.opt）轉成 MIRAI 通知，處理過的搬到 `alerts\processed\`。
 3. **結果**：`batch\done\*.result.json` 成功則等 take 三檔穩定後跑第 1 層分析；失敗則讀 `failed_json` 與 `failure_kind`。
 
-`stop` 寫入 `batch\stop.flag`，Viewer 會在目前這段錄完後停止。
+`stop` 寫入 `batch\stop.flag`，Viewer 會在目前這段錄完後停止。`stop --clear` 刪掉它，並把熔斷的批次（與最新一批）的 `halted`、`consecutive_failures` 歸零（JSON 輸出的 `reset_batches`）。
 
 ### 失敗分類、自動重錄與熔斷（Python 端）
 
 - `failure_kind`（Viewer 0.3.12 Level 2 起寫在 `result.json` 與 `failed-*.json`；舊檔沒有時當成未知、照舊處理）存進 `state\<batch_id>.json` 的 job，通知與總表的原因前面會加中文分類，例如「MSFS 視窗縮小 [window_minimized]：…」。
 - **自動重錄一次**：第 1 次就失敗、而且原因不是工作本身（`sim_quit`、`bridge_gone`、`acquire_timeout`、`game_controlled`、`no_frames`、`window_minimized`、`session_locked`、`viewer_gone`）時，自動排第 2 次（`by: auto-watchdog`，同一個 label 只排一次）。`bad_job`、`frame_generation`、`addon_blocked`、`disk_low`、`cancelled`、`encoder`、`unknown` 與沒有分類的失敗從不自動重錄。`stop.flag` 在、或這批已熔斷時也不排。`--no-auto-retry` 關掉（`watch` 與 `process-once` 預設開）。
+- **非 Watch 批次自動重錄後會寫出 `start.flag`，由 Viewer 閒下來時自動接續錄完**：第 2 次的 `.ini` 進 `queue\` 之後原子寫入 `batch\start.flag`（`batch`），但 `stop.flag` 在、`start.flag` 已存在、或 Viewer 心跳是 `standby`（Watch 會自己取）時不寫。一批最後一段被自動重錄時，第 2 次不會留在 `queue\` 沒人錄。
 - **不再自動重錄**：第 2 次以後還失敗的 job 標成 `poisoned`，不會再自動排，等使用者用 MIRAI 回覆「過」或「重錄」。
-- **Python 熔斷**：`state` 的 `consecutive_failures` 遇到成功歸零、每段非取消的失敗加一；連續 3 段，或遇到 `disk_low`、`addon_blocked`、`frame_generation`（含 ChasePlane）就把這批標成 `halted`、不再自動重錄，並在 `batch\stop.flag` 還不存在時寫入（內容 `stop` 換行 `python_circuit_breaker`）。處理好之後刪掉 stop.flag（或 `stop --clear`）再開始；之後第一段成功時 `halted` 會解除。
-- `mirai_bridge.py batch-status` 多了 `halted`、`halted_reason`、`consecutive_failures`、`poisoned_labels`、`notifications`、`pending_notify_count`、`stop_flag`，每個 job 多了 `failure_kind`、`poisoned`、`notify_status`。
+- **MSFS 回來的退避不算**：`sim_quit`、`bridge_gone`、`acquire_timeout`、`game_controlled` 是 Viewer 等完 MSFS 後的退避（Viewer 自己數 6 次再熔斷），Python 不加進 `consecutive_failures`、不標 `poisoned`（仍最多自動重錄一次）。
+- **Python 熔斷**：`state` 的 `consecutive_failures` 遇到成功歸零、每段非取消（也不是上面四種 MSFS 分類）的失敗加一；連續 3 段，或遇到 `disk_low`、`addon_blocked`、`frame_generation`（含 ChasePlane）就把這批標成 `halted`、不再自動重錄，並在 `batch\stop.flag` 還不存在時寫入（內容 `stop` 換行 `python_circuit_breaker`）。處理好之後刪掉 stop.flag（或 `stop --clear`）再開始；stop.flag 不在之後處理下一段結果時 `halted` 解除、`consecutive_failures` 從 0 重算，要再連續 3 段失敗才會再熔斷。
+- `mirai_bridge.py batch-status` 多了 `halted`、`halted_reason`、`consecutive_failures`、`poisoned_labels`、`notifications`（另分 `jobs`／`batch`／`alerts`）、`pending_notify_count`、`stop_flag`，每個 job 多了 `failure_kind`、`poisoned`、`notify_status`（`latest` 的是該 label 所有 attempt 的工作通知，不含告警）。
 
 ### 看門狗（`batch\running\`）
 
@@ -159,7 +161,7 @@ Viewer 開錄時把 `queue\<job_id>.ini` 移到 `running\`，錄完再移到 `do
 - 第一次看到後先等 `running_grace_seconds`（預設 10 秒；`thresholds.ini [watch]`）。檔案移動不會改修改時間，所以「進 running 的時間」是看門狗第一次看到它的時間（記在 `batch\pending\<job_id>.running.json`）。
 - `done\<job_id>.result.json` 已經在：只把多留的 `.ini` 移到 `done\`。
 - 讀 `batch\viewer.heartbeat.json`（不存在、寫一半或格式不對都當成沒有心跳），用 Windows 的 `OpenProcess`＋`GetExitCodeProcess` 看 `pid` 還在不在（存取被拒算還在）。下面任一種**持續一整個 grace** 就收尾：沒有有效心跳或 `pid` 已結束；心跳是 `idle`、`halted`、`standby`；心跳不是 `idle`／`halted` 卻超過 `viewer_stale_seconds`（預設 60 秒）沒更新；心跳在錄別的 job（`active_job_id` 不是這個）。`starting`、`stopping` 只看心跳是否停住。
-- 不論心跳，一段在 `running\` 超過 `running_job_timeout_seconds`（預設 600 秒）也收尾。單段錄影比這長時請調大。
+- 一段在 `running\` 超過 `running_job_timeout_seconds`（預設 600 秒）也收尾；但心跳是新的、`pid` 還在、`state` 是 `recording` 而且 `active_job_id` 就是這段時，改用 `recording_job_timeout_seconds`（預設 3600 秒，0＝不放寬），長鏡頭不會錄到一半被切掉。
 - 收尾照 Viewer 的順序：先把 `running\<id>.ini` 移到 `done\`，再確認 `result.json` 還沒出現，才原子寫入 `ok: false`、`cancelled: false`、`failure_kind: "viewer_gone"`、`summary`「Viewer 已結束、當機或逾時失聯，遺留工作已由 Python 看門狗收尾。」的結果檔；同一輪接著照一般失敗處理（自動重錄一次、MIRAI 通知）。
 
 清單範例：
@@ -188,7 +190,7 @@ python tools/polaris-cam/analysis/smoke_batch.py summary
 - `submit` 讀 `%APPDATA%\Polaris Cam\polaris-cam.ini`（`--ini` 可換）的 `[motion]`：`start`、`end`、`target_mark`、從 `key1` 連續的 3 個以上 `keyN`，以及各自可有可無的 `_world`。**只讀**：以唯讀開檔，不改內容也不動修改時間；UTF-16LE（含 BOM）、UTF-8、CP950 都讀得懂。少了哪個點、關鍵點跳號或讀不懂，會用繁體中文列出要去 MSFS 補記哪一個，`queue\` 不留任何檔。
 - 5 段透過 `submit_batch()` 一次排入（全部 `skip_confirm_dialog=1`）：`01-line`（`path=marks`）、`02-orbit-frame`／`03-orbit-center`／`04-orbit-fixed`（`path=orbit`、`orbit_from=start`、`target=mark`）、`05-curve-catmull-keys`（`path=curve`、`curve=catmull`、`curve_look=keys`，帶全部關鍵點）。點都帶各自的 `_world`。`--seconds`、`--orbit-sweep` 有給才寫進工作檔，沒給就照 `polaris-cam.ini`。
 - 取景範本：`--export-template <out.json>` 把 ini 的取景匯出成範本（不排工作，不覆蓋已有的檔），`--init-template <out.json>` 產生空白範本，`--template <in.json>` 改從範本排 5 段（不讀 ini）。
-- `summary [--batch-id <id>]`（不給就用最新一批）把 `batch\done\*.result.json` 加上 take 的 `.json` 與已有的 `.report.json` 彙整成 `batch\reports\<batch_id>.summary.md`（人讀）與 `.summary.json`（機器讀，原子寫入）。每段一列：label／job_id、路徑與模式、錄影成功／失敗、`PASS`／`WARN`／`FAIL`（沒分析過寫「未分析」）、取景重現（一致／不一致／不適用／未驗證／失敗未產檔）、原因摘要、檔名、通知狀態（`已送達`：這段的 MIRAI 通知都送出了；`通知未送達`：還在 `batch\mirai\outbox\` 等 MIRAI；`未產生通知`）。表格上方有一行「通知未送達（N 則待 MIRAI 上線補送）」。`.summary.json` 每列有 `notify_status`、`failure_kind`，整份有 `notifications`（`total`、`delivered`、`pending`）。沒開 `watch` 也能跑。通知狀態是寫表當下的狀態：`watch` 每輪、MIRAI 標記送達（`mark-notified`）時會更新還有未送達通知的近 7 天總表；也可以再跑一次 `summary`。
+- `summary [--batch-id <id>]`（不給就用最新一批）把 `batch\done\*.result.json` 加上 take 的 `.json` 與已有的 `.report.json` 彙整成 `batch\reports\<batch_id>.summary.md`（人讀）與 `.summary.json`（機器讀，原子寫入）。每段一列：label／job_id、路徑與模式、錄影成功／失敗、`PASS`／`WARN`／`FAIL`（沒分析過寫「未分析」）、取景重現（一致／不一致／不適用／未驗證／失敗未產檔）、原因摘要、檔名、通知狀態（這個 label 所有 attempt 的工作通知，不含系統告警；`已送達`：都送出了；`通知未送達`：還有在 `batch\mirai\outbox\` 等 MIRAI 的；`未產生通知`）。表格上方有一行「通知未送達（N 則待 MIRAI 上線補送）：工作通知…；批次完成通知…；系統告警…」，工作通知與系統告警分開算。`.summary.json` 每列有 `notify_status`、`failure_kind`，整份有 `notifications`（`total`、`delivered`、`pending`，另分 `jobs`、`batch`、`alerts`）。沒開 `watch` 也能跑。通知狀態是寫表當下的狀態：`watch` 每輪、MIRAI 標記送達（`mark-notified`）時會更新還有未送達通知的近 7 天總表；也可以再跑一次 `summary`。
 - 開著 `batch_run.py watch`（或跑 `process-once`）時，一批全部出結果就自動寫這份總表，`batch_complete` 通知多附 `summary_md`、`summary_json`、`summary_text`。
 - `batch_run.py smoke`、`batch_run.py summary` 與上面兩個指令相同。最短步驟見 [`ONE_CLICK_BATCH_GUIDE.txt`](ONE_CLICK_BATCH_GUIDE.txt)。
 
@@ -204,7 +206,7 @@ python tools/polaris-cam/analysis/mirai_bridge.py decide --job-id <id> --decisio
 
 分析完成或失敗會寫 `batch\mirai\outbox\*.notify.json`。`decide` 接受 `pass`／`過`／`通過` 與 `rerecord`／`重錄`；重錄會把 `attempt+1` 的新 job 寫進 `queue\`，重複呼叫保持冪等。
 
-Viewer 的告警也會變成 outbox 裡的 `alert-<時間>-<序號>.notify.json`（格式與 HOMEAI `cam-notify.js` 相容，見 [`MIRAI_CONTRACT.md`](MIRAI_CONTRACT.md)）。MIRAI 沒開時通知一直留在 outbox（`notified: false`），不會遺失；總表與 `batch-status` 顯示「通知未送達」，MIRAI 上線後自動補送。
+Viewer 的告警也會變成 outbox 裡的 `alert-<時間>-<序號>.notify.json`（格式與 HOMEAI `cam-notify.js` 相容，見 [`MIRAI_CONTRACT.md`](MIRAI_CONTRACT.md)）：一律是 `event: "batch_complete"`、`job_id: null` 的系統告警，原本的 job 留在 `alert_job_id`，`summary` 寫明是哪一段，例如「【MSFS 視窗縮小暫停】「01-a」job …：MSFS 的視窗被最小化…」。MIRAI 沒開時通知一直留在 outbox（`notified: false`），不會遺失；總表與 `batch-status` 顯示「通知未送達」，MIRAI 上線後自動補送。
 
 ## 測試
 

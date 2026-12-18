@@ -74,6 +74,7 @@ DEFAULTS = {
         "running_grace_seconds": 10.0,
         "viewer_stale_seconds": 60.0,
         "running_job_timeout_seconds": 600.0,
+        "recording_job_timeout_seconds": 3600.0,
     },
 }
 
@@ -104,6 +105,7 @@ _FLOAT_KEYS = {
     "running_grace_seconds",
     "viewer_stale_seconds",
     "running_job_timeout_seconds",
+    "recording_job_timeout_seconds",
 }
 _INT_KEYS = {
     "latency_warn_pictures",

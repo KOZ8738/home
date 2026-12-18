@@ -144,6 +144,11 @@ RECOVERABLE_FAILURE_KINDS = frozenset(
 NEVER_RETRY_FAILURE_KINDS = frozenset({"bad_job", "frame_generation", "addon_blocked", "disk_low", "cancelled", "encoder", "unknown"})
 # Stop the batch at once: nothing after this one would record either.
 HALT_FAILURE_KINDS = frozenset({"disk_low", "addon_blocked", "frame_generation"})
+# MSFS gone or at its main menu: the Viewer waits for MSFS and backs off
+# without counting the first job after (motion_batch.hpp MsfsReturn, up to 6
+# times, then it counts and halts by itself). The Python breaker leaves these
+# to it: they neither count towards consecutive_failures nor poison a job.
+MSFS_RETRY_EXEMPT_KINDS = frozenset({"sim_quit", "bridge_gone", "acquire_timeout", "game_controlled"})
 CONSECUTIVE_FAILURE_LIMIT = 3
 AUTO_RETRY_BY = "auto-watchdog"
 AUTO_RETRY_LIMIT = 1
@@ -181,6 +186,7 @@ def batch_dirs(motion_dir: str | Path | None = None) -> dict[str, Path]:
         "outbox": root / "mirai" / "outbox",
         "decisions": root / "decisions",
         "stop": root / "stop.flag",
+        "start": root / "start.flag",
         "submit_lock": root / "state" / "_submit.lock",
     }
 
@@ -693,13 +699,37 @@ def submit_batch(
     }
 
 
+def _clear_breaker(state: dict) -> None:
+    """A person dealt with the halt (stop.flag is gone): count from nothing."""
+    state["halted"] = False
+    state["consecutive_failures"] = 0
+    state["halted_cleared_at"] = now_iso()
+
+
 def set_stop_flag(motion_dir: str | Path | None = None, *, clear: bool = False) -> dict:
     dirs = ensure_batch_dirs(motion_dir)
     flag = dirs["stop"]
     if clear:
         if flag.exists():
             flag.unlink()
-        return {"ok": True, "stopped": False, "stop_flag": str(flag.resolve()), "cleared": True}
+        # The newest batch, and any other the Python breaker halted, record
+        # again from a count of nothing.
+        reset = []
+        for number, listed in enumerate(list_states(dirs)):
+            if not (listed.get("halted") or (number == 0 and int(listed.get("consecutive_failures") or 0))):
+                continue
+            batch_id = str(listed["batch_id"])
+            try:
+                with batch_lock(dirs, batch_id, timeout=WATCHDOG_LOCK_TIMEOUT):
+                    state = load_state(dirs, batch_id)
+                    if state is None:
+                        continue
+                    _clear_breaker(state)
+                    save_state(dirs, state)
+            except (LockError, BatchError):
+                continue
+            reset.append(batch_id)
+        return {"ok": True, "stopped": False, "stop_flag": str(flag.resolve()), "cleared": True, "reset_batches": reset}
     atomic_write_text(flag, "stop\r\n")
     return {"ok": True, "stopped": True, "stop_flag": str(flag.resolve()), "cleared": False}
 
@@ -975,6 +1005,7 @@ def _watch_limits(config_path: str | Path | None) -> dict:
         "running_grace_seconds": max(0.0, float(watch.get("running_grace_seconds", 10.0))),
         "viewer_stale_seconds": max(0.0, float(watch.get("viewer_stale_seconds", 60.0))),
         "running_job_timeout_seconds": max(0.0, float(watch.get("running_job_timeout_seconds", 600.0))),
+        "recording_job_timeout_seconds": max(0.0, float(watch.get("recording_job_timeout_seconds", 3600.0))),
     }
 
 
@@ -1028,25 +1059,55 @@ def _fail_fields(
     }
 
 
+def _viewer_standing_by(dirs: dict[str, Path]) -> bool:
+    """The Viewer is in Watch, waiting for the queue (a live pid that says standby)."""
+    heartbeat = read_heartbeat(dirs)
+    if heartbeat is None or str(heartbeat.get("state") or "").strip().lower() != "standby":
+        return False
+    return lock_mod._pid_alive(int(heartbeat["pid"]))
+
+
+def request_viewer_batch(dirs: dict[str, Path]) -> bool:
+    """After an automatic retry is queued: batch\\start.flag (``batch``), so a
+    Viewer whose batch ends before the retry is in the queue (a batch that is
+    not Watch ends a second after its queue is empty) starts another as soon
+    as it is idle. Not when stop.flag or start.flag is there, or the Viewer
+    stands by in Watch (it takes the queue by itself). True when written."""
+    if dirs["stop"].exists() or dirs["start"].exists() or _viewer_standing_by(dirs):
+        return False
+    atomic_write_text(dirs["start"], "batch\r\n")
+    return True
+
+
 def _apply_breaker(dirs: dict[str, Path], state: dict, job: dict, result: dict, fields: dict) -> list[str]:
     """The Python breaker over one processed result (under the batch's lock).
 
     An ok take resets ``consecutive_failures``; a failure that is not a
-    cancel adds one. A failed attempt 2 or later is ``poisoned``: never
-    retried by itself again. Three failures in a row, or disk_low /
+    cancel adds one, except MSFS_RETRY_EXEMPT_KINDS (the Viewer's backoff
+    after MSFS comes back; it counts them itself). A failed attempt 2 or
+    later (not of those kinds) is ``poisoned``: never retried by itself
+    again. A halted batch whose stop.flag a person cleared counts from
+    nothing again. Three failures in a row, or disk_low /
     addon_blocked / frame_generation (or ChasePlane), halt the batch: no more
     automatic retries, and batch\\stop.flag (``python_circuit_breaker``) when
     there is none yet. Returns what to add to the notification."""
     notes: list[str] = []
+    if state.get("halted") and not dirs["stop"].exists():
+        # A person cleared stop.flag (by hand or `stop --clear`) and the batch
+        # records again: three more in a row, not one, halt it again.
+        _clear_breaker(state)
     if fields.get("status") != "failed":
         state["consecutive_failures"] = 0
-        # A person cleared stop.flag and the batch records again.
-        if state.get("halted") and not dirs["stop"].exists():
-            state["halted"] = False
-            state["halted_cleared_at"] = now_iso()
         return notes
     kind = fields.get("failure_kind")
     if result.get("cancelled") or kind == "cancelled":
+        return notes
+    if kind in MSFS_RETRY_EXEMPT_KINDS and not fields.get("chaseplane_blocked"):
+        # The Viewer's own MsfsReturn backoff counts these (after 6 tries):
+        # no count, not poisoned, still at most one automatic retry.
+        attempt = int(job.get("attempt") or 1)
+        if attempt >= 2:
+            notes.append("第 %d 次仍失敗（MSFS 回來時的等待，不計入熔斷），不再自動重錄" % attempt)
         return notes
     count = int(state.get("consecutive_failures") or 0) + 1
     state["consecutive_failures"] = count
@@ -1159,6 +1220,9 @@ def _commit_job_result(
             else:
                 job["auto_retry_job_id"] = queued["new_job_id"]
                 log("%s  自動重錄：%s" % (job_id, queued["new_job_id"]))
+                if request_viewer_batch(dirs):
+                    job["auto_retry_start_flag"] = True
+                    log("%s  已寫 start.flag，Viewer 閒下來會接著錄 %s" % (job_id, queued["new_job_id"]))
         complete = None
         if batch_has_all_results(state):
             complete = write_batch_complete_notify(dirs, state)
@@ -1617,6 +1681,16 @@ def viewer_not_on_job(heartbeat: dict | None, alive: bool, job_id: str, now: flo
     return None
 
 
+def viewer_recording(heartbeat: dict | None, alive: bool, job_id: str, now: float, stale_seconds: float) -> bool:
+    """The heartbeat says, fresh and from a live pid, that it records job_id."""
+    if heartbeat is None or not alive:
+        return False
+    if str(heartbeat.get("state") or "").strip().lower() != "recording" or heartbeat.get("active_job_id") != job_id:
+        return False
+    updated = iso_epoch(heartbeat.get("updated_at"))
+    return updated is not None and now - updated <= stale_seconds
+
+
 def running_track_path(dirs: dict[str, Path], job_id: str) -> Path:
     return dirs["pending"] / ("%s.running.json" % assert_safe_id(job_id, "job_id"))
 
@@ -1712,8 +1786,13 @@ def _reap_one(
             log("%s  running 裡多留的 .ini 已移到 done（結果已在）" % job_id)
             return "moved"
         reason = None
-        if age >= float(limits["running_job_timeout_seconds"]):
-            reason = "在 running 超過 %d 秒" % int(limits["running_job_timeout_seconds"])
+        timeout = float(limits["running_job_timeout_seconds"])
+        if viewer_recording(heartbeat, alive, job_id, now, float(limits["viewer_stale_seconds"])):
+            # The Viewer says, fresh, that it records this very job: a long
+            # take (up to 1800 pictures, each confirmed) is given longer.
+            timeout = max(timeout, float(limits.get("recording_job_timeout_seconds", 3600.0)))
+        if age >= timeout:
+            reason = "在 running 超過 %d 秒" % int(timeout)
         else:
             suspect = viewer_not_on_job(heartbeat, alive, job_id, now, float(limits["viewer_stale_seconds"]))
             if suspect:

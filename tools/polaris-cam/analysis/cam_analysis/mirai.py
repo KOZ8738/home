@@ -53,18 +53,11 @@ SYSTEM_ALERT_BATCH = "system-alert"
 # writes .tmp and renames, so a bad one this old will not get better).
 ALERT_BAD_AFTER_SECONDS = 60.0
 ALERT_LOCK_TIMEOUT = 2.0
-# About one job that is waiting: take_failed with that job and these words.
-ALERT_TAKE_LABELS = {
-    "waiting_msfs": "⏳ 等待 MSFS 回來",
-    "paused_minimized": "⚠️ MSFS 視窗縮小暫停",
-    "paused_locked": "🔒 Windows 鎖定暫停",
-    "halted": "🛑 批次已熔斷",
-    "batch_stopped": "⏹️ 批次已停止",
-}
-# About the batch (no job, or resumed / usercfg_missing): batch_complete with
-# the summary after these words.
+# Every alert is a system alert: event batch_complete, job_id null (so
+# cam-notify.js never files it as the job's own message). The job it was
+# about stays in alert_job_id and in the summary's words, after these.
 ALERT_PREFIX = {
-    "waiting_msfs": "【等待 MSFS】",
+    "waiting_msfs": "【等待 MSFS 回來】",
     "paused_minimized": "【MSFS 視窗縮小暫停】",
     "paused_locked": "【Windows 鎖定暫停】",
     "resumed": "【已恢復續錄】",
@@ -72,8 +65,26 @@ ALERT_PREFIX = {
     "batch_stopped": "【批次已停止】",
     "usercfg_missing": "【未找到 UserCfg.opt】",
 }
-ALERT_VERDICT = {"resumed": "PASS", "usercfg_missing": "WARN", "halted": "FAIL", "batch_stopped": "FAIL"}
-ALERT_BATCH_ONLY = {"resumed", "usercfg_missing"}
+# When the Viewer sent no message: what happened, in a few words.
+ALERT_DEFAULT_TEXT = {
+    "waiting_msfs": "MSFS 不在或還沒準備好，Viewer 等它回來再續錄",
+    "paused_minimized": "MSFS 的視窗被最小化，Viewer 暫停等它還原",
+    "paused_locked": "Windows 鎖定中，Viewer 暫停等解鎖",
+    "resumed": "Viewer 已恢復續錄",
+    "halted": "連續失敗，批次已熔斷（batch\\stop.flag）",
+    "batch_stopped": "批次已停止",
+    "usercfg_missing": "找不到 MSFS 的 UserCfg.opt",
+}
+ALERT_VERDICT = {
+    "waiting_msfs": "WARN",
+    "paused_minimized": "WARN",
+    "paused_locked": "WARN",
+    "resumed": "PASS",
+    "usercfg_missing": "WARN",
+    "halted": "FAIL",
+    "batch_stopped": "FAIL",
+}
+ALERT_LABEL_MAX = 80
 
 
 def normalize_decision(raw: str) -> str:
@@ -319,38 +330,97 @@ def is_alert_notify(data: dict) -> bool:
     return data.get("source") == ALERT_SOURCE or bool(data.get("alert_id"))
 
 
+# The kinds of notification a batch has: the jobs' own (take_ready /
+# take_failed, job_id set), the batch's completion, and the Viewer's alerts.
+NOTIFY_KINDS = ("jobs", "batch", "alerts")
+
+
+def _empty_counts() -> dict:
+    return {"total": 0, "delivered": 0, "pending": 0}
+
+
+def notify_kind_of(data: dict) -> str:
+    if is_alert_notify(data):
+        return "alerts"
+    job_id = data.get("job_id")
+    return "jobs" if isinstance(job_id, str) and job_id else "batch"
+
+
 def notify_index(dirs: dict) -> dict:
-    """The outbox at a glance: by job_id, whether each of its notifications
-    was sent; by batch_id, how many there are and how many still wait."""
-    by_job: dict[str, list[bool]] = {}
+    """The outbox at a glance. by_job: a job's own notifications (an alert's
+    alert_job_id is not one), each sent or not; by_label: the same for every
+    attempt of a label in a batch; by_batch: how many there are, how many
+    still wait, overall and for each of NOTIFY_KINDS."""
+    by_job: dict[str, dict[str, bool]] = {}
+    by_label: dict[tuple[str, str], dict[str, bool]] = {}
     by_batch: dict[str, dict] = {}
-    for _path, data in iter_outbox(dirs):
+    for path, data in iter_outbox(dirs):
         sent = data.get("notified") is True
-        job_id = data.get("job_id") or data.get("alert_job_id")
-        if isinstance(job_id, str) and job_id:
-            by_job.setdefault(job_id, []).append(sent)
-        batch_id = data.get("batch_id")
-        if isinstance(batch_id, str) and batch_id:
-            bucket = by_batch.setdefault(batch_id, {"total": 0, "delivered": 0, "pending": 0})
-            bucket["total"] += 1
-            bucket["delivered" if sent else "pending"] += 1
-    return {"by_job": by_job, "by_batch": by_batch}
+        key = path.name
+        kind = notify_kind_of(data)
+        batch_id = data.get("batch_id") if isinstance(data.get("batch_id"), str) else ""
+        if kind == "jobs":
+            by_job.setdefault(data["job_id"], {})[key] = sent
+            label = data.get("label")
+            if batch_id and isinstance(label, str) and label:
+                by_label.setdefault((batch_id, label), {})[key] = sent
+        if batch_id:
+            bucket = by_batch.setdefault(batch_id, dict(_empty_counts(), **{name: _empty_counts() for name in NOTIFY_KINDS}))
+            for counts in (bucket, bucket[kind]):
+                counts["total"] += 1
+                counts["delivered" if sent else "pending"] += 1
+    return {"by_job": by_job, "by_label": by_label, "by_batch": by_batch}
 
 
-def notify_status_of(index: dict, job_id: str | None) -> str:
-    flags = (index.get("by_job") or {}).get(str(job_id or "")) or []
+def _status_of(flags) -> str:
+    flags = list(flags)
     if not flags:
         return NOTIFY_NONE
     return NOTIFY_DELIVERED if all(flags) else NOTIFY_PENDING
 
 
+def notify_status_of(index: dict, job_id: str | None) -> str:
+    """One job's own notifications (alerts not counted)."""
+    return _status_of(((index.get("by_job") or {}).get(str(job_id or "")) or {}).values())
+
+
+def notify_status_of_label(index: dict, batch_id: str | None, label: str | None, job_ids=()) -> str:
+    """Every attempt of a label: the notifications of each job_id given (all
+    of the label's jobs) and any in the outbox with that batch and label.
+    Alerts are not counted."""
+    seen: dict[str, bool] = {}
+    if batch_id and label:
+        seen.update((index.get("by_label") or {}).get((str(batch_id), str(label))) or {})
+    by_job = index.get("by_job") or {}
+    for job_id in job_ids:
+        seen.update(by_job.get(str(job_id or "")) or {})
+    return _status_of(seen.values())
+
+
 def notify_counts_of(index: dict, batch_id: str | None) -> dict:
+    """All of a batch's notifications: total, delivered, pending."""
     bucket = (index.get("by_batch") or {}).get(str(batch_id or "")) or {}
-    return {
-        "total": int(bucket.get("total") or 0),
-        "delivered": int(bucket.get("delivered") or 0),
-        "pending": int(bucket.get("pending") or 0),
-    }
+    return {key: int(bucket.get(key) or 0) for key in ("total", "delivered", "pending")}
+
+
+def notify_breakdown_of(index: dict, batch_id: str | None) -> dict:
+    """notify_counts_of, and the same for each of NOTIFY_KINDS (jobs: the
+    takes' own; batch: its completion; alerts: the Viewer's system alerts)."""
+    bucket = (index.get("by_batch") or {}).get(str(batch_id or "")) or {}
+    result = notify_counts_of(index, batch_id)
+    for name in NOTIFY_KINDS:
+        part = bucket.get(name) or {}
+        result[name] = {key: int(part.get(key) or 0) for key in ("total", "delivered", "pending")}
+    return result
+
+
+def label_job_ids(state: dict | None) -> dict[str, list[str]]:
+    """Each label's job_ids, every attempt, from a batch's state."""
+    groups: dict[str, list[str]] = {}
+    for job_id, job in ((state or {}).get("jobs") or {}).items():
+        label = str(job.get("label") or job.get("job_id") or job_id)
+        groups.setdefault(label, []).append(str(job.get("job_id") or job_id))
+    return groups
 
 
 def _public_job(job: dict) -> dict:
@@ -392,17 +462,22 @@ def batch_status(
             raise BatchError("尚無批次狀態")
         state = states[0]
     index = notify_index(dirs)
+    groups = label_job_ids(state)
 
-    def public(job: dict) -> dict:
+    def public(job: dict, *, every_attempt: bool = False) -> dict:
         row = _public_job(job)
-        row["notify_status"] = notify_status_of(index, row.get("job_id"))
+        if every_attempt:
+            label = str(job.get("label") or job.get("job_id") or "")
+            row["notify_status"] = notify_status_of_label(index, state.get("batch_id"), label, groups.get(label) or [row.get("job_id")])
+        else:
+            row["notify_status"] = notify_status_of(index, row.get("job_id"))
         return row
 
     jobs = [public(job) for job in (state.get("jobs") or {}).values()]
     jobs.sort(key=lambda item: (item.get("label") or "", int(item.get("attempt") or 0), item.get("job_id") or ""))
     latest = []
     for job in latest_jobs(state):
-        latest.append(public(job))
+        latest.append(public(job, every_attempt=True))
     latest.sort(key=lambda item: (item.get("label") or "", item.get("job_id") or ""))
     counts = {"queued": 0, "done_analyzed": 0, "failed": 0, "passed": 0, "rerecord_requested": 0, "cancelled": 0}
     for job in latest:
@@ -423,7 +498,7 @@ def batch_status(
         "halted_reason": state.get("halted_reason"),
         "consecutive_failures": int(state.get("consecutive_failures") or 0),
         "poisoned_labels": list(state.get("poisoned_labels") or []),
-        "notifications": notify_counts_of(index, state.get("batch_id")),
+        "notifications": notify_breakdown_of(index, state.get("batch_id")),
         "pending_notify_count": notify_counts_of(index, state.get("batch_id"))["pending"],
         "stop_flag": dirs["stop"].exists(),
     }
@@ -613,17 +688,18 @@ def _safe_or_none(value, what: str, limit: int) -> str | None:
     return text if len(text) <= limit else None
 
 
-def _alert_attempt(dirs: dict, batch_id: str | None, job_id: str) -> int:
-    """The waiting job's attempt from its batch's state; 1 when unknown."""
-    state = load_state(dirs, batch_id) if batch_id else None
-    if state is None:
-        state, _job = find_job_record(dirs, job_id)
-    job = ((state or {}).get("jobs") or {}).get(job_id) or {}
+def _alert_job_label(dirs: dict, batch_id: str | None, job_id: str) -> str | None:
+    """The label of the job an alert is about, from its batch's state; None
+    when unknown."""
     try:
-        attempt = int(job.get("attempt") or 1)
-    except (TypeError, ValueError):
-        attempt = 1
-    return attempt if 0 < attempt < 1000 else 1
+        state = load_state(dirs, batch_id) if batch_id else None
+        if state is None:
+            state, _job = find_job_record(dirs, job_id)
+    except (BatchError, OSError):
+        return None
+    job = ((state or {}).get("jobs") or {}).get(job_id) or {}
+    label = _one_line(job.get("label") or "")
+    return label[:ALERT_LABEL_MAX] if label else None
 
 
 def alert_notification(dirs: dict, alert: dict) -> tuple[str, dict]:
@@ -669,26 +745,23 @@ def alert_notification(dirs: dict, alert: dict) -> tuple[str, dict]:
         "alert_job_id": job_id,
         "failure_kind": failure_kind,
     }
-    if job_id and kind in ALERT_TAKE_LABELS and kind not in ALERT_BATCH_ONLY:
-        payload.update(
-            {
-                "event": "take_failed",
-                "job_id": job_id,
-                "label": ALERT_TAKE_LABELS[kind],
-                "attempt": _alert_attempt(dirs, batch_id, job_id),
-                "verdict": "FAIL",
-                "summary": message or "%s（%s）" % (ALERT_TAKE_LABELS[kind], failure_kind_label(failure_kind) or kind),
-            }
-        )
-    else:
-        prefix = ALERT_PREFIX.get(kind, "【Polaris Cam 告警：%s】" % kind)
-        payload.update(
-            {
-                "event": "batch_complete",
-                "verdict": ALERT_VERDICT.get(kind, "WARN"),
-                "summary": prefix + (message or failure_kind_label(failure_kind) or kind),
-            }
-        )
+    prefix = ALERT_PREFIX.get(kind, "【Polaris Cam 告警：%s】" % kind)
+    about = ""
+    if job_id:
+        label = _alert_job_label(dirs, batch_id, job_id)
+        payload["alert_job_label"] = label
+        about = "「%s」job %s：" % (label, job_id) if label else "job %s：" % job_id
+    text = message or ALERT_DEFAULT_TEXT.get(kind) or failure_kind_label(failure_kind) or kind
+    kind_word = failure_kind_label(failure_kind)
+    if kind_word and kind_word not in text:
+        text = "%s（%s）" % (text, kind_word)
+    payload.update(
+        {
+            "event": "batch_complete",
+            "verdict": ALERT_VERDICT.get(kind, "WARN"),
+            "summary": prefix + about + text,
+        }
+    )
     return "%s.notify.json" % stem, payload
 
 

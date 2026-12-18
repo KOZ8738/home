@@ -385,8 +385,14 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   看門狗：Cam 被關掉、當掉或失聯而留在 batch\running 的工作，收尾成失敗（viewer_gone）；
   MSFS／視窗／鎖定／Cam 失聯這類「不是工作本身」的第 1 次失敗自動重錄一次（不要就加 --no-auto-retry），
   第 2 次還失敗就不再自動重錄；連續 3 段失敗或磁碟不足、ChasePlane、畫格生成時也寫 batch\stop.flag 停批。
+  非 Watch 批次自動重錄後會寫出 batch\start.flag，由 Cam 閒下來時自動接續錄完
+  （stop.flag 在、已有 start.flag、或 Cam 正在 Watch 待命時不寫）。
+  MSFS 回來後那幾次退避（sim_quit、bridge_gone、acquire_timeout、game_controlled）由 Cam 自己計數，
+  watch 不把它們算進「連續 3 段失敗」；刪掉 stop.flag（或 batch_run.py stop --clear）後失敗次數從 0 重算。
+  一段在 batch\running 超過 600 秒會被收尾，但 Cam 心跳正常、正在錄這一段時放寬到 3600 秒。
 - MIRAI 沒開時通知不會遺失：留在 batch\mirai\outbox（notified 是 false），總表的「通知狀態」顯示「通知未送達」，
-  MIRAI 上線後自動補送。
+  MIRAI 上線後自動補送。總表每一列只算那個鏡頭每次錄影的工作通知；Cam 的告警是另外的「系統告警」，
+  表格上方分開列出。
 - taxi-cam.exe 要常駐（見「一、第一次使用」第 3 步，不要用 --background），MSFS 關掉重開後 Cam 才等得到它回來。
 - 一鍵 5 段測試：原始碼的 tools/polaris-cam/analysis/smoke_batch.py 會用你在 MSFS 記下的起點、終點、目標點、
   曲線關鍵點，一次排好 5 段（直線、繞圈 frame／center／fixed、曲線），錄完產生總表

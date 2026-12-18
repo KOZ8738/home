@@ -68,6 +68,8 @@ def _print(payload: dict, as_json: bool) -> None:
     if command == "stop":
         if payload.get("cleared"):
             print("已清除 %s" % payload.get("stop_flag"))
+            if payload.get("reset_batches"):
+                print("熔斷計數已歸零：%s" % "、".join(payload["reset_batches"]))
         else:
             print("已寫入 %s" % payload.get("stop_flag"))
         return

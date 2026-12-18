@@ -290,15 +290,21 @@ it (read only, UTF-16 with a BOM, UTF-8 or CP950), else the default. MIRAI's `ca
 
 `analysis/batch_run.py watch` (and `process-once`) is the other half of an unattended batch. Every pass it wraps up a
 job a closed, crashed or silent window left in `batch\running\` (no heartbeat or its `pid` gone; `idle`, `halted` or
-`standby`; a heartbeat not updated for 60 s; recording another job, each for a whole 10 s; or 600 s in `running\`): the
-`.ini` goes to `done\` first and, unless a result came meanwhile, a result with `failure_kind` `viewer_gone` is written.
-It records a first attempt again once by itself when it failed for something other than the job (`sim_quit`,
-`bridge_gone`, `acquire_timeout`, `game_controlled`, `no_frames`, `window_minimized`, `session_locked`, `viewer_gone`;
-never while `stop.flag` is there, after a halt, or with `--no-auto-retry`); an attempt 2 that fails again is `poisoned`
-and left to a person. 3 failures in a row, or `disk_low`, `addon_blocked` or `frame_generation`, halt the batch on the
-Python side too (`stop.flag` with `python_circuit_breaker` when there is none). The window's alerts become MIRAI
-notifications in `batch\mirai\outbox\`; every notification stays there (`notified: false`) while MIRAI is offline
-and is sent when it is back, and the summary table and `mirai_bridge.py batch-status` say 通知未送達 until then
+`standby`; a heartbeat not updated for 60 s; recording another job, each for a whole 10 s; or 600 s in `running\`,
+3600 s while a fresh heartbeat of a live window says it records that very job): the `.ini` goes to `done\` first and,
+unless a result came meanwhile, a result with `failure_kind` `viewer_gone` is written. It records a first attempt
+again once by itself when it failed for something other than the job (`sim_quit`, `bridge_gone`, `acquire_timeout`,
+`game_controlled`, `no_frames`, `window_minimized`, `session_locked`, `viewer_gone`; never while `stop.flag` is there,
+after a halt, or with `--no-auto-retry`), and then writes `batch\start.flag` (`batch`) so an idle window records it
+(not while `stop.flag` or a `start.flag` is there, nor for a window standing by in Watch); an attempt 2 that fails
+again is `poisoned` and left to a person. 3 failures in a row, or `disk_low`, `addon_blocked` or `frame_generation`,
+halt the batch on the Python side too (`stop.flag` with `python_circuit_breaker` when there is none); `sim_quit`,
+`bridge_gone`, `acquire_timeout` and `game_controlled` are the window's own back-off once MSFS is back and neither
+count nor poison there. Once `stop.flag` is gone (or `batch_run.py stop --clear`) the count starts again from 0. The
+window's alerts become MIRAI notifications in `batch\mirai\outbox\`, each a system alert (`batch_complete`,
+`job_id` null, the job named in its text and in `alert_job_id`); every notification stays there (`notified: false`)
+while MIRAI is offline and is sent when it is back, and the summary table (each label's own notifications over every
+attempt; system alerts counted apart above it) and `mirai_bridge.py batch-status` say 通知未送達 until then
 (`analysis/README.md`). A take whose aircraft is more than 2 m from where its views were marked
 (`marks.start_world_off_m` / `end_world_off_m`) is WARN, more than 20 m FAIL.
 
@@ -434,10 +440,11 @@ four bytes of the old message): the window never reads half of one and half of t
   it halts with `stop.flag` after 3 failures in a row or at once for the disk, an add-on, Frame Generation or a result
   not stored; `batch\alerts\*.alert.json` say what needs someone. Level 2, round three (Python only):
   `batch_run.py watch` wraps up a job the window left in `running\` (`viewer_gone`), records a failed first attempt
-  once more when it was not the job's fault, marks an attempt 2 that fails again `poisoned`, halts after 3 failures in
-  a row, turns alerts into MIRAI notifications, and the summary table says whether each notification was sent; the
-  analysis checks the aircraft against where the views were marked (2 m WARN, 20 m FAIL); the Python tools follow
-  `[motion] output_dir`.
+  once more when it was not the job's fault (and writes `start.flag` so an idle window records it), marks an attempt 2
+  that fails again `poisoned`, halts after 3 failures in a row (not counting the window's own back-off once MSFS is
+  back), turns alerts into MIRAI system alerts, and the summary table says whether each label's notifications were
+  sent; the analysis checks the aircraft against where the views were marked (2 m WARN, 20 m FAIL); the Python tools
+  follow `[motion] output_dir`.
 - 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
   given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
   system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.

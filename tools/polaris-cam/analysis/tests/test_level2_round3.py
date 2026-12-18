@@ -31,13 +31,14 @@ from cam_analysis.batch import (  # noqa: E402
     ensure_batch_dirs,
     load_state,
     reap_stale_running,
+    request_viewer_batch,
     resolve_motion_dir,
     submit_batch,
     summarize_failed,
     watch_batch,
 )
 from cam_analysis.config import load_thresholds, output_dir_folder  # noqa: E402
-from cam_analysis.mirai import batch_status, ingest_alerts, list_pending, mark_notified  # noqa: E402
+from cam_analysis.mirai import batch_status, ingest_alerts, list_pending, mark_notified, notify_status_of_label  # noqa: E402
 from cam_analysis.metrics import world_offsets  # noqa: E402
 from cam_analysis.pipeline import analyze_take  # noqa: E402
 from cam_analysis.smoke import summarize_batch  # noqa: E402
@@ -190,18 +191,43 @@ class WatchdogTest(unittest.TestCase):
             self.assertEqual(self.reap(t0 + 22)["reaped"], 1)
         self.assert_reaped("沒有有效的 Viewer 心跳")
 
-    def test_live_viewer_recording_this_job_is_left_alone_until_the_timeout(self):
+    def test_live_viewer_recording_this_job_gets_the_recording_timeout(self):
+        # A fresh heartbeat from a live pid, recording this very job: a long
+        # take is not cut at 600 s, only at recording_job_timeout_seconds.
         t0 = time.time()
         with patch.object(lock_mod, "_pid_alive", return_value=True):
-            for offset in (0, 11, 22, 60, 300, 599):
+            for offset in (0, 11, 22, 60, 300, 599, 601, 1800, 3599):
                 _heartbeat(self.motion, active=self.job_id, updated=t0 + offset)
                 counts = self.reap(t0 + offset)
                 self.assertEqual(counts["reaped"], 0, offset)
                 self.assertTrue(self.running.is_file())
                 self.assertFalse(self.result.exists())
-            _heartbeat(self.motion, active=self.job_id, updated=t0 + 601)
+            _heartbeat(self.motion, active=self.job_id, updated=t0 + 3601)
+            self.assertEqual(self.reap(t0 + 3601)["reaped"], 1)
+        self.assert_reaped("3600")
+
+    def test_not_recording_this_job_keeps_the_600_second_timeout(self):
+        # Fresh and live but stopping (not recording this job): 600 s.
+        t0 = time.time()
+        with patch.object(lock_mod, "_pid_alive", return_value=True):
+            for offset in (0, 11, 22, 300, 599):
+                _heartbeat(self.motion, state="stopping", active=None, updated=t0 + offset)
+                self.assertEqual(self.reap(t0 + offset)["reaped"], 0, offset)
+            _heartbeat(self.motion, state="stopping", active=None, updated=t0 + 601)
             self.assertEqual(self.reap(t0 + 601)["reaped"], 1)
         self.assert_reaped("600")
+
+    def test_recording_timeout_zero_keeps_600(self):
+        limits = dict(LIMITS, recording_job_timeout_seconds=0.0)
+        t0 = time.time()
+        with patch.object(lock_mod, "_pid_alive", return_value=True):
+            for offset in (0, 11, 22, 599):
+                _heartbeat(self.motion, active=self.job_id, updated=t0 + offset)
+                reap_stale_running(motion_dir=self.motion, limits=limits, now=t0 + offset, log=QUIET)
+            _heartbeat(self.motion, active=self.job_id, updated=t0 + 601)
+            self.assertEqual(reap_stale_running(motion_dir=self.motion, limits=limits, now=t0 + 601, log=QUIET)["reaped"], 1)
+        self.assert_reaped("600")
+        self.assertEqual(load_thresholds(ROOT / "thresholds.ini")["watch"]["recording_job_timeout_seconds"], 3600.0)
 
     def test_stopping_viewer_gets_time_to_finish(self):
         t0 = time.time()
@@ -290,16 +316,19 @@ class RetryAndBreakerTest(unittest.TestCase):
         self.assertTrue(second_id.endswith("-a2"))
         self.assertEqual(state["auto_retry_count"], {"01-min": 1})
         self.assertEqual(_queue(self.motion), ["%s.ini" % second_id])
+        # Not a Watch run: start.flag so the idle Viewer records attempt 2.
+        self.assertEqual((self.motion / "batch" / "start.flag").read_bytes(), b"batch\r\n")
+        self.assertTrue(first["auto_retry_start_flag"])
         notify = _notify(self.motion, job_id)
         self.assertEqual(notify["event"], "take_failed")
         self.assertIn("MSFS 視窗縮小 [window_minimized]", notify["summary"])
         self.assertIn("已自動排第 2 次重錄", notify["summary"])
         # Attempt 2 fails again: poisoned, never an attempt 3.
-        self.viewer_fail(second_id, "rt", "01-min", "sim_quit", attempt=2)
+        self.viewer_fail(second_id, "rt", "01-min", "no_frames", attempt=2)
         self.watch()
         state = self.state("rt")
         second = state["jobs"][second_id]
-        self.assertEqual((second["status"], second["failure_kind"], second["poisoned"]), ("failed", "sim_quit", True))
+        self.assertEqual((second["status"], second["failure_kind"], second["poisoned"]), ("failed", "no_frames", True))
         self.assertIsNone(second["next_job_id"])
         self.assertEqual(state["poisoned_labels"], ["01-min"])
         self.assertEqual(_queue(self.motion), [])
@@ -310,7 +339,7 @@ class RetryAndBreakerTest(unittest.TestCase):
         self.assertFalse(status["halted"])
         latest = {job["label"]: job for job in status["latest"]}
         self.assertTrue(latest["01-min"]["poisoned"])
-        self.assertEqual(latest["01-min"]["failure_kind"], "sim_quit")
+        self.assertEqual(latest["01-min"]["failure_kind"], "no_frames")
         self.assertEqual(latest["01-min"]["notify_status"], "通知未送達")
         # The batch is complete (its last attempt failed), so batch_complete is waiting too.
         self.assertEqual(status["pending_notify_count"], 3)
@@ -349,6 +378,7 @@ class RetryAndBreakerTest(unittest.TestCase):
         self.watch()
         self.assertEqual(self.state("sf")["jobs"][jobs[0]]["status"], "failed")
         self.assertEqual(_queue(self.motion), ["%s.ini" % jobs[1]])
+        self.assertFalse((self.motion / "batch" / "start.flag").exists())
         (self.motion / "batch" / "stop.flag").unlink()
         self.viewer_fail(jobs[1], "sf", "02-b", "game_controlled")
         out = io.StringIO()
@@ -357,12 +387,13 @@ class RetryAndBreakerTest(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         self.assertEqual(self.state("sf")["jobs"][jobs[1]]["status"], "failed")
         self.assertEqual(_queue(self.motion), [])
+        self.assertFalse((self.motion / "batch" / "start.flag").exists())
 
     def test_three_failures_in_a_row_halt_the_batch(self):
         labels = ["01-a", "02-b", "03-c"]
         jobs = _submit(self.folder, self.motion, labels, "cb")
         for job_id, label in zip(jobs, labels):
-            self.viewer_fail(job_id, "cb", label, "game_controlled")
+            self.viewer_fail(job_id, "cb", label, "no_frames")
         self.watch()
         state = self.state("cb")
         self.assertEqual(state["consecutive_failures"], 3)
@@ -381,6 +412,132 @@ class RetryAndBreakerTest(unittest.TestCase):
         self.assertTrue(status["halted"])
         self.assertTrue(status["stop_flag"])
         self.assertEqual(status["consecutive_failures"], 3)
+
+    def test_msfs_return_kinds_neither_count_nor_poison(self):
+        # The Viewer's MsfsReturn backoff after MSFS comes back: it counts
+        # these itself (6 times, then halts). Python leaves them alone.
+        labels = ["01-a", "02-b", "03-c", "04-d"]
+        kinds = ["sim_quit", "game_controlled", "game_controlled", "game_controlled"]
+        jobs = _submit(self.folder, self.motion, labels, "mr")
+        for job_id, label, kind in zip(jobs, labels, kinds):
+            self.viewer_fail(job_id, "mr", label, kind)
+        self.watch()
+        flag = self.motion / "batch" / "stop.flag"
+        state = self.state("mr")
+        self.assertFalse(flag.exists())
+        self.assertFalse(state.get("halted"))
+        self.assertEqual(int(state.get("consecutive_failures") or 0), 0)
+        self.assertFalse(state.get("poisoned_labels"))
+        # Still the one automatic retry each.
+        seconds = [state["jobs"][job_id]["next_job_id"] for job_id in jobs]
+        self.assertTrue(all(second and second.endswith("-a2") for second in seconds), seconds)
+        self.assertEqual(state["auto_retry_count"], {label: 1 for label in labels})
+        # Attempt 2 fails the same way: not poisoned, never an attempt 3.
+        for second, label in zip(seconds, labels):
+            self.viewer_fail(second, "mr", label, "game_controlled", attempt=2)
+        self.watch()
+        state = self.state("mr")
+        for second in seconds:
+            job = state["jobs"][second]
+            self.assertEqual((job["status"], job["failure_kind"]), ("failed", "game_controlled"))
+            self.assertFalse(job.get("poisoned"))
+            self.assertIsNone(job["next_job_id"])
+        self.assertIn("不計入熔斷", _notify(self.motion, seconds[0])["summary"])
+        self.assertFalse(flag.exists())
+        self.assertFalse(state.get("halted"))
+        self.assertFalse(state.get("poisoned_labels"))
+        self.assertEqual(int(state.get("consecutive_failures") or 0), 0)
+        self.assertEqual(_queue(self.motion), [])
+        status = batch_status("mr", motion_dir=self.motion)
+        self.assertEqual((status["halted"], status["poisoned_labels"], status["consecutive_failures"]), (False, [], 0))
+
+    def test_msfs_return_kinds_do_not_reset_the_count_either(self):
+        labels = ["01-a", "02-b", "03-c", "04-d"]
+        kinds = ["no_frames", "sim_quit", "no_frames", "no_frames"]
+        jobs = _submit(self.folder, self.motion, labels, "mx")
+        for job_id, label, kind in zip(jobs, labels, kinds):
+            self.viewer_fail(job_id, "mx", label, kind)
+        self.watch()
+        state = self.state("mx")
+        self.assertEqual(state["consecutive_failures"], 3)
+        self.assertTrue(state["halted"])
+        self.assertEqual((self.motion / "batch" / "stop.flag").read_bytes(), b"stop\r\npython_circuit_breaker\r\n")
+
+    def test_a_cleared_stop_flag_counts_from_nothing_again(self):
+        labels = ["01-a", "02-b", "03-c", "04-d"]
+        jobs = _submit(self.folder, self.motion, labels, "rc")
+        for job_id, label in zip(jobs[:3], labels[:3]):
+            self.viewer_fail(job_id, "rc", label, "no_frames")
+        self.watch()
+        flag = self.motion / "batch" / "stop.flag"
+        self.assertTrue(self.state("rc")["halted"])
+        flag.unlink()  # a person clears it by hand
+        self.viewer_fail(jobs[3], "rc", "04-d", "no_frames")
+        self.watch()
+        state = self.state("rc")
+        self.assertFalse(state["halted"])
+        self.assertEqual(state["consecutive_failures"], 1)
+        self.assertTrue(state.get("halted_cleared_at"))
+        self.assertFalse(flag.exists())
+        # Halted no more: retried once like any first attempt.
+        self.assertEqual(state["jobs"][jobs[3]]["status"], "rerecord_requested")
+
+    def test_stop_clear_resets_the_breaker(self):
+        labels = ["01-a", "02-b", "03-c"]
+        jobs = _submit(self.folder, self.motion, labels, "sc")
+        for job_id, label in zip(jobs, labels):
+            self.viewer_fail(job_id, "sc", label, "no_frames")
+        self.watch()
+        self.assertTrue(self.state("sc")["halted"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = batch_run_main(["--motion-dir", str(self.motion), "--json", "stop", "--clear"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["reset_batches"], ["sc"])
+        state = self.state("sc")
+        self.assertEqual((state["halted"], state["consecutive_failures"]), (False, 0))
+        status = batch_status("sc", motion_dir=self.motion)
+        self.assertEqual((status["halted"], status["stop_flag"], status["consecutive_failures"]), (False, False, 0))
+        # Cleared again with nothing halted: nothing to reset.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            batch_run_main(["--motion-dir", str(self.motion), "--json", "stop", "--clear"])
+        self.assertEqual(json.loads(out.getvalue())["reset_batches"], [])
+
+    def test_start_flag_only_when_nothing_stops_or_watches(self):
+        dirs = ensure_batch_dirs(self.motion)
+        batch = self.motion / "batch"
+        start = batch / "start.flag"
+        (batch / "stop.flag").write_text("stop\r\n", encoding="utf-8")
+        self.assertFalse(request_viewer_batch(dirs))
+        self.assertFalse(start.exists())
+        (batch / "stop.flag").unlink()
+        # A live Viewer in Watch (standby) takes the queue by itself.
+        _heartbeat(self.motion, state="standby", active=None)
+        with patch.object(lock_mod, "_pid_alive", return_value=True):
+            self.assertFalse(request_viewer_batch(dirs))
+        self.assertFalse(start.exists())
+        # A standby heartbeat left by a Viewer that is gone: ask.
+        with patch.object(lock_mod, "_pid_alive", return_value=False):
+            self.assertTrue(request_viewer_batch(dirs))
+        self.assertEqual(start.read_bytes(), b"batch\r\n")
+        self.assertEqual(sorted(p.name for p in batch.iterdir() if "start" in p.name), ["start.flag"])
+        # One already there (Watch's, or a person's) is left as it is.
+        start.write_bytes(b"watch\r\n")
+        self.assertFalse(request_viewer_batch(dirs))
+        self.assertEqual(start.read_bytes(), b"watch\r\n")
+
+    def test_no_start_flag_for_a_viewer_in_watch(self):
+        job_id = _submit(self.folder, self.motion, ["01-a"], "sb")[0]
+        _heartbeat(self.motion, state="standby", active=None)
+        self.viewer_fail(job_id, "sb", "01-a", "no_frames")
+        with patch.object(lock_mod, "_pid_alive", return_value=True):
+            self.watch()
+        job = self.state("sb")["jobs"][job_id]
+        self.assertEqual(job["status"], "rerecord_requested")
+        self.assertFalse(job.get("auto_retry_start_flag"))
+        self.assertEqual(_queue(self.motion), ["%s.ini" % job["next_job_id"]])
+        self.assertFalse((self.motion / "batch" / "start.flag").exists())
 
     def test_disk_low_halts_at_once_and_keeps_an_existing_flag(self):
         jobs = _submit(self.folder, self.motion, ["01-a"], "dl")
@@ -507,19 +664,32 @@ class AlertsTest(unittest.TestCase):
             path = self.outbox / ("alert-20261218-064000-%03d.notify.json" % seq)
             got[seq] = self.assert_cam_notify_takes(path)
             self.assertEqual(got[seq]["notification_id"], "notify-alert-20261218-064000-%03d" % seq)
+        # Every alert is a system alert: batch_complete, no job_id, so
+        # cam-notify.js never files it as the job's own message.
+        for seq in range(1, 7):
+            self.assertEqual(
+                (got[seq]["event"], got[seq]["job_id"], got[seq]["label"], got[seq]["attempt"]), ("batch_complete", None, None, None), seq
+            )
+        self.assertEqual((got[1]["verdict"], got[1]["alert_job_id"], got[1]["alert_job_label"]), ("WARN", self.jobs[0], "01-a"))
         self.assertEqual(
-            (got[1]["event"], got[1]["label"], got[1]["verdict"], got[1]["job_id"], got[1]["attempt"], got[1]["summary"]),
-            ("take_failed", "⚠️ MSFS 視窗縮小暫停", "FAIL", self.jobs[0], 1, minimized),
+            got[1]["summary"], "【MSFS 視窗縮小暫停】「01-a」job %s：%s（MSFS 視窗縮小 [window_minimized]）" % (self.jobs[0], minimized)
         )
         self.assertEqual(got[1]["failure_kind"], "window_minimized")
-        self.assertEqual((got[2]["event"], got[2]["label"]), ("take_failed", "⏳ 等待 MSFS 回來"))
-        self.assertEqual((got[3]["event"], got[3]["verdict"], got[3]["alert_job_id"]), ("batch_complete", "PASS", self.jobs[0]))
-        self.assertTrue(got[3]["summary"].startswith("【已恢復續錄】MSFS 已回來"))
-        self.assertEqual((got[4]["event"], got[4]["verdict"], got[4]["batch_id"]), ("batch_complete", "FAIL", "batch-al"))
-        self.assertTrue(got[4]["summary"].startswith("【批次已熔斷】"))
-        self.assertEqual((got[5]["event"], got[5]["verdict"], got[5]["batch_id"]), ("batch_complete", "WARN", "system-alert"))
+        self.assertEqual(got[2]["verdict"], "WARN")
+        self.assertTrue(got[2]["summary"].startswith("【等待 MSFS 回來】「01-a」job %s：MSFS 關掉了，等它回來。" % self.jobs[0]))
+        self.assertEqual((got[3]["verdict"], got[3]["alert_job_id"]), ("PASS", self.jobs[0]))
+        self.assertEqual(got[3]["summary"], "【已恢復續錄】「01-a」job %s：MSFS 已回來，繼續錄。" % self.jobs[0])
+        self.assertEqual((got[4]["verdict"], got[4]["batch_id"], got[4]["alert_job_id"]), ("FAIL", "batch-al", None))
+        self.assertTrue(got[4]["summary"].startswith("【批次已熔斷】磁碟剩不到 15 GiB"))
+        self.assertEqual((got[5]["verdict"], got[5]["batch_id"]), ("WARN", "system-alert"))
         self.assertTrue(got[5]["summary"].startswith("【未找到 UserCfg.opt】"))
-        self.assertEqual((got[6]["event"], got[6]["label"], got[6]["verdict"]), ("take_failed", "⏹️ 批次已停止", "FAIL"))
+        self.assertEqual((got[6]["verdict"], got[6]["alert_job_id"]), ("FAIL", self.jobs[1]))
+        self.assertEqual(got[6]["summary"], "【批次已停止】「02-b」job %s：無人值守批次結束，有失敗。" % self.jobs[1])
+        # The jobs' own notification status is not the alerts'.
+        status = batch_status("batch-al", motion_dir=self.motion)
+        self.assertEqual({job["label"]: job["notify_status"] for job in status["latest"]}, {"01-a": "未產生通知", "02-b": "未產生通知"})
+        self.assertEqual(status["notifications"]["alerts"], {"total": 5, "delivered": 0, "pending": 5})
+        self.assertEqual(status["notifications"]["jobs"], {"total": 0, "delivered": 0, "pending": 0})
         processed = sorted(p.name for p in (self.alerts / "processed").glob("*.alert.json"))
         self.assertEqual(len(processed), 6)
         self.assertEqual(sorted(p.name for p in self.alerts.glob("*.alert.json")), [])
@@ -559,6 +729,17 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual(again["channel_message_id"], "123456")
         self.assertTrue(processed.is_file())
         self.assertEqual(list_pending(self.motion)["count"], 0)
+
+    def test_alert_words_without_a_message_or_a_known_job(self):
+        self.alert(1, "paused_locked", job=self.jobs[1], failure_kind="session_locked")
+        self.alert(2, "waiting_msfs", job="other-001-x-a1", failure_kind="sim_quit", message="等 MSFS。")
+        ingest_alerts(self.dirs, log=QUIET)
+        first = self.assert_cam_notify_takes(self.outbox / "alert-20261218-064000-001.notify.json")
+        self.assertTrue(first["summary"].startswith("【Windows 鎖定暫停】「02-b」job %s：Windows 鎖定中" % self.jobs[1]), first["summary"])
+        self.assertIn("[session_locked]", first["summary"])
+        second = self.assert_cam_notify_takes(self.outbox / "alert-20261218-064000-002.notify.json")
+        self.assertTrue(second["summary"].startswith("【等待 MSFS 回來】job other-001-x-a1：等 MSFS。"), second["summary"])
+        self.assertIsNone(second["alert_job_label"])
 
     def test_the_watcher_takes_alerts_every_pass(self):
         config = write_fast_config(self.folder)
@@ -652,18 +833,25 @@ class SummaryNotifyTest(unittest.TestCase):
             )
             self.assertEqual(rows["01-a"]["failure_kind"], "bad_job")
             self.assertTrue(rows["01-a"]["reason"].startswith("工作檔有誤 [bad_job]："))
-            self.assertEqual(summary["notifications"], {"total": 2, "delivered": 0, "pending": 2})
+            none = {"total": 0, "delivered": 0, "pending": 0}
+            self.assertEqual(
+                summary["notifications"],
+                {"total": 2, "delivered": 0, "pending": 2, "jobs": {"total": 2, "delivered": 0, "pending": 2}, "batch": none, "alerts": none},
+            )
             md_path = Path(summary["summary_md"])
             md = md_path.read_text(encoding="utf-8")
             self.assertIn("通知狀態", md)
-            self.assertIn("通知未送達（2 則待 MIRAI 上線補送）", md)
+            self.assertIn("通知未送達（2 則待 MIRAI 上線補送）：工作通知 2 則（已送達 0、待送 2）；批次完成通知 0 則；系統告警 0 則", md)
             # MIRAI sends the first: the table follows.
             mark_notified("notify-take_failed-%s" % jobs[0], message_id="42", motion_dir=motion)
             data = json.loads(Path(summary["summary_json"]).read_text(encoding="utf-8"))
             rows = {row["label"]: row for row in data["rows"]}
             self.assertEqual(rows["01-a"]["notify_status"], "已送達")
             self.assertEqual(rows["02-b"]["notify_status"], "通知未送達")
-            self.assertEqual(data["notifications"], {"total": 2, "delivered": 1, "pending": 1})
+            self.assertEqual(
+                data["notifications"],
+                {"total": 2, "delivered": 1, "pending": 1, "jobs": {"total": 2, "delivered": 1, "pending": 1}, "batch": none, "alerts": none},
+            )
             md = md_path.read_text(encoding="utf-8")
             self.assertIn("通知未送達（1 則待 MIRAI 上線補送）", md)
             line = next(text for text in md.splitlines() if "01-a" in text)
@@ -671,6 +859,64 @@ class SummaryNotifyTest(unittest.TestCase):
             status = batch_status("sn", motion_dir=motion)
             self.assertEqual({job["label"]: job["notify_status"] for job in status["latest"]}, {"01-a": "已送達", "02-b": "通知未送達", "03-c": "未產生通知"})
             self.assertEqual(status["pending_notify_count"], 1)
+
+
+class SummaryEveryAttemptTest(unittest.TestCase):
+    def test_label_status_from_the_jobs_or_from_the_outbox_label(self):
+        index = {
+            "by_job": {"b-001-01-a-a1": {"a1.notify.json": False}, "b-001-01-a-a2": {"a2.notify.json": True}},
+            "by_label": {("b", "01-a"): {"a2.notify.json": True, "old.notify.json": False}},
+        }
+        # Every job_id of the label: attempt 1 still waits.
+        self.assertEqual(notify_status_of_label(index, None, "01-a", ["b-001-01-a-a1", "b-001-01-a-a2"]), "通知未送達")
+        # The outbox's own batch + label finds the one no job_id named.
+        self.assertEqual(notify_status_of_label(index, "b", "01-a", ["b-001-01-a-a2"]), "通知未送達")
+        self.assertEqual(notify_status_of_label(index, None, "01-a", ["b-001-01-a-a2"]), "已送達")
+        self.assertEqual(notify_status_of_label(index, "b", "02-b", []), "未產生通知")
+        self.assertEqual(notify_status_of_label(index, "other", "01-a", []), "未產生通知")
+
+    def test_rows_cover_every_attempt_and_leave_alerts_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            motion = folder / "motion"
+            config = write_fast_config(folder)
+            jobs = _submit(folder, motion, ["01-a", "02-b"], "ea")
+            simulate_viewer_failure(motion, jobs[0], "ea", "01-a", summary="縮小了。", failure_kind="window_minimized")
+            watch_batch(motion_dir=motion, config_path=config, once=True, log=QUIET)
+            second = load_state(batch_dirs(motion), "ea")["jobs"][jobs[0]]["next_job_id"]
+            take = write_take(motion, "take-20261218-030303")
+            simulate_viewer_success(motion, second, take.with_suffix(".json"), "ea", "01-a", attempt=2)
+            _alert(
+                motion / "batch" / "alerts",
+                "20261218-070000-001-paused_minimized.alert.json",
+                {"schema": 1, "alert_id": "alert-ea-1", "kind": "paused_minimized", "failure_kind": "window_minimized",
+                 "batch_id": "ea", "job_id": jobs[1], "message": "縮小了。", "created_at": "2026-12-18T07:00:00+08:00"},
+            )
+            watch_batch(motion_dir=motion, config_path=config, once=True, log=QUIET)
+            # Attempt 2 is sent, attempt 1 is not yet: the label still waits.
+            mark_notified("notify-take_ready-%s" % second, message_id="7", motion_dir=motion)
+            summary = summarize_batch("ea", motion_dir=motion)
+            rows = {row["label"]: row for row in summary["rows"]}
+            self.assertEqual((rows["01-a"]["job_id"], rows["01-a"]["notify_status"]), (second, "通知未送達"))
+            # The alert about 02-b is not 02-b's own notification.
+            self.assertEqual(rows["02-b"]["notify_status"], "未產生通知")
+            stats = summary["notifications"]
+            self.assertEqual(stats["jobs"], {"total": 2, "delivered": 1, "pending": 1})
+            self.assertEqual(stats["alerts"], {"total": 1, "delivered": 0, "pending": 1})
+            self.assertEqual((stats["total"], stats["pending"]), (3, 2))
+            md = Path(summary["summary_md"]).read_text(encoding="utf-8")
+            self.assertIn("工作通知 2 則（已送達 1、待送 1）；批次完成通知 0 則；系統告警 1 則（已送達 0、待送 1）", md)
+            status = batch_status("ea", motion_dir=motion)
+            latest = {job["label"]: job["notify_status"] for job in status["latest"]}
+            self.assertEqual(latest, {"01-a": "通知未送達", "02-b": "未產生通知"})
+            # Attempt 1 sent too: the whole label is sent; the table follows.
+            mark_notified("notify-take_failed-%s" % jobs[0], message_id="8", motion_dir=motion)
+            data = json.loads(Path(summary["summary_json"]).read_text(encoding="utf-8"))
+            rows = {row["label"]: row for row in data["rows"]}
+            self.assertEqual(rows["01-a"]["notify_status"], "已送達")
+            self.assertEqual(data["notifications"]["jobs"], {"total": 2, "delivered": 2, "pending": 0})
+            self.assertEqual(data["counts"]["notify_pending"], 0)
+            self.assertEqual(batch_status("ea", motion_dir=motion)["latest"][0]["notify_status"], "已送達")
 
 
 def _ini_bytes(text: str, encoding: str) -> bytes:

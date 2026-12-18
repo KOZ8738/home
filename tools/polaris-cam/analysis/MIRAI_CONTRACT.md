@@ -24,7 +24,7 @@
     done\<job_id>.ini                Viewer 結束後移入
     done\<job_id>.result.json        Viewer 完成／失敗／拒絕時寫入
     stop.flag                        存在則 Viewer 錄完目前這段後不再取下一件（Watch 也結束；start.flag 不會被取用）
-    start.flag                       Viewer 閒置時取用：`watch` 常駐等待、`batch` 或空白跑一批（見下方）
+    start.flag                       Viewer 閒置時取用：`watch` 常駐等待、`batch` 或空白跑一批（見下方）；Python 自動重錄後也會寫 `batch`
     stop.flag.alerted                Viewer 自用：已為哪一個 stop.flag 寫過 batch_stopped 告警（Python 可忽略）
     viewer.heartbeat.json            Viewer 心跳（批次中約每 2 秒更新；見下方）
     alerts\<時間>-<序號>-<kind>.alert.json  Viewer 告警事件（需要人處理時；見下方）
@@ -141,12 +141,15 @@ ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `
 
 - 讀 `failure_kind`（`result.json` 沒有時看 `failed-*.json`；兩邊都沒有＝舊檔，存成 `null`，照以前處理）。不是小寫英數底線的值存成 `unknown`；這一版不認得但格式正確的字照存，當成不可自動重錄。存進 state 的 job（`failure_kind`），`take_failed` 的 `summary` 與總表原因前面加中文分類，例如 `MSFS 視窗縮小 [window_minimized]：…`。
 - **自動重錄一次**：只在下列條件**全部**成立時，用 `enqueue_rerecord(..., by="auto-watchdog")` 排第 2 次（新 job 有 `requested_by: "auto-watchdog"`，state 的 `auto_retry_count[label]` 加一）：分類屬於 `sim_quit`、`bridge_gone`、`acquire_timeout`、`game_controlled`、`no_frames`、`window_minimized`、`session_locked`、`viewer_gone`；這是第 1 次（`attempt` 1）而且這個 label 還沒自動重錄過；`stop.flag` 不存在；這批沒有熔斷；沒有人已經決策；沒有 `--no-auto-retry`。`bad_job`、`frame_generation`、`addon_blocked`、`disk_low`、`cancelled`、`encoder`、`unknown`、未知與沒有分類的失敗**永不**自動重錄。排了時 `take_failed` 的 `summary` 結尾加「（已自動排第 2 次重錄（<新 job_id>））」，該批不會在這時寫 `batch_complete`（還有一段在排隊）。
-- **不再重試（poisoned）**：`attempt` ≥ 2 的 job 又失敗（不含取消）時標 `poisoned: true`，label 加進 state 的 `poisoned_labels`，從此不自動重錄；`summary` 加「第 N 次仍失敗，不再自動重錄」。使用者仍可回覆「重錄」。
-- **Python 熔斷**：state 的 `consecutive_failures` 遇到 `ok` 的 take 歸零，每段非取消（`cancelled` 不是 `true`、分類不是 `cancelled`）的失敗加一。達到 3，或分類是 `disk_low`、`addon_blocked`、`frame_generation`（或 `failed-*.json` 的 `chaseplane: true`）時：state `halted: true`、`halted_reason`（`consecutive_failures` 或那個分類）、`halted_at`，不再自動重錄；`batch\stop.flag` 還不存在時寫入 `stop` 換行 `python_circuit_breaker`（已存在就不動，例如 Viewer 自己熔斷寫的）。熔斷那一段的 `summary` 加「批次已熔斷（…），已寫入 stop.flag」。`stop.flag` 刪掉之後下一段成功時 `halted` 回到 `false`。
+- **非 Watch 批次自動重錄後會寫出 `start.flag`，由 Viewer 閒下來時自動接續錄完**：新 job 的 `.ini` 寫進 `queue\` 之後，Python 以 `.tmp`＋改名原子寫入 `batch\start.flag`（內容 `batch` 換行），但只在 `stop.flag` 不存在、`start.flag` 還不存在（不覆寫 Watch 或人寫的）、而且 Viewer 心跳不是 `standby`（`pid` 還在的 Watch 會自己從 `queue\` 取）時才寫。所以一批最後一段被自動重錄時，第 2 次不會孤零零留在 `queue\`。Viewer 還在錄這批時寫的 `start.flag` 要等這批結束、Viewer 閒下來才取用；那時第 2 次若已在這批裡錄完、`queue\` 是空的，旗標只被用掉並留一行 log（見下方 `start.flag`）。寫了時 state 的那個 job 有 `auto_retry_start_flag: true`。
+- **不再重試（poisoned）**：`attempt` ≥ 2 的 job 又失敗（不含取消、不含下面「MSFS 回來」的四種分類）時標 `poisoned: true`，label 加進 state 的 `poisoned_labels`，從此不自動重錄；`summary` 加「第 N 次仍失敗，不再自動重錄」。使用者仍可回覆「重錄」。
+- **MSFS 回來的退避不算（Level 2 第三輪補修）**：分類是 `sim_quit`、`bridge_gone`、`acquire_timeout`、`game_controlled` 的失敗，Python 的 `consecutive_failures` **不加一也不歸零**，也**不標 `poisoned`**（ChasePlane 擋住的除外，照樣立即熔斷）。這是 Viewer 等完 MSFS 後的退避（`MsfsReturn`，最多 6 次，之後它自己計數並熔斷），由 Viewer 負責；Python 不重複計算。每個 label 仍最多自動重錄一次：第 2 次又是這幾種分類時只標失敗、`summary` 加「第 N 次仍失敗（MSFS 回來時的等待，不計入熔斷），不再自動重錄」，不會排第 3 次。
+- **Python 熔斷**：state 的 `consecutive_failures` 遇到 `ok` 的 take 歸零，每段非取消（`cancelled` 不是 `true`、分類不是 `cancelled`）、不是上面四種 MSFS 分類的失敗加一。達到 3，或分類是 `disk_low`、`addon_blocked`、`frame_generation`（或 `failed-*.json` 的 `chaseplane: true`）時：state `halted: true`、`halted_reason`（`consecutive_failures` 或那個分類）、`halted_at`，不再自動重錄；`batch\stop.flag` 還不存在時寫入 `stop` 換行 `python_circuit_breaker`（已存在就不動，例如 Viewer 自己熔斷寫的）。熔斷那一段的 `summary` 加「批次已熔斷（…），已寫入 stop.flag」。
+- **解除熔斷**：`halted: true` 的批次處理下一個結果時，若 `stop.flag` 已經不在（有人手動刪掉或 `stop --clear`），先把 `halted` 設回 `false`、`consecutive_failures` 歸零（記 `halted_cleared_at`）再計數，所以要再連續 3 段失敗才會再熔斷，不會一段失敗就又熔斷。`batch_run.py stop --clear` 刪 stop.flag 時也直接重設：所有 `halted` 的批次，以及最新一批（`consecutive_failures` 大於 0 時），JSON 輸出的 `reset_batches` 列出重設了哪幾批（該批的鎖 2 秒拿不到就跳過）。
 
 ## Python 看門狗（`running\`，Level 2 第三輪）
 
-`batch_run.py watch`／`process-once` 每一輪先檢查 `batch\running\*.ini`（每個 job 在它那批的鎖裡做，鎖 2 秒拿不到就留到下一輪；任何錯誤只記 log，不會讓監看停下）。門檻在 `thresholds.ini [watch]`：`running_grace_seconds`（10）、`viewer_stale_seconds`（60）、`running_job_timeout_seconds`（600）。
+`batch_run.py watch`／`process-once` 每一輪先檢查 `batch\running\*.ini`（每個 job 在它那批的鎖裡做，鎖 2 秒拿不到就留到下一輪；任何錯誤只記 log，不會讓監看停下）。門檻在 `thresholds.ini [watch]`：`running_grace_seconds`（10）、`viewer_stale_seconds`（60）、`running_job_timeout_seconds`（600）、`recording_job_timeout_seconds`（3600）。
 
 1. 檔案移動不會改修改時間（`running\` 的 `.ini` 時間是排進 queue 的時間），所以看門狗把**第一次看到它的時間**記在 `pending\<job_id>.running.json`，之後都從這個時間算。離開 `running\` 的 job，記錄會刪掉。
 2. 第一次看到後的 `running_grace_seconds` 內不動它。
@@ -156,7 +159,7 @@ ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `
    - 心跳 `state` 是 `idle`、`halted` 或 `standby`（Viewer 沒在錄任何一段）；
    - 心跳 `state` 不是 `idle`／`halted`，但 `updated_at` 超過 `viewer_stale_seconds` 沒更新（Viewer 卡住）；
    - 心跳在錄另一段（`active_job_id` 不是這個 job；`starting`、`stopping` 這兩個過渡狀態不看這一條）。
-5. 不論心跳，在 `running\` 超過 `running_job_timeout_seconds` 也收尾（單段錄影比這長時請調大）。
+5. 在 `running\` 超過 `running_job_timeout_seconds`（600 秒）也收尾——但心跳是新的（`updated_at` 在 `viewer_stale_seconds` 內）、`pid` 還在、`state` 是 `recording` 而且 `active_job_id` 就是這個 job 時，改用 `recording_job_timeout_seconds`（3600 秒；兩者取大，設 0＝不放寬），長鏡頭（最多 1800 張、每張確認）不會錄到一半被切掉。沒有心跳、心跳過期、心跳在錄別段或在其他狀態時照 600 秒。
 6. 收尾照 Viewer `complete_job` 的順序：先 `assert_safe_id(job_id)`、從 `.ini` 讀 `batch_id`、`label`、`attempt`，再把 `running\<id>.ini` 移到 `done\<id>.ini`；移之前已經不見（Viewer 剛好自己收了）或移完 `result.json` 已出現時就不寫。否則原子寫入：
 
 ```json
@@ -268,14 +271,22 @@ Viewer 在需要人處理時寫一個告警檔（原子寫入；讀取端只讀 
 
 每個告警寫成 `mirai\outbox\alert-<…>.notify.json`（`alert_id` 已是 `alert-` 開頭時檔名就是 `<alert_id>.notify.json`，否則前面加 `alert-`；job 的通知檔名以 `-a<attempt>` 結尾，不會撞名），`notification_id` 是 `notify-` 加檔名主幹。只寫一次：同名檔已存在（同一個 `alert_id`）就不覆寫，保留它的 `notified`。寫好後把告警原子搬到 `alerts\processed\`。MIRAI 沒開時通知一直留在 outbox（`notified: false`），上線後照常送出。
 
-格式與 HOMEAI `cam-notify.js`（不改它）完全相容：`schema` 1，`event` 是 `take_failed` 或 `batch_complete`，`verdict` 是 `PASS`／`WARN`／`FAIL`，`notification_id` 符合 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,4095}$`，`job_id` 符合 `^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$`，都沒有 `..`，`contact_jpg` 為 `null`。
+格式與 HOMEAI `cam-notify.js`（不改它）完全相容：`schema` 1，`event` 一律是 `batch_complete`（Level 2 第三輪補修起；`job_id: null`，cam-notify.js 不會把告警記成那個 job 的訊息，回覆告警也不會變成對 job 的決策），`verdict` 是 `PASS`／`WARN`／`FAIL`，`notification_id` 符合 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,4095}$`，`job_id` 符合 `^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$`，都沒有 `..`，`contact_jpg` 為 `null`。
 
-| 告警 | 通知 |
-|------|------|
-| `waiting_msfs`、`paused_minimized`、`paused_locked`、`halted`、`batch_stopped`，而且 `job_id` 合法 | `event: "take_failed"`、`verdict: "FAIL"`、`job_id` 為那一件、`attempt` 為它在 state 的 attempt（不知道時 1）、`label` 依序為「⏳ 等待 MSFS 回來」「⚠️ MSFS 視窗縮小暫停」「🔒 Windows 鎖定暫停」「🛑 批次已熔斷」「⏹️ 批次已停止」、`summary` 為告警 `message` 全文（一行） |
-| 其他：`job_id` 為 `null`（或不合法），或 `kind` 是 `resumed`、`usercfg_missing`（以及這一版不認得的 `kind`） | `event: "batch_complete"`、`job_id: null`、`label`／`attempt` 為 `null`、`summary_md: null`、`verdict`：`resumed` `PASS`、`usercfg_missing` `WARN`、`halted`／`batch_stopped` `FAIL`、其他 `WARN`；`summary` 前面加「【已恢復續錄】」「【未找到 UserCfg.opt】」「【批次已熔斷】」「【批次已停止】」「【等待 MSFS】」「【MSFS 視窗縮小暫停】」「【Windows 鎖定暫停】」（不認得的 `kind`：「【Polaris Cam 告警：<kind>】」） |
+| 告警 `kind` | `verdict` | `summary` 開頭 |
+|------|------|------|
+| `waiting_msfs` | `WARN` | 【等待 MSFS 回來】 |
+| `paused_minimized` | `WARN` | 【MSFS 視窗縮小暫停】 |
+| `paused_locked` | `WARN` | 【Windows 鎖定暫停】 |
+| `resumed` | `PASS` | 【已恢復續錄】 |
+| `usercfg_missing` | `WARN` | 【未找到 UserCfg.opt】 |
+| `halted` | `FAIL` | 【批次已熔斷】 |
+| `batch_stopped` | `FAIL` | 【批次已停止】 |
+| 這一版不認得的 `kind` | `WARN` | 【Polaris Cam 告警：<kind>】 |
 
-`batch_id`：告警的 `batch_id` 合法時照用，否則 `"system-alert"`。另有 `source: "viewer_alert"`、`alert_id`、`alert_kind`、`alert_job_id`（告警原本的 `job_id`；`batch_complete` 型的 `job_id` 一律是 `null`，回覆它不會變成對某個 job 的決策）、`failure_kind`、`alert_json`（搬到 `processed\` 後的路徑）。`take_failed` 型的告警對應的 job 多半還在 `queue\`，對它回覆「過」或「重錄」會得到「job 尚未出結果，不能決策」，不會改到任何東西。`mark-notified` 標記告警型的 `batch_complete` 時，不會把該批的 `complete_notified` 設成 `true`。
+每一則都是 `event: "batch_complete"`、`job_id: null`、`label`／`attempt` 為 `null`、`summary_md: null`。告警有合法 `job_id` 時，`summary` 在開頭之後寫出是哪一段：`「<label>」job <job_id>：`（label 從那批的 state 查，查不到就只寫 `job <job_id>：`），接著是告警的 `message`（一行；沒有時用該 `kind` 的預設說明），`failure_kind` 的中文分類不在文字裡時加在括號內。例：`【MSFS 視窗縮小暫停】「01-a」job batch-al-001-01-a-a1：MSFS 的視窗被最小化或隱藏了，已暫停批次。…（MSFS 視窗縮小 [window_minimized]）`。
+
+`batch_id`：告警的 `batch_id` 合法時照用，否則 `"system-alert"`。另有 `source: "viewer_alert"`、`alert_id`、`alert_kind`、`alert_job_id`（告警原本的 `job_id`；通知的 `job_id` 一律是 `null`）、`alert_job_label`（查到的 label，查不到為 `null`；只在告警有 `job_id` 時有這欄）、`failure_kind`、`alert_json`（搬到 `processed\` 後的路徑）。`mark-notified` 標記告警時，不會把該批的 `complete_notified` 設成 `true`。告警不算進任何 job 的 `notify_status`（見下方總表）。
 
 `result.json` 的檔名主幹（去掉 `.result.json`）必須等於內容裡的 `job_id`。`job_id` 與 `batch_id` 都必須是安全 id。`take_json`、`take_stem`、`failed_json` 解析後必須落在 motion 根目錄內，越界則該 job 判失敗，不會去讀寫目錄外的檔。
 
@@ -352,7 +363,7 @@ Level 2 第三輪起另有（舊檔沒有時當成 0／`false`／空）：批次
 | `summary_json` | `batch\reports\<batch_id>.summary.json` 的絕對路徑 |
 | `summary_text` | 總表一行摘要，例如「總表 smoke-01：5 段，成功 4、失敗 1；PASS 3、WARN 1、FAIL 1；取景重現 一致 2、不一致 0、不適用 2、未驗證 0」 |
 
-`summary.json`：`schema` 1、`format` `polaris-cam-batch-summary`、`batch_id`、`generated_at`、`complete`、`counts`（`jobs`、`ok`、`failed`、`pending`、`PASS`、`WARN`、`FAIL`、`unanalysed`、`reproduced`、`notify_pending`）、`notifications`（`total`、`delivered`、`pending`：outbox 裡 `batch_id` 是這批的通知數，含告警）、`text`、`rows[]`（`index`、`label`、`job_id`、`attempt`、`path_mode`、`recorded`、`verdict`、`reproduced`、`reason`、`files`、`chaseplane_blocked`、`take_json`、`failed_json`、`report_json`、`result_json`、`failure_kind`、`notify_status`）。`notify_status`：這個 job（`job_id` 或告警的 `alert_job_id`）在 outbox 的通知全部 `notified: true` 為 `已送達`，有任何一則還是 `false` 為 `通知未送達`，沒有任何一則為 `未產生通知`。`summary.md` 多一欄「通知狀態」，表格上方一行「通知未送達（N 則待 MIRAI 上線補送）」（都送了是「通知已全部送達（N 則）」）。這是寫表當下的狀態；`watch` 每一輪會重寫近 7 天內還有未送達通知、而且數字變了的總表，`mark-notified` 也會重寫那一批已有的總表。`chaseplane_blocked` 只在 job 失敗且 `failed-*.json` 的 `chaseplane` 為 `true` 時是 `true`（見上方 ChasePlane 欄位）。`reproduced` 是 `一致`、`不一致`、`不適用`、`未驗證`、`失敗未產檔` 或 `未錄`，依 take `.json` 的 `marks`（沒有時依 result 的 `summary`）判斷，和 Viewer 結果的「取景重現」一行相同。
+`summary.json`：`schema` 1、`format` `polaris-cam-batch-summary`、`batch_id`、`generated_at`、`complete`、`counts`（`jobs`、`ok`、`failed`、`pending`、`PASS`、`WARN`、`FAIL`、`unanalysed`、`reproduced`、`notify_pending`）、`notifications`（`total`、`delivered`、`pending`：outbox 裡 `batch_id` 是這批的通知數，含告警；另外分成 `jobs`（工作通知：`take_ready`／`take_failed`）、`batch`（批次完成通知：非告警的 `batch_complete`）、`alerts`（系統告警）三組，各有 `total`、`delivered`、`pending`）、`text`、`rows[]`（`index`、`label`、`job_id`、`attempt`、`path_mode`、`recorded`、`verdict`、`reproduced`、`reason`、`files`、`chaseplane_blocked`、`take_json`、`failed_json`、`report_json`、`result_json`、`failure_kind`、`notify_status`）。`notify_status`：這一列的 label **所有 attempt**（含自動或手動重錄）的工作通知（`job_id` 不是 `null` 的 `take_ready`／`take_failed`；**不含**告警與批次完成通知）全部 `notified: true` 為 `已送達`，有任何一則還是 `false` 為 `通知未送達`，沒有任何一則為 `未產生通知`。`summary.md` 多一欄「通知狀態」，表格上方一行把工作通知與系統告警分開寫，例如「通知未送達（2 則待 MIRAI 上線補送）：工作通知 2 則（已送達 1、待送 1）；批次完成通知 0 則；系統告警 1 則（已送達 0、待送 1）」（都送了是「通知已全部送達（N 則）：…」），每一列的通知狀態只和「工作通知」那一組對得上。這是寫表當下的狀態；`watch` 每一輪會重寫近 7 天內還有未送達通知、而且數字變了的總表，`mark-notified` 也會重寫那一批已有的總表。`chaseplane_blocked` 只在 job 失敗且 `failed-*.json` 的 `chaseplane` 為 `true` 時是 `true`（見上方 ChasePlane 欄位）。`reproduced` 是 `一致`、`不一致`、`不適用`、`未驗證`、`失敗未產檔` 或 `未錄`，依 take `.json` 的 `marks`（沒有時依 result 的 `summary`）判斷，和 Viewer 結果的「取景重現」一行相同。
 
 ## 決策 `decisions\<job_id>.decision.json`
 
@@ -414,7 +425,7 @@ Level 2 第三輪起另有（舊檔沒有時當成 0／`false`／空）：批次
 
 ### `stop [--clear]`
 
-寫入或清除 `batch\stop.flag`。
+寫入或清除 `batch\stop.flag`。`--clear` 同時重設熔斷（見上方「解除熔斷」）：JSON 輸出 `{"ok": true, "stopped": false, "stop_flag": "...", "cleared": true, "reset_batches": ["<batch_id>", ...]}`。
 
 ### `batch_run.py` 結束碼
 
@@ -475,13 +486,13 @@ Level 2 第三輪起另有（舊檔沒有時當成 0／`false`／空）：批次
   "halted_reason": null,
   "consecutive_failures": 0,
   "poisoned_labels": [],
-  "notifications": {"total": 3, "delivered": 2, "pending": 1},
+  "notifications": {"total": 3, "delivered": 2, "pending": 1, "jobs": {"total": 2, "delivered": 2, "pending": 0}, "batch": {"total": 0, "delivered": 0, "pending": 0}, "alerts": {"total": 1, "delivered": 0, "pending": 1}},
   "pending_notify_count": 1,
   "stop_flag": false
 }
 ```
 
-`counts` 只統計每個 label 的最新 attempt。`halted` 之後的欄位是 Level 2 第三輪加的（舊的欄位不變）；`pending_notify_count` 是這批在 outbox 還沒送出的通知數（含告警），`notify_status` 見上方 `summary.json`。
+`counts` 只統計每個 label 的最新 attempt。`halted` 之後的欄位是 Level 2 第三輪加的（舊的欄位不變）；`pending_notify_count` 是這批在 outbox 還沒送出的通知數（含告警），`notifications` 的分組同上方 `summary.json`。`latest` 的 `notify_status` 與總表相同（該 label 所有 attempt 的工作通知）；`jobs` 的 `notify_status` 只看那一個 job 自己的工作通知。兩者都不含告警。
 
 ### `decide --job-id <id> --decision <...> [--by <user>] [--note <text>] [--override key=val ...] [--force]`
 

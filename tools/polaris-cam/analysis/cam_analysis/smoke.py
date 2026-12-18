@@ -45,7 +45,14 @@ from .batch import (
     validate_motion,
 )
 from .lock import LockError
-from .mirai import NOTIFY_PENDING, notify_counts_of, notify_index, notify_status_of
+from .mirai import (
+    NOTIFY_PENDING,
+    label_job_ids,
+    notify_breakdown_of,
+    notify_counts_of,
+    notify_index,
+    notify_status_of_label,
+)
 
 TEMPLATE_FORMAT = "polaris-cam-smoke-views"
 SUMMARY_FORMAT = "polaris-cam-batch-summary"
@@ -512,7 +519,18 @@ def _job_motion(dirs: dict, job: dict) -> dict:
     return {}
 
 
-def summary_row(dirs: dict, job: dict, index: int, notify: dict | None = None) -> dict:
+def summary_row(
+    dirs: dict,
+    job: dict,
+    index: int,
+    notify: dict | None = None,
+    *,
+    batch_id: str | None = None,
+    job_ids: list[str] | None = None,
+) -> dict:
+    """One label's row. 通知狀態 covers the label's own notifications over
+    every attempt (job_ids: all of them; the outbox's with that batch and
+    label too), never the Viewer's system alerts."""
     job_id = str(job.get("job_id") or "")
     motion_root = dirs["motion"]
     result = None
@@ -538,7 +556,12 @@ def summary_row(dirs: dict, job: dict, index: int, notify: dict | None = None) -
         "report_json": None,
         "result_json": None,
         "failure_kind": None,
-        "notify_status": notify_status_of(notify if notify is not None else notify_index(dirs), job_id),
+        "notify_status": notify_status_of_label(
+            notify if notify is not None else notify_index(dirs),
+            batch_id or job.get("batch_id"),
+            job.get("label") or job_id,
+            list(job_ids or []) or [job_id],
+        ),
     }
     if result is None:
         return row
@@ -617,6 +640,20 @@ def _jobs_from_results(dirs: dict, batch_id: str) -> list[dict]:
     return list(by_label.values())
 
 
+def _label_job_ids_from_results(dirs: dict, batch_id: str) -> dict[str, list[str]]:
+    """Each label's job_ids, every attempt, from done\\*.result.json alone."""
+    groups: dict[str, list[str]] = {}
+    for path in sorted(dirs["done"].glob("*.result.json")) if dirs["done"].is_dir() else []:
+        data = read_json_object(path)
+        if not data or str(data.get("batch_id") or "") != batch_id:
+            continue
+        job_id = str(data.get("job_id") or "")
+        if not job_id or path.name != "%s.result.json" % job_id:
+            continue
+        groups.setdefault(str(data.get("label") or job_id), []).append(job_id)
+    return groups
+
+
 def _ordered(jobs: list[dict]) -> list[dict]:
     def key(job: dict):
         index = job.get("index")
@@ -627,8 +664,19 @@ def _ordered(jobs: list[dict]) -> list[dict]:
 
 def build_summary(dirs: dict, state: dict | None, batch_id: str) -> dict:
     jobs = latest_jobs(state) if state else _jobs_from_results(dirs, batch_id)
+    groups = label_job_ids(state) if state else _label_job_ids_from_results(dirs, batch_id)
     notify = notify_index(dirs)
-    rows = [summary_row(dirs, job, n, notify) for n, job in enumerate(_ordered(jobs), start=1)]
+    rows = [
+        summary_row(
+            dirs,
+            job,
+            n,
+            notify,
+            batch_id=batch_id,
+            job_ids=groups.get(str(job.get("label") or job.get("job_id") or "")),
+        )
+        for n, job in enumerate(_ordered(jobs), start=1)
+    ]
     counts = {
         "jobs": len(rows),
         "ok": sum(1 for r in rows if r["recorded"] == "成功"),
@@ -641,7 +689,7 @@ def build_summary(dirs: dict, state: dict | None, batch_id: str) -> dict:
         "reproduced": {word: sum(1 for r in rows if r["reproduced"] == word) for word in REPRODUCED_WORDS},
         "notify_pending": sum(1 for r in rows if r["notify_status"] == NOTIFY_PENDING),
     }
-    notifications = notify_counts_of(notify, batch_id)
+    notifications = notify_breakdown_of(notify, batch_id)
     rep = counts["reproduced"]
     text = "總表 %s：%d 段，成功 %d、失敗 %d%s；PASS %d、WARN %d、FAIL %d%s；取景重現 一致 %d、不一致 %d、不適用 %d、未驗證 %d" % (
         batch_id,
@@ -671,15 +719,35 @@ def build_summary(dirs: dict, state: dict | None, batch_id: str) -> dict:
     }
 
 
+NOTIFY_KIND_WORDS = (("jobs", "工作通知"), ("batch", "批次完成通知"), ("alerts", "系統告警"))
+
+
+def _notify_part(word: str, counts: dict) -> str:
+    total = int(counts.get("total") or 0)
+    pending = int(counts.get("pending") or 0)
+    if not total:
+        return "%s 0 則" % word
+    if pending:
+        return "%s %d 則（已送達 %d、待送 %d）" % (word, total, int(counts.get("delivered") or 0), pending)
+    return "%s %d 則（全部送達）" % (word, total)
+
+
 def notify_note(summary: dict) -> str:
-    """The table's line about MIRAI: what is still waiting to be sent."""
+    """The table's line about MIRAI: what is still waiting to be sent, the
+    jobs' own notifications (the 通知狀態 column) apart from the Viewer's
+    system alerts."""
     stats = summary.get("notifications") or {}
     pending = int(stats.get("pending") or 0)
+    total = int(stats.get("total") or 0)
     if pending:
-        return "通知未送達（%d 則待 MIRAI 上線補送）" % pending
-    if int(stats.get("total") or 0):
-        return "通知已全部送達（%d 則）" % int(stats.get("total") or 0)
-    return "尚未產生通知"
+        head = "通知未送達（%d 則待 MIRAI 上線補送）" % pending
+    elif total:
+        head = "通知已全部送達（%d 則）" % total
+    else:
+        return "尚未產生通知"
+    if not all(isinstance(stats.get(name), dict) for name, _word in NOTIFY_KIND_WORDS):
+        return head
+    return head + "：" + "；".join(_notify_part(word, stats[name]) for name, word in NOTIFY_KIND_WORDS)
 
 
 def _cell(value) -> str:
@@ -721,9 +789,10 @@ def summary_markdown(summary: dict) -> str:
         "不適用＝這種路徑沒有記下的取景可比（直線 mount、繞圈 center、曲線 target／tangent 等）；"
         "未驗證＝錄影前 MSFS 的鏡頭不在記下的取景上；失敗未產檔＝這段錄影失敗，沒有 take 檔。",
         "",
-        "通知狀態：已送達＝這段的 MIRAI 通知都送出了；通知未送達＝還在 batch\\mirai\\outbox\\ 等 MIRAI 上線補送；"
-        "未產生通知＝還沒有這段的通知（還沒出結果）。這是產生總表當下的狀態；監看程式（batch_run.py watch）"
-        "與 MIRAI 標記送達時會更新，也可以再跑一次 batch_run.py summary。",
+        "通知狀態：這個鏡頭每一次錄影（含重錄）的工作通知合起來看，不含系統告警；已送達＝都送出了；"
+        "通知未送達＝還有在 batch\\mirai\\outbox\\ 等 MIRAI 上線補送的；未產生通知＝還沒有這個鏡頭的通知（還沒出結果）。"
+        "系統告警（等待 MSFS、視窗縮小暫停、熔斷等）與批次完成通知只算在上面那行。這是產生總表當下的狀態；"
+        "監看程式（batch_run.py watch）與 MIRAI 標記送達時會更新，也可以再跑一次 batch_run.py summary。",
         "",
     ]
     return "\n".join(lines)

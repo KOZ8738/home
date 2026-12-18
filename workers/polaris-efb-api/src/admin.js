@@ -1457,10 +1457,12 @@ function permApply(j){const was=PERM?[...PERM.pages].join():"";permSet(j);if(!PE
 function meLoad(){ME_AT=Date.now();return api("/admin/api/me").then(permApply).catch(e=>{if(/has no role/.test(e.message))location.reload()})}
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&Date.now()-ME_AT>3e4)meLoad()});
 if(window.PM_PERM){permSet(window.PM_PERM);ME_AT=Date.now()}
-/* what several pages read (Home, Flight Watch): one request, kept a short while. Each is shown on these pages */
-const OPS_PG={live:["fw","pilots"],ooo:["fw","reports","pilots"],stands:["gates","auto","fw"],aoc:["comms","fw"],set:["auto","comms","fw"],nav:["navdata"]};
+/* what several pages read (Home, Flight Watch, Pilots, the AOC templates): one request, kept a short while (asked
+   again once older than the age each caller gives; a read that fails keeps what came before, or nothing, and the
+   next one asks again). Each is shown on these pages: ci, the crew's check-ins (crew.js ciList), to Pilots */
+const OPS_PG={live:["fw","pilots"],ooo:["fw","reports","pilots"],stands:["gates","auto","fw"],aoc:["comms","fw"],set:["auto","comms","fw"],nav:["navdata"],ci:["pilots"]};
 const opsOk=k=>(OPS_PG[k]||[]).some(pgHas);
-const OPS={},OPS_URL={live:"/admin/api/live",ooo:"/admin/api/ooo",stands:"/admin/api/stands",aoc:"/admin/api/aoc",set:"/admin/api/settings",nav:"/admin/api/navdata"};
+const OPS={},OPS_URL={live:"/admin/api/live",ooo:"/admin/api/ooo",stands:"/admin/api/stands",aoc:"/admin/api/aoc",set:"/admin/api/settings",nav:"/admin/api/navdata",ci:"/admin/api/checkins"};
 /* each request is numbered (n, the one on its way: pn); opsDrop, after a write, notes the last one asked before it
    (dn). A forced refresh (age 0) never takes a request that set out before the write: it asks again. An answer is kept
    only while no later request's answer has been (an), so a slow old one never puts back what was there before (P2) */
@@ -1592,7 +1594,7 @@ function plUi(){const q=($("#plFind").value||"").trim().toUpperCase(),L=(PL.list
  $("#plSum").textContent=L.length+" pilot"+(L.length===1?"":"s")+(PL.list.roster?" in vAMSYS":" who signed in")+" · "+signed+" signed in to the EFB now · "+used+" have used it";
  const rows=L.filter(p=>!q||(p.u+" "+p.name+" "+p.cid).toUpperCase().includes(q));
  $("#plList").innerHTML=rows.length?rows.map(p=>'<tr class="'+(p.devices?"":"off")+(PL.sel===p.u?" sel":"")+'"><td class="pl-p"><button type="button" class="pl-open" data-plp="'+esc(p.u)+'" title="Open the profile"><b>'+esc(p.u)+'</b><span>'+esc(p.name)+'</span></button></td><td>'+esc(p.rank||"—")+'</td><td>'+esc(p.cid||"—")+'</td><td>'+(p.devices?'<span class="pl-s on">Signed in · '+p.devices+' device'+(p.devices>1?"s":"")+'</span>':p.last?'<span class="pl-s was">Signed out</span>':'<span class="pl-s no">Never</span>')+'</td><td>'+ago(p.first)+'</td><td>'+ago(p.last)+'</td><td class="pl-x"><button data-plmail="'+esc(p.u)+'" data-cid="'+esc(p.cid)+'" data-name="'+esc(p.name)+'">Message</button>'+(p.devices?'<button class="warn" data-plout="'+esc(p.u)+'">Sign out</button>':"")+'</td></tr>').join(""):'<tr><td colspan="7" class="empty">'+(L.length?"No pilot matches.":"No pilots yet.")+'</td></tr>'}
-async function plLoad(){if(!pgHas("pilots"))return;PL.err="";plUi();try{PL.list=await api("/admin/api/pilots")}catch(e){PL.err=e.message}plUi();plProfUi()}
+async function plLoad(){if(!pgHas("pilots"))return;PL.err="";plUi();try{PL.list=await api("/admin/api/pilots")}catch(e){PL.err=e.message}plUi();if(PL.sel)plOpen(PL.sel);else plProfUi()}
 $("#plFind").addEventListener("input",plUi);
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-plout],[data-plmail]");if(!b)return;
  if(b.dataset.plmail!=null){window.pmCompose({pilot:b.dataset.plmail,cid:b.dataset.cid,cs:"",name:b.dataset.name});return}
@@ -2709,18 +2711,18 @@ document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest
  if(d.ib){CM.pane="thread";CM.item="";cmUi();listUi();if(innerWidth<900)setTimeout(()=>$("#ibView").scrollIntoView({behavior:"smooth",block:"start"}),30);return}
  if(d.edit){CM.pane="compose";CM.item="";cmUi();return}});
 /* a flight's route by its callsign, from what the page has, the freshest first: the shared live list (read again when a
-   template is chosen), the OOOI watch list (the newest first) and the crew's check-ins (Pilots: crew.js ciList) whose
+   template is chosen), the OOOI watch list (the newest first) and the crew's check-ins (opsV "ci", crew.js ciList) whose
    STD is from 12 hours ago to a day ahead, the latest check-in first (at; without it, the STD nearest now). Flight
    Watch's own AOC needs none of this: it writes to the flight it shows. Not known: null, and {DEP} and {ARR} stay ___ */
 const acCs=v=>String(v||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
 function acRoute(cs){cs=acCs(cs);if(!cs)return null;const now=Date.now(),near=c=>Math.abs(c.std-now);
  const F=[...((opsV("live")||{}).flights||[]),...((opsV("ooo")||{}).live||[]).filter(r=>!r.tomb).sort((a,b)=>(b.first||0)-(a.first||0)),
-  ...(PL.ci||[]).filter(c=>c.std>now-432e5&&c.std<now+864e5).sort((a,b)=>(b.at||0)-(a.at||0)||near(a)-near(b)).map(c=>({cs:c.fl,dep:c.from,arr:c.to}))];
+  ...((opsV("ci")||{}).list||[]).filter(c=>c.std>now-432e5&&c.std<now+864e5).sort((a,b)=>(b.at||0)-(a.at||0)||near(a)-near(b)).map(c=>({cs:c.fl,dep:c.from,arr:c.to}))];
  const f=F.find(x=>!x.sample&&acCs(x.cs)===cs&&(x.dep||x.arr));
  return f?{dep:f.dep||"",arr:f.arr||""}:null}
 /* a template fills in the title and the message (Messages › From names and templates). The live list is read again
-   first (kept 20 s), and the check-ins when the page has none yet (Pilots), for 3 s at most: then, or when a read
-   fails, what the page has. Meanwhile the menu says "Filling in…" and cannot be used. Each choice is numbered: one a
+   first (kept 20 s), and the check-ins (kept 60 s; Pilots), for 3 s at most: then, or when a read fails, what the
+   page has. Meanwhile the menu says "Filling in…" and cannot be used. Each choice is numbered: one a
    later choice overtook is dropped; one whose title or message was changed while it waited is dropped with a note
    (say), never written over them */
 let acTplN=0,acSaid=0;
@@ -2729,7 +2731,7 @@ $("#acTpl").addEventListener("change",async e=>{const s=e.target,t=SETV.tpl[+s.v
  if($("#acBody").value.trim()&&$("#acBody").value.trim()!==tplFill(t.body,{}).trim()&&!confirm("Replace what you wrote with the "+t.title+" template?"))return;
  const n=++acTplN,wt=$("#acTitle").value,wb=$("#acBody").value,P=[];
  if(opsOk("live"))P.push(opsGet("live",2e4).catch(()=>null));
- if(!PL.ci&&pgHas("pilots"))P.push(api("/admin/api/checkins").then(j=>{if(!PL.ci)PL.ci=j.list||[]},()=>null));
+ if(opsOk("ci"))P.push(opsGet("ci",6e4).catch(()=>null));
  if(P.length){s.disabled=true;if(o())o().text="Filling in…";await acWait(P,3e3);if(n!==acTplN)return;s.disabled=false;if(o())o().text="Fill in from a template…"}
  if(n!==acTplN)return;
  if($("#acTitle").value!==wt||$("#acBody").value!==wb){acSaid=1;say("The "+t.title+" template was not used: the message was changed while it was being filled in.");return}
@@ -3666,11 +3668,11 @@ function dcAckHtml(d){if(!d.ack)return "";const A=(DC.list&&DC.list.acks||{})[d.
 document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("[data-dcwho]");if(!b)return;DC.who=DC.who===b.dataset.dcwho?"":b.dataset.dcwho;dcUi()});
 /* ---------- Pilots: a pilot's profile beside the list ---------- */
 async function plOpen(u){PL.sel=u;plUi();plProfUi();
- await Promise.allSettled([opsGet("ooo",60000),opsGet("live",30000),PL.ci?null:api("/admin/api/checkins").then(j=>{PL.ci=j.list||[]}).catch(()=>{PL.ci=[]}),DC.list?null:dcLoad(),IB.threads?null:ibLoad()]);
+ await Promise.allSettled([opsGet("ooo",60000),opsGet("live",30000),opsGet("ci",6e4),DC.list?null:dcLoad(),IB.threads?null:ibLoad()]);
  if(PL.sel===u)plProfUi()}
 function plProfUi(){const el=$("#plProf"),u=PL.sel,m=$("#pilots");if(!el)return;const p=u&&((PL.list&&PL.list.pilots)||[]).find(x=>x.u===u);
  m.classList.toggle("pf",!!p);el.hidden=!p;if(!p){el.innerHTML="";return}
- const lv=opsV("live"),fl=((lv&&lv.flights)||[]).find(f=>f.pilot===u||(p.cid&&String(f.cid)===String(p.cid))),ci=(PL.ci||[]).find(c=>c.u===u),oo=opsV("ooo");
+ const lv=opsV("live"),fl=((lv&&lv.flights)||[]).find(f=>f.pilot===u||(p.cid&&String(f.cid)===String(p.cid))),cv=opsV("ci"),ci=((cv&&cv.list)||[]).find(c=>c.u===u),oo=opsV("ooo");
  const F=((oo&&oo.log)||[]).filter(r=>r.pilot===u).sort((a,b)=>(b.in||b.done)-(a.in||a.done));
  const mine=t=>!!t&&(t.pilot===u||(t.m||[]).some(x=>x.pilot===u)||(!!p.cid&&(t.cid===p.cid||(t.m||[]).some(x=>x.cid===p.cid))));
  const msgs=[...S.mails.filter(x=>mine(x.to)).map(x=>({t:x.sendAt,k:"Notice",s:x.subject})),...S.aoc.filter(x=>mine(x.to)).map(x=>({t:x.t,k:"AOC",s:x.title})),...(IB.threads||[]).filter(t=>t.pilot===u).map(t=>({t:t.msgs[t.msgs.length-1].t,k:"Inbox",s:t.subj+" → "+t.dept}))].sort((a,b)=>b.t-a.t).slice(0,8);
@@ -3679,7 +3681,7 @@ function plProfUi(){const el=$("#plProf"),u=PL.sel,m=$("#pilots");if(!el)return;
   '<div class="pf-st">'+(p.devices?'<span class="pl-s on">Signed in · '+p.devices+" device"+(p.devices>1?"s":"")+"</span>":p.last?'<span class="pl-s was">Signed out</span>':'<span class="pl-s no">Never signed in</span>')+(p.last?'<span class="hint" style="margin:0">Last sign-in '+esc(ago(p.last))+"</span>":"")+"</div>"+
   '<div class="actions" style="margin-top:12px"><button type="button" class="primary" data-plmail="'+esc(p.u)+'" data-cid="'+esc(p.cid||"")+'" data-name="'+esc(p.name||"")+'">Message</button>'+(p.devices?'<button type="button" class="warn" data-plout="'+esc(p.u)+'">Sign out</button>':"")+"</div>"+
   '<div class="fo-s"><h4>Now</h4>'+(fl?'<button type="button" class="hm-f" data-hmgo="fw:'+esc(fl.cs)+'"><span class="cs">'+esc(fl.cs)+'</span><span class="rt">'+esc((fl.dep||"····")+" → "+(fl.arr||"····"))+'</span><span class="st"><b>'+(hmGround(fl)?"On the ground":"In the air")+"</b>Flight Watch ›</span></button>"
-   :ci?'<p class="pf-p">Checked in for <b>'+esc(ci.fl||"a flight")+"</b> "+esc((ci.from?ci.from+" → ":"")+(ci.to||""))+(ci.std?" · STD "+otZ(ci.std):"")+"</p>":'<p class="hint" style="margin:0">'+(oo&&PL.ci?"Not flying and not checked in.":"Loading…")+"</p>")+"</div>"+
+   :ci?'<p class="pf-p">Checked in for <b>'+esc(ci.fl||"a flight")+"</b> "+esc((ci.from?ci.from+" → ":"")+(ci.to||""))+(ci.std?" · STD "+otZ(ci.std):"")+"</p>":'<p class="hint" style="margin:0">'+(oo&&cv?"Not flying and not checked in.":!cv&&OPS.ci&&OPS.ci.err?"Check-in not known: "+esc(OPS.ci.err):"Loading…")+"</p>")+"</div>"+
   '<div class="fo-s"><h4>Recent flights <small>'+(F.length?F.length+" in 90 days":"")+"</small></h4>"+(F.length?'<table class="pf-t"><tbody>'+F.slice(0,8).map(r=>{const al=otLate(r.in,r.sta),dl=otLate(otOut(r),r.std);return "<tr><td>"+esc(otDay(r.in||r.done))+"</td><td><b>"+esc(r.cs)+"</b></td><td>"+esc((r.dep||"?")+" → "+r.arr)+'</td><td class="m">'+otBlock(r)+"</td><td>"+otDelta(al!=null?al:dl)+"</td></tr>"}).join("")+"</tbody></table>":'<p class="hint" style="margin:0">'+(oo?"No finished flight in the last 90 days.":"Loading…")+"</p>")+"</div>"+
   (!pgHas("comms")?"":'<div class="fo-s"><h4>Messages</h4>'+(msgs.length?msgs.map(x=>'<div class="pf-m"><span class="cm-k">'+x.k+"</span><span>"+esc(x.s)+"</span><time>"+cmWhen(x.t)+"</time></div>").join(""):'<p class="hint" style="margin:0">Nothing to or from '+esc(p.u)+" yet, apart from notices to all pilots.</p>")+"</div>")+
   (pgHas("docs")&&D.length?'<div class="fo-s"><h4>Documents to confirm</h4>'+D.map(d=>{const r=(A[d.id]||{})[u],ok=r&&r.v===d.v;return '<div class="pf-m"><span class="pf-d '+(ok?"ok":"no")+'">'+(ok?"✓":"–")+"</span><span>"+esc(d.title)+"</span><time>"+(ok?cmWhen(r.t):r?"read v"+r.v:"not read")+"</time></div>"}).join("")+"</div>":"")}

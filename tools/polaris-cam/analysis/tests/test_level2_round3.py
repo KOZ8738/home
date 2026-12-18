@@ -34,6 +34,7 @@ from cam_analysis.batch import (  # noqa: E402
     reap_stale_running,
     request_viewer_batch,
     resolve_motion_dir,
+    save_state,
     submit_batch,
     summarize_failed,
     watch_batch,
@@ -737,6 +738,85 @@ class StartFlagTest(unittest.TestCase):
         _claim(self.motion, retry)
         self.watch()
         self.assertEqual(self.start.read_bytes(), b"batch\r\n")
+
+    def forget_mtime(self, batch_id: str) -> None:
+        """A state that kept no start_flag_mtime_ns (an older one, or a flag
+        gone before it could be stamped) while start_flag_job_id is set."""
+        dirs = batch_dirs(self.motion)
+        state = load_state(dirs, batch_id)
+        state["start_flag_mtime_ns"] = None
+        save_state(dirs, state)
+
+    def mirai_start_flag(self) -> int:
+        """MIRAI (or a person) writes a ``batch`` start.flag of its own."""
+        if self.start.exists():
+            self.start.unlink()
+        time.sleep(0.05)
+        self.start.write_bytes(b"batch\r\n")
+        return self.start.stat().st_mtime_ns
+
+    def assert_cleared(self, batch_id: str, reason: str) -> None:
+        state = self.state(batch_id)
+        self.assertIsNone(state["start_flag_job_id"])
+        self.assertIsNone(state["start_flag_mtime_ns"])
+        self.assertEqual(state["start_flag_release_reason"], reason)
+        self.assertTrue(state["start_flag_released_at"])
+
+    def test_no_mtime_kept_never_takes_a_mirai_batch_flag(self):
+        # The retry's result comes in; the start.flag there now is MIRAI's.
+        _job_id, retry = self.handed_over("nm")
+        self.forget_mtime("nm")
+        stamp = self.mirai_start_flag()
+        self.fail(retry, "nm", "01-a", "no_frames", attempt=2)
+        lines: list[str] = []
+        self.watch(log=lines.append)
+        self.assertEqual(self.start.read_bytes(), b"batch\r\n")
+        self.assertEqual(self.start.stat().st_mtime_ns, stamp)
+        self.assert_cleared("nm", "result")
+        self.assertFalse(any("已收回" in line for line in lines), lines)
+        # Cleared: a later pass does not look at it again.
+        self.watch()
+        self.assertEqual(self.start.read_bytes(), b"batch\r\n")
+
+    def test_no_mtime_kept_never_takes_a_batch_flag_in_the_watchdog_or_on_stop(self):
+        # The watchdog's pass (the Viewer is gone) ...
+        _job_id, retry = self.handed_over("ng")
+        self.forget_mtime("ng")
+        stamp = self.mirai_start_flag()
+        self.watch(alive=False)
+        self.assertEqual(self.start.stat().st_mtime_ns, stamp)
+        self.assert_cleared("ng", "viewer_gone")
+        self.start.unlink()
+        (self.batch / "queue" / ("%s.ini" % retry)).unlink()
+        # ... and batch_run.py stop: nothing taken back, nothing said taken back.
+        _job_id, retry = self.handed_over("ns")
+        self.forget_mtime("ns")
+        stamp = self.mirai_start_flag()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = batch_run_main(["--motion-dir", str(self.motion), "--json", "stop"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["start_flag_released"], [])
+        self.assertEqual(self.start.read_bytes(), b"batch\r\n")
+        self.assertEqual(self.start.stat().st_mtime_ns, stamp)
+        self.assert_cleared("ns", "stop_flag")
+
+    def test_release_takes_back_only_the_very_file_written(self):
+        dirs = ensure_batch_dirs(self.motion)
+        self.start.write_bytes(b"batch\r\n")
+        stamp = self.start.stat().st_mtime_ns
+        for written in (None, stamp + 1, stamp - 1):
+            with self.subTest(written=written):
+                state = {"start_flag_job_id": "x-001-01-a-a2", "start_flag_mtime_ns": written}
+                self.assertFalse(batch_mod._release_own_start_flag(dirs, state, "result", QUIET))
+                self.assertEqual(self.start.read_bytes(), b"batch\r\n")
+                self.assertIsNone(state["start_flag_job_id"])
+                self.assertIsNone(state["start_flag_mtime_ns"])
+                self.assertEqual(state["start_flag_release_reason"], "result")
+        state = {"start_flag_job_id": "x-001-01-a-a2", "start_flag_mtime_ns": stamp}
+        self.assertTrue(batch_mod._release_own_start_flag(dirs, state, "result", QUIET))
+        self.assertFalse(self.start.exists())
+        self.assertIsNone(state["start_flag_job_id"])
 
     def test_a_start_flag_that_cannot_be_written_loses_nothing(self):
         job_id = _submit(self.folder, self.motion, ["01-a"], "oe")[0]

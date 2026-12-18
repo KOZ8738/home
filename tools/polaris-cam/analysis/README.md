@@ -80,7 +80,7 @@ output_dir=E:\PolarisCamMotion
 - `metrics.black_frame_count`、`metrics.white_frame_count`
 - `metrics.flow_command_correlation`：光流中位大小與指令步進的 Pearson 相關係數
 - `metrics.start_occluded`：起點是否被遮擋
-- `metrics.start_occlusion`：前段單色比例、亮度標準差、卡住張數、原因；`occluded_frames` 是從第 1 張算起仍像卡住的張數；`first_clear_picture` 是第一張已脫離的張號（1 起）
+- `metrics.start_occlusion`：前段單色比例、亮度標準差、卡住張數、原因；`occluded_frames` 是從第 1 張算起仍像卡住的張數；`first_clear_picture` 是第一張已脫離的張號（1 起）。`stuck_after_move` 是只看畫面的「卡住」訊號；`readback_follows` 是 CSV 讀回能否證實鏡頭在卡住段照指令移動（沒有卡住段時為 `null`），`readback_check` 是其數字（`commanded_m`、`readback_m`、`max_position_m`、`max_angle_deg`）；`break_out` 與 `break_out_gain_ratio` 是畫面是否在移動中突然脫出、每單位指令光流變成幾倍；`low_texture` 為 `true` 表示卡住由讀回解釋為低紋理畫面、不算遮擋（這時 `stuck_run`、`first_clear_*` 只是光流訊號的原始值）
 - `metrics.start_world_off_m`、`metrics.end_world_off_m`、`metrics.max_world_off_m`：take JSON `marks.start_world_off_m`／`end_world_off_m`（錄影時 MSFS 回報的鏡頭世界位置與記下取景時相差幾公尺）與兩者較大者；take 沒有記下的取景或 Viewer 量不到時為 `null`
 - `contact`、`report_json`、`report_md`：輸出路徑
 
@@ -95,6 +95,7 @@ output_dir=E:\PolarisCamMotion
 - 讀回缺列 warn 10%、fail 50%；一列都沒有讀回 → FAIL
 - 光流與指令相關 warn 低於 0.75、fail 低於 0.50。相關只用光流大小與指令步進大小，不核對方向；角度以 `angle_metres_per_deg` 折進指令步進
 - 起點遮擋：前 24 張大片單色且畫面平坦，或鏡頭開始移動後連續多張幾乎不動 → 預設 WARN；遮擋超過全片一半 → FAIL。中段才凍結不算起點遮擋
+- 起點遮擋以 CSV 為主、光流為輔：「幾乎不動」若 CSV 讀回證實鏡頭在那段照指令移動（每列都有讀回、與給定差在 `[pose]` warn 門檻內、讀回路程至少是指令的 `readback_path_fraction`＝0.5），而畫面沒有在移動中突然脫出（卡住段結束時鏡頭仍在動，且之後每單位指令的光流是卡住段的 `break_out_gain_ratio`＝5 倍以上），就是夜空、海面這類低紋理畫面，不算遮擋。大片單色的開頭、從牆裡脫出的畫面，以及沒有讀回或讀回對不上的卡住，照舊算遮擋
 - 飛機機位與取景偏移（`[motion] world_off_warn_m`／`world_off_fail_m`）：超過 2 m → WARN；超過 20 m → FAIL（「飛機機位與當初取景偏移 X.X 公尺，可能在不同停機坪或航向，不要拿這段合成」）。門檻設 0 或負數關掉該級；欄位是 `null` 時不判
 
 起點在艙內、前段只是 lead 靜止時，畫面應有紋理，不會單靠「不動」判遮擋。
@@ -148,7 +149,7 @@ python tools/polaris-cam/analysis/batch_run.py stop --clear
 
 - `failure_kind`（Viewer 0.3.12 Level 2 起寫在 `result.json` 與 `failed-*.json`；舊檔沒有時當成未知、照舊處理）存進 `state\<batch_id>.json` 的 job，通知與總表的原因前面會加中文分類，例如「MSFS 視窗縮小 [window_minimized]：…」。
 - **自動重錄一次**：第 1 次就失敗、而且原因不是工作本身（`sim_quit`、`bridge_gone`、`acquire_timeout`、`game_controlled`、`no_frames`、`window_minimized`、`session_locked`、`viewer_gone`）時，自動排第 2 次（`by: auto-watchdog`，同一個 label 只排一次）。`bad_job`、`frame_generation`、`addon_blocked`、`disk_low`、`cancelled`、`encoder`、`unknown` 與沒有分類的失敗從不自動重錄。`stop.flag` 在、或這批已熔斷時也不排。`--no-auto-retry` 關掉（`watch` 與 `process-once` 預設開）。
-- **非 Watch 批次自動重錄後會寫出 `start.flag`，由 Viewer 閒下來時自動接續錄完**：第 2 次的 `.ini` 進 `queue\` 之後原子寫入 `batch\start.flag`（`batch`），只在 `stop.flag` 與 `start.flag` 都不在、Viewer 的 `pid` 還在而且心跳是 `cooldown`（新的）或 `idle`、`queue\` 只剩這一筆時才寫（最後一段剛錄完）。`recording`、`standby`、等待、暫停、熔斷、Viewer 不在，或 `queue\` 還有別的工作（有人剛取消）時不寫。第 2 次有了結果、離開 `queue\`、`stop.flag` 出現或 Viewer 不在時，Python 把自己寫的那個（仍是 `batch`、修改時間沒變）收回；`watch` 或別人寫的不動。寫失敗只記 log，不影響重錄與 state。
+- **非 Watch 批次自動重錄後會寫出 `start.flag`，由 Viewer 閒下來時自動接續錄完**：第 2 次的 `.ini` 進 `queue\` 之後原子寫入 `batch\start.flag`（`batch`），只在 `stop.flag` 與 `start.flag` 都不在、Viewer 的 `pid` 還在而且心跳是 `cooldown`（新的）或 `idle`、`queue\` 只剩這一筆時才寫（最後一段剛錄完）。`recording`、`standby`、等待、暫停、熔斷、Viewer 不在，或 `queue\` 還有別的工作（有人剛取消）時不寫。第 2 次有了結果、離開 `queue\`、`stop.flag` 出現或 Viewer 不在時，Python 把自己寫的那個（仍是 `batch`、修改時間沒變）收回；`watch` 或別人寫的不動。state 沒記到寫入時的修改時間（`start_flag_mtime_ns` 是 `null`）時一律不刪（那時在的 `batch` 可能是 MIRAI 寫的），只清掉記錄。寫失敗只記 log，不影響重錄與 state。
 - **不再自動重錄**：第 2 次以後還失敗的 job 標成 `poisoned`，不會再自動排，等使用者用 MIRAI 回覆「過」或「重錄」。
 - **MSFS 回來的退避不算**：`sim_quit`、`bridge_gone`、`acquire_timeout`、`game_controlled` 是 Viewer 等完 MSFS 後的退避（Viewer 自己數 6 次再熔斷），Python 不加進 `consecutive_failures`、不標 `poisoned`（仍最多自動重錄一次）。
 - **Python 熔斷**：`state` 的 `consecutive_failures` 遇到成功歸零、每段非取消（也不是上面四種 MSFS 分類）的失敗加一；連續 3 段，或遇到 `disk_low`、`addon_blocked`、`frame_generation`（含 ChasePlane）就把這批標成 `halted`、不再自動重錄，並在 `batch\stop.flag` 還不存在時寫入（內容 `stop` 換行 `python_circuit_breaker`）。處理好之後刪掉 stop.flag（或 `stop --clear`）再開始；stop.flag 不在之後處理下一段結果時 `halted` 解除、`consecutive_failures` 從 0 重算，要再連續 3 段失敗才會再熔斷。

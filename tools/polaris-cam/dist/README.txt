@@ -190,6 +190,8 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 - 另一個鏡頭外掛（例如 ChasePlane）先停用它的鏡頭。Cam 會在開始前、拿到鏡頭後、開錄前、每次失敗時重掃：
   程式、Community 裡的 p42-util-chaseplane／ChasePlaneModule.wasm，以及 exe.xml 的 ChasePlane 項目。
   程式在跑、exe.xml 還開著，或套件還在且 exe.xml 沒停用，就不能錄。
+  exe.xml 項目開著、但它 <Path> 指的程式已不在磁碟上（套件已刪除或移走）時，那只是殘留，不會擋；
+  它也不算「已停用」，所以 Community 裡如果還有 p42-util-chaseplane 套件，照樣不能錄。
   程式沒在跑且 exe.xml 已停用時，Community 資料夾還在也可以開始；鏡頭仍被搶再移出套件並重開 MSFS。
   請在 MSFS 上方 ChasePlane 面板停用鏡頭接管，或把 p42-util-chaseplane 暫時移出 Community，
   並在 exe.xml 停用 ChasePlane 項目後重開 MSFS。只關 Bridge 會被模擬器裡的模組叫回來。
@@ -320,7 +322,7 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 - 每一段結束後，工作檔會到 batch\done，旁邊有 <工作編號>.result.json（成功、失敗或取消都有）。
   batch\stop.flag 存在，整批會停，還沒錄的留在 queue；畫格生成開著或偵測到 ChasePlane 會「熔斷」（見下）。
   「偵測到 ChasePlane」只算真的擋鏡頭的（程式在跑、exe.xml 開著，或套件在且 exe.xml 沒停用）；
-  exe.xml 已停用的殘留不會讓整批停，失敗原因也不會把它說成 ChasePlane。
+  exe.xml 已停用、或 exe.xml 項目指的程式已不在的殘留，不會讓整批停，失敗原因也不會把它說成 ChasePlane。
   failed-*.json 裡 chaseplane 是「有沒有擋」，chaseplane_seen 是「有沒有看到痕跡（含殘留）」。
 - 每段從 queue 拿出來之前會先看三件事；有一件不對，就「等」而不是失敗，工作留在 queue，每秒再看一次：
   Windows 已鎖定 → 暫停（paused_locked），解鎖 2 秒後自動續錄（Cam 開啟時就已經鎖定也看得出來）；

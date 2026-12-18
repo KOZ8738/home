@@ -1154,14 +1154,17 @@ def _release_own_start_flag(dirs: dict[str, Path], state: dict, reason: str, log
     """Take back the start.flag this batch wrote for its retry (under the
     batch's lock): deleted only while it still says ``batch`` and is the
     very file written (same mtime); a ``watch`` or a person's own is left.
-    The batch's start_flag_job_id is cleared either way. True when deleted."""
+    With no mtime kept (the flag was gone before it could be stamped, or an
+    older state), nothing proves the file there is the one written: a
+    ``batch`` start.flag MIRAI or a person wrote since is left. The batch's
+    start_flag_job_id is cleared either way. True when deleted."""
     job_id = state.get("start_flag_job_id")
     if not job_id:
         return False
     removed = False
     current = _read_start_flag(dirs)
     written = state.get("start_flag_mtime_ns")
-    if current is not None and current[0] == "batch" and (written is None or written == current[1]):
+    if current is not None and current[0] == "batch" and written is not None and written == current[1]:
         try:
             dirs["start"].unlink()
             removed = True
@@ -1205,8 +1208,9 @@ def release_stale_start_flag(dirs: dict[str, Path], *, log=print) -> list[str]:
     """Every pass (and on stop): the start.flag Python wrote for a retry,
     once that retry has its result or left queue\\, stop.flag is there, or
     the Viewer is gone, so it never starts a batch a person stopped. Only
-    while a start.flag that says ``batch`` is there. Returns the batches
-    whose flag was taken back."""
+    while a start.flag that says ``batch`` is there. A batch that kept no
+    mtime has its start_flag_job_id cleared but takes nothing back. Returns
+    the batches whose flag was taken back (deleted)."""
     current = _read_start_flag(dirs)
     if current is None or current[0] != "batch":
         return []
@@ -1218,6 +1222,7 @@ def release_stale_start_flag(dirs: dict[str, Path], *, log=print) -> list[str]:
         if _start_flag_release_reason(dirs, listed, str(job_id)) is None:
             continue
         batch_id = str(listed["batch_id"])
+        removed = False
         try:
             with batch_lock(dirs, batch_id, timeout=WATCHDOG_LOCK_TIMEOUT):
                 state = load_state(dirs, batch_id)
@@ -1226,11 +1231,12 @@ def release_stale_start_flag(dirs: dict[str, Path], *, log=print) -> list[str]:
                 reason = _start_flag_release_reason(dirs, state, str(job_id))
                 if reason is None:
                     continue
-                _release_own_start_flag(dirs, state, reason, log)
+                removed = _release_own_start_flag(dirs, state, reason, log)
                 save_state(dirs, state)
         except (LockError, BatchError):
             continue
-        released.append(batch_id)
+        if removed:
+            released.append(batch_id)
     return released
 
 

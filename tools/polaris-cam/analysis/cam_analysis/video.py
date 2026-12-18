@@ -127,8 +127,41 @@ def _read_tiles(path: Path, indices: list[int], tile_w: int, tile_h: int) -> dic
     return found
 
 
+def _break_out(flow: list[float], steps: list[float], start: int, end: int, moving_step: float, window: int) -> float | None:
+    """How many times more the picture moves per commanded step just after a
+    start run [start, end) than during it (median flow / step over the run,
+    against the same over up to ``window`` moving pictures from ``end``), when
+    the run ended with the camera still moving: the picture woke up mid-move.
+    None when the run lasted to the take's end, or ended because the move did
+    (or paused): then the picture never broke out of anything."""
+    n = min(len(flow), len(steps))
+    if end >= n or steps[end] < moving_step:
+        return None
+    during = [flow[i] / max(steps[i], 1e-9) for i in range(start, end)]
+    after = [flow[i] / max(steps[i], 1e-9) for i in range(end, min(n, end + max(window, 1))) if steps[i] >= moving_step]
+    if not during or not after:
+        return None
+    return float(np.median(after)) / max(float(np.median(during)), 1e-9)
+
+
 def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict) -> dict:
-    from .metrics import first_move_frame, latency_pictures
+    """Whether the take's first pictures are blocked (the camera starts in a
+    wall or the fuselage). The CSV says where the camera went; the picture
+    backs it up. Two picture signs:
+
+    - a flat opening (a large single-colour, low-contrast picture): the
+      occluder itself is in view. Counted as it is.
+    - a stuck start (the commanded camera moves, the median optical flow
+      stays below ``stuck_flow``): the picture does not follow. When the CSV
+      readback proves the camera did go along the commanded path over that
+      run (metrics.readback_follows), a slow picture is only a low-texture
+      scene (night sky, sea, haze), and it counts as an occluded start only
+      if the picture then breaks out mid-move: flow per commanded step
+      jumping ``break_out_gain_ratio`` times or more as the camera leaves a
+      wall. Without such a readback (none, stuck, or off the command) the
+      stuck start counts, as before.
+    """
+    from .metrics import first_move_frame, latency_pictures, readback_follows
 
     cfg = thresholds["start"]
     window = min(int(cfg["window_frames"]), len(video["luma_std"]))
@@ -143,6 +176,11 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
         "first_clear_csv_frame": None,
         "first_clear_picture": None,
         "occluded_frames": 0,
+        "readback_follows": None,
+        "readback_check": None,
+        "break_out": False,
+        "break_out_gain_ratio": None,
+        "low_texture": False,
     }
     if window <= 0:
         return empty
@@ -173,8 +211,8 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
     first_clear = None
     stuck_start = False
     later_best = 0
+    run_from = None
     if moving_at is not None:
-        run_from = None
         for i in range(moving_at, min(n, moving_at + grace + 1)):
             if stuck_flags[i]:
                 run_from = i
@@ -199,6 +237,35 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
             else:
                 run = 0
 
+    # The stuck start against the CSV: a readback that went along the
+    # command explains a slow picture, unless the picture broke out mid-move.
+    check = None
+    gain_ratio = None
+    broke_out = False
+    low_texture = False
+    if stuck_start and run_from is not None:
+        pose_cfg = thresholds.get("pose") or {}
+        check = readback_follows(
+            rows,
+            run_from,
+            run_from + start_run,
+            position_m=float(pose_cfg.get("position_warn_m", 0.02)),
+            angle_deg=float(pose_cfg.get("angle_warn_deg", 0.25)),
+            angle_metres_per_deg=float((thresholds.get("flow") or {}).get("angle_metres_per_deg", 0.05)),
+            path_fraction=float(cfg.get("readback_path_fraction", 0.5)),
+        )
+        gain_ratio = _break_out(
+            video["flow_median"],
+            steps,
+            run_from,
+            run_from + start_run,
+            float(cfg["moving_step_m"]),
+            int(cfg["stuck_frames"]),
+        )
+        broke_out = gain_ratio is not None and gain_ratio >= float(cfg.get("break_out_gain_ratio", 5.0))
+        low_texture = bool(check["follows"]) and not broke_out
+    stuck_counts = stuck_start and not low_texture
+
     opening = 0
     for i in range(len(video["luma_std"])):
         look_wall = (
@@ -209,21 +276,32 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
             opening += 1
         else:
             break
-    if stuck_start and first_clear is not None:
+    if stuck_counts and first_clear is not None:
         opening = max(opening, first_clear)
-    elif stuck_start:
+    elif stuck_counts:
         opening = max(opening, (moving_at or 0) + start_run)
 
-    occluded = bool(flat or stuck_start)
+    occluded = bool(flat or stuck_counts)
     reasons = []
     if flat:
         reasons.append(
             "前段大片單色（中位單色比例 %.2f，亮度標準差 %.1f）" % (mono, std)
         )
-    if stuck_start:
-        reasons.append("鏡頭開始移動後畫面幾乎不動（連續 %d 張）" % start_run)
+    if stuck_counts:
+        if broke_out:
+            reasons.append(
+                "鏡頭開始移動後畫面幾乎不動（連續 %d 張），之後在移動中突然脫出（每單位指令的光流變為 %.0f 倍）"
+                % (start_run, gain_ratio)
+            )
+        else:
+            reasons.append("鏡頭開始移動後畫面幾乎不動（連續 %d 張）" % start_run)
     if occluded and opening:
         reasons.append("約前 %d 張仍像卡在起點" % opening)
+    if low_texture:
+        reasons.append(
+            "鏡頭開始移動後光流偏低（連續 %d 張），但 CSV 讀回證實鏡頭照指令移動、畫面也沒有在移動中突然脫出，"
+            "視為低紋理畫面（夜空、海面等），不算遮擋" % start_run
+        )
 
     first_clear_picture = None if first_clear is None else first_clear + 1
     return {
@@ -241,6 +319,11 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
         "occluded_frames": opening if occluded else 0,
         "move_starts_at": move_at,
         "latency_pictures": latency,
+        "readback_follows": None if check is None else bool(check["follows"]),
+        "readback_check": check,
+        "break_out": broke_out,
+        "break_out_gain_ratio": gain_ratio,
+        "low_texture": low_texture,
     }
 
 

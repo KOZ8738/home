@@ -61,20 +61,7 @@ def require_given_pose(rows: Sequence[dict]) -> None:
 def command_steps(rows: Sequence[dict], angle_metres_per_deg: float = 0.05) -> list[float]:
     """Per-picture camera command magnitude, picture i vs i-1. Length len(rows)-1."""
     require_given_pose(rows)
-    steps = []
-    for i in range(1, len(rows)):
-        prev, cur = rows[i - 1], rows[i]
-        dx = as_float(cur, "x_m") - as_float(prev, "x_m")
-        dy = as_float(cur, "y_m") - as_float(prev, "y_m")
-        dz = as_float(cur, "z_m") - as_float(prev, "z_m")
-        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-        dang = (
-            angle_diff_deg(as_float(cur, "heading_deg"), as_float(prev, "heading_deg"))
-            + abs(as_float(cur, "pitch_deg") - as_float(prev, "pitch_deg"))
-            + angle_diff_deg(as_float(cur, "bank_deg"), as_float(prev, "bank_deg"))
-        )
-        steps.append(dist + angle_metres_per_deg * dang)
-    return steps
+    return [_pose_step(rows[i - 1], rows[i], GIVEN_KEYS, angle_metres_per_deg) for i in range(1, len(rows))]
 
 
 def pose_errors(rows: Sequence[dict]) -> dict:
@@ -112,6 +99,83 @@ def pose_errors(rows: Sequence[dict]) -> dict:
         "missing_readback_fraction": (missing / total) if total else 1.0,
         "rows": total,
     }
+
+
+def _pose_step(prev: dict, cur: dict, keys: Sequence[str], angle_metres_per_deg: float) -> float:
+    """How far one pose is from the other, as command_steps measures it:
+    metres, with the angle changes folded in at angle_metres_per_deg."""
+    x, y, z, heading, pitch, bank = keys
+    dx = as_float(cur, x) - as_float(prev, x)
+    dy = as_float(cur, y) - as_float(prev, y)
+    dz = as_float(cur, z) - as_float(prev, z)
+    dang = (
+        angle_diff_deg(as_float(cur, heading), as_float(prev, heading))
+        + abs(as_float(cur, pitch) - as_float(prev, pitch))
+        + angle_diff_deg(as_float(cur, bank), as_float(prev, bank))
+    )
+    return math.sqrt(dx * dx + dy * dy + dz * dz) + angle_metres_per_deg * dang
+
+
+def readback_follows(
+    rows: Sequence[dict],
+    start: int,
+    end: int,
+    *,
+    position_m: float,
+    angle_deg: float,
+    angle_metres_per_deg: float = 0.05,
+    path_fraction: float = 0.5,
+) -> dict:
+    """Whether the CSV proves the camera went where it was told over rows
+    [start, end): every one of them (and the row before the first) has its
+    readback, each readback is within position_m / angle_deg of its given
+    pose, and the readback moved at least path_fraction of the commanded path
+    (a readback stuck at the start, within tolerance of a slow command, does
+    not pass). The picture is not looked at: this is the camera's own word."""
+    first = max(int(start), 1)
+    last = int(end)
+    out = {
+        "follows": False,
+        "rows": max(last - first, 0),
+        "commanded_m": None,
+        "readback_m": None,
+        "max_position_m": None,
+        "max_angle_deg": None,
+    }
+    if last <= first or last > len(rows):
+        return out
+    for i in range(first - 1, last):
+        if not row_has_numbers(rows[i], GIVEN_KEYS) or not row_has_numbers(rows[i], READBACK_KEYS):
+            return out
+    worst_pos = worst_ang = 0.0
+    commanded = travelled = 0.0
+    for i in range(first, last):
+        row = rows[i]
+        dx = as_float(row, "x_m") - as_float(row, "rb_x_m")
+        dy = as_float(row, "y_m") - as_float(row, "rb_y_m")
+        dz = as_float(row, "z_m") - as_float(row, "rb_z_m")
+        worst_pos = max(worst_pos, math.sqrt(dx * dx + dy * dy + dz * dz))
+        worst_ang = max(
+            worst_ang,
+            angle_diff_deg(as_float(row, "heading_deg"), as_float(row, "rb_heading_deg")),
+            abs(as_float(row, "pitch_deg") - as_float(row, "rb_pitch_deg")),
+            angle_diff_deg(as_float(row, "bank_deg"), as_float(row, "rb_bank_deg")),
+        )
+        commanded += _pose_step(rows[i - 1], row, GIVEN_KEYS, angle_metres_per_deg)
+        travelled += _pose_step(rows[i - 1], row, READBACK_KEYS, angle_metres_per_deg)
+    out.update(
+        commanded_m=commanded,
+        readback_m=travelled,
+        max_position_m=worst_pos,
+        max_angle_deg=worst_ang,
+    )
+    out["follows"] = bool(
+        commanded > 0.0
+        and worst_pos <= position_m
+        and worst_ang <= angle_deg
+        and travelled >= path_fraction * commanded
+    )
+    return out
 
 
 def first_move_frame(rows: Sequence[dict]) -> int:

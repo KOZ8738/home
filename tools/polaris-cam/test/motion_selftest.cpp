@@ -706,6 +706,111 @@ void verify_path() {
                batch_stop_after_take(true, false, false, true, true) == BatchStop::go_on &&
                batch_stop_after_take(true, false, false, false, false) == BatchStop::go_on,
            "CP4 the batch stops for a result not stored, closing and cancelling first; a take that ended ok goes on");
+    std::printf("-- motion control: ChasePlane exe.xml launch whose program is gone\n");
+    // A launch's <Path> as exe.xml has it: the package deleted or moved out of
+    // Community leaves an enabled entry that starts nothing.
+    using polaris_cam::motion::batch::wide_to_utf8;
+    const std::wstring bridge = root + L"\\CP MSFS Bridge.exe";
+    write_text(bridge, "MZ");
+    const std::string gone_path = wide_to_utf8(root + L"\\gone\\p42-util-chaseplane\\bin\\CP MSFS Bridge.exe");
+    const std::string there_path = wide_to_utf8(bridge);
+    const auto launch = [](const char* disabled, const std::string& path) {
+      std::string entry = "<Launch.Addon>\r\n  <Name>ChasePlane Bridge</Name>\r\n";
+      if (disabled)
+        entry += std::string("  <Disabled>") + disabled + "</Disabled>\r\n";
+      entry += "  <Path>" + path + "</Path>\r\n  <NewConsole>False</NewConsole>\r\n</Launch.Addon>\r\n";
+      return entry;
+    };
+    const auto exe_xml = [](const std::string& entries) {
+      return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<SimBase.Document Type=\"Launch\" version=\"1,0\">\r\n" + entries +
+             "</SimBase.Document>\r\n";
+    };
+    const std::wstring nowhere = root + L"\\no-community";
+    const std::vector<std::wstring> xml_more = {
+        root + L"\\exe-gone-on.xml", root + L"\\exe-gone-bare.xml",    root + L"\\exe-gone-off.xml",   root + L"\\exe-there-on.xml",
+        root + L"\\exe-no-path.xml", root + L"\\exe-gone-and-off.xml", root + L"\\exe-gone-and-on.xml"};
+    write_text(xml_more[0], exe_xml(launch("False", gone_path)).c_str());
+    write_text(xml_more[1], exe_xml(launch(nullptr, gone_path)).c_str());
+    write_text(xml_more[2], exe_xml(launch("True", gone_path)).c_str());
+    write_text(xml_more[3], exe_xml(launch("False", "  " + there_path + "\r\n  ")).c_str());
+    write_text(xml_more[4], exe_xml(launch("False", "")).c_str());
+    write_text(xml_more[5], exe_xml(launch("True", there_path) + launch("False", gone_path)).c_str());
+    write_text(xml_more[6], exe_xml(launch("False", there_path) + launch("False", gone_path)).c_str());
+    const CameraAddonHit gone_on = scan_addon_files(nowhere, xml_more[0]);
+    expect(!gone_on.exe_xml && gone_on.exe_xml_missing && !gone_on.exe_xml_disabled && !gone_on.found() && gone_on.seen(),
+           "CP5 an enabled exe.xml launch whose <Path> program is not on disk does not block, and is seen as a leftover");
+    const CameraAddonHit gone_bare = scan_addon_files(nowhere, xml_more[1]);
+    expect(!gone_bare.exe_xml && gone_bare.exe_xml_missing && !gone_bare.found(),
+           "CP5 a launch with no <Disabled> whose <Path> program is not on disk does not block");
+    const CameraAddonHit gone_off = scan_addon_files(nowhere, xml_more[2]);
+    expect(!gone_off.exe_xml && !gone_off.exe_xml_missing && gone_off.exe_xml_disabled && !gone_off.found(),
+           "CP5 a disabled launch stays a disabled one, whatever its <Path>");
+    const CameraAddonHit there_on = scan_addon_files(nowhere, xml_more[3]);
+    expect(there_on.exe_xml && !there_on.exe_xml_missing && there_on.found(),
+           "CP5 an enabled launch whose <Path> program is on disk (spaces around it) still blocks");
+    const CameraAddonHit no_path = scan_addon_files(nowhere, xml_more[4]);
+    expect(no_path.exe_xml && !no_path.exe_xml_missing && no_path.found(), "CP5 an enabled launch with an empty <Path> still blocks");
+    expect(scan_addon_files(nowhere, xml_on).found(), "CP5 an enabled launch with no <Path> still blocks");
+    const CameraAddonHit gone_live = scan_addon_files(root, xml_more[0]);
+    expect(gone_live.community && gone_live.wasm && gone_live.exe_xml_missing && !gone_live.exe_xml_disabled && gone_live.found(),
+           "CP5 a launch whose program is gone is not a disabled one: the package still in Community blocks");
+    const CameraAddonHit gone_and_off = scan_addon_files(root, xml_more[5]);
+    expect(gone_and_off.exe_xml_disabled && gone_and_off.exe_xml_missing && !gone_and_off.exe_xml && !gone_and_off.found(),
+           "CP5 a disabled launch beside one whose program is gone: the Community leftover does not block");
+    const CameraAddonHit gone_and_on = scan_addon_files(nowhere, xml_more[6]);
+    expect(gone_and_on.exe_xml && gone_and_on.found(), "CP5 an enabled launch on disk beside one whose program is gone still blocks");
+    expect(gone_on.summary().find(L"exe.xml 項目的程式已不在") != std::wstring::npos &&
+               there_on.summary().find(L"已不在") == std::wstring::npos,
+           "CP5 the words say the launch's program is gone only for such a leftover");
+    {
+      AddonWatch leftover;
+      leftover.take(gone_on);
+      const std::string json = addon_json_fields(leftover);
+      expect(!leftover.found && leftover.seen && has_text(json, "\"chaseplane\": false,") && has_text(json, "\"chaseplane_seen\": true,"),
+             "CP5 failed-*.json: a launch whose program is gone is chaseplane false, chaseplane_seen true");
+      expect(addon_diagnosis(leftover).empty() && batch_stop_after_take(true, false, false, false, leftover.found) == BatchStop::go_on,
+             "CP5 the diagnosis does not say it as ChasePlane found, and the batch goes on");
+    }
+    {
+      // The parser on its own, with a stand-in for the disk.
+      using polaris_cam::motion::addon_detail::exe_xml_chaseplane;
+      static std::vector<std::wstring> asked;
+      const auto all_gone = [](const std::wstring& path) {
+        asked.push_back(path);
+        return true;
+      };
+      asked.clear();
+      const auto read = exe_xml_chaseplane(
+          "<launch.addon><NAME>chaseplane</NAME><Path>\r\n D:\\2024\\Community\\P42-Util-ChasePlane\\R&amp;D\\CP MSFS Bridge.exe \t</Path>"
+          "</launch.addon>",
+          all_gone);
+      expect(asked.size() == 1 && asked[0] == L"D:\\2024\\Community\\P42-Util-ChasePlane\\R&D\\CP MSFS Bridge.exe" && read.missing &&
+                 !read.enabled && !read.all_disabled,
+             "CP6 <Path> is read as written: its case kept, trimmed, entities read");
+      asked.clear();
+      const auto off = exe_xml_chaseplane(
+          "<Launch.Addon><Name>ChasePlane</Name><Disabled>True</Disabled><Path>D:\\x.exe</Path></Launch.Addon>", all_gone);
+      expect(asked.empty() && off.all_disabled && !off.missing && !off.enabled, "CP6 a disabled launch's <Path> is not looked at");
+      asked.clear();
+      const auto between = exe_xml_chaseplane(
+          "<Launch.Addon><Name>Other</Name><Path>D:\\other.exe</Path></Launch.Addon><!-- chaseplane was here -->"
+          "<Launch.Addon><Name>Another</Name></Launch.Addon>",
+          all_gone);
+      expect(asked.empty() && !between.enabled && !between.missing && !between.all_disabled,
+             "CP6 ChasePlane named between entries is no entry: the one before is not read as ChasePlane");
+      using polaris_cam::motion::addon_detail::program_missing;
+      expect(!program_missing(L"bin\\CP MSFS Bridge.exe") && !program_missing(L"%LOCALAPPDATA%\\gone\\CP MSFS Bridge.exe") &&
+                 !program_missing(L"\\\\nowhere.invalid\\share\\CP MSFS Bridge.exe") &&
+                 program_missing(root + L"\\gone\\CP MSFS Bridge.exe") && program_missing(root + L"\\gone.exe") &&
+                 !program_missing(bridge) && !program_missing(root),
+             "CP6 only a drive letter's path Windows says is not there is missing; relative, \\\\server, %VARIABLE% paths are not");
+      expect(exe_xml_chaseplane("<Launch.Addon><Name>ChasePlane</Name><Path>bin\\CP MSFS Bridge.exe</Path></Launch.Addon>").enabled &&
+                 exe_xml_chaseplane("<Launch.Addon><Name>ChasePlane</Name><Path>D:\\\xE9\\CP.exe</Path></Launch.Addon>", all_gone).enabled,
+             "CP6 a launch whose <Path> cannot be checked (relative, not UTF-8) still counts as enabled");
+    }
+    for (const std::wstring& path : xml_more)
+      DeleteFileW(path.c_str());
+    DeleteFileW(bridge.c_str());
     DeleteFileW(wasm.c_str());
     DeleteFileW(xml_on.c_str());
     DeleteFileW(xml_off.c_str());

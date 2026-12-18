@@ -154,15 +154,18 @@ A feasibility test, for filming the simulator as the background of a scene rende
   `path` values other than `mount`, `marks`, `orbit` and `curve` are refused.
 - Other add-ons that take the camera: a take looks for ChasePlane's programs (`ChasePlane for
   MSFS2024.exe`, `CP MSFS Bridge.exe`), the Community package `p42-util-chaseplane` / `ChasePlaneModule.wasm`, and an
-  enabled ChasePlane launch in `exe.xml`. It rescans before the take, after the camera is acquired, before recording,
+  enabled ChasePlane launch in `exe.xml`. An enabled launch whose `<Path>` names a program no longer on disk (the
+  package deleted or moved away; only a drive letter's path without `%` is checked) starts nothing: it is a leftover,
+  seen and never blocking, and not a disabled launch either, so a package still in Community beside it blocks.
+  It rescans before the take, after the camera is acquired, before recording,
   and on every failure. Closing only `CP MSFS Bridge.exe` is not enough: the in-sim module starts it again. A take
   that loses the camera (`SIMCONNECT_RECV_CAMERA_STATUS`: another add-on's, the simulator's own for a menu or a pause,
   or disabled by the user) stops there, writes nothing and says which it was. A failed take also writes
   `failed-<date>-<time>.json` (`"format": "polaris-cam-motion-failed"`, `"ok": false`); that file is not a take.
   There `chaseplane` is whether a scan in the take found ChasePlane (what blocks: a program, an enabled `exe.xml`
   launch, or the package with no disabled `exe.xml`), `chaseplane_seen` whether any trace was seen, a disabled
-  `exe.xml` leftover too, and `camera_addons` what was seen. A leftover is not said in the failure's words, and a
-  batch stops for ChasePlane only on the take's flag, never because the words name it.
+  `exe.xml` leftover or one whose program is gone too, and `camera_addons` what was seen. A leftover is not said in
+  the failure's words, and a batch stops for ChasePlane only on the take's flag, never because the words name it.
 
 `%LOCALAPPDATA%\Polaris Cam\motion\take-<date>-<time>` gets three files:
 
@@ -447,7 +450,11 @@ four bytes of the old message): the window never reads half of one and half of t
   that fails again `poisoned`, halts after 3 failures in a row (not counting the window's own back-off once MSFS is
   back), turns alerts into MIRAI system alerts, and the summary table says whether each label's notifications were
   sent; the analysis checks the aircraft against where the views were marked (2 m WARN, 20 m FAIL); the Python tools
-  follow `[motion] output_dir`.
+  follow `[motion] output_dir`. After the first unattended runs: an enabled ChasePlane `exe.xml` launch whose program
+  is no longer on disk no longer blocks; the analysis's occluded start takes the CSV readback first and the picture's
+  flow beside it, so a night sky or sea the readback shows the camera moved through is no longer an occluded start
+  (a flat opening, or a picture that breaks out of a wall mid-move, still is); and the start.flag Python wrote for a
+  retry is taken back only when its mtime was kept and matches, never a `batch` start.flag MIRAI wrote.
 - 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
   given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
   system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.

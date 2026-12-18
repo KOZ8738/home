@@ -47,6 +47,11 @@ DEFAULTS = {
         "moving_step_m": 0.002,
         "stuck_frames": 8,
         "start_stuck_grace_frames": 6,
+        # A stuck start the CSV readback explains (video.start_occlusion):
+        # the readback went at least this part of the commanded path, and the
+        # picture did not break out mid-move by this many times its flow per step.
+        "readback_path_fraction": 0.5,
+        "break_out_gain_ratio": 5.0,
         "occluded_fail_fraction": 0.50,
         "start_occluded_level": "warn",
     },
@@ -97,6 +102,8 @@ _FLOAT_KEYS = {
     "mono_color_distance",
     "stuck_flow",
     "moving_step_m",
+    "readback_path_fraction",
+    "break_out_gain_ratio",
     "occluded_fail_fraction",
     "stable_seconds",
     "once_timeout_seconds",

@@ -291,6 +291,12 @@ inline bool orbit_comes_back(const TakeSettings& s) noexcept {
   return s.kind == path_orbit && std::abs(s.orbit_sweep) == MaximumSweep && s.orbit_look != orbit_center && s.orbit_rise == 0 &&
          s.orbit_widen == 0 && s.zoom == 1 && s.orbit_roll_keep;
 }
+// A camera at the reference point itself, looking straight ahead: the
+// simulator answered and told nothing.
+inline bool told_nothing(const CameraData& data) noexcept {
+  return data.position[0] == 0 && data.position[1] == 0 && data.position[2] == 0 && data.pbh[0] == 0 && data.pbh[1] == 0 &&
+         data.pbh[2] == 0;
+}
 // A camera read from the simulator can be a path's end: on the aircraft, and
 // a pose a take can give.
 inline bool mark_usable(const CameraData& data, std::wstring& why) {
@@ -301,9 +307,7 @@ inline bool mark_usable(const CameraData& data, std::wstring& why) {
     why = text;
     return false;
   }
-  // A camera at the reference point itself, looking straight ahead: the
-  // simulator answered and told nothing.
-  if (data.position[0] == 0 && data.position[1] == 0 && data.position[2] == 0 && data.pbh[0] == 0 && data.pbh[1] == 0 && data.pbh[2] == 0) {
+  if (told_nothing(data)) {
     why = L"MSFS 回報的鏡頭位置和角度全是 0：這個版本的 MSFS 沒有把鏡頭的位置告訴外掛，沒辦法用取景當起點／終點。";
     return false;
   }
@@ -321,8 +325,11 @@ inline bool mark_usable(const CameraData& data, std::wstring& why) {
   return true;
 }
 // A camera read from the simulator can be an orbit's target: on the aircraft,
-// and somewhere. Only its place is used.
-inline bool target_usable(const CameraData& data, std::wstring& why) {
+// and somewhere. Only its place is used. A target as [motion] keeps it
+// (told false: a take's, and one the window's framing panel writes) may be
+// the reference point itself with no angles, as 目標點設定's 機身中段 is: only
+// a camera just read from the simulator (told) that says all 0 told nothing.
+inline bool target_usable(const CameraData& data, std::wstring& why, bool told = true) {
   wchar_t text[256];
   if (data.position_referential != ReferentialAircraft || data.rotation_referential != ReferentialAircraft) {
     std::swprintf(text, 256, L"MSFS 回報的鏡頭不是相對飛機的（位置的基準 %u、角度的基準 %u），這一版還不會用。", data.position_referential,
@@ -330,7 +337,7 @@ inline bool target_usable(const CameraData& data, std::wstring& why) {
     why = text;
     return false;
   }
-  if (data.position[0] == 0 && data.position[1] == 0 && data.position[2] == 0 && data.pbh[0] == 0 && data.pbh[1] == 0 && data.pbh[2] == 0) {
+  if (told && told_nothing(data)) {
     why = L"MSFS 回報的鏡頭位置和角度全是 0：這個版本的 MSFS 沒有把鏡頭的位置告訴外掛，沒辦法用取景當目標點。";
     return false;
   }
@@ -371,7 +378,7 @@ inline std::wstring pose_problem(const double* p) {
 inline bool resolve_target(const TakeSettings& s, const Convention& c, const double* start, double* target, std::wstring& why) {
   wchar_t text[200];
   if (s.target_from == target_mark) {
-    if (!target_usable(s.target_data, why)) {
+    if (!target_usable(s.target_data, why, false)) {
       why = L"目標點：" + why;
       return false;
     }

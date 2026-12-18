@@ -89,7 +89,7 @@ def read_ini_readonly(path: str | Path) -> dict:
     path = Path(path)
     if not path.is_file():
         raise BatchError(
-            "找不到 polaris-cam.ini：%s\n先開 polaris-cam.exe（0.3.12）並在 MSFS 記下取景，或用 --ini 指定、--template 改用取景範本。" % path
+            "找不到 polaris-cam.ini：%s\n先開 polaris-cam.exe（0.3.12 以上）並在 MSFS 記下取景（0.3.13 起也可以用「取景…」面板寫入），或用 --ini 指定、--template 改用取景範本。" % path
         )
     try:
         with open(path, "rb") as handle:

@@ -186,6 +186,20 @@ bool read_mark(const Value& value, const std::wstring& key, CameraData& data, do
   return true;
 }
 
+// A Cam camera's mount (the window's Mount: right, up, forward in metres,
+// pitch and yaw in degrees, fov in radians; it has no roll) as a pose: where
+// a line or an orbit from the mount starts, and what the framing panel
+// writes a mark from (motion_framing.hpp).
+inline void pose_of_mount(const Mount& m, double* pose) noexcept {
+  pose[pose_right] = m[0];
+  pose[pose_up] = m[1];
+  pose[pose_forward] = m[2];
+  pose[pose_pitch] = m[3];
+  pose[pose_yaw] = m[4];
+  pose[pose_roll] = 0;
+  pose[pose_fov] = m[5];
+}
+
 // How read_take names what it could not read: `unread` before the key (and
 // what is wrong with it), `where` after it. The window says polaris-cam.ini
 // and its path; a batch says the job.
@@ -281,8 +295,8 @@ bool read_take(const Value& value, const std::array<double, 6>* mounts, unsigned
   take.confirm_match.fov = confirm_fov;
   take.confirm_wait_ms = static_cast<unsigned>(confirm_wait);
   take.confirm_tries = static_cast<unsigned>(confirm_tries);
-  const auto& m = mounts[feed];
-  const double from[PoseValues]{m[0], m[1], m[2], m[3], m[4], 0, m[5]};
+  double from[PoseValues];
+  pose_of_mount(mounts[feed], from);
   std::copy(std::begin(from), std::end(from), take.from);
   std::copy(std::begin(from), std::end(from), take.to);
   for (unsigned i = 0; i < 3; ++i) {

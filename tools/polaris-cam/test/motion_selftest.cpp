@@ -26,6 +26,7 @@
 #include "../src/viewer/camera_addons.hpp"
 #include "../src/viewer/motion_analysis.hpp"
 #include "../src/viewer/motion_batch.hpp"
+#include "../src/viewer/motion_framing.hpp"
 #include "../src/viewer/motion_plan.hpp"
 #include "../src/viewer/motion_words.hpp"
 // MSVC's rpcndr.h defines `small` as a macro. These tests use it as a name.
@@ -4150,6 +4151,555 @@ void verify_level2_round2() {
   remove_tree(root);
 }
 
+// The framing panel (取景微調面板, motion_framing.hpp): a Cam camera's place
+// written as a mark is the mark the simulator's camera standing there is,
+// and a take from either is the same, picture for picture, for every path;
+// 對準目標點 turns as a curve and an orbit look at their target; the steps, a
+// marked point loaded into a Cam camera, the keys written over or added, the
+// target's own places, and what writing a mark does to [motion] and says.
+void verify_framing() {
+  std::printf("-- the framing panel: a Cam camera's place as a mark, 對準目標點, the steps and the marks\n");
+  const Convention c{};
+  using Ini = std::map<std::wstring, std::wstring>;
+  // [motion] as the window reads it: a key's text, or its default.
+  const auto reader = [](const Ini& ini) {
+    return [&ini](const wchar_t* key) -> std::wstring {
+      if (const auto at = ini.find(key); at != ini.end())
+        return at->second;
+      for (const auto& entry : MotionKeyDefaults)
+        if (std::wcscmp(entry.key, key) == 0)
+          return entry.value;
+      return {};
+    };
+  };
+  const auto apply = [](Ini& ini, const std::vector<IniChange>& changes) {
+    for (const auto& change : changes) {
+      if (change.erase)
+        ini.erase(change.key);
+      else
+        ini[change.key] = change.text;
+    }
+  };
+  // A mark written as the window writes it (motion_mark_store): read from
+  // MSFS (with where it was in the world), or from the panel (cam).
+  const auto write = [&](Ini& ini, unsigned which, unsigned key_number, unsigned keys_now, const CameraData& d, const CameraData* world,
+                         bool cam) {
+    apply(ini, mark_changes(mark_key_name(which, key_number), d, world, cam));
+    const auto value = reader(ini);
+    CameraData other{};
+    double other_world[3]{};
+    bool other_ok = false;
+    const bool other_end = (which == mark_start || which == mark_end) &&
+                           read_mark(value, std::wstring(which == mark_start ? L"end" : L"start"), other, other_world, other_ok);
+    const auto to = mark_switch(which, keys_now, value(L"path"), value(L"curve_look"), other_end);
+    apply(ini, switch_changes(to));
+    return to;
+  };
+  const std::array<double, 6> mounts[1]{{1, 2, -20, 0, 10, 0.9}};
+  const auto take_of = [&](const Ini& ini, TakeSettings& take, Path& path, std::wstring& why) {
+    TakeRead read;
+    return read_take(reader(ini), mounts, 1, 0, ReadWords{L"", L""}, take, read, why) && plan_take(take, path, why);
+  };
+  // Every picture of a take as the bridge is given it (camera_data).
+  const auto pictures = [&](const Path& path) {
+    std::vector<CameraData> out;
+    for (std::uint32_t k = 0; k < path_pictures(path); ++k) {
+      double pose[PoseValues];
+      std::uint32_t phase = 0;
+      pose_at(path, k, pose, phase);
+      out.push_back(camera_data(pose, c));
+    }
+    return out;
+  };
+  const auto same_pictures = [](const std::vector<CameraData>& a, const std::vector<CameraData>& b) {
+    if (a.empty() || a.size() != b.size())
+      return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+      if (std::memcmp(&a[i], &b[i], sizeof(CameraData)) != 0)
+        return false;
+    return true;
+  };
+  const auto near_camera = [](const CameraData& a, const CameraData& b, double metres, double degrees) {
+    for (unsigned j = 0; j < 3; ++j)
+      if (!(std::abs(a.position[j] - b.position[j]) <= metres) || !(std::abs(wrap180(double{a.pbh[j]} - double{b.pbh[j]})) <= degrees))
+        return false;
+    return std::abs(a.fov - b.fov) <= 1e-6;
+  };
+  const auto near_pictures = [&](const std::vector<CameraData>& a, const std::vector<CameraData>& b, double metres, double degrees) {
+    if (a.empty() || a.size() != b.size())
+      return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+      if (!near_camera(a[i], b[i], metres, degrees))
+        return false;
+    return true;
+  };
+  const auto mount_of = [](const double* p) {
+    return Mount{p[pose_right], p[pose_up], p[pose_forward], p[pose_pitch], p[pose_yaw], p[pose_fov]};
+  };
+  const auto same_mark = [](const CameraData& a, const CameraData& b) {
+    return a.position[0] == b.position[0] && a.position[1] == b.position[1] && a.position[2] == b.position[2] && a.pbh[0] == b.pbh[0] &&
+           a.pbh[1] == b.pbh[1] && a.pbh[2] == b.pbh[2] && a.fov == b.fov && a.position_referential == b.position_referential &&
+           a.rotation_referential == b.rotation_referential;
+  };
+
+  // --- a Cam camera and a mark, one way and back.
+  {
+    const double poses[4][PoseValues]{{2.0, 1.5, -15.0, -5.0, 20.0, 0, 0.9},
+                                      {-1.3, 2.05, 12.5, 89.0, 180.0, 0, MaximumFov},
+                                      {0.0, -1.55, 3.0, -89.0, -179.25, 0, MinimumFov},
+                                      {150.0, -200.0, 199.5, 0.5, 90.0, 0, 1.0}};
+    bool same = true, back = true;
+    for (unsigned variant = 0; variant < 3; ++variant) {
+      Convention v{};
+      if (variant == 1)
+        flip_yaw_fields(v);
+      if (variant == 2) {
+        v.sign_x = 1;
+        v.sign_pitch = 1;
+        v.sign_yaw = -1;
+      }
+      for (const auto& pose : poses) {
+        const Mount m = mount_of(pose);
+        const CameraData d = mark_of_mount(m, v);
+        same = same && same_mark(d, mark_of(pose, v)) && same_mark(mark_of_pose(pose, v), mark_of(pose, v));
+        Mount again{};
+        double roll = 1;
+        back = back && mount_of_mark(d, again, roll, v) && roll == 0;
+        for (unsigned i = 0; i < 3; ++i)
+          back = back && again[i] == m[i];
+        back = back && close_to(wrap180(again[mount_pitch] - m[mount_pitch]), 0, 1e-5) &&
+               close_to(wrap180(again[mount_yaw] - m[mount_yaw]), 0, 1e-5) && again[mount_fov] == m[mount_fov];
+      }
+    }
+    expect(same, "F1 a Cam camera's place as a mark is the simulator's camera standing there as CameraGet tells it, for each convention");
+    expect(back, "F1 and back: the same place, pitch, yaw (as floats) and fov, no roll (yaw at ±180, pitch at ±89, fov at its limits)");
+    // As [motion] keeps it: the text 記下起點 writes, read back as read_mark reads it.
+    const CameraData d = mark_of_mount(mount_of(poses[0]));
+    const Ini ini{{L"start", mark_ini_text(d)}};
+    CameraData read{};
+    double world[3]{};
+    bool world_ok = true;
+    const bool got = read_mark(reader(ini), std::wstring(L"start"), read, world, world_ok);
+    expect(got && !world_ok && same_mark(read, d) && mark_ini_text(d) == L"-2.000000,1.500000,-15.000000,5,20,0,0.900000000",
+           "F1 a mark's text is 記下起點's (%.6f place, the floats' angles, %.9f fov) and reads back as it was");
+    const double centre[PoseValues]{0, 2.25, 10.2, 0, 0, 0, 1.45};
+    expect(mark_ini_text(mark_of_pose(centre)) == L"0.000000,2.250000,10.200000,0,0,0,1.450000000",
+           "F1 a camera on the centre line, looking straight ahead: 0, never -0");
+  }
+
+  // --- the same views from the Cam and from MSFS: [motion]'s text, path= and every picture.
+  const double start_pose[PoseValues]{2.0, 1.5, -15.0, -5.0, 20.0, 0, 0.9};
+  const double end_pose[PoseValues]{-3.0, 2.5, -14.0, 4.0, 6.0, 0, 0.8};
+  // MSFS's camera standing at the target (looking elsewhere: only its place is used).
+  // No 0 among the numbers MSFS would give: its x and pitch come with their
+  // signs turned, and a 0 turned is -0, which the panel writes as 0.
+  const double target_view[PoseValues]{0.4, 1.5, 16.0, 10.0, 30.0, 0, 1.1};
+  const double keys[4][PoseValues]{{1.0, 3.0, -10.0, -8.0, 170.0, 0, 1.0},
+                                   {-2.0, 2.0, 5.0, 3.0, -175.0, 0, 0.7},
+                                   {0.5, 4.0, 12.0, -12.0, -60.0, 0, 1.2},
+                                   {6.0, 1.0, 22.0, 2.0, 179.5, 0, 0.6}};
+  CameraData world{};
+  world.position[0] = 25.0797;
+  world.position[1] = 121.2342;
+  world.position[2] = 33.5;
+  world.position_referential = world.rotation_referential = ReferentialWorld;
+  Ini cam_ini, sim_ini;
+  bool same_text = true, same_switch = true;
+  const auto both = [&](unsigned which, unsigned n, const double* pose) {
+    const unsigned keys_now = which == mark_key ? n : 0;
+    const auto a = write(cam_ini, which, n, keys_now, mark_of_mount(mount_of(pose)), nullptr, true);
+    const auto b = write(sim_ini, which, n, keys_now, mark_of(pose, c), &world, false);
+    const std::wstring key = mark_key_name(which, n);
+    same_text = same_text && cam_ini.at(key) == sim_ini.at(key);
+    same_switch = same_switch && a.path == b.path && a.target_mark == b.target_mark && a.both == b.both && a.now_orbit == b.now_orbit &&
+                  a.still_curve == b.still_curve;
+  };
+  std::wstring why;
+  {
+    both(mark_start, 0, start_pose);
+    both(mark_end, 0, end_pose);
+    expect(same_text && same_switch && cam_ini[L"path"] == L"marks" && sim_ini[L"path"] == L"marks" && cam_ini.count(L"start_world") == 0 &&
+               cam_ini.count(L"end_world") == 0 && !sim_ini[L"start_world"].empty(),
+           "F2 start and end from the Cam: the same [motion] text and path=marks as MSFS's camera marked there; no _world from the Cam");
+    TakeSettings cam_take, sim_take;
+    Path cam_path, sim_path, direct_path;
+    const bool cam_ok = take_of(cam_ini, cam_take, cam_path, why);
+    say_why(cam_ok, why);
+    const bool sim_ok = take_of(sim_ini, sim_take, sim_path, why);
+    say_why(sim_ok, why);
+    TakeSettings direct = sim_take;
+    direct.from_data = mark_of(start_pose, c);
+    direct.to_data = mark_of(end_pose, c);
+    const bool direct_ok = plan_take(direct, direct_path, why);
+    const auto cam_pictures = pictures(cam_path);
+    expect(
+        cam_ok && sim_ok && direct_ok && cam_take.marks && !cam_take.from_world_ok && sim_take.from_world_ok &&
+            same_pictures(cam_pictures, pictures(sim_path)) && near_pictures(cam_pictures, pictures(direct_path), 1e-5, 1e-4) &&
+            near_camera(cam_pictures.front(), camera_data(start_pose, c), 1e-6, 1e-5) &&
+            near_camera(cam_pictures.back(), camera_data(end_pose, c), 1e-6, 1e-5),
+        "F2 path=marks through read_take and the path: every picture (place, Pbh, fov) the same as from MSFS's marks, the ends the views");
+  }
+  Path center_path;
+  {
+    both(mark_target, 0, target_view);
+    expect(same_text && same_switch && cam_ini[L"target"] == L"mark" && cam_ini[L"path"] == L"orbit" &&
+               cam_ini.count(L"target_mark_world") == 0,
+           "F3 the target from the Cam: target=mark, path=orbit, as 記下目標點");
+    // The target from 目標點設定: its place alone, angles 0.
+    Ini placed = cam_ini;
+    const double place[3]{target_view[0], target_view[1], target_view[2]};
+    write(placed, mark_target, 0, 0, target_mark_of(place), nullptr, true);
+    bool all = true, from_place = true;
+    for (const wchar_t* look : {L"frame", L"center", L"fixed"}) {
+      cam_ini[L"orbit_look"] = sim_ini[L"orbit_look"] = placed[L"orbit_look"] = look;
+      TakeSettings cam_take, sim_take, placed_take;
+      Path cam_path, sim_path, placed_path, direct_path;
+      const bool ok = take_of(cam_ini, cam_take, cam_path, why) && take_of(sim_ini, sim_take, sim_path, why) &&
+                      take_of(placed, placed_take, placed_path, why);
+      say_why(ok, why);
+      TakeSettings direct = sim_take;
+      direct.from_data = mark_of(start_pose, c);
+      direct.target_data = mark_of(target_view, c);
+      const bool direct_ok = ok && plan_take(direct, direct_path, why);
+      const auto cam_pictures = pictures(cam_path);
+      all = all && ok && direct_ok && cam_take.kind == path_orbit && cam_take.target_from == target_mark &&
+            same_pictures(cam_pictures, pictures(sim_path)) && near_pictures(cam_pictures, pictures(direct_path), 1e-5, 1e-4);
+      from_place = from_place && ok && same_pictures(pictures(placed_path), pictures(sim_path));
+      if (std::wcscmp(look, L"center") == 0)
+        center_path = cam_path;
+    }
+    expect(all, "F3 path=orbit (frame, center, fixed) from the Cam's start and target: every picture the same as from MSFS's marks");
+    expect(from_place, "F3 a target from 目標點設定 (its place, angles 0, 0, 0) makes the very orbit MSFS's camera marked standing there does");
+  }
+  {
+    for (unsigned n = 1; n <= 4; ++n)
+      both(mark_key, n, keys[n - 1]);
+    expect(same_text && same_switch && cam_ini[L"path"] == L"curve" && cam_ini.count(L"key4") == 1 && cam_ini.count(L"key3_world") == 0,
+           "F4 four keys from the Cam: the same text as MSFS's, path=curve from the third");
+    bool all = true, along = true, looked = true;
+    for (const wchar_t* look : {L"keys", L"target", L"tangent"}) {
+      cam_ini[L"curve_look"] = sim_ini[L"curve_look"] = look;
+      TakeSettings cam_take, sim_take;
+      Path cam_path, sim_path, direct_path;
+      const bool ok = take_of(cam_ini, cam_take, cam_path, why) && take_of(sim_ini, sim_take, sim_path, why);
+      say_why(ok, why);
+      bool direct_ok = false;
+      if (ok && sim_take.keys_data.size() == 4) {
+        TakeSettings direct = sim_take;
+        for (unsigned n = 0; n < 4; ++n)
+          direct.keys_data[n] = mark_of(keys[n], c);
+        direct.target_data = mark_of(target_view, c);
+        direct_ok = plan_take(direct, direct_path, why);
+      }
+      all = all && ok && direct_ok && cam_take.kind == path_curve && cam_take.keys_data.size() == 4 &&
+            same_pictures(pictures(cam_path), pictures(sim_path)) && near_pictures(pictures(cam_path), pictures(direct_path), 1e-5, 1e-4);
+      if (!ok || std::wcscmp(look, L"keys") == 0)
+        continue;
+      // look_along is the arithmetic curve_pose had, bit for bit; 對準目標點 the same.
+      const CurvePath& curve = cam_path.curve;
+      for (unsigned k = 0; k <= 400; ++k) {
+        const double e = k / 400.0;
+        double out[PoseValues], toward[3];
+        curve_pose(curve, e, out);
+        if (curve.look == curve_target) {
+          for (unsigned i = 0; i < 3; ++i)
+            toward[i] = curve.target[i] - out[i];
+        } else {
+          std::size_t segment = 0;
+          double u = 0, w = 0, q = 0;
+          curve_locate(curve, e, segment, u, w, q);
+          bezier_velocity(curve.segments[segment], u, toward);
+        }
+        const double yaw = std::atan2(toward[0], toward[2]) / PathRadians;
+        const double pitch = std::atan2(toward[1], std::hypot(toward[0], toward[2])) / PathRadians;
+        along = along && std::memcmp(&yaw, &out[pose_yaw], sizeof(yaw)) == 0 && std::memcmp(&pitch, &out[pose_pitch], sizeof(pitch)) == 0;
+        if (curve.look == curve_target) {
+          double y = 0, p = 0;
+          std::wstring refused;
+          looked = looked && look_at_target(out, curve.target, y, p, refused) && std::memcmp(&y, &out[pose_yaw], sizeof(y)) == 0 &&
+                   std::memcmp(&p, &out[pose_pitch], sizeof(p)) == 0;
+        }
+      }
+    }
+    expect(all, "F4 path=curve (keys, target, tangent) from the Cam's keys and target: every picture the same as from MSFS's marks");
+    expect(along, "F4 a curve that looks at its target or along its way turns as before look_along, bit for bit (401 places each)");
+    expect(looked, "F5 對準目標點 from each place of a curve that looks at its target: that curve's yaw and pitch, bit for bit");
+  }
+  {
+    // An orbit that centres its target looks where 對準目標點 does, from every picture.
+    bool agree = true;
+    unsigned compared = 0;
+    for (std::uint32_t k = 0; k < path_pictures(center_path); ++k) {
+      double pose[PoseValues], yaw = 0, pitch = 0;
+      std::uint32_t phase = 0;
+      pose_at(center_path, k, pose, phase);
+      std::wstring refused;
+      agree = agree && look_at_target(pose, center_path.orbit.target, yaw, pitch, refused) &&
+              close_to(wrap180(yaw - pose[pose_yaw]), 0, 1e-9) && close_to(pitch, pose[pose_pitch], 1e-9);
+      ++compared;
+    }
+    expect(agree && compared > 100, "F5 an orbit with orbit_look=center looks, picture by picture, where 對準目標點 turns (within 1e-9°)");
+  }
+  {
+    // The four quarters, either side of behind, and up and down.
+    const double at[3]{1, 2, 3};
+    const auto look = [&](double r, double u, double f, double& yaw, double& pitch, std::wstring& said) {
+      const double target[3]{at[0] + r, at[1] + u, at[2] + f};
+      return look_at_target(at, target, yaw, pitch, said);
+    };
+    double yaw = 0, pitch = 0;
+    std::wstring said;
+    bool quarters = look(0, 0, 10, yaw, pitch, said) && close_to(yaw, 0) && close_to(pitch, 0);
+    quarters = quarters && look(10, 0, 0, yaw, pitch, said) && close_to(yaw, 90) && close_to(pitch, 0);
+    quarters = quarters && look(0, 0, -10, yaw, pitch, said) && close_to(std::abs(yaw), 180);
+    quarters = quarters && look(-10, 0, 0, yaw, pitch, said) && close_to(yaw, -90);
+    quarters = quarters && look(10, 10 * std::sqrt(2.0), 10, yaw, pitch, said) && close_to(yaw, 45) && close_to(pitch, 45);
+    quarters = quarters && look(-10, -10 * std::sqrt(2.0), -10, yaw, pitch, said) && close_to(yaw, -135) && close_to(pitch, -45);
+    double left = 0, right = 0;
+    quarters = quarters && look(-0.5, 0, -10, left, pitch, said) && look(0.5, 0, -10, right, pitch, said) && left < -177 && right > 177 &&
+               close_to(wrap180(right - left), -2 * std::atan2(0.5, 10) / Radians, 1e-9);
+    expect(quarters, "F5 對準目標點: ahead 0°, right 90°, behind 180°, left -90°, up and down at 45°, either side of behind ±177°");
+    Mount turned{};
+    const Mount m{1, 2, 3, -20, 120, 1.2};
+    const double target[3]{1, 2, 13};
+    expect(look_at_mount(m, target, turned, said) && turned[0] == 1 && turned[1] == 2 && turned[2] == 3 &&
+               close_to(turned[mount_pitch], 0) && close_to(turned[mount_yaw], 0) && turned[mount_fov] == 1.2 && valid_mount(turned.data()),
+           "F5 a Cam camera turned to its target: place and fov kept, pitch and yaw towards it");
+    std::wstring same_place, above, below, steep, steep_down;
+    const bool refused = !look(0.001, 0, 0.001, yaw, pitch, same_place) && !look(0.1, 10, 0, yaw, pitch, above) &&
+                         !look(0, -10, 0.1, yaw, pitch, below) && !look(0.3, 30, 0, yaw, pitch, steep) &&
+                         !look(0, -30, 0.3, yaw, pitch, steep_down);
+    expect(refused && has(same_place, L"同一個位置") && has(above, L"正上方") && has(above, L"0.25") && has(below, L"正下方") &&
+               has(steep, L"抬頭 89.4°") && has(steep, L"±89°") && has(steep_down, L"低頭"),
+           "F5 refused, in words: the target where the camera is, straight above, straight below, or beyond ±89° up or down");
+    // [motion]'s target: numbers, a mark, or ahead: (no place without a start).
+    const Ini numbers{{L"target", L"1,2,13"}}, ahead{{L"target", L"ahead:25"}}, unmarked{{L"target", L"mark"}};
+    const Ini marked{{L"target", L"mark"}, {L"target_mark", mark_ini_text(target_mark_of(target))}};
+    std::wstring ahead_said, unmarked_said;
+    Mount from_numbers{}, from_mark{}, kept = m;
+    expect(look_at_motion_target(reader(numbers), m, from_numbers, said) && look_at_motion_target(reader(marked), m, from_mark, said) &&
+               close_to(from_numbers[mount_yaw], 0) && close_to(from_mark[mount_yaw], 0) &&
+               !look_at_motion_target(reader(ahead), m, kept, ahead_said) && has(ahead_said, L"ahead:25") && has(ahead_said, L"起點") &&
+               !look_at_motion_target(reader(unmarked), m, kept, unmarked_said) && has(unmarked_said, L"還沒記下") && kept == m,
+           "F5 對準 [motion]'s target: r,u,f and target=mark; ahead: and an unmarked mark said, the camera left as it was");
+  }
+
+  // --- the steps.
+  {
+    const Mount m{1, 2, 3, 10, 178, 1.0};
+    bool metres = true;
+    for (unsigned field = mount_right; field <= mount_forward; ++field)
+      for (const double step : MetreSteps) {
+        const Mount moved = nudged(m, field, step);
+        metres = metres && close_to(moved[field], m[field] + step) && valid_mount(moved.data());
+        for (unsigned other = 0; other < 6; ++other)
+          metres = metres && (other == field || moved[other] == m[other]);
+      }
+    const Mount edge{199.95, -199.5, 0, 0, 0, 1.0};
+    metres = metres && nudged(edge, mount_right, 0.1)[0] == 200 && nudged(edge, mount_right, 1)[0] == 200 &&
+             nudged(edge, mount_up, -1)[1] == -200;
+    expect(metres && MetreSteps == std::array<double, 4>{-1, -0.1, 0.1, 1},
+           "F6 left/right, up/down, fore/aft by -1, -0.1, +0.1, +1 m, nothing else moved, held within ±200 m");
+    const Mount high{0, 0, 0, 86, 178, 1.0}, low{0, 0, 0, -88.5, -178, 1.0};
+    const bool degrees = close_to(nudged(m, mount_pitch, 1)[mount_pitch], 11) && close_to(nudged(m, mount_pitch, -5)[mount_pitch], 5) &&
+                         nudged(high, mount_pitch, 5)[mount_pitch] == MaximumPitch &&
+                         nudged(low, mount_pitch, -1)[mount_pitch] == -MaximumPitch &&
+                         close_to(nudged(high, mount_yaw, 5)[mount_yaw], -177) && close_to(nudged(low, mount_yaw, -5)[mount_yaw], 177) &&
+                         close_to(nudged(high, mount_yaw, 2)[mount_yaw], 180) && close_to(nudged(m, mount_yaw, -1)[mount_yaw], 177) &&
+                         DegreeSteps == std::array<double, 4>{-5, -1, 1, 5} && valid_mount(nudged(high, mount_yaw, 5).data());
+    expect(degrees, "F6 pitch by ±1, ±5° held at ±89°; yaw by ±1, ±5° round through ±180° (178 + 5 = -177, -178 - 5 = 177)");
+    const Mount wide{0, 0, 0, 0, 0, 1.54}, narrow{0, 0, 0, 0, 0, 0.06};
+    const bool fov = close_to(nudged(m, mount_fov, 2)[mount_fov], 1.0 + 2 * Radians) &&
+                     close_to(nudged(m, mount_fov, -2)[mount_fov], 1.0 - 2 * Radians) &&
+                     nudged(wide, mount_fov, 2)[mount_fov] == MaximumFov && nudged(narrow, mount_fov, -2)[mount_fov] == MinimumFov &&
+                     FovSteps == std::array<double, 2>{-2, 2};
+    expect(fov, "F6 the view angle by ±2° (in radians), held within 0.05 and 1.55 rad");
+  }
+
+  // --- a marked point loaded into a Cam camera.
+  {
+    const double rolled[PoseValues]{2.0, 1.5, -15.0, -5.0, 20.0, 3.0, 0.9};
+    const Mount current{9, 8, 7, -6, 45, 1.1};
+    CameraData wide = mark_of(rolled, c);
+    wide.fov = 1.6;  // beyond a Cam camera's
+    Ini ini{{L"start", mark_ini_text(mark_of(rolled, c))}, {L"key1", mark_ini_text(wide)}, {L"target", L"1,2,3"}};
+    const auto start = load_point(reader(ini), L"start", current);
+    expect(start.ok && start.noted && close_to(start.mount[0], 2) && close_to(start.mount[1], 1.5) && close_to(start.mount[2], -15) &&
+               close_to(start.mount[mount_pitch], -5, 1e-5) && close_to(start.mount[mount_yaw], 20, 1e-5) &&
+               start.mount[mount_fov] == 0.9 && has(start.said, L"側傾") && has(start.said, L"roll=0") && has(start.said, L"3.0°"),
+           "F7 a start with 3° of roll loaded: its place, pitch, yaw and fov, the roll said (a broadcast camera has none)");
+    const auto end = load_point(reader(ini), L"end", current);
+    expect(!end.ok && end.mount == current && has(end.said, L"還沒記下"), "F7 an end not marked is not loaded, and said");
+    const auto numbers = load_point(reader(ini), L"target", current);
+    expect(numbers.ok && numbers.noted && numbers.mount == Mount{1, 2, 3, -6, 45, 1.1} && has(numbers.said, L"只有位置"),
+           "F7 target=1,2,3 loaded: the camera moved there, its angles and fov kept, and said");
+    ini[L"target"] = L"ahead:25";
+    const auto ahead = load_point(reader(ini), L"target", current);
+    expect(!ahead.ok && ahead.mount == current && has(ahead.said, L"ahead:25") && has(ahead.said, L"起點"),
+           "F7 target=ahead:25 has no place without a start: not loaded, the start suggested");
+    ini[L"target"] = L"mark";
+    const auto unmarked = load_point(reader(ini), L"target", current);
+    ini[L"target_mark"] = mark_ini_text(mark_of(target_view, c));
+    const auto marked = load_point(reader(ini), L"target", current);
+    expect(!unmarked.ok && has(unmarked.said, L"還沒記下") && marked.ok && !marked.noted && close_to(marked.mount[0], target_view[0]) &&
+               close_to(marked.mount[mount_yaw], target_view[pose_yaw], 1e-5),
+           "F7 target=mark: its target_mark loaded as the mark it is; not marked yet, said");
+    const auto beyond = load_point(reader(ini), L"key1", current);
+    expect(beyond.ok && beyond.noted && beyond.mount == Mount{2, 1.5, -15, -6, 45, 1.1} && has(beyond.said, L"超出"),
+           "F7 a mark whose fov is beyond a Cam camera's: its place alone, and said");
+  }
+
+  // --- a curve's keys added and written over: key1 .. keyN one after another.
+  {
+    Ini ini;
+    std::wstring said;
+    bool added = true;
+    for (unsigned n = 1; n <= 3; ++n) {
+      const unsigned count = marked_key_count(reader(ini)), number = key_to_write(count, 0, said);
+      added = added && number == n;
+      const auto to = write(ini, mark_key, number, std::max(count, number), mark_of_mount(mount_of(keys[n - 1])), nullptr, true);
+      added = added && (n < 3 ? to.path.empty() : to.path == L"curve");
+    }
+    const std::wstring second = ini[L"key2"];
+    const unsigned over = key_to_write(3, 2, said);
+    const auto to = write(ini, mark_key, over, 3, mark_of_mount(mount_of(keys[3])), nullptr, true);
+    TakeSettings take;
+    Path path;
+    const bool read = take_of(ini, take, path, said);
+    say_why(read, said);
+    expect(added && over == 2 && to.path.empty() && ini[L"key2"] != second &&
+               ini[L"key2"] == mark_ini_text(mark_of_mount(mount_of(keys[3]))) && ini.count(L"key4") == 0 &&
+               marked_key_count(reader(ini)) == 3 && read && take.keys_data.size() == 3,
+           "F8 keys added after the last (path=curve at the third), key2 written over: still key1..key3, read as a three-key curve");
+    std::wstring hole, none, full;
+    expect(key_to_write(3, 5, hole) == 0 && has(hole, L"key5") && has(hole, L"key1–key3") && has(hole, L"第 4 點") &&
+               key_to_write(0, 1, none) == 0 && has(none, L"第 1 點") && key_to_write(MaximumKeys, 0, full) == 0 && has(full, L"16") &&
+               key_to_write(MaximumKeys, 16, full) == 16,
+           "F8 never a gap: a key past the last is refused, a seventeenth too; one there may still be written over");
+    const auto points = marked_points(reader(ini));
+    expect(points.size() == 6 && points[0].key == L"start" && !points[0].marked && points[2].key == L"target" && points[2].marked &&
+               points[3].key == L"key1" && points[5].label == L"第 3 個關鍵點 (key3)",
+           "F8 載入已記的點 lists start, end, the target and key1..key3, and which are marked");
+  }
+
+  // --- the target's own places, written for one take and for a batch.
+  {
+    expect(TargetPresets.size() == 4 && std::wcscmp(TargetPresets[0].name, L"機身中段") == 0 && TargetPresets[0].place[0] == 0 &&
+               TargetPresets[0].place[1] == 0 && TargetPresets[0].place[2] == 0 && std::wcscmp(TargetPresets[1].name, L"駕駛艙") == 0 &&
+               TargetPresets[1].place[1] == 1.5 && TargetPresets[1].place[2] == 16 && std::wcscmp(TargetPresets[2].name, L"機頭") == 0 &&
+               TargetPresets[2].place[1] == 0.2 && TargetPresets[2].place[2] == 20 && std::wcscmp(TargetPresets[3].name, L"尾翼（垂尾）") == 0 &&
+               TargetPresets[3].place[1] == 6.0 && TargetPresets[3].place[2] == -18,
+           "F9 目標點設定's places: 機身中段 0,0,0, 駕駛艙 0,1.5,16, 機頭 0,0.2,20, 尾翼 0,6,-18");
+    Ini ini = cam_ini;
+    ini[L"target_mark_world"] = L"25.1,121.2,40";
+    ini[L"path"] = L"marks";
+    const auto to = write(ini, mark_target, 0, 0, target_mark_of(TargetPresets[0].place), nullptr, true);
+    expect(to.target_mark && ini[L"target"] == L"mark" && ini[L"target_mark"] == L"0.000000,0.000000,0.000000,0,0,0,1.000000000" &&
+               ini.count(L"target_mark_world") == 0 && ini[L"path"] == L"orbit",
+           "F9 機身中段 applied: target=mark and target_mark (angles 0, 0, 0, a fov), the old target_mark_world taken out, path=orbit");
+    // The five takes smoke_batch.py makes from the marks, each read and planned as a batch job is.
+    const std::vector<Ini> smoke{{{L"path", L"marks"}},
+                                 {{L"path", L"orbit"}, {L"orbit_from", L"start"}, {L"target", L"mark"}, {L"orbit_look", L"frame"}},
+                                 {{L"path", L"orbit"}, {L"orbit_from", L"start"}, {L"target", L"mark"}, {L"orbit_look", L"center"}},
+                                 {{L"path", L"orbit"}, {L"orbit_from", L"start"}, {L"target", L"mark"}, {L"orbit_look", L"fixed"}},
+                                 {{L"path", L"curve"}, {L"curve", L"catmull"}, {L"curve_look", L"keys"}}};
+    bool five = true;
+    unsigned orbits = 0;
+    for (const auto& job : smoke) {
+      Ini taken = ini;
+      for (const auto& [key, text] : job)
+        taken[key] = text;
+      TakeSettings take;
+      Path path;
+      std::wstring said;
+      const bool ok = take_of(taken, take, path, said);
+      say_why(ok, said);
+      five = five && ok;
+      if (ok && take.kind == path_orbit) {
+        five = five && path.orbit.target[0] == 0 && path.orbit.target[1] == 0 && path.orbit.target[2] == 0;
+        ++orbits;
+      }
+    }
+    expect(five && orbits == 3,
+           "F9 smoke_batch.py's five takes (line, orbit frame/center/fixed, curve) read and planned, the orbits around 0,0,0");
+    std::wstring told, kept;
+    const CameraData zero = target_mark_of(TargetPresets[0].place);
+    expect(!target_usable(zero, told) && has(told, L"全是 0") && target_usable(zero, kept, false) && cam_mark_usable(zero, true, kept),
+           "F9 a camera read from MSFS that says all 0 is still refused as a target; the panel's 機身中段 is not");
+    std::wstring origin;
+    const CameraData at_origin = mark_of_mount(Mount{0, 0, 0, 0, 0, 1.0});
+    expect(!cam_mark_usable(at_origin, false, origin) && has(origin, L"原點") && !has(origin, L"MSFS 回報") &&
+               cam_mark_usable(mark_of_mount(Mount{0, 0, 0.1, 0, 0, 1.0}), false, origin),
+           "F9 a start at the reference point looking straight ahead is refused in the Cam's words (a take would take it for no answer)");
+  }
+
+  // --- path= as 記下… has switched it.
+  {
+    const auto s1 = mark_switch(mark_start, 0, L"mount", L"keys", true), s2 = mark_switch(mark_start, 0, L"orbit", L"keys", true),
+               s3 = mark_switch(mark_end, 0, L"orbit", L"keys", true), s4 = mark_switch(mark_start, 0, L"curve", L"keys", true),
+               s5 = mark_switch(mark_target, 0, L"curve", L"target", false), s6 = mark_switch(mark_target, 0, L"marks", L"keys", false),
+               s7 = mark_switch(mark_key, 2, L"mount", L"keys", false), s8 = mark_switch(mark_key, 3, L"mount", L"keys", false),
+               s9 = mark_switch(mark_end, 0, L"mount", L"keys", false);
+    const auto changes = switch_changes(s6);
+    expect(s1.path == L"marks" && s1.both && s2.path.empty() && s2.now_orbit && s3.path == L"marks" && s4.path.empty() && s4.still_curve &&
+               s5.target_mark && s5.path.empty() && s5.still_curve && s6.target_mark && s6.path == L"orbit" && s6.now_orbit &&
+               s7.path.empty() && s8.path == L"curve" && s9.path.empty() && !s9.both && changes.size() == 2 &&
+               changes[0].key == L"target" && changes[1].text == L"orbit",
+           "F10 path= switched as 記下… switches it: the line with both ends, an orbit's start kept, a curve kept, a target's orbit, three "
+           "keys a curve");
+  }
+
+  // --- what is said: 記下… in its own words, the panel in its.
+  {
+    const CameraData d = mark_of(end_pose, c);
+    MarkReport msfs;
+    msfs.which = mark_end;
+    msfs.data = d;
+    msfs.to = mark_switch(mark_end, 0, L"mount", L"keys", true);
+    wchar_t numbers[512];
+    std::swprintf(numbers, 512, L"MSFS 回報的鏡頭（相對飛機，MSFS 的原始數字）：\n位置 %.2f, %.2f, %.2f m\n角度 %.2f, %.2f, %.2f°　FOV %.1f°\n\n",
+                  d.position[0], d.position[1], d.position[2], double{d.pbh[0]}, double{d.pbh[1]}, double{d.pbh[2]}, d.fov * 180 / Pi);
+    expect(mark_words(msfs) == std::wstring(L"已記下終點（MSFS 現在的畫面）。\n\n") + numbers +
+                                   L"起點和終點都有了：選「運動控制測試（錄一段運鏡）」就會在兩點之間跑。\n"
+                                   L"終點記完之後不要再動 MSFS 的鏡頭，直接開始錄，Cam 會比對畫面有沒有重現。",
+           "F11 記下終點 with a start says, word for word, what 0.3.12 said");
+    MarkReport key = msfs;
+    key.which = mark_key;
+    key.key_number = key.keys_now = 2;
+    key.to = mark_switch(mark_key, 2, L"mount", L"keys", false);
+    expect(mark_words(key) == L"已記下第 2 個關鍵點（MSFS 現在的畫面）。\n\n再記 1 個就能錄曲線（把 MSFS 的鏡頭移到下一個取景，再選「運動控制：加一個曲線關鍵點」）。"
+                              L"\n記完最後一個關鍵點後不要再動 MSFS 的鏡頭，直接開始錄，Cam 會比對畫面有沒有重現。",
+           "F11 a second key from MSFS: as before");
+    MarkReport panel = msfs;
+    panel.from_cam = true;
+    panel.cam = 2;
+    panel.which = mark_start;
+    panel.to = mark_switch(mark_start, 0, L"mount", L"keys", false);
+    const std::wstring started = mark_words(panel);
+    MarkReport place;
+    place.which = mark_target;
+    place.from_cam = true;
+    place.data = target_mark_of(TargetPresets[1].place);
+    place.to = mark_switch(mark_target, 0, L"marks", L"keys", false);
+    place.has_start = true;
+    const std::wstring targeted = mark_words(place);
+    MarkReport added = key;
+    added.from_cam = true;
+    added.cam = 1;
+    const std::wstring keyed = mark_words(added);
+    expect(has(started, L"已寫入起點（Cam 鏡頭 2 現在的畫面）") && has(started, L"右 -3.00、上 2.50、前 -14.00 m") && has(started, L"寫入為終點 (end)") &&
+               has(started, L"取景重現") && !has(started, L"MSFS 回報") && has(targeted, L"已寫入目標點（目標點設定的位置）") &&
+               has(targeted, L"右 0.00、上 1.50、前 16.00 m") && has(targeted, L"路徑是繞圈（path=orbit）") && has(keyed, L"再寫 1 個") &&
+               has(keyed, L"寫入／新增曲線關鍵點"),
+           "F11 the panel says it in its own words: the Cam camera's numbers, the button to press next, why 取景重現 will not compare");
+    const std::wstring summary = marks_summary(reader(cam_ini));
+    expect(has(summary, L"起點：已記　終點：已記") && has(summary, L"target=mark") && has(summary, L"曲線關鍵點：4 個（key1–key4）") &&
+               has(summary, L"曲線（path=curve）") && has(point_words(reader(cam_ini), L"key1"), L"俯仰 -8.0°") &&
+               has(point_words(reader(cam_ini), L"target"), L"target=mark（target_mark）：右 0.40、上 1.50、前 16.00 m"),
+           "F11 what is marked, in the panel's lines");
+  }
+}
+
 int verify() {
   failures = 0;
   verify_path();
@@ -4163,6 +4713,7 @@ int verify() {
   verify_words();
   verify_level2();
   verify_level2_round2();
+  verify_framing();
   return failures;
 }
 

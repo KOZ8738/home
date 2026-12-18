@@ -52,6 +52,16 @@ inline constexpr double MaximumSweep = 360;
 inline constexpr double MaximumTurnPerPicture = 45;
 inline constexpr double PathRadians = 3.14159265358979323846 / 180.0;
 
+// The yaw and pitch (degrees) of a camera that looks along `toward` (right,
+// up, forward): yaw 0 straight ahead and + to the right, pitch + up. What a
+// curve's camera that looks at its target or along its way turns to
+// (curve_pose), and the window's 對準目標點 (motion_framing.hpp). Straight up
+// or down it has no yaw to keep: the callers keep away from there.
+inline void look_along(const double* toward, double& yaw, double& pitch) noexcept {
+  yaw = std::atan2(toward[0], toward[2]) / PathRadians;
+  pitch = std::atan2(toward[1], std::hypot(toward[0], toward[2])) / PathRadians;
+}
+
 // The fov in a space where equal steps zoom by equal factors: ln(tan(fov / 2)).
 inline double zoom_space(double fov) noexcept {
   return std::log(std::tan(fov / 2));
@@ -338,7 +348,6 @@ inline void curve_pose(const CurvePath& c, double e, double* out) noexcept {
   } else {
     return;
   }
-  out[pose_yaw] = std::atan2(toward[0], toward[2]) / PathRadians;
-  out[pose_pitch] = std::atan2(toward[1], std::hypot(toward[0], toward[2])) / PathRadians;
+  look_along(toward, out[pose_yaw], out[pose_pitch]);
 }
 }  // namespace polaris_cam::motion

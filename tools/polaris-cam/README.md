@@ -152,6 +152,22 @@ A feasibility test, for filming the simulator as the background of a scene rende
   apart are refused, and so is a picture beyond the limits, a key's fov beyond 2.9°–88.8° or a turn of more than 45°
   between pictures; the keys and a marked target are named again whenever the take finds the convention out.
   `path` values other than `mount`, `marks`, `orbit` and `curve` are refused.
+- The framing panel (0.3.13, `motion_framing.hpp`): 取景… beside the selected camera's place, or 運動控制：打開取景微調面板
+  in the system menu, opens a window of its own beside the main one for the selected camera, kept in step with it both
+  ways (a drag, WASD or a typed number in either). It moves the camera by steps (±0.1 and ±1 m along each axis, ±1° and
+  ±5° of pitch, held at ±89°, and of yaw, round through ±180°, ±2° of fov), jumps to the six presets, turns it to
+  `[motion] target` (對準目標點: the arithmetic of a curve that looks at its target, refused in words for a target in the
+  same place, within 0.25 m horizontally or beyond ±89°), and loads a marked point into it (`start`, `end`, the target,
+  `key1` ...; a mark's roll is said, as a Cam camera has none; a target of numbers is a place only; `ahead:` has none).
+  It writes the camera's place as `start`, `end`, a curve's key (one more after the last, or one there written over, so
+  `key1` ... `keyN` never have a gap) or `target_mark`: as the simulator's camera standing there would be read
+  (`SimConnect_CameraGet`'s layout and the convention `pose_of` reads it with), in 記下…'s text, with its `_world` taken
+  out and `path` (and `target=mark`) switched as 記下… switches it, so a take from it is, picture for picture, the take
+  from the same view marked in MSFS. 取景重現 has no view of MSFS's to hold such marks against and says so. 目標點設定
+  writes a place (機身中段 0,0,0, 駕駛艙 0,1.5,16, 機頭 0,0.2,20, 尾翼 0,6,-18, or typed) as `target=mark` with
+  `target_mark` at angles 0,0,0, which a take and `analysis/smoke_batch.py` read alike; at take time a `target_mark` of
+  all 0 is the reference point, while a target read from MSFS as all 0 is still refused as a simulator that told
+  nothing. 記下… in the system menu is unchanged.
 - Other add-ons that take the camera: a take looks for ChasePlane's programs (`ChasePlane for
   MSFS2024.exe`, `CP MSFS Bridge.exe`), the Community package `p42-util-chaseplane` / `ChasePlaneModule.wasm`, and an
   enabled ChasePlane launch in `exe.xml`. An enabled launch whose `<Path>` names a program no longer on disk (the
@@ -428,6 +444,11 @@ four bytes of the old message): the window never reads half of one and half of t
   the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
   changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
   block of its own.
+- 0.3.13: the framing panel (取景微調面板, "Motion control" above): 取景… in the window or 運動控制：打開取景微調面板 in the
+  system menu; the selected camera moved by steps, turned to the target, a marked point loaded into it, and its place
+  written as a start, an end, a curve's key or the target in 記下…'s own way; 目標點設定 writes the target's place
+  (機身中段, 駕駛艙, 機頭, 尾翼 or typed) for a take and for `smoke_batch.py`. The bridge, the link (still version 4) and
+  motion control's block are unchanged; 記下… is as it was.
 - 0.3.12: motion control can follow a smooth curve through 3 to 16 marked views (`path=curve`, "Motion control"
   above): centripetal Catmull-Rom or Bézier, one speed along it, `curve_look` keys, target or tangent from a ticked
   submenu of the system menu. Lines and orbits are 0.3.11's bit for bit. The system menu's 運動控制：執行批次佇列

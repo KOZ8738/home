@@ -4,7 +4,7 @@ Polaris Cam 0.3.12 一鍵 5 段批次測試（短版）
 錄完自動產生一張總表。
 
 1. 開好程式
-   開 MSFS，進到飛行畫面 → 開 taxi-cam.exe 按 Connect → 開 polaris-cam.exe（0.3.12），等它顯示已連上。
+   開 MSFS，進到飛行畫面 → 開 taxi-cam.exe 按 Connect → 開 polaris-cam.exe（0.3.12 以上），等它顯示已連上。
    taxi-cam.exe 請讓它常駐：自己雙擊打開、勾選 Auto-connect（自動連接），之後放在系統匣就好。
    不要用 --background 參數啟動它（那是 MSFS 從 exe.xml 帶起來的方式）：那樣 MSFS 一關它就跟著結束，
    MSFS 重開後就沒人把 bridge 注入回去，無人值守的批次會一直等 MSFS。
@@ -19,6 +19,9 @@ Polaris Cam 0.3.12 一鍵 5 段批次測試（短版）
    - 「運動控制：記下終點（MSFS 現在的畫面）」：鏡頭擺到終點
    - 「運動控制：加一個曲線關鍵點（MSFS 現在的畫面）」：每個取景選一次，至少 3 個
    少了哪一個點，下一步的指令會告訴你還差哪個。
+   （0.3.13 起）也可以不動 MSFS 的鏡頭：在 polaris-cam.exe 按「取景…」開取景微調面板，把 Cam 鏡頭調好後按
+   「寫入為起點」「寫入為終點」「寫入／新增曲線關鍵點」；目標點在「目標點設定」選機身中段等，按「套用為目標點」。
+   這樣寫的點錄完「取景重現」會是未驗證，這是正常的。
 
 3. 產生 5 段工作檔（在 Polaris Cam 原始碼資料夾開命令提示字元）
      python tools/polaris-cam/analysis/smoke_batch.py submit

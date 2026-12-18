@@ -47,7 +47,7 @@ def _emit(payload: dict, code: int) -> int:
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = JsonArgumentParser(description="Polaris Cam MIRAI 可呼叫介面（JSON）。")
-    parser.add_argument("--motion-dir", help="motion 根目錄（預設 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
+    parser.add_argument("--motion-dir", help="motion 根目錄（預設跟 Viewer 一樣：polaris-cam.ini [motion] output_dir，沒設時 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
     parser.add_argument("--json", action="store_true", help="機器可讀 JSON（本工具一律輸出 JSON）")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=JsonArgumentParser)
 

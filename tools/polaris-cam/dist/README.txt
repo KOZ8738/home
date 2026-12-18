@@ -18,6 +18,9 @@ Polaris Cam @VERSION@（原型）— MSFS 2024 的直播鏡頭
 2. 開 MSFS 2024，載入航班，坐進駕駛艙。
 3. 執行這個資料夾的 taxi-cam.exe，按 Connect。
    （Windows 第一次會跳 SmartScreen：「其他資訊」→「仍要執行」。）
+   讓 taxi-cam.exe 常駐：自己雙擊打開它、打開 Auto-connect（自動連接），之後留在系統匣就好。
+   不要用 --background 參數啟動它（那是 MSFS 從 exe.xml 帶起來的方式）：那樣 MSFS 一關它就跟著結束，
+   MSFS 重開後沒有人把 bridge 再注入 MSFS，無人值守的批次就會一直等 MSFS。
    飛機如果還沒在 Taxi Cam 設定過，照它的畫面先把飛機設定好；
    直播鏡頭不會用到駕駛艙螢幕，但 Taxi Cam 要先認得這架飛機才會啟動鏡頭。
 4. 執行 polaris-cam.exe，打開「直播模式」開關。
@@ -264,9 +267,11 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 4. 鏡頭先左右、上下各擺一下（量延遲和方向），再走路徑。進度在標題列；再選一次同一個選單可以停下來。
 5. 結束後跳出結果：延遲幾張、FOV 是哪一種角、方向有沒有驗到、畫格生成是不是關著。
    檔案在 %LOCALAPPDATA%\Polaris Cam\motion：take-日期-時間.mp4 / .csv / .json。
+   這顆磁碟請至少留 20 GB（批次開錄前剩不到 15 GB 會熔斷）。
    想放到別顆磁碟：polaris-cam.ini 的 [motion] 寫 output_dir=E:\PolarisCamMotion（要完整的本機路徑；
-   網路路徑、相對路徑、有 .. 或磁碟根目錄都不接受，會改回預設資料夾）。批次的 batch 資料夾也會在那裡，
-   Python 工具要加 --motion-dir 指到同一個資料夾。
+   網路路徑、相對路徑、有 .. 或磁碟根目錄都不接受，會改回預設資料夾），存檔後重開 polaris-cam.exe。
+   批次的 batch 資料夾也會在那裡；原始碼 tools/polaris-cam/analysis 的 Python 工具沒加 --motion-dir 時
+   會自己讀這一行跟著用（只讀，不會改 polaris-cam.ini）。MIRAI 的 camMotionDir 也要設成同一個資料夾。
 6. Blender：Scripting 開啟 polaris_cam_motion_import.py（在原始碼的 tools/polaris-cam/blender），Run Script，
    選那個 .json。會建立攝影機（每張一個關鍵影格）、背景影片、地面和一個橘色測試方塊。
    把方塊放到畫面裡地上的標線旁，拖時間軸：方塊應該黏在地上不滑動。
@@ -373,8 +378,16 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   開始等 MSFS／視窗最小化暫停／鎖定暫停（同一種只寫一次，恢復、換成別種或過 30 分鐘才再寫）、
   恢復（resumed）、熔斷（halted）、無人值守批次有失敗或非預期停止（batch_stopped）、找不到 UserCfg.opt（usercfg_missing）。
   錄影失敗後的等待，只有 queue 裡確實還有工作時才寫告警；MSFS 主選單那種 15 秒重試只寫 log。
-  Cam 從不刪告警檔（由排程搬走或刪掉），檔名排序就是時間順序。
+  Cam 從不刪告警檔，檔名排序就是時間順序；batch_run.py watch 會把它們轉成 MIRAI 通知，再搬到 batch\alerts\processed。
   欄位說明見原始碼的 tools/polaris-cam/analysis/MIRAI_CONTRACT.md。
+- 無人值守時請一直開著原始碼的 python tools/polaris-cam/analysis/batch_run.py watch，它每幾秒會：
+  分析錄好的每一段、把結果和告警寫成 MIRAI 通知；
+  看門狗：Cam 被關掉、當掉或失聯而留在 batch\running 的工作，收尾成失敗（viewer_gone）；
+  MSFS／視窗／鎖定／Cam 失聯這類「不是工作本身」的第 1 次失敗自動重錄一次（不要就加 --no-auto-retry），
+  第 2 次還失敗就不再自動重錄；連續 3 段失敗或磁碟不足、ChasePlane、畫格生成時也寫 batch\stop.flag 停批。
+- MIRAI 沒開時通知不會遺失：留在 batch\mirai\outbox（notified 是 false），總表的「通知狀態」顯示「通知未送達」，
+  MIRAI 上線後自動補送。
+- taxi-cam.exe 要常駐（見「一、第一次使用」第 3 步，不要用 --background），MSFS 關掉重開後 Cam 才等得到它回來。
 - 一鍵 5 段測試：原始碼的 tools/polaris-cam/analysis/smoke_batch.py 會用你在 MSFS 記下的起點、終點、目標點、
   曲線關鍵點，一次排好 5 段（直線、繞圈 frame／center／fixed、曲線），錄完產生總表
   （%LOCALAPPDATA%\Polaris Cam\motion\batch\reports\<批次編號>.summary.md）。

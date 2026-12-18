@@ -101,6 +101,18 @@ def judge(metrics: dict, thresholds: dict) -> dict:
         occ_level = "FAIL" if frac >= float(start["occluded_fail_fraction"]) else default
         add(occ_level, "起點被遮擋（%s）" % (occ.get("reason") or "前段異常"))
 
+    # The aircraft's own place against where the views were marked: another
+    # stand or heading makes a take that cannot be put together with the rest.
+    motion = thresholds.get("motion") or {}
+    world_warn = float(motion.get("world_off_warn_m", 2.0) or 0)
+    world_fail = float(motion.get("world_off_fail_m", 20.0) or 0)
+    world_off = metrics.get("max_world_off_m")
+    if isinstance(world_off, (int, float)) and not isinstance(world_off, bool):
+        if world_fail > 0 and world_off > world_fail:
+            add("FAIL", "飛機機位與當初取景偏移 %.1f 公尺，可能在不同停機坪或航向，不要拿這段合成" % world_off)
+        elif world_warn > 0 and world_off > world_warn:
+            add("WARN", "飛機機位與當初取景偏移 %.1f 公尺（超過 %.1f 公尺），請確認是同一個停機坪與航向" % (world_off, world_warn))
+
     if not reasons:
         reasons.append("各項都在門檻內")
 

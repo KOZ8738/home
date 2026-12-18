@@ -139,6 +139,31 @@ def json_number(info: dict, *keys, default=None):
     return cur
 
 
+def _world_off(info: dict, key: str) -> float | None:
+    value = json_number(info, "marks", key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if not math.isfinite(value) or value < 0:
+        return None
+    return value
+
+
+def world_offsets(info: dict) -> dict:
+    """The take's marks.start_world_off_m / end_world_off_m (metres between
+    where the simulator put the camera in the world when the view was marked
+    and at the take's first / last picture), and the larger; None when the
+    take does not say (no marks, or the Viewer could not tell)."""
+    start = _world_off(info, "start_world_off_m")
+    end = _world_off(info, "end_world_off_m")
+    known = [value for value in (start, end) if value is not None]
+    return {
+        "start_world_off_m": start,
+        "end_world_off_m": end,
+        "max_world_off_m": max(known) if known else None,
+    }
+
+
 def raise_level(current: str, new: str) -> str:
     order = {"PASS": 0, "WARN": 1, "FAIL": 2}
     return new if order[new] > order[current] else current

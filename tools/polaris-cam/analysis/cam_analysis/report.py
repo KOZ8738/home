@@ -55,6 +55,10 @@ def write_markdown(path: Path, payload: dict) -> None:
             "是" if occ.get("occluded") else "否",
             "（%s）" % occ.get("reason") if occ.get("reason") else "",
         ),
+        "- 飛機機位與取景偏移：起點 %s m，終點 %s m" % (
+            _fmt(m.get("start_world_off_m"), 2),
+            _fmt(m.get("end_world_off_m"), 2),
+        ),
         "- 縮圖總覽：%s" % payload.get("contact", ""),
         "",
         payload["summary"],

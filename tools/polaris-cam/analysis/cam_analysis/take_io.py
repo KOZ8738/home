@@ -80,6 +80,19 @@ def file_sizes(paths: list[Path]) -> tuple[int, ...]:
 
 
 def default_motion_dir() -> Path:
+    """The takes' folder as the Viewer picks it (viewer.cpp motion_folder()):
+    <POLARIS_CAM_SETTINGS>\\motion when that is set; else polaris-cam.ini's
+    [motion] output_dir when it is a local absolute path on a disk that is
+    there; else %LOCALAPPDATA%\\Polaris Cam\\motion. polaris-cam.ini is only
+    read, never written or created."""
+    from .config import configured_output_dir, settings_folder_override
+
+    override = settings_folder_override()
+    if override is not None:
+        return override / "motion"
+    configured = configured_output_dir()
+    if configured is not None:
+        return configured
     local = Path.home() / "AppData" / "Local"
     env = __import__("os").environ.get("LOCALAPPDATA")
     root = Path(env) if env else local

@@ -107,6 +107,8 @@ def simulate_viewer_failure(
     attempt: int = 1,
     summary: str = "偵測到 ChasePlane",
     failed: dict | None = None,
+    failure_kind: str | None = None,
+    cancelled: bool = False,
 ) -> Path:
     batch = motion / "batch"
     queue_ini = batch / "queue" / ("%s.ini" % job_id)
@@ -125,7 +127,7 @@ def simulate_viewer_failure(
         "label": label,
         "attempt": attempt,
         "ok": False,
-        "cancelled": False,
+        "cancelled": bool(cancelled),
         "started_at": "2026-12-17T07:20:01+08:00",
         "finished_at": "2026-12-17T07:20:05+08:00",
         "take_stem": None,
@@ -133,6 +135,9 @@ def simulate_viewer_failure(
         "failed_json": str(failed_path.resolve()) if failed_path else None,
         "summary": summary,
     }
+    if failure_kind is not None:
+        # Level 2 Viewers say what kind of failure it was; older ones do not.
+        result["failure_kind"] = failure_kind
     path = done / ("%s.result.json" % job_id)
     path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     return path

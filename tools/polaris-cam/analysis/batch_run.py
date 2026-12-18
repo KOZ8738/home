@@ -3,8 +3,8 @@
 # Copyright (C) 2026 Polaris. GPL-3.0-only, like the Polaris Cam sources.
 #
 #   python batch_run.py submit --list shots.json
-#   python batch_run.py watch
-#   python batch_run.py process-once
+#   python batch_run.py watch            [--no-auto-retry]
+#   python batch_run.py process-once     [--no-auto-retry]
 #   python batch_run.py stop
 #   python batch_run.py smoke      (= smoke_batch.py submit: five 0.3.12 takes from the marked views)
 #   python batch_run.py summary    (= smoke_batch.py summary: a batch's table, made from the files)
@@ -54,12 +54,14 @@ def _print(payload: dict, as_json: bool) -> None:
     if command in {"watch", "process-once"}:
         counts = payload.get("counts") or {}
         print(
-            "processed=%s skipped=%s pending=%s errors=%s"
+            "processed=%s skipped=%s pending=%s errors=%s reaped=%s alerts=%s"
             % (
                 counts.get("processed"),
                 counts.get("skipped"),
                 counts.get("pending"),
                 counts.get("errors"),
+                counts.get("reaped", 0),
+                counts.get("alerts", 0),
             )
         )
         return
@@ -75,7 +77,10 @@ def _print(payload: dict, as_json: bool) -> None:
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Polaris Cam 批次排程：提交、監看、停止。")
-    parser.add_argument("--motion-dir", help="motion 根目錄（預設 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
+    parser.add_argument(
+        "--motion-dir",
+        help="motion 根目錄（預設跟 Viewer 一樣：polaris-cam.ini [motion] output_dir，沒設時 %%LOCALAPPDATA%%\\Polaris Cam\\motion）",
+    )
     parser.add_argument("--json", action="store_true", help="以 JSON 輸出")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -87,11 +92,13 @@ def main(argv: list[str] | None = None) -> int:
     watch = sub.add_parser("watch", help="監看 done/*.result.json 並自動分析")
     watch.add_argument("--config", default=str(default_config_path()), help="門檻設定檔")
     watch.add_argument("--once", action="store_true", help="處理到沒有未完成項目或逾時後結束")
+    watch.add_argument("--no-auto-retry", action="store_true", help="不自動重錄（預設：MSFS／視窗／Viewer 造成的第 1 次失敗自動重錄一次）")
     watch.add_argument("--motion-dir", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     watch.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
     once = sub.add_parser("process-once", help="處理目前已出現的結果檔後結束")
     once.add_argument("--config", default=str(default_config_path()), help="門檻設定檔")
+    once.add_argument("--no-auto-retry", action="store_true", help="不自動重錄（預設：MSFS／視窗／Viewer 造成的第 1 次失敗自動重錄一次）")
     once.add_argument("--motion-dir", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     once.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
@@ -127,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
                     config_path=args.config,
                     once=args.once,
                     log=(lambda *_: None) if as_json else print,
+                    auto_retry=not args.no_auto_retry,
                 )
             except KeyboardInterrupt:
                 if as_json:
@@ -143,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
                 config_path=args.config,
                 once=True,
                 log=(lambda *_: None) if as_json else print,
+                auto_retry=not args.no_auto_retry,
             )
             _print({"ok": True, "command": "process-once", "counts": counts}, as_json)
             return 0

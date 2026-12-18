@@ -4,13 +4,13 @@
 
 第 1 層單 take 分析仍見 [`README.md`](README.md)。`analyze_take.py --watch` 可與批次監看同時跑。
 
-根目錄預設：
+根目錄預設和 Viewer 相同（見下方 `output_dir`）：
 
 ```text
 %LOCALAPPDATA%\Polaris Cam\motion\
 ```
 
-所有 CLI 都接受 `--motion-dir <path>`，指向 **motion 根目錄**（不是 `batch` 子目錄）。測試請用暫存資料夾，不要開 MSFS。
+所有 CLI 都接受 `--motion-dir <path>`，指向 **motion 根目錄**（不是 `batch` 子目錄）。測試請用暫存資料夾，不要開 MSFS。HOMEAI `cam-notify.js` 的 `camMotionDir` 必須是同一個資料夾（HOMEAI 不在這裡改）。
 
 ## 資料夾
 
@@ -28,15 +28,21 @@
     stop.flag.alerted                Viewer 自用：已為哪一個 stop.flag 寫過 batch_stopped 告警（Python 可忽略）
     viewer.heartbeat.json            Viewer 心跳（批次中約每 2 秒更新；見下方）
     alerts\<時間>-<序號>-<kind>.alert.json  Viewer 告警事件（需要人處理時；見下方）
+    alerts\processed\               Python 轉成通知後搬來（Level 2 第三輪）
+    alerts\rejected\                Python 讀不懂、放超過 1 分鐘的告警檔
     state\<batch_id>.json            Python 批次狀態
+    state\_alerts.lock               Python 轉告警時的鎖
+    pending\<job_id>.wait.json       Python：等 take 檔案／分析重試
+    pending\<job_id>.running.json    Python 看門狗：第一次看到 running\<job_id>.ini 的時間
     decisions\<job_id>.decision.json 過／重錄決策
     mirai\outbox\<job_id>.notify.json
     mirai\outbox\batch-<batch_id>.complete.notify.json
+    mirai\outbox\alert-<時間>-<序號>.notify.json   Viewer 告警轉成的通知（Level 2 第三輪）
     reports\<batch_id>.summary.md      批次總表（人讀，batch_complete 時或 smoke_batch.py summary 寫）
     reports\<batch_id>.summary.json    批次總表（機器讀）
 ```
 
-`<motion>` 預設是 `%LOCALAPPDATA%\Polaris Cam\motion`。`polaris-cam.ini` 的 `[motion] output_dir=` 設成本機絕對路徑（例如 `E:\PolarisCamMotion`；不接受 UNC `\\`、相對路徑、`..`、磁碟根目錄、網路磁碟或不存在的磁碟）時，Viewer 改用那個資料夾；Python 端這時要用 `--motion-dir` 指到同一個資料夾。設了 `POLARIS_CAM_SETTINGS` 時仍以它旁邊的 `motion` 為準。`output_dir` 只看視窗自己的 ini：工作檔 `[motion]` 寫了也不採用。
+`<motion>` 預設是 `%LOCALAPPDATA%\Polaris Cam\motion`。`polaris-cam.ini` 的 `[motion] output_dir=` 設成本機絕對路徑（例如 `E:\PolarisCamMotion`；不接受 UNC `\\`、相對路徑、`..`、磁碟根目錄、網路磁碟或不存在的磁碟）時，Viewer 改用那個資料夾。Python 端（Level 2 第三輪起）沒給 `--motion-dir` 時跟 Viewer 一樣：設了 `POLARIS_CAM_SETTINGS` 時用它旁邊的 `motion`；否則以**唯讀**方式讀 `polaris-cam.ini`（`%APPDATA%\Polaris Cam\polaris-cam.ini`；UTF-16LE（含 BOM）、UTF-8、CP950 都讀得懂；不改內容、不動修改時間、不存在時不建立）的 `[motion] output_dir`，照 Viewer 的規則檢查（本機磁碟代號＋至少一層資料夾，`/` 當 `\`，最多 180 字，固定或卸除式磁碟且存在），能用就用，不能用就退回預設。`output_dir` 只看視窗自己的 ini：工作檔 `[motion]` 寫了也不採用。磁碟請至少留 20 GB（低於 15 GiB 時批次熔斷，`disk_low`）。
 
 原子寫入：先寫同目錄、檔名含 pid 與亂數的 `*.tmp`，再 rename／replace 成正式檔名。Windows 上若目標檔正被讀取，寫入端會重試。讀取端應忽略 `.tmp`，並容忍半寫或壞掉的 JSON。
 
@@ -123,10 +129,58 @@ Polaris Cam 0.3.12 起另可寫繞圈（`path=orbit`）與曲線（`path=curve`�
 | `bad_job` | 工作檔格式壞掉、id 不一致、參數讓路徑規劃失敗 | 計一次失敗，繼續 |
 | `encoder` | H.264 編碼器或 MP4 失敗 | 計一次失敗，繼續 |
 | `unknown` | 其他（例如視窗太小、畫面一直不靜止） | 計一次失敗，繼續 |
+| `viewer_gone` | **只有 Python 看門狗寫**：Viewer 被關掉、當機或失聯，工作留在 `running\`（見下方「Python 看門狗」） | Python 收尾，照一般失敗處理 |
 
 「計一次失敗」：連續 3 段失敗（不含取消）就熔斷；中間有一段 `ok: true` 就歸零。例外見下方「MSFS 回來」：等完 MSFS 後的第一段以 `game_controlled`、`acquire_timeout`、`bridge_gone` 或 `sim_quit` 失敗時先退避、不計入（最多 6 次）。結果檔寫不進 `done\`（`not_stored`）也立即熔斷。熔斷時 Viewer 寫入 `batch\stop.flag`（第二行是原因：`disk_low`、`addon_blocked`、`frame_generation`、`not_stored` 或 `consecutive_failures`）、不再取 job、寫一筆 `halted` 告警，心跳的 `state` 變成 `halted`。
 
 ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `chaseplane`，見下方），與 `failure_kind` 一致時兩者都會讓批次停下。
+
+### Python 端：自動重錄、不再重試、熔斷（Level 2 第三輪）
+
+`batch_run.py watch`／`process-once` 處理每個 `result.json` 時（在該批的鎖裡）：
+
+- 讀 `failure_kind`（`result.json` 沒有時看 `failed-*.json`；兩邊都沒有＝舊檔，存成 `null`，照以前處理）。不是小寫英數底線的值存成 `unknown`；這一版不認得但格式正確的字照存，當成不可自動重錄。存進 state 的 job（`failure_kind`），`take_failed` 的 `summary` 與總表原因前面加中文分類，例如 `MSFS 視窗縮小 [window_minimized]：…`。
+- **自動重錄一次**：只在下列條件**全部**成立時，用 `enqueue_rerecord(..., by="auto-watchdog")` 排第 2 次（新 job 有 `requested_by: "auto-watchdog"`，state 的 `auto_retry_count[label]` 加一）：分類屬於 `sim_quit`、`bridge_gone`、`acquire_timeout`、`game_controlled`、`no_frames`、`window_minimized`、`session_locked`、`viewer_gone`；這是第 1 次（`attempt` 1）而且這個 label 還沒自動重錄過；`stop.flag` 不存在；這批沒有熔斷；沒有人已經決策；沒有 `--no-auto-retry`。`bad_job`、`frame_generation`、`addon_blocked`、`disk_low`、`cancelled`、`encoder`、`unknown`、未知與沒有分類的失敗**永不**自動重錄。排了時 `take_failed` 的 `summary` 結尾加「（已自動排第 2 次重錄（<新 job_id>））」，該批不會在這時寫 `batch_complete`（還有一段在排隊）。
+- **不再重試（poisoned）**：`attempt` ≥ 2 的 job 又失敗（不含取消）時標 `poisoned: true`，label 加進 state 的 `poisoned_labels`，從此不自動重錄；`summary` 加「第 N 次仍失敗，不再自動重錄」。使用者仍可回覆「重錄」。
+- **Python 熔斷**：state 的 `consecutive_failures` 遇到 `ok` 的 take 歸零，每段非取消（`cancelled` 不是 `true`、分類不是 `cancelled`）的失敗加一。達到 3，或分類是 `disk_low`、`addon_blocked`、`frame_generation`（或 `failed-*.json` 的 `chaseplane: true`）時：state `halted: true`、`halted_reason`（`consecutive_failures` 或那個分類）、`halted_at`，不再自動重錄；`batch\stop.flag` 還不存在時寫入 `stop` 換行 `python_circuit_breaker`（已存在就不動，例如 Viewer 自己熔斷寫的）。熔斷那一段的 `summary` 加「批次已熔斷（…），已寫入 stop.flag」。`stop.flag` 刪掉之後下一段成功時 `halted` 回到 `false`。
+
+## Python 看門狗（`running\`，Level 2 第三輪）
+
+`batch_run.py watch`／`process-once` 每一輪先檢查 `batch\running\*.ini`（每個 job 在它那批的鎖裡做，鎖 2 秒拿不到就留到下一輪；任何錯誤只記 log，不會讓監看停下）。門檻在 `thresholds.ini [watch]`：`running_grace_seconds`（10）、`viewer_stale_seconds`（60）、`running_job_timeout_seconds`（600）。
+
+1. 檔案移動不會改修改時間（`running\` 的 `.ini` 時間是排進 queue 的時間），所以看門狗把**第一次看到它的時間**記在 `pending\<job_id>.running.json`，之後都從這個時間算。離開 `running\` 的 job，記錄會刪掉。
+2. 第一次看到後的 `running_grace_seconds` 內不動它。
+3. `done\<job_id>.result.json` 已經在：只把 `running\<job_id>.ini` 移到 `done\`。
+4. 讀 `viewer.heartbeat.json`（不存在、半寫、不是 JSON、`pid` 不是正整數或沒有 `state` 都算沒有心跳），用 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`＋`GetExitCodeProcess == STILL_ACTIVE` 看 `pid`（和 `state\*.lock` 相同；`ERROR_ACCESS_DENIED` 算還在，只有 `ERROR_INVALID_PARAMETER` 或已結束才算不在）。下列任一情況**連續一整個 `running_grace_seconds`** 就收尾（只讀到一次不算）：
+   - 沒有有效心跳，或心跳的 `pid` 已經不在；
+   - 心跳 `state` 是 `idle`、`halted` 或 `standby`（Viewer 沒在錄任何一段）；
+   - 心跳 `state` 不是 `idle`／`halted`，但 `updated_at` 超過 `viewer_stale_seconds` 沒更新（Viewer 卡住）；
+   - 心跳在錄另一段（`active_job_id` 不是這個 job；`starting`、`stopping` 這兩個過渡狀態不看這一條）。
+5. 不論心跳，在 `running\` 超過 `running_job_timeout_seconds` 也收尾（單段錄影比這長時請調大）。
+6. 收尾照 Viewer `complete_job` 的順序：先 `assert_safe_id(job_id)`、從 `.ini` 讀 `batch_id`、`label`、`attempt`，再把 `running\<id>.ini` 移到 `done\<id>.ini`；移之前已經不見（Viewer 剛好自己收了）或移完 `result.json` 已出現時就不寫。否則原子寫入：
+
+```json
+{
+  "schema": 1,
+  "job_id": "...",
+  "batch_id": "...",
+  "label": "...",
+  "attempt": 1,
+  "ok": false,
+  "cancelled": false,
+  "failure_kind": "viewer_gone",
+  "started_at": "看門狗第一次看到的時間",
+  "finished_at": "...",
+  "take_stem": null,
+  "take_json": null,
+  "failed_json": null,
+  "summary": "Viewer 已結束、當機或逾時失聯，遺留工作已由 Python 看門狗收尾。",
+  "reaped_by": "python-watchdog",
+  "reap_reason": "為什麼（例如 Viewer（pid 12345）已經不在執行）"
+}
+```
+
+之後同一輪照一般結果處理：`viewer_gone` 會自動重錄一次並發 `take_failed`。逾時收尾時 Viewer 若其實還在錄，它之後寫的 `result.json` 會蓋過這份，但這個 job 已處理過，不會再處理。
 
 ## `viewer.heartbeat.json`
 
@@ -150,6 +204,7 @@ Viewer 在批次狀態改變時（開始、開錄某段、段間冷卻、待命�
 - `failure_kind`：等待／暫停中是在等什麼（`waiting_msfs` 為 `sim_quit` 或 `bridge_gone`，`paused_minimized` 為 `window_minimized`，`paused_locked` 為 `session_locked`）；其他時候是最後一段的失敗分類，或批次停下的原因；最後一段成功時為 `null`。
 - 判斷 Viewer 是否還活著：看 `pid` 是否仍在執行、`updated_at` 是否在幾秒內更新（批次中，包含 Watch 待命與等待中）。
 - `idle` 與 `halted` 時 `updated_at` 不會再更新（只在變成這兩個狀態時寫一次），這是正常的；這時請只看 `pid`。
+- Python 看門狗怎麼用心跳：見上方「Python 看門狗」。
 
 Viewer 在批次（含 Watch 待命）或錄影進行中會要求 Windows 不關螢幕、不睡眠（`SetThreadExecutionState`），結束、取消或關窗時還原。
 
@@ -206,7 +261,21 @@ Viewer 在需要人處理時寫一個告警檔（原子寫入；讀取端只讀 
 - **Viewer 從不刪除或搬移 alerts 檔**；處理過的告警由 Python 搬走或刪掉，否則資料夾會一直變大。
 - 檔名（`<yyyyMMdd-HHmmss>-<序號>`，本機時間）依字串排序就是時間順序；同一秒內以序號區分。
 - MSFS 主選單退避（見「等待與暫停」）只寫 log，不寫告警。
-- Python 端把 alerts 轉成 MIRAI 通知是第三輪的工作；目前 `batch_run.py` 不讀這個資料夾。
+
+### Python 把告警轉成 MIRAI 通知（Level 2 第三輪）
+
+`batch_run.py watch`／`process-once` 每一輪（拿 `state\_alerts.lock`，2 秒拿不到就下一輪）依**檔名順序**（＝時間順序）讀 `alerts\*.alert.json`（`.tmp` 不看）。要 `schema` 是 `1`、`alert_id` 是安全 id（英數開頭，只有英數、點、底線、連字號，沒有 `..`，最多 120 字）、`kind` 是小寫英數底線。不合格的檔（壞 JSON、不是 UTF-8、不是物件、欄位不對）先跳過，放超過 1 分鐘仍不合格就搬到 `alerts\rejected\`。
+
+每個告警寫成 `mirai\outbox\alert-<…>.notify.json`（`alert_id` 已是 `alert-` 開頭時檔名就是 `<alert_id>.notify.json`，否則前面加 `alert-`；job 的通知檔名以 `-a<attempt>` 結尾，不會撞名），`notification_id` 是 `notify-` 加檔名主幹。只寫一次：同名檔已存在（同一個 `alert_id`）就不覆寫，保留它的 `notified`。寫好後把告警原子搬到 `alerts\processed\`。MIRAI 沒開時通知一直留在 outbox（`notified: false`），上線後照常送出。
+
+格式與 HOMEAI `cam-notify.js`（不改它）完全相容：`schema` 1，`event` 是 `take_failed` 或 `batch_complete`，`verdict` 是 `PASS`／`WARN`／`FAIL`，`notification_id` 符合 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,4095}$`，`job_id` 符合 `^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$`，都沒有 `..`，`contact_jpg` 為 `null`。
+
+| 告警 | 通知 |
+|------|------|
+| `waiting_msfs`、`paused_minimized`、`paused_locked`、`halted`、`batch_stopped`，而且 `job_id` 合法 | `event: "take_failed"`、`verdict: "FAIL"`、`job_id` 為那一件、`attempt` 為它在 state 的 attempt（不知道時 1）、`label` 依序為「⏳ 等待 MSFS 回來」「⚠️ MSFS 視窗縮小暫停」「🔒 Windows 鎖定暫停」「🛑 批次已熔斷」「⏹️ 批次已停止」、`summary` 為告警 `message` 全文（一行） |
+| 其他：`job_id` 為 `null`（或不合法），或 `kind` 是 `resumed`、`usercfg_missing`（以及這一版不認得的 `kind`） | `event: "batch_complete"`、`job_id: null`、`label`／`attempt` 為 `null`、`summary_md: null`、`verdict`：`resumed` `PASS`、`usercfg_missing` `WARN`、`halted`／`batch_stopped` `FAIL`、其他 `WARN`；`summary` 前面加「【已恢復續錄】」「【未找到 UserCfg.opt】」「【批次已熔斷】」「【批次已停止】」「【等待 MSFS】」「【MSFS 視窗縮小暫停】」「【Windows 鎖定暫停】」（不認得的 `kind`：「【Polaris Cam 告警：<kind>】」） |
+
+`batch_id`：告警的 `batch_id` 合法時照用，否則 `"system-alert"`。另有 `source: "viewer_alert"`、`alert_id`、`alert_kind`、`alert_job_id`（告警原本的 `job_id`；`batch_complete` 型的 `job_id` 一律是 `null`，回覆它不會變成對某個 job 的決策）、`failure_kind`、`alert_json`（搬到 `processed\` 後的路徑）。`take_failed` 型的告警對應的 job 多半還在 `queue\`，對它回覆「過」或「重錄」會得到「job 尚未出結果，不能決策」，不會改到任何東西。`mark-notified` 標記告警型的 `batch_complete` 時，不會把該批的 `complete_notified` 設成 `true`。
 
 `result.json` 的檔名主幹（去掉 `.result.json`）必須等於內容裡的 `job_id`。`job_id` 與 `batch_id` 都必須是安全 id。`take_json`、`take_stem`、`failed_json` 解析後必須落在 motion 根目錄內，越界則該 job 判失敗，不會去讀寫目錄外的檔。
 
@@ -243,6 +312,8 @@ Python 維護。每個 job 的 `status`：
 `queued` → `done_analyzed`（錄影成功且已跑第 1 層）或 `failed`（錄影失敗）→ `passed` 或 `rerecord_requested`
 
 `latest_by_label` 指向每個 label 目前最新 attempt 的 `job_id`。
+
+Level 2 第三輪起另有（舊檔沒有時當成 0／`false`／空）：批次的 `consecutive_failures`、`halted`、`halted_reason`、`halted_at`、`poisoned_labels`、`auto_retry_count`（label → 已自動重錄次數）；job 的 `failure_kind`、`chaseplane_blocked`、`poisoned`、`auto_retry_job_id`、`requested_by`（自動重錄為 `auto-watchdog`，`decide` 為 `--by`）、`rerecord_by`。
 
 ## MIRAI 通知 `outbox\*.notify.json`
 
@@ -281,7 +352,7 @@ Python 維護。每個 job 的 `status`：
 | `summary_json` | `batch\reports\<batch_id>.summary.json` 的絕對路徑 |
 | `summary_text` | 總表一行摘要，例如「總表 smoke-01：5 段，成功 4、失敗 1；PASS 3、WARN 1、FAIL 1；取景重現 一致 2、不一致 0、不適用 2、未驗證 0」 |
 
-`summary.json`：`schema` 1、`format` `polaris-cam-batch-summary`、`batch_id`、`generated_at`、`complete`、`counts`（`jobs`、`ok`、`failed`、`pending`、`PASS`、`WARN`、`FAIL`、`unanalysed`、`reproduced`）、`text`、`rows[]`（`index`、`label`、`job_id`、`attempt`、`path_mode`、`recorded`、`verdict`、`reproduced`、`reason`、`files`、`chaseplane_blocked`、`take_json`、`failed_json`、`report_json`、`result_json`）。`chaseplane_blocked` 只在 job 失敗且 `failed-*.json` 的 `chaseplane` 為 `true` 時是 `true`（見上方 ChasePlane 欄位）。`reproduced` 是 `一致`、`不一致`、`不適用`、`未驗證`、`失敗未產檔` 或 `未錄`，依 take `.json` 的 `marks`（沒有時依 result 的 `summary`）判斷，和 Viewer 結果的「取景重現」一行相同。
+`summary.json`：`schema` 1、`format` `polaris-cam-batch-summary`、`batch_id`、`generated_at`、`complete`、`counts`（`jobs`、`ok`、`failed`、`pending`、`PASS`、`WARN`、`FAIL`、`unanalysed`、`reproduced`、`notify_pending`）、`notifications`（`total`、`delivered`、`pending`：outbox 裡 `batch_id` 是這批的通知數，含告警）、`text`、`rows[]`（`index`、`label`、`job_id`、`attempt`、`path_mode`、`recorded`、`verdict`、`reproduced`、`reason`、`files`、`chaseplane_blocked`、`take_json`、`failed_json`、`report_json`、`result_json`、`failure_kind`、`notify_status`）。`notify_status`：這個 job（`job_id` 或告警的 `alert_job_id`）在 outbox 的通知全部 `notified: true` 為 `已送達`，有任何一則還是 `false` 為 `通知未送達`，沒有任何一則為 `未產生通知`。`summary.md` 多一欄「通知狀態」，表格上方一行「通知未送達（N 則待 MIRAI 上線補送）」（都送了是「通知已全部送達（N 則）」）。這是寫表當下的狀態；`watch` 每一輪會重寫近 7 天內還有未送達通知、而且數字變了的總表，`mark-notified` 也會重寫那一批已有的總表。`chaseplane_blocked` 只在 job 失敗且 `failed-*.json` 的 `chaseplane` 為 `true` 時是 `true`（見上方 ChasePlane 欄位）。`reproduced` 是 `一致`、`不一致`、`不適用`、`未驗證`、`失敗未產檔` 或 `未錄`，依 take `.json` 的 `marks`（沒有時依 result 的 `summary`）判斷，和 Viewer 結果的「取景重現」一行相同。
 
 ## 決策 `decisions\<job_id>.decision.json`
 
@@ -325,11 +396,11 @@ Python 維護。每個 job 的 `status`：
 
 成功 JSON：`ok`、`batch_id`、`jobs[]`（`job_id`、`queue_ini`、`label`）、`state_json`、`queue_dir`。
 
-### `watch [--config thresholds.ini] [--once]`
+### `watch [--config thresholds.ini] [--once] [--no-auto-retry]`
 
-持續監看。`--once` 等到本輪沒有 pending 或逾時（預設 30 秒，見 `thresholds.ini` `[watch]`）。Ctrl+C 結束。壞檔只記 log，不退出。
+持續監看。每一輪：看門狗（`running\`）→ 告警轉通知（`alerts\`）→ 結果（`done\*.result.json`）→ 更新總表的通知狀態。`--once` 等到本輪沒有 pending 或逾時（預設 30 秒，見 `thresholds.ini` `[watch]`）。Ctrl+C 結束。壞檔只記 log，不退出。`--no-auto-retry` 關掉自動重錄（預設開）。`--json` 的 `counts` 多了 `reaped`（本輪看門狗收尾幾件）與 `alerts`（本輪轉了幾則告警）。
 
-### `process-once [--config thresholds.ini]`
+### `process-once [--config thresholds.ini] [--no-auto-retry]`
 
 等同 `watch --once`。
 
@@ -397,13 +468,20 @@ Python 維護。每個 job 的 `status`：
   "status": "running",
   "complete": false,
   "counts": {"queued": 0, "done_analyzed": 1, "failed": 0, "passed": 0, "rerecord_requested": 0},
-  "latest": [ { "job_id": "...", "label": "...", "attempt": 1, "status": "...", "verdict": "WARN" } ],
+  "latest": [ { "job_id": "...", "label": "...", "attempt": 1, "status": "...", "verdict": "WARN", "failure_kind": null, "poisoned": false, "notify_status": "已送達" } ],
   "jobs": [ ],
-  "state_json": "..."
+  "state_json": "...",
+  "halted": false,
+  "halted_reason": null,
+  "consecutive_failures": 0,
+  "poisoned_labels": [],
+  "notifications": {"total": 3, "delivered": 2, "pending": 1},
+  "pending_notify_count": 1,
+  "stop_flag": false
 }
 ```
 
-`counts` 只統計每個 label 的最新 attempt。
+`counts` 只統計每個 label 的最新 attempt。`halted` 之後的欄位是 Level 2 第三輪加的（舊的欄位不變）；`pending_notify_count` 是這批在 outbox 還沒送出的通知數（含告警），`notify_status` 見上方 `summary.json`。
 
 ### `decide --job-id <id> --decision <...> [--by <user>] [--note <text>] [--override key=val ...] [--force]`
 
@@ -474,8 +552,8 @@ job 尚未出結果、找不到 job、失敗 job 未 `--force` 就判過、或�
 
 1. `batch_run.py submit --list shots.json --json`
 2. Viewer 消費 `queue\`（另一工作樹實作）
-3. `batch_run.py watch` 常駐（或週期 `process-once`）
-4. MIRAI 輪詢 `mirai_bridge.py list-pending --json`，發 Discord 後 `mark-notified`
+3. `batch_run.py watch` 常駐（或週期 `process-once`）；無人值守時 `taxi-cam.exe` 要自己開著常駐（Auto-connect 打開，不要帶 `--background`，否則 MSFS 一關它就結束，MSFS 重開後沒人注入 bridge）
+4. MIRAI 輪詢 `mirai_bridge.py list-pending --json`（或直接看 outbox），發 Discord 後 `mark-notified`；MIRAI 沒開時通知留在 outbox，上線後補送
 5. 使用者回覆後 `decide --decision 過` 或 `重錄`
 6. 需要總覽時 `batch-status --json`
 7. 要整批停下：`batch_run.py stop`

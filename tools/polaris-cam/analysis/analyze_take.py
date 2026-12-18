@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="分析 Polaris Cam 運動控制 take，或監看新 take。")
     parser.add_argument("take", nargs="?", help="take 的 .json（也可給同名 .csv / .mp4 / 檔名主幹）")
     parser.add_argument("--watch", action="store_true", help="監看資料夾，有新 take 就分析")
-    parser.add_argument("--dir", dest="watch_dir", help="監看的資料夾（預設 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
+    parser.add_argument("--dir", dest="watch_dir", help="監看的資料夾（預設跟 Viewer 一樣：polaris-cam.ini [motion] output_dir，沒設時 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
     parser.add_argument("--config", default=str(default_config_path()), help="門檻設定檔")
     parser.add_argument("--out-dir", help="報告輸出資料夾（預設與 take 同資料夾）")
     parser.add_argument("--force", action="store_true", help="監看時每份 take 最多強制重做一次")

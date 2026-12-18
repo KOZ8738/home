@@ -5,6 +5,12 @@ Polaris Cam 0.3.12 一鍵 5 段批次測試（短版）
 
 1. 開好程式
    開 MSFS，進到飛行畫面 → 開 taxi-cam.exe 按 Connect → 開 polaris-cam.exe（0.3.12），等它顯示已連上。
+   taxi-cam.exe 請讓它常駐：自己雙擊打開、勾選 Auto-connect（自動連接），之後放在系統匣就好。
+   不要用 --background 參數啟動它（那是 MSFS 從 exe.xml 帶起來的方式）：那樣 MSFS 一關它就跟著結束，
+   MSFS 重開後就沒人把 bridge 注入回去，無人值守的批次會一直等 MSFS。
+   磁碟：take 預設存在 %LOCALAPPDATA%\Polaris Cam\motion；那顆磁碟至少要留 20 GB。
+   空間不夠就在 polaris-cam.ini 的 [motion] 加一行 output_dir=E:\PolarisCamMotion（換成你的資料夾，
+   要完整的本機路徑），存檔後重開 polaris-cam.exe。下面的 Python 指令會自己跟著讀這一行（只讀，不改 ini）。
 
 2. 在 MSFS 記好取景（只要做一次，之後可以重複用）
    點 polaris-cam.exe 標題列最左邊的圖示，依序選：
@@ -20,7 +26,9 @@ Polaris Cam 0.3.12 一鍵 5 段批次測試（短版）
      python tools/polaris-cam/analysis/smoke_batch.py submit --seconds 6 --orbit-sweep 180
    （可選）想邊錄邊自動分析、發 MIRAI 通知，另開一個視窗先跑：
      python tools/polaris-cam/analysis/batch_run.py watch
-   這個指令只讀 polaris-cam.ini，不會改它。
+   這個指令只讀 polaris-cam.ini，不會改它。watch 開著時還會：收尾 Viewer 當掉或被關掉時留下的工作
+   （看門狗）、MSFS／視窗造成的第 1 次失敗自動重錄一次（不要就加 --no-auto-retry）、連續 3 段失敗就寫
+   stop.flag 停批，以及把 Viewer 的告警（等 MSFS、視窗縮小、鎖定、熔斷……）轉成 MIRAI 通知。
 
 4. 開始錄
    在 polaris-cam.exe 點「運動控制：執行批次佇列（batch）」。
@@ -28,8 +36,26 @@ Polaris Cam 0.3.12 一鍵 5 段批次測試（短版）
 
 5. 看總表
    %LOCALAPPDATA%\Polaris Cam\motion\batch\reports\<batch_id>.summary.md
-   （<batch_id> 是第 3 步印出來的批次編號）
+   （<batch_id> 是第 3 步印出來的批次編號；有設 output_dir 時在 <output_dir>\batch\reports\）
    有開 batch_run.py watch 的話，錄完會自動寫好；沒開的話，錄完再跑：
      python tools/polaris-cam/analysis/smoke_batch.py summary
-   總表每段一列：路徑與模式、錄影成功或失敗、PASS／WARN／FAIL、取景重現（一致／不一致／不適用）、原因、檔名。
+   總表每段一列：路徑與模式、錄影成功或失敗、PASS／WARN／FAIL、取景重現（一致／不一致／不適用）、原因、檔名、通知狀態。
+   通知狀態：已送達／通知未送達（MIRAI 沒開時通知留在 batch\mirai\outbox\，MIRAI 上線後自動補送）／未產生通知。
+   飛機機位和當初記取景時差超過 2 公尺記 WARN、超過 20 公尺記 FAIL（可能在不同停機坪或航向，不要拿去合成）。
    沒開 watch 時判定會寫「未分析」；要補分析就跑 python tools/polaris-cam/analysis/batch_run.py process-once，再跑一次 summary。
+
+6. 無人值守（Level 2，可選）
+   不想自己點選單時：
+     polaris-cam.exe --batch      跑完 queue 裡的工作就停（視窗留著）
+     polaris-cam.exe --watch      常駐等待：之後排進 queue 的工作自動接著錄（選單「運動控制：常駐等待批次佇列（Watch）」也一樣）
+   也可以在 batch 資料夾寫一個 start.flag（內容 batch 或 watch），polaris-cam.exe 閒著時會自己開始；
+   一定要先把工作檔排好再寫 start.flag。
+   錄影時的保護（不用你做什麼）：
+   - MSFS 視窗被縮小 → 暫停，還原 2 秒後續錄；Cam 不會去動 MSFS 的視窗。
+   - Windows 鎖定 → 暫停，解鎖 2 秒後續錄。
+   - MSFS 關掉 → 等它回來（taxi-cam.exe 要常駐，見第 1 步），最多等 2 小時。
+   - 磁碟剩不到 15 GiB、畫格生成開著、ChasePlane 擋住、連續 3 段失敗 → 熔斷：寫 batch\stop.flag 停批。
+     處理好之後刪掉 stop.flag（或 python tools/polaris-cam/analysis/batch_run.py stop --clear）再開始。
+   - batch_run.py watch 的看門狗：Viewer 當掉或被關掉留下的工作會收尾成失敗（viewer_gone），
+     這類「不是工作本身的問題」的第 1 次失敗自動重錄一次；第 2 次還失敗就不再自動重錄，等你決定。
+   - 這些狀況都會發 MIRAI 通知；MIRAI 沒開時通知留著，總表顯示「通知未送達」，MIRAI 上線後補送。

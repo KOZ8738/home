@@ -130,7 +130,7 @@ def print_result(payload: dict, as_json: bool) -> None:
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Polaris Cam 0.3.12 一鍵 5 段批次測試與總表。")
-    parser.add_argument("--motion-dir", help="motion 根目錄（預設 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
+    parser.add_argument("--motion-dir", help="motion 根目錄（預設跟 Viewer 一樣：polaris-cam.ini [motion] output_dir，沒設時 %%LOCALAPPDATA%%\\Polaris Cam\\motion）")
     parser.add_argument("--json", action="store_true", help="以 JSON 輸出")
     sub = parser.add_subparsers(dest="command", required=True)
 

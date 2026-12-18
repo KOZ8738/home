@@ -200,7 +200,8 @@ to wait for a read-back, default 3000) and `confirm_tries` (sends before the tak
 (`catmull`), `curve_look` (`keys`), `key1` ... `key16` and `key1_world` ... `key16_world`; and `output_dir` (empty:
 `%LOCALAPPDATA%\Polaris Cam\motion`; else a local absolute folder such as `E:\PolarisCamMotion` for the takes and
 `batch\`. UNC, relative paths, `..`, a drive's root, a network drive or a drive that is not there are not used: the
-default is, and the log says why. `POLARIS_CAM_SETTINGS` still comes first. A batch job cannot set it).
+default is, and the log says why. `POLARIS_CAM_SETTINGS` still comes first. A batch job cannot set it. Keep at least
+20 GB free on the disk it is on; the Python tools in `analysis/` follow it, reading `polaris-cam.ini` only).
 
 The system menu's 運動控制：執行批次佇列（batch） runs every `batch\queue\<job_id>.ini` under the motion folder
 (`%LOCALAPPDATA%\Polaris Cam\motion`, or `motion` beside `POLARIS_CAM_SETTINGS`), in filename order, with about a
@@ -274,8 +275,32 @@ paused_minimized, paused_locked, resumed, halted, batch_stopped or usercfg_missi
 `job_id`, `message`, `created_at`): a wait once until it is over (then `resumed`), becomes another, or has lasted 30
 minutes (none for the 15 s waits after a first job at MSFS's menu, which only the log says); a halt; the end of an
 unattended batch that had a failure or stopped for something other than its queue, `stop.flag` or a cancel. A wait
-after a take is said only when a job is queued for it. The window never deletes an alert (the scheduler moves or
-deletes them), and file names sort in time order (`analysis/MIRAI_CONTRACT.md`).
+after a take is said only when a job is queued for it. The window never deletes an alert (`batch_run.py watch` turns
+each into a MIRAI notification and moves it to `alerts\processed\`), and file names sort in time order
+(`analysis/MIRAI_CONTRACT.md`).
+
+Unattended, keep `taxi-cam.exe` resident: start it yourself (double-click), turn Auto-connect on and leave it in the
+tray. Do not start it with `--background`: that is how MSFS starts it from `exe.xml`, and so started it leaves with the
+simulator (Issue 137), so nothing loads the bridge into the MSFS that comes back and the batch waits for MSFS until it
+stops. The takes' folder is `%LOCALAPPDATA%\Polaris Cam\motion` unless `[motion] output_dir=` (for example
+`output_dir=E:\PolarisCamMotion`) names a local folder; keep at least 20 GB free there (less than 15 GiB halts a
+batch). `analysis/batch_run.py`, `smoke_batch.py`, `mirai_bridge.py` and `analyze_take.py --watch` use the same folder
+when no `--motion-dir` is given: `motion` beside `POLARIS_CAM_SETTINGS`, else `output_dir` when the window would use
+it (read only, UTF-16 with a BOM, UTF-8 or CP950), else the default. MIRAI's `camMotionDir` has to name it too.
+
+`analysis/batch_run.py watch` (and `process-once`) is the other half of an unattended batch. Every pass it wraps up a
+job a closed, crashed or silent window left in `batch\running\` (no heartbeat or its `pid` gone; `idle`, `halted` or
+`standby`; a heartbeat not updated for 60 s; recording another job, each for a whole 10 s; or 600 s in `running\`): the
+`.ini` goes to `done\` first and, unless a result came meanwhile, a result with `failure_kind` `viewer_gone` is written.
+It records a first attempt again once by itself when it failed for something other than the job (`sim_quit`,
+`bridge_gone`, `acquire_timeout`, `game_controlled`, `no_frames`, `window_minimized`, `session_locked`, `viewer_gone`;
+never while `stop.flag` is there, after a halt, or with `--no-auto-retry`); an attempt 2 that fails again is `poisoned`
+and left to a person. 3 failures in a row, or `disk_low`, `addon_blocked` or `frame_generation`, halt the batch on the
+Python side too (`stop.flag` with `python_circuit_breaker` when there is none). The window's alerts become MIRAI
+notifications in `batch\mirai\outbox\`; every notification stays there (`notified: false`) while MIRAI is offline
+and is sent when it is back, and the summary table and `mirai_bridge.py batch-status` say 通知未送達 until then
+(`analysis/README.md`). A take whose aircraft is more than 2 m from where its views were marked
+(`marks.start_world_off_m` / `end_world_off_m`) is WARN, more than 20 m FAIL.
 
 `analysis/smoke_batch.py submit` puts five jobs in the queue from the views marked in the window (read from
 `polaris-cam.ini`, which it opens read-only: UTF-16 with a BOM, UTF-8 or CP950): a line between the marks, an orbit
@@ -407,7 +432,12 @@ four bytes of the old message): the window never reads half of one and half of t
   `WM_COPYDATA`), `batch\start.flag` and the system menu's Watch start a batch that asks nothing and shows no message
   box; between jobs it waits for MSFS, a restored window or an unlocked session without taking a job from the queue;
   it halts with `stop.flag` after 3 failures in a row or at once for the disk, an add-on, Frame Generation or a result
-  not stored; `batch\alerts\*.alert.json` say what needs someone.
+  not stored; `batch\alerts\*.alert.json` say what needs someone. Level 2, round three (Python only):
+  `batch_run.py watch` wraps up a job the window left in `running\` (`viewer_gone`), records a failed first attempt
+  once more when it was not the job's fault, marks an attempt 2 that fails again `poisoned`, halts after 3 failures in
+  a row, turns alerts into MIRAI notifications, and the summary table says whether each notification was sent; the
+  analysis checks the aircraft against where the views were marked (2 m WARN, 20 m FAIL); the Python tools follow
+  `[motion] output_dir`.
 - 0.3.11: motion control can orbit a target (`path=orbit`, "Motion control" above): a target read with 記下目標點,
   given in metres or along the start's line of sight; `orbit_look` frame, center or fixed from a ticked submenu of the
   system menu. A line's poses are 0.3.10's bit for bit; an unknown `path` is refused instead of becoming `mount`.

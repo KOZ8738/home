@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 import configparser
+import json
 import math
+import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 
+from . import lock as lock_mod
 from .atomic import atomic_write_json, atomic_write_text, file_stable, now_iso, read_json_object
 from .config import load_thresholds
-from .lock import ExclusiveLock
+from .lock import ExclusiveLock, LockError
 from .pipeline import analyze_take
 from .take_io import IncompleteTake, TakeError, default_motion_dir, resolve_take
 
@@ -111,6 +115,50 @@ TERMINAL_JOB = {"done_analyzed", "failed", "passed", "rerecord_requested"}
 RESULT_JOB = {"done_analyzed", "failed", "passed", "rerecord_requested"}
 DECISION_JOB = {"passed", "rerecord_requested"}
 
+# result.json / failed-*.json failure_kind (Viewer 0.3.12 Level 2; MIRAI_CONTRACT.md),
+# and viewer_gone, which only the Python watchdog writes (reap_stale_running).
+FAILURE_KIND_TEXT = {
+    "sim_quit": "MSFS 已關閉",
+    "bridge_gone": "MSFS 連線中斷",
+    "acquire_timeout": "等 MSFS 交出鏡頭逾時",
+    "game_controlled": "MSFS 拿回鏡頭",
+    "window_minimized": "MSFS 視窗縮小",
+    "no_frames": "沒有新畫面",
+    "addon_blocked": "鏡頭外掛擋住",
+    "frame_generation": "畫格生成開著",
+    "disk_low": "磁碟空間不足",
+    "session_locked": "Windows 已鎖定",
+    "cancelled": "已取消",
+    "bad_job": "工作檔有誤",
+    "encoder": "編碼失敗",
+    "unknown": "其他原因",
+    "viewer_gone": "Viewer 已結束或失聯",
+}
+FAILURE_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+# Worth one more try by itself: the simulator, the window or the Viewer was in
+# the way, not the job. Anything else (and a kind this version does not know)
+# waits for a person.
+RECOVERABLE_FAILURE_KINDS = frozenset(
+    {"sim_quit", "bridge_gone", "acquire_timeout", "game_controlled", "no_frames", "window_minimized", "session_locked", "viewer_gone"}
+)
+NEVER_RETRY_FAILURE_KINDS = frozenset({"bad_job", "frame_generation", "addon_blocked", "disk_low", "cancelled", "encoder", "unknown"})
+# Stop the batch at once: nothing after this one would record either.
+HALT_FAILURE_KINDS = frozenset({"disk_low", "addon_blocked", "frame_generation"})
+CONSECUTIVE_FAILURE_LIMIT = 3
+AUTO_RETRY_BY = "auto-watchdog"
+AUTO_RETRY_LIMIT = 1
+PYTHON_BREAKER_REASON = "python_circuit_breaker"
+
+# The Viewer's batch\viewer.heartbeat.json, and what the Python watchdog does
+# with a job the Viewer left in running\.
+HEARTBEAT_NAME = "viewer.heartbeat.json"
+VIEWER_IDLE_STATES = frozenset({"idle", "halted", "standby"})
+# Between two states for a moment: only a stale heartbeat or the job's own
+# timeout counts then.
+VIEWER_SETTLING_STATES = frozenset({"starting", "stopping"})
+VIEWER_GONE_SUMMARY = "Viewer 已結束、當機或逾時失聯，遺留工作已由 Python 看門狗收尾。"
+WATCHDOG_LOCK_TIMEOUT = 2.0
+
 
 class BatchError(Exception):
     """The batch request is invalid or cannot be completed."""
@@ -144,9 +192,11 @@ def ensure_batch_dirs(motion_dir: str | Path | None = None) -> dict[str, Path]:
     return dirs
 
 
-def batch_lock(dirs: dict[str, Path], batch_id: str) -> ExclusiveLock:
+def batch_lock(dirs: dict[str, Path], batch_id: str, *, timeout: float | None = None) -> ExclusiveLock:
     safe = assert_safe_id(batch_id, "batch_id")
-    return ExclusiveLock(dirs["state"] / ("%s.lock" % safe))
+    if timeout is None:
+        return ExclusiveLock(dirs["state"] / ("%s.lock" % safe))
+    return ExclusiveLock(dirs["state"] / ("%s.lock" % safe), timeout=timeout)
 
 
 def submit_lock(dirs: dict[str, Path]) -> ExclusiveLock:
@@ -654,6 +704,17 @@ def set_stop_flag(motion_dir: str | Path | None = None, *, clear: bool = False) 
     return {"ok": True, "stopped": True, "stop_flag": str(flag.resolve()), "cleared": False}
 
 
+def write_stop_flag_once(dirs: dict[str, Path], reason: str) -> bool:
+    """batch\\stop.flag as the Viewer writes it (``stop``, then the reason),
+    only when there is none: a flag already there (the Viewer's own breaker,
+    a person) is left as it is. True when this call wrote it."""
+    flag = dirs["stop"]
+    if flag.exists():
+        return False
+    atomic_write_text(flag, "stop\r\n%s\r\n" % reason)
+    return True
+
+
 def _abs_or_none(path: str | Path | None) -> str | None:
     if not path:
         return None
@@ -752,6 +813,37 @@ def chaseplane_blocked(failed: dict | None) -> bool:
     return isinstance(failed, dict) and failed.get("chaseplane") is True
 
 
+def normalize_failure_kind(value) -> str | None:
+    """A failure_kind as stored: None when there is none (files before Level
+    2); a word this version does not know is kept, one that is not a word
+    becomes ``unknown``."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    return text if FAILURE_KIND_RE.match(text) else "unknown"
+
+
+def failure_kind_of(result: dict | None, failed: dict | None = None) -> str | None:
+    """result.json's failure_kind, else failed-*.json's; None for an ok result."""
+    result = result or {}
+    if result.get("ok") and not result.get("cancelled"):
+        return None
+    kind = normalize_failure_kind(result.get("failure_kind"))
+    if kind is None and isinstance(failed, dict):
+        kind = normalize_failure_kind(failed.get("failure_kind"))
+    return kind
+
+
+def failure_kind_label(kind: str | None) -> str:
+    """``MSFS 視窗縮小 [window_minimized]``: the kind in words, then as the
+    Viewer wrote it; empty when there is no kind."""
+    if not kind:
+        return ""
+    return "%s [%s]" % (FAILURE_KIND_TEXT.get(kind, "其他原因"), kind)
+
+
 def summarize_failed(result: dict, failed_path: Path | None) -> str:
     parts = []
     summary = str(result.get("summary") or "").strip()
@@ -774,7 +866,9 @@ def summarize_failed(result: dict, failed_path: Path | None) -> str:
         parts.append("已取消")
     if not parts:
         parts.append("錄影失敗")
-    return "；".join(parts)
+    text = "；".join(parts)
+    label = failure_kind_label(failure_kind_of(result, data))
+    return "%s：%s" % (label, text) if label else text
 
 
 def _empty_state(batch_id: str) -> dict:
@@ -878,6 +972,9 @@ def _watch_limits(config_path: str | Path | None) -> dict:
         "analyze_retry_limit": int(watch.get("analyze_retry_limit") or 3),
         "poll_seconds": float(watch.get("poll_seconds", 2)),
         "once_timeout_seconds": float(watch.get("once_timeout_seconds", 30)),
+        "running_grace_seconds": max(0.0, float(watch.get("running_grace_seconds", 10.0))),
+        "viewer_stale_seconds": max(0.0, float(watch.get("viewer_stale_seconds", 60.0))),
+        "running_job_timeout_seconds": max(0.0, float(watch.get("running_job_timeout_seconds", 600.0))),
     }
 
 
@@ -907,7 +1004,14 @@ def result_filename_stem(result_path: Path) -> str:
     return name[: -len(suffix)]
 
 
-def _fail_fields(summary: str, result_path: Path, failed_json: str | None) -> dict:
+def _fail_fields(
+    summary: str,
+    result_path: Path,
+    failed_json: str | None,
+    *,
+    failure_kind: str | None = None,
+    chaseplane: bool = False,
+) -> dict:
     return {
         "status": "failed",
         "verdict": "FAIL",
@@ -919,7 +1023,78 @@ def _fail_fields(summary: str, result_path: Path, failed_json: str | None) -> di
         "result_json": str(result_path.resolve()),
         "processed_result": True,
         "failed_json": failed_json,
+        "failure_kind": failure_kind,
+        "chaseplane_blocked": bool(chaseplane),
     }
+
+
+def _apply_breaker(dirs: dict[str, Path], state: dict, job: dict, result: dict, fields: dict) -> list[str]:
+    """The Python breaker over one processed result (under the batch's lock).
+
+    An ok take resets ``consecutive_failures``; a failure that is not a
+    cancel adds one. A failed attempt 2 or later is ``poisoned``: never
+    retried by itself again. Three failures in a row, or disk_low /
+    addon_blocked / frame_generation (or ChasePlane), halt the batch: no more
+    automatic retries, and batch\\stop.flag (``python_circuit_breaker``) when
+    there is none yet. Returns what to add to the notification."""
+    notes: list[str] = []
+    if fields.get("status") != "failed":
+        state["consecutive_failures"] = 0
+        # A person cleared stop.flag and the batch records again.
+        if state.get("halted") and not dirs["stop"].exists():
+            state["halted"] = False
+            state["halted_cleared_at"] = now_iso()
+        return notes
+    kind = fields.get("failure_kind")
+    if result.get("cancelled") or kind == "cancelled":
+        return notes
+    count = int(state.get("consecutive_failures") or 0) + 1
+    state["consecutive_failures"] = count
+    attempt = int(job.get("attempt") or 1)
+    if attempt >= 2:
+        job["poisoned"] = True
+        label = str(job.get("label") or job.get("job_id") or "")
+        poisoned = list(state.get("poisoned_labels") or [])
+        if label and label not in poisoned:
+            poisoned.append(label)
+        state["poisoned_labels"] = poisoned
+        notes.append("第 %d 次仍失敗，不再自動重錄" % attempt)
+    halt = None
+    if kind in HALT_FAILURE_KINDS:
+        halt = kind
+    elif fields.get("chaseplane_blocked"):
+        halt = "addon_blocked"
+    elif count >= CONSECUTIVE_FAILURE_LIMIT:
+        halt = "consecutive_failures"
+    if halt:
+        wrote = write_stop_flag_once(dirs, PYTHON_BREAKER_REASON)
+        if not state.get("halted"):
+            # Said once, when it halts; later failures of the halted batch only count.
+            state["halted"] = True
+            state["halted_at"] = now_iso()
+            state["halted_reason"] = halt
+            why = "連續 %d 段失敗" % count if halt == "consecutive_failures" else failure_kind_label(halt)
+            notes.append("批次已熔斷（%s）%s" % (why, "，已寫入 stop.flag" if wrote else "，stop.flag 已存在"))
+    return notes
+
+
+def _auto_retry_wanted(dirs: dict[str, Path], state: dict, job: dict, auto_retry: bool) -> bool:
+    """One automatic rerecord of a first attempt that failed for a reason
+    outside the job (RECOVERABLE_FAILURE_KINDS), never once the label had
+    its one, the job is poisoned or decided, stop.flag is there or the batch
+    halted."""
+    if not auto_retry or job.get("status") != "failed":
+        return False
+    if job.get("failure_kind") not in RECOVERABLE_FAILURE_KINDS:
+        return False
+    if job.get("poisoned") or job.get("next_job_id") or int(job.get("attempt") or 1) != 1:
+        return False
+    label = str(job.get("label") or job.get("job_id") or "")
+    if int((state.get("auto_retry_count") or {}).get(label) or 0) >= AUTO_RETRY_LIMIT:
+        return False
+    if dirs["stop"].exists() or state.get("halted"):
+        return False
+    return True
 
 
 def _commit_job_result(
@@ -931,6 +1106,7 @@ def _commit_job_result(
     fields: dict,
     notify_event: str,
     log,
+    auto_retry: bool = True,
 ) -> str:
     from .mirai import write_batch_complete_notify, write_job_notify
 
@@ -943,11 +1119,21 @@ def _commit_job_result(
             return "skipped"
         keep_decision = job.get("status") in DECISION_JOB
         merged = dict(fields)
+        merged.setdefault("failure_kind", None)
         if keep_decision:
             merged["status"] = job.get("status")
         _mark_job(job, **merged)
+        notes = _apply_breaker(dirs, state, job, result, fields)
+        retry = _auto_retry_wanted(dirs, state, job, auto_retry)
+        if retry:
+            # Only a first attempt is retried, so the next is attempt 2.
+            notes.append("已自動排第 %d 次重錄" % (int(job.get("attempt") or 1) + 1))
         verdict = str(job.get("verdict") or "FAIL")
         summary = str(job.get("summary") or "")
+        if notes:
+            summary = "%s（%s）" % (summary, "；".join(notes)) if summary else "；".join(notes)
+        # The notification before the retry: the retry saves the state, and a
+        # state saved with this job processed must already have its notify.
         write_job_notify(
             dirs,
             event=notify_event,
@@ -960,6 +1146,19 @@ def _commit_job_result(
             contact_jpg=job.get("contact_jpg"),
             failed_json=job.get("failed_json"),
         )
+        if retry:
+            label = str(job.get("label") or job_id)
+            # Counted first: a retry that cannot be queued is not tried again.
+            counts = dict(state.get("auto_retry_count") or {})
+            counts[label] = int(counts.get(label) or 0) + 1
+            state["auto_retry_count"] = counts
+            try:
+                queued = _enqueue_rerecord_locked(dirs, state, batch_id, job_id, overrides=None, force=False, by=AUTO_RETRY_BY)
+            except BatchError as exc:
+                log("%s  自動重錄沒排成：%s" % (job_id, exc))
+            else:
+                job["auto_retry_job_id"] = queued["new_job_id"]
+                log("%s  自動重錄：%s" % (job_id, queued["new_job_id"]))
         complete = None
         if batch_has_all_results(state):
             complete = write_batch_complete_notify(dirs, state)
@@ -969,6 +1168,8 @@ def _commit_job_result(
         save_state(dirs, state)
     clear_wait(dirs, job_id)
     log("%s  %s" % (job_id, fields.get("summary") or ""))
+    for note in notes:
+        log("%s  %s" % (job_id, note))
     if complete and complete.get("summary_md"):
         log("批次 %s 全部出結果，總表：%s" % (batch_id, complete["summary_md"]))
     return "processed"
@@ -981,6 +1182,7 @@ def process_result_file(
     config_path: str | Path | None = None,
     stable_seconds: float = 1.0,
     log=print,
+    auto_retry: bool = True,
 ) -> str:
     """Process one result file.
 
@@ -1047,6 +1249,9 @@ def process_result_file(
     ok = bool(result.get("ok")) and not bool(result.get("cancelled"))
     take_json = None
     failed_path = None
+    # Failures found here (paths, take files) keep the Viewer's failure_kind
+    # when it gave one; a take that recorded has none.
+    result_kind = failure_kind_of(result)
 
     try:
         if result.get("take_json"):
@@ -1059,7 +1264,7 @@ def process_result_file(
         if result.get("failed_json"):
             failed_path = resolve_inside_motion(str(result.get("failed_json")), motion_root)
     except BatchError as exc:
-        fields = _fail_fields("路徑超出 motion 目錄：%s" % exc, result_path, None)
+        fields = _fail_fields("路徑超出 motion 目錄：%s" % exc, result_path, None, failure_kind=result_kind)
         return _commit_job_result(
             dirs,
             batch_id=batch_id,
@@ -1068,12 +1273,13 @@ def process_result_file(
             fields=fields,
             notify_event="take_failed",
             log=log,
+            auto_retry=auto_retry,
         )
 
     if take_json is not None:
         for sibling in _take_paths(take_json):
             if sibling.exists() and not path_inside(sibling, motion_root):
-                fields = _fail_fields("take 路徑超出 motion 目錄", result_path, None)
+                fields = _fail_fields("take 路徑超出 motion 目錄", result_path, None, failure_kind=result_kind)
                 return _commit_job_result(
                     dirs,
                     batch_id=batch_id,
@@ -1082,6 +1288,7 @@ def process_result_file(
                     fields=fields,
                     notify_event="take_failed",
                     log=log,
+                    auto_retry=auto_retry,
                 )
 
     if ok:
@@ -1098,6 +1305,7 @@ def process_result_file(
                     fields=fields,
                     notify_event="take_failed",
                     log=log,
+                    auto_retry=auto_retry,
                 )
             return "pending"
         trio = _take_paths(take_json)
@@ -1124,6 +1332,7 @@ def process_result_file(
                 fields=fields,
                 notify_event="take_failed",
                 log=log,
+                auto_retry=auto_retry,
             )
         try:
             report = analyze_take(
@@ -1144,6 +1353,7 @@ def process_result_file(
                     fields=fields,
                     notify_event="take_failed",
                     log=log,
+                    auto_retry=auto_retry,
                 )
             return "pending"
         except TakeError as exc:
@@ -1156,6 +1366,7 @@ def process_result_file(
                 fields=fields,
                 notify_event="take_failed",
                 log=log,
+                auto_retry=auto_retry,
             )
         except Exception as exc:  # noqa: BLE001 — retry, then fail instead of hanging
             wait = _note_wait(dirs, job_id, "analyze-error")
@@ -1172,6 +1383,7 @@ def process_result_file(
                     fields=fields,
                     notify_event="take_failed",
                     log=log,
+                    auto_retry=auto_retry,
                 )
             return "pending"
         contact = _contact_for_notify(Path(report["contact"]) if report.get("contact") else None)
@@ -1186,6 +1398,7 @@ def process_result_file(
             "result_json": str(result_path.resolve()),
             "processed_result": True,
             "failed_json": None,
+            "failure_kind": None,
         }
         return _commit_job_result(
             dirs,
@@ -1195,13 +1408,22 @@ def process_result_file(
             fields=fields,
             notify_event="take_ready",
             log=log,
+            auto_retry=auto_retry,
         )
 
     if failed_path is not None and failed_path.is_file() and not file_stable(failed_path, min(stable_seconds, 0.05)):
         return "pending"
-    summary = summarize_failed(result, failed_path if failed_path and failed_path.is_file() else None)
-    failed_json = _abs_or_none(failed_path) if failed_path and failed_path.is_file() else None
-    fields = _fail_fields(summary, result_path, failed_json)
+    failed_file = failed_path if failed_path and failed_path.is_file() else None
+    failed_data = read_json_object(failed_file) if failed_file else None
+    summary = summarize_failed(result, failed_file)
+    failed_json = _abs_or_none(failed_file) if failed_file else None
+    fields = _fail_fields(
+        summary,
+        result_path,
+        failed_json,
+        failure_kind=failure_kind_of(result, failed_data),
+        chaseplane=chaseplane_blocked(failed_data),
+    )
     return _commit_job_result(
         dirs,
         batch_id=batch_id,
@@ -1210,6 +1432,7 @@ def process_result_file(
         fields=fields,
         notify_event="take_failed",
         log=log,
+        auto_retry=auto_retry,
     )
 
 
@@ -1225,11 +1448,36 @@ def process_pending(
     config_path: str | Path | None = None,
     stable_seconds: float | None = None,
     log=print,
+    auto_retry: bool = True,
+    watchdog: bool = True,
+    alerts: bool = True,
 ) -> dict:
+    """One pass of the watcher: the watchdog over running\\, the Viewer's
+    alerts into the MIRAI outbox, then every done\\*.result.json. Neither
+    of the first two ever stops the pass; what they could not do now is
+    tried again next pass."""
     dirs = ensure_batch_dirs(motion_dir)
     limits = _watch_limits(config_path)
     wait = float(limits["stable_seconds"] if stable_seconds is None else stable_seconds)
-    counts = {"processed": 0, "skipped": 0, "pending": 0, "ignored": 0, "errors": 0}
+    counts = {"processed": 0, "skipped": 0, "pending": 0, "ignored": 0, "errors": 0, "reaped": 0, "alerts": 0}
+    if watchdog:
+        try:
+            counts["reaped"] = int(reap_stale_running(dirs=dirs, limits=limits, log=log).get("reaped") or 0)
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the watchdog must never stop the watcher
+            counts["errors"] += 1
+            log("看門狗本輪失敗：%s" % exc)
+    if alerts:
+        try:
+            from .mirai import ingest_alerts
+
+            counts["alerts"] = int(ingest_alerts(dirs, log=log).get("notified") or 0)
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:  # noqa: BLE001 — a bad alert must not stop the results
+            counts["errors"] += 1
+            log("告警轉通知本輪失敗：%s" % exc)
     for path in iter_result_files(dirs):
         try:
             status = process_result_file(
@@ -1238,6 +1486,7 @@ def process_pending(
                 config_path=config_path,
                 stable_seconds=wait,
                 log=log,
+                auto_retry=auto_retry,
             )
         except KeyboardInterrupt:
             raise
@@ -1246,6 +1495,14 @@ def process_pending(
             log("%s  處理失敗：%s" % (path.name, exc))
             continue
         counts[status] = counts.get(status, 0) + 1
+    try:
+        from .smoke import refresh_notify_summaries
+
+        refresh_notify_summaries(dirs)
+    except KeyboardInterrupt:
+        raise
+    except Exception as exc:  # noqa: BLE001 — the table is a convenience
+        log("總表通知狀態更新失敗：%s" % exc)
     return counts
 
 
@@ -1255,6 +1512,7 @@ def watch_batch(
     config_path: str | Path | None = None,
     once: bool = False,
     log=print,
+    auto_retry: bool = True,
 ) -> dict:
     limits = _watch_limits(config_path)
     poll = float(limits["poll_seconds"])
@@ -1262,25 +1520,308 @@ def watch_batch(
     dirs = ensure_batch_dirs(motion_dir)
     log("監看批次結果 %s" % dirs["done"])
     started = time.time()
-    last = {"processed": 0, "skipped": 0, "pending": 0, "ignored": 0, "errors": 0}
+    last = {"processed": 0, "skipped": 0, "pending": 0, "ignored": 0, "errors": 0, "reaped": 0, "alerts": 0}
     while True:
         try:
             last = process_pending(
                 motion_dir=dirs["motion"],
                 config_path=config_path,
                 log=log,
+                auto_retry=auto_retry,
             )
         except KeyboardInterrupt:
             raise
         except Exception as exc:  # noqa: BLE001 — never crash the watcher
             log("本輪監看失敗：%s" % exc)
-            last = {"processed": 0, "skipped": 0, "pending": 1, "ignored": 0, "errors": 1}
+            last = {"processed": 0, "skipped": 0, "pending": 1, "ignored": 0, "errors": 1, "reaped": 0, "alerts": 0}
         if once:
             if last.get("pending", 0) == 0 or (time.time() - started) >= once_timeout:
                 return last
             time.sleep(poll)
             continue
         time.sleep(poll)
+
+
+# --- the Python watchdog over batch\\running\\ -----------------------------------------
+
+
+def read_json_lenient(path: Path) -> dict | None:
+    """A JSON object, or None: missing, half-written, not UTF-8 (a BOM is
+    allowed), not JSON, or not an object. Never raises."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def read_heartbeat(dirs: dict[str, Path]) -> dict | None:
+    """batch\\viewer.heartbeat.json when it names a pid and a state; else None."""
+    data = read_json_lenient(dirs["root"] / HEARTBEAT_NAME)
+    if not data:
+        return None
+    pid = data.get("pid")
+    state = data.get("state")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    if not isinstance(state, str) or not state.strip():
+        return None
+    return data
+
+
+def iso_epoch(text) -> float | None:
+    """An ISO 8601 time (the Viewer writes local time with its offset) in
+    seconds since the epoch; None when it is not one."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    value = text.strip()
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.astimezone()
+    try:
+        return stamp.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def viewer_not_on_job(heartbeat: dict | None, alive: bool, job_id: str, now: float, stale_seconds: float) -> str | None:
+    """Why the Viewer is not recording job_id (None when it may be):
+    no heartbeat or its pid is gone; it says idle / halted / standby; its
+    heartbeat stopped (not idle or halted, updated_at older than
+    stale_seconds); or it is busy with something else."""
+    if heartbeat is None:
+        return "沒有有效的 Viewer 心跳（viewer.heartbeat.json）"
+    pid = int(heartbeat["pid"])
+    if not alive:
+        return "Viewer（pid %d）已經不在執行" % pid
+    state = str(heartbeat.get("state") or "").strip().lower()
+    if state in VIEWER_IDLE_STATES:
+        return "Viewer 心跳是 %s，沒有在錄這段" % state
+    updated = iso_epoch(heartbeat.get("updated_at"))
+    if updated is None or now - updated > stale_seconds:
+        return "Viewer 心跳超過 %d 秒沒有更新（%s）" % (int(stale_seconds), state or "?")
+    if state in VIEWER_SETTLING_STATES:
+        return None
+    active = heartbeat.get("active_job_id")
+    if active != job_id:
+        return "Viewer 正在 %s（%s），不是這段" % (state or "?", active or "沒有錄影")
+    return None
+
+
+def running_track_path(dirs: dict[str, Path], job_id: str) -> Path:
+    return dirs["pending"] / ("%s.running.json" % assert_safe_id(job_id, "job_id"))
+
+
+def _forget_running(dirs: dict[str, Path], job_id: str) -> None:
+    try:
+        running_track_path(dirs, job_id).unlink()
+    except (OSError, BatchError):
+        pass
+
+
+def _move_running_to_done(dirs: dict[str, Path], job_id: str) -> bool:
+    """running\\<id>.ini -> done\\<id>.ini, as the Viewer's complete_job does.
+    False when it was no longer there (the Viewer moved it first)."""
+    src = dirs["running"] / ("%s.ini" % job_id)
+    try:
+        os.replace(src, dirs["done"] / src.name)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise BatchError("搬不動 %s：%s" % (src.name, exc)) from exc
+    return True
+
+
+def _running_job_fields(dirs: dict[str, Path], path: Path, job_id: str) -> dict:
+    """batch_id, label and attempt of a job in running\\: from its INI, else the state."""
+    section: dict = {}
+    try:
+        section = read_job_ini(path)["job"]
+    except (BatchError, configparser.Error, UnicodeDecodeError):
+        section = {}
+    batch_id = None
+    raw = str(section.get("batch_id") or "").strip()
+    if raw:
+        try:
+            batch_id = assert_safe_id(raw, "batch_id")
+        except BatchError:
+            batch_id = None
+    record = None
+    if batch_id is None:
+        state, record = find_job_record(dirs, job_id)
+        if state:
+            batch_id = str(state.get("batch_id"))
+    label = str(section.get("label") or (record or {}).get("label") or job_id).strip() or job_id
+    try:
+        attempt = int(str(section.get("attempt") or (record or {}).get("attempt") or 1).strip())
+    except ValueError:
+        attempt = 1
+    attempt = attempt if 0 < attempt < 1000 else 1
+    return {"batch_id": batch_id, "label": label, "attempt": attempt}
+
+
+def _reap_one(
+    dirs: dict[str, Path],
+    path: Path,
+    job_id: str,
+    *,
+    heartbeat: dict | None,
+    alive: bool,
+    limits: dict,
+    now: float,
+    log,
+) -> str:
+    """Look at one running\\<job_id>.ini (under its batch's lock). Returns
+    waiting, alive, moved, gone or reaped."""
+    fields = _running_job_fields(dirs, path, job_id)
+    lock_batch = fields["batch_id"] or "batch-unknown"
+    grace = float(limits["running_grace_seconds"])
+    with batch_lock(dirs, lock_batch, timeout=WATCHDOG_LOCK_TIMEOUT):
+        if not path.is_file():
+            _forget_running(dirs, job_id)
+            return "gone"
+        track_path = running_track_path(dirs, job_id)
+        track = read_json_lenient(track_path) or {}
+        try:
+            first_seen = float(track.get("first_seen") or 0)
+        except (TypeError, ValueError):
+            first_seen = 0.0
+        if not first_seen or not math.isfinite(first_seen) or first_seen > now:
+            # A queue file keeps its mtime when it is moved, so the time a job
+            # went into running\\ is the time the watchdog first saw it there.
+            first_seen = now
+            track = {"schema": 1, "job_id": job_id, "first_seen": now, "first_seen_iso": now_iso()}
+        age = now - first_seen
+        result_path = dirs["done"] / ("%s.result.json" % job_id)
+        if age < grace:
+            atomic_write_json(track_path, track)
+            return "waiting"
+        if result_path.is_file():
+            # The result is in: only the INI was left behind.
+            _move_running_to_done(dirs, job_id)
+            _forget_running(dirs, job_id)
+            log("%s  running 裡多留的 .ini 已移到 done（結果已在）" % job_id)
+            return "moved"
+        reason = None
+        if age >= float(limits["running_job_timeout_seconds"]):
+            reason = "在 running 超過 %d 秒" % int(limits["running_job_timeout_seconds"])
+        else:
+            suspect = viewer_not_on_job(heartbeat, alive, job_id, now, float(limits["viewer_stale_seconds"]))
+            if suspect:
+                try:
+                    since = float(track.get("suspect_since") or 0)
+                except (TypeError, ValueError):
+                    since = 0.0
+                if not since or since > now:
+                    since = now
+                    track["suspect_since"] = now
+                track["suspect_reason"] = suspect
+                # Seen for a whole grace, not one read in passing.
+                if now - since >= grace:
+                    reason = suspect
+            else:
+                track.pop("suspect_since", None)
+                track.pop("suspect_reason", None)
+        if reason is None:
+            atomic_write_json(track_path, track)
+            return "alive"
+        moved = _move_running_to_done(dirs, job_id)
+        if result_path.is_file() or not moved:
+            # The Viewer finished it (or is finishing it) after all.
+            _forget_running(dirs, job_id)
+            return "gone"
+        atomic_write_json(
+            result_path,
+            {
+                "schema": 1,
+                "job_id": job_id,
+                "batch_id": fields["batch_id"],
+                "label": fields["label"],
+                "attempt": fields["attempt"],
+                "ok": False,
+                "cancelled": False,
+                "failure_kind": "viewer_gone",
+                "started_at": track.get("first_seen_iso"),
+                "finished_at": now_iso(),
+                "take_stem": None,
+                "take_json": None,
+                "failed_json": None,
+                "summary": VIEWER_GONE_SUMMARY,
+                "reaped_by": "python-watchdog",
+                "reap_reason": reason,
+            },
+        )
+        _forget_running(dirs, job_id)
+    log("%s  Python 看門狗收尾（%s）：%s" % (job_id, reason, VIEWER_GONE_SUMMARY))
+    return "reaped"
+
+
+def reap_stale_running(
+    *,
+    motion_dir: str | Path | None = None,
+    config_path: str | Path | None = None,
+    dirs: dict[str, Path] | None = None,
+    limits: dict | None = None,
+    log=print,
+    now: float | None = None,
+) -> dict:
+    """The Python watchdog: wrap up jobs the Viewer left in running\\.
+
+    Each running\\<job_id>.ini is looked at from running_grace_seconds
+    after the watchdog first saw it. One whose result is already in done\\
+    only has its INI moved. One is reaped when the Viewer is not on it for a
+    whole grace (viewer_not_on_job: no heartbeat or its pid is gone; idle,
+    halted or standby; heartbeat stale past viewer_stale_seconds; busy with
+    another job), or it has been in running\\ for running_job_timeout_seconds:
+    its INI goes to done\\ first, as the Viewer's complete_job, and when no
+    result came meanwhile a viewer_gone result is written, which the same
+    pass then processes (analysis, the automatic retry, MIRAI). A batch
+    whose lock is busy is left to the next pass."""
+    dirs = dirs or ensure_batch_dirs(motion_dir)
+    limits = limits or _watch_limits(config_path)
+    now = time.time() if now is None else float(now)
+    counts = {"waiting": 0, "alive": 0, "moved": 0, "gone": 0, "reaped": 0, "busy": 0, "errors": 0}
+    running = sorted(dirs["running"].glob("*.ini")) if dirs["running"].is_dir() else []
+    heartbeat = read_heartbeat(dirs) if running else None
+    alive = bool(heartbeat) and lock_mod._pid_alive(int(heartbeat["pid"]))
+    seen = set()
+    for path in running:
+        try:
+            job_id = assert_safe_id(path.name[: -len(".ini")], "job_id")
+        except BatchError as exc:
+            log("看門狗略過不安全的檔名：%s（%s）" % (path.name, exc))
+            continue
+        seen.add(job_id)
+        try:
+            outcome = _reap_one(dirs, path, job_id, heartbeat=heartbeat, alive=alive, limits=limits, now=now, log=log)
+        except LockError:
+            counts["busy"] += 1
+            continue
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:  # noqa: BLE001 — one job must not stop the others
+            counts["errors"] += 1
+            log("%s  看門狗處理失敗：%s" % (job_id, exc))
+            continue
+        counts[outcome] = counts.get(outcome, 0) + 1
+    # Forget the jobs that left running\\.
+    if dirs["pending"].is_dir():
+        for track in dirs["pending"].glob("*.running.json"):
+            if track.name[: -len(".running.json")] not in seen:
+                try:
+                    track.unlink()
+                except OSError:
+                    pass
+    return counts
 
 
 def _write_rerecord_ini(dirs: dict[str, Path], job: dict, new_job: dict) -> Path:
@@ -1308,6 +1849,7 @@ def enqueue_rerecord(
     job_id: str,
     overrides: dict[str, str] | None = None,
     force: bool = False,
+    by: str | None = None,
 ) -> dict:
     dirs = ensure_batch_dirs(motion_dir)
     job_id = assert_safe_id(job_id, "job_id")
@@ -1320,71 +1862,91 @@ def enqueue_rerecord(
         state = load_state(dirs, batch_id)
         if state is None or job_id not in (state.get("jobs") or {}):
             raise BatchError("找不到 job：%s" % job_id)
-        job = state["jobs"][job_id]
-        if job.get("next_job_id") and not force:
-            next_id = job["next_job_id"]
-            next_job = (state.get("jobs") or {}).get(next_id) or {}
-            if next_job and not find_job_ini(dirs, next_id):
-                next_job = dict(next_job)
-                next_job["batch_id"] = batch_id
-                _write_rerecord_ini(dirs, job, next_job)
-            existing = find_job_ini(dirs, next_id)
-            queue_path = dirs["queue"] / ("%s.ini" % next_id)
-            return {
-                "ok": True,
-                "idempotent": True,
-                "job_id": job_id,
-                "decision": "rerecord",
-                "new_job_id": next_id,
-                "queue_ini": str((existing or queue_path).resolve()),
-                "batch_id": batch_id,
-                "attempt": int(next_job.get("attempt") or (int(job.get("attempt") or 1) + 1)),
-            }
+        return _enqueue_rerecord_locked(dirs, state, batch_id, job_id, overrides=overrides, force=force, by=by)
 
-        ini_path = find_job_ini(dirs, job_id)
-        motion = dict(job.get("motion") or {})
-        label = job.get("label") or job_id
-        if ini_path is not None:
-            parsed = read_job_ini(ini_path)
-            if parsed["motion"]:
-                motion = dict(parsed["motion"])
-            label = parsed["job"].get("label") or label
-        # Laid over the job as the Viewer lays a job over polaris-cam.ini: a
-        # mark goes with its _world, and a curve key replaces the whole curve.
-        # Checked before anything is cancelled, so a refused rerecord leaves
-        # the queue exactly as it was.
-        motion = validate_motion(merge_motion(motion, overrides))
 
-        if force:
-            # Drop any earlier attempt that is still only queued, so the Viewer
-            # records just the newest one. Refuses if one already started.
-            cancel_queued_descendants(dirs, state, job_id)
+def _enqueue_rerecord_locked(
+    dirs: dict[str, Path],
+    state: dict,
+    batch_id: str,
+    job_id: str,
+    *,
+    overrides: dict[str, str] | None,
+    force: bool,
+    by: str | None,
+) -> dict:
+    """enqueue_rerecord with the batch's lock held and its state loaded (the
+    watcher's automatic retry calls it while it commits a result). Saves the
+    state and writes the new job's queue INI."""
+    job = state["jobs"][job_id]
+    if job.get("next_job_id") and not force:
+        next_id = job["next_job_id"]
+        next_job = (state.get("jobs") or {}).get(next_id) or {}
+        if next_job and not find_job_ini(dirs, next_id):
+            next_job = dict(next_job)
+            next_job["batch_id"] = batch_id
+            _write_rerecord_ini(dirs, job, next_job)
+        existing = find_job_ini(dirs, next_id)
+        queue_path = dirs["queue"] / ("%s.ini" % next_id)
+        return {
+            "ok": True,
+            "idempotent": True,
+            "job_id": job_id,
+            "decision": "rerecord",
+            "new_job_id": next_id,
+            "queue_ini": str((existing or queue_path).resolve()),
+            "batch_id": batch_id,
+            "attempt": int(next_job.get("attempt") or (int(job.get("attempt") or 1) + 1)),
+        }
 
-        attempt = int(job.get("attempt") or 1) + 1
-        index = int(job.get("index") or 1)
-        while True:
-            new_id = make_job_id(batch_id, index, label, attempt)
-            if not job_id_taken(dirs, new_id) and new_id not in (state.get("jobs") or {}):
-                break
-            attempt += 1
+    ini_path = find_job_ini(dirs, job_id)
+    motion = dict(job.get("motion") or {})
+    label = job.get("label") or job_id
+    if ini_path is not None:
+        parsed = read_job_ini(ini_path)
+        if parsed["motion"]:
+            motion = dict(parsed["motion"])
+        label = parsed["job"].get("label") or label
+    # Laid over the job as the Viewer lays a job over polaris-cam.ini: a
+    # mark goes with its _world, and a curve key replaces the whole curve.
+    # Checked before anything is cancelled, so a refused rerecord leaves
+    # the queue exactly as it was.
+    motion = validate_motion(merge_motion(motion, overrides))
 
-        new_job = _new_job_record(
-            job_id=new_id,
-            label=label,
-            attempt=attempt,
-            index=index,
-            motion=motion,
-            parent_job_id=job_id,
-        )
-        state.setdefault("jobs", {})[new_id] = new_job
-        state.setdefault("latest_by_label", {})[label] = new_id
-        state["status"] = "running"
-        state["complete_notified"] = False
-        _mark_job(job, status="rerecord_requested", next_job_id=new_id)
-        save_state(dirs, state)
-        new_job = dict(new_job)
-        new_job["batch_id"] = batch_id
-        queue_path = _write_rerecord_ini(dirs, job, new_job)
+    if force:
+        # Drop any earlier attempt that is still only queued, so the Viewer
+        # records just the newest one. Refuses if one already started.
+        cancel_queued_descendants(dirs, state, job_id)
+
+    attempt = int(job.get("attempt") or 1) + 1
+    index = int(job.get("index") or 1)
+    while True:
+        new_id = make_job_id(batch_id, index, label, attempt)
+        if not job_id_taken(dirs, new_id) and new_id not in (state.get("jobs") or {}):
+            break
+        attempt += 1
+
+    new_job = _new_job_record(
+        job_id=new_id,
+        label=label,
+        attempt=attempt,
+        index=index,
+        motion=motion,
+        parent_job_id=job_id,
+    )
+    if by:
+        new_job["requested_by"] = str(by)
+    state.setdefault("jobs", {})[new_id] = new_job
+    state.setdefault("latest_by_label", {})[label] = new_id
+    state["status"] = "running"
+    state["complete_notified"] = False
+    _mark_job(job, status="rerecord_requested", next_job_id=new_id)
+    if by:
+        job["rerecord_by"] = str(by)
+    save_state(dirs, state)
+    new_job = dict(new_job)
+    new_job["batch_id"] = batch_id
+    queue_path = _write_rerecord_ini(dirs, job, new_job)
 
     return {
         "ok": True,
@@ -1396,6 +1958,7 @@ def enqueue_rerecord(
         "batch_id": batch_id,
         "attempt": attempt,
         "parent_job_id": job_id,
+        "by": by,
     }
 
 

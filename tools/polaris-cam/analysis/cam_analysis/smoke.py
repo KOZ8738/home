@@ -15,30 +15,37 @@
 
 from __future__ import annotations
 
-import os
 import tempfile
+import time
 from pathlib import Path
 
 from .atomic import atomic_write_json, atomic_write_text, now_iso, read_json_object
+from .config import decode_ini_bytes, parse_profile_text, settings_ini_path
 from .batch import (
     CURVE_MAX_KEYS,
     CURVE_MIN_KEYS,
     BatchError,
     assert_safe_id,
     batch_dirs,
+    batch_lock,
     chaseplane_blocked,
     ensure_batch_dirs,
+    failure_kind_label,
+    failure_kind_of,
     find_job_ini,
     latest_jobs,
     list_states,
     load_state,
     parse_ascii_numbers,
     read_job_ini,
+    read_json_lenient,
     resolve_inside_motion,
     submit_batch,
     summarize_failed,
     validate_motion,
 )
+from .lock import LockError
+from .mirai import NOTIFY_PENDING, notify_counts_of, notify_index, notify_status_of
 
 TEMPLATE_FORMAT = "polaris-cam-smoke-views"
 SUMMARY_FORMAT = "polaris-cam-batch-summary"
@@ -65,61 +72,8 @@ SMOKE_SHOTS = (
 
 
 def default_ini_path() -> Path:
-    appdata = os.environ.get("APPDATA")
-    base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
-    return base / "Polaris Cam" / "polaris-cam.ini"
-
-
-def decode_ini_bytes(data: bytes) -> tuple[str, str]:
-    """The text of an ini as Windows' profile functions may have written it, and
-    the encoding: UTF-16 with a BOM (WritePrivateProfileStringW keeps a file that
-    has one in UTF-16), UTF-8 (with or without a BOM), or the ANSI code page,
-    cp950 on a Traditional Chinese Windows."""
-    if data.startswith(b"\xff\xfe"):
-        return data[2:].decode("utf-16-le", errors="replace"), "utf-16-le"
-    if data.startswith(b"\xfe\xff"):
-        return data[2:].decode("utf-16-be", errors="replace"), "utf-16-be"
-    if data.startswith(b"\xef\xbb\xbf"):
-        return data[3:].decode("utf-8", errors="replace"), "utf-8-sig"
-    # UTF-16 without a BOM: every other byte of ASCII text is zero.
-    if len(data) >= 4 and data[1:2] == b"\x00" and data[3:4] == b"\x00" and data[0:1] != b"\x00":
-        try:
-            return data.decode("utf-16-le"), "utf-16-le"
-        except UnicodeDecodeError:
-            pass
-    try:
-        return data.decode("utf-8"), "utf-8"
-    except UnicodeDecodeError:
-        pass
-    try:
-        return data.decode("cp950"), "cp950"
-    except UnicodeDecodeError:
-        return data.decode("cp950", errors="replace"), "cp950"
-
-
-def parse_profile_text(text: str) -> dict[str, dict[str, str]]:
-    """[section] key=value as GetPrivateProfileString reads them: names without
-    case, the first of a repeated key, values trimmed, ; comments."""
-    sections: dict[str, dict[str, str]] = {}
-    current: dict[str, str] | None = None
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith(";"):
-            continue
-        if line.startswith("[") and "]" in line:
-            name = line[1 : line.index("]")].strip().lower()
-            current = sections.setdefault(name, {})
-            continue
-        if current is None or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip().lower()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        if key and key not in current:
-            current[key] = value
-    return sections
+    """polaris-cam.ini where the Viewer reads it (config.settings_ini_path)."""
+    return settings_ini_path()
 
 
 def read_ini_readonly(path: str | Path) -> dict:
@@ -513,6 +467,7 @@ def _failure_reason(result: dict, failed: Path | None) -> str:
     head = str(result.get("summary") or "").strip().split("\n\n")[0].strip()
     if head:
         return _one_line(head + ("；已取消" if result.get("cancelled") else ""), 200)
+    # summarize_failed puts the failure_kind first itself.
     return _one_line(summarize_failed(result, failed), 200)
 
 
@@ -557,7 +512,7 @@ def _job_motion(dirs: dict, job: dict) -> dict:
     return {}
 
 
-def summary_row(dirs: dict, job: dict, index: int) -> dict:
+def summary_row(dirs: dict, job: dict, index: int, notify: dict | None = None) -> dict:
     job_id = str(job.get("job_id") or "")
     motion_root = dirs["motion"]
     result = None
@@ -582,6 +537,8 @@ def summary_row(dirs: dict, job: dict, index: int) -> dict:
         "failed_json": None,
         "report_json": None,
         "result_json": None,
+        "failure_kind": None,
+        "notify_status": notify_status_of(notify if notify is not None else notify_index(dirs), job_id),
     }
     if result is None:
         return row
@@ -590,10 +547,16 @@ def summary_row(dirs: dict, job: dict, index: int) -> dict:
     if not ok:
         failed = _inside(result.get("failed_json"), motion_root)
         # Blocked only on failed-*.json's chaseplane: true; a leftover (chaseplane_seen) is not.
-        blocked = chaseplane_blocked(read_json_object(failed) if failed else None)
+        failed_data = read_json_object(failed) if failed else None
+        blocked = chaseplane_blocked(failed_data)
         reason = _failure_reason(result, failed)
         if blocked and "ChasePlane" not in reason:
             reason = _one_line("ChasePlane 擋住鏡頭：" + reason, 200)
+        kind = failure_kind_of(result, failed_data)
+        label = failure_kind_label(kind)
+        if label and not reason.startswith(label):
+            reason = _one_line("%s：%s" % (label, reason), 200)
+        row["failure_kind"] = kind
         row.update(
             {
                 "recorded": "取消" if result.get("cancelled") else "失敗",
@@ -664,7 +627,8 @@ def _ordered(jobs: list[dict]) -> list[dict]:
 
 def build_summary(dirs: dict, state: dict | None, batch_id: str) -> dict:
     jobs = latest_jobs(state) if state else _jobs_from_results(dirs, batch_id)
-    rows = [summary_row(dirs, job, n) for n, job in enumerate(_ordered(jobs), start=1)]
+    notify = notify_index(dirs)
+    rows = [summary_row(dirs, job, n, notify) for n, job in enumerate(_ordered(jobs), start=1)]
     counts = {
         "jobs": len(rows),
         "ok": sum(1 for r in rows if r["recorded"] == "成功"),
@@ -675,7 +639,9 @@ def build_summary(dirs: dict, state: dict | None, batch_id: str) -> dict:
         "FAIL": sum(1 for r in rows if r["verdict"] == "FAIL"),
         "unanalysed": sum(1 for r in rows if r["verdict"] == "未分析"),
         "reproduced": {word: sum(1 for r in rows if r["reproduced"] == word) for word in REPRODUCED_WORDS},
+        "notify_pending": sum(1 for r in rows if r["notify_status"] == NOTIFY_PENDING),
     }
+    notifications = notify_counts_of(notify, batch_id)
     rep = counts["reproduced"]
     text = "總表 %s：%d 段，成功 %d、失敗 %d%s；PASS %d、WARN %d、FAIL %d%s；取景重現 一致 %d、不一致 %d、不適用 %d、未驗證 %d" % (
         batch_id,
@@ -699,9 +665,21 @@ def build_summary(dirs: dict, state: dict | None, batch_id: str) -> dict:
         "generated_at": now_iso(),
         "complete": counts["pending"] == 0 and counts["jobs"] > 0,
         "counts": counts,
+        "notifications": notifications,
         "text": text,
         "rows": rows,
     }
+
+
+def notify_note(summary: dict) -> str:
+    """The table's line about MIRAI: what is still waiting to be sent."""
+    stats = summary.get("notifications") or {}
+    pending = int(stats.get("pending") or 0)
+    if pending:
+        return "通知未送達（%d 則待 MIRAI 上線補送）" % pending
+    if int(stats.get("total") or 0):
+        return "通知已全部送達（%d 則）" % int(stats.get("total") or 0)
+    return "尚未產生通知"
 
 
 def _cell(value) -> str:
@@ -716,12 +694,14 @@ def summary_markdown(summary: dict) -> str:
         "",
         summary["text"],
         "",
-        "| # | 鏡頭（label／job_id） | 路徑與模式 | 錄影 | 判定 | 取景重現 | 原因摘要 | 檔名 |",
-        "|---|---|---|---|---|---|---|---|",
+        notify_note(summary),
+        "",
+        "| # | 鏡頭（label／job_id） | 路徑與模式 | 錄影 | 判定 | 取景重現 | 原因摘要 | 檔名 | 通知狀態 |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for row in summary["rows"]:
         lines.append(
-            "| %s | %s<br>`%s` | %s | %s | %s | %s | %s | %s |"
+            "| %s | %s<br>`%s` | %s | %s | %s | %s | %s | %s | %s |"
             % (
                 row["index"],
                 _cell(row["label"]),
@@ -732,6 +712,7 @@ def summary_markdown(summary: dict) -> str:
                 _cell(row["reproduced"]),
                 _cell(row["reason"]),
                 _cell(row["files"]),
+                _cell(row.get("notify_status")),
             )
         )
     lines += [
@@ -739,6 +720,10 @@ def summary_markdown(summary: dict) -> str:
         "取景重現：一致＝Cam 跑到記下的取景時畫面和 MSFS 一樣；不一致＝這份先不要拿去合成；"
         "不適用＝這種路徑沒有記下的取景可比（直線 mount、繞圈 center、曲線 target／tangent 等）；"
         "未驗證＝錄影前 MSFS 的鏡頭不在記下的取景上；失敗未產檔＝這段錄影失敗，沒有 take 檔。",
+        "",
+        "通知狀態：已送達＝這段的 MIRAI 通知都送出了；通知未送達＝還在 batch\\mirai\\outbox\\ 等 MIRAI 上線補送；"
+        "未產生通知＝還沒有這段的通知（還沒出結果）。這是產生總表當下的狀態；監看程式（batch_run.py watch）"
+        "與 MIRAI 標記送達時會更新，也可以再跑一次 batch_run.py summary。",
         "",
     ]
     return "\n".join(lines)
@@ -763,6 +748,62 @@ def write_batch_summary(dirs: dict, state: dict | None, batch_id: str | None = N
     atomic_write_text(paths["md"], summary_markdown(summary))
     atomic_write_json(paths["json"], summary)
     return summary
+
+
+REFRESH_WITHIN_SECONDS = 7 * 24 * 3600
+
+
+def refresh_notify_summaries(dirs: dict, *, batch_ids: list[str] | None = None, force: bool = False) -> list[str]:
+    """Write a batch's table again when its notifications changed since it was
+    written (通知狀態 and the line above the table). Only tables that still
+    had notifications waiting, written in the last 7 days (or the batches
+    named, with force: whatever they had). A batch whose lock is busy is left
+    for the next time. Returns the batches rewritten."""
+    folder = dirs["root"] / "reports"
+    if not folder.is_dir():
+        return []
+    if batch_ids is not None:
+        paths = []
+        for batch_id in batch_ids:
+            try:
+                paths.append(summary_paths(dirs, batch_id)["json"])
+            except BatchError:
+                continue
+    else:
+        paths = sorted(folder.glob("*.summary.json"))
+    now = time.time()
+    candidates = []
+    for path in paths:
+        try:
+            if not path.is_file() or (not force and now - path.stat().st_mtime > REFRESH_WITHIN_SECONDS):
+                continue
+        except OSError:
+            continue
+        data = read_json_lenient(path)
+        if not data or not isinstance(data.get("notifications"), dict):
+            continue
+        if not force and not int(data["notifications"].get("pending") or 0):
+            continue
+        batch_id = str(data.get("batch_id") or "")
+        try:
+            assert_safe_id(batch_id, "batch_id")
+        except BatchError:
+            continue
+        candidates.append((batch_id, data))
+    if not candidates:
+        return []
+    index = notify_index(dirs)
+    rewritten = []
+    for batch_id, data in candidates:
+        if notify_counts_of(index, batch_id) == {key: int(data["notifications"].get(key) or 0) for key in ("total", "delivered", "pending")}:
+            continue
+        try:
+            with batch_lock(dirs, batch_id, timeout=2.0):
+                write_batch_summary(dirs, load_state(dirs, batch_id), batch_id)
+        except LockError:
+            continue
+        rewritten.append(batch_id)
+    return rewritten
 
 
 def latest_batch_id(dirs: dict) -> str | None:

@@ -72,6 +72,8 @@ def _print(payload: dict, as_json: bool) -> None:
                 print("熔斷計數已歸零：%s" % "、".join(payload["reset_batches"]))
         else:
             print("已寫入 %s" % payload.get("stop_flag"))
+        if payload.get("start_flag_released"):
+            print("已收回自動重錄寫的 start.flag：%s" % "、".join(payload["start_flag_released"]))
         return
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 

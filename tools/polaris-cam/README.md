@@ -295,8 +295,11 @@ job a closed, crashed or silent window left in `batch\running\` (no heartbeat or
 unless a result came meanwhile, a result with `failure_kind` `viewer_gone` is written. It records a first attempt
 again once by itself when it failed for something other than the job (`sim_quit`, `bridge_gone`, `acquire_timeout`,
 `game_controlled`, `no_frames`, `window_minimized`, `session_locked`, `viewer_gone`; never while `stop.flag` is there,
-after a halt, or with `--no-auto-retry`), and then writes `batch\start.flag` (`batch`) so an idle window records it
-(not while `stop.flag` or a `start.flag` is there, nor for a window standing by in Watch); an attempt 2 that fails
+after a halt, or with `--no-auto-retry`), and then writes `batch\start.flag` (`batch`) so the window records it, only
+when its last take just ended: no `stop.flag` or `start.flag`, a live window whose heartbeat says `cooldown` (fresh) or
+`idle`, and the retry the only job in `queue\` (never while it records, waits, pauses, stands by in Watch or is gone,
+or when other jobs are queued, as after a cancel); the flag is taken back once the retry has its result or left the
+queue, on `stop`, or when the window is gone (a `watch` or anyone else's flag is left alone); an attempt 2 that fails
 again is `poisoned` and left to a person. 3 failures in a row, or `disk_low`, `addon_blocked` or `frame_generation`,
 halt the batch on the Python side too (`stop.flag` with `python_circuit_breaker` when there is none); `sim_quit`,
 `bridge_gone`, `acquire_timeout` and `game_controlled` are the window's own back-off once MSFS is back and neither

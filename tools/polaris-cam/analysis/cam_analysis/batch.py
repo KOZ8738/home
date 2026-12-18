@@ -729,9 +729,31 @@ def set_stop_flag(motion_dir: str | Path | None = None, *, clear: bool = False) 
             except (LockError, BatchError):
                 continue
             reset.append(batch_id)
-        return {"ok": True, "stopped": False, "stop_flag": str(flag.resolve()), "cleared": True, "reset_batches": reset}
+        return {
+            "ok": True,
+            "stopped": False,
+            "stop_flag": str(flag.resolve()),
+            "cleared": True,
+            "reset_batches": reset,
+            "start_flag_released": _release_quietly(dirs),
+        }
     atomic_write_text(flag, "stop\r\n")
-    return {"ok": True, "stopped": True, "stop_flag": str(flag.resolve()), "cleared": False}
+    # A start.flag Python wrote for a retry must not start the batch once a
+    # person clears this stop.flag.
+    return {
+        "ok": True,
+        "stopped": True,
+        "stop_flag": str(flag.resolve()),
+        "cleared": False,
+        "start_flag_released": _release_quietly(dirs),
+    }
+
+
+def _release_quietly(dirs: dict[str, Path]) -> list[str]:
+    try:
+        return release_stale_start_flag(dirs, log=lambda *_: None)
+    except Exception:  # noqa: BLE001 — stop itself must not fail on this
+        return []
 
 
 def write_stop_flag_once(dirs: dict[str, Path], reason: str) -> bool:
@@ -1059,24 +1081,157 @@ def _fail_fields(
     }
 
 
-def _viewer_standing_by(dirs: dict[str, Path]) -> bool:
-    """The Viewer is in Watch, waiting for the queue (a live pid that says standby)."""
+START_FLAG_TEXT = "batch\r\n"
+# A live Viewer whose batch just ended (idle) or that is between two takes
+# (cooldown, its heartbeat fresh): the only times Python hands it a retry.
+VIEWER_HANDOFF_STATES = frozenset({"idle", "cooldown"})
+
+
+def viewer_handing_off(dirs: dict[str, Path], *, stale_seconds: float = 60.0, now: float | None = None) -> str | None:
+    """``idle`` or ``cooldown`` when a live Viewer says so (cooldown with a
+    heartbeat no older than stale_seconds; idle is written once and never
+    updated, so its pid is enough); None for any other state (recording,
+    standby, waiting, paused, halted, starting, stopping), no heartbeat, or a
+    pid that is gone."""
     heartbeat = read_heartbeat(dirs)
-    if heartbeat is None or str(heartbeat.get("state") or "").strip().lower() != "standby":
-        return False
-    return lock_mod._pid_alive(int(heartbeat["pid"]))
+    if heartbeat is None:
+        return None
+    state = str(heartbeat.get("state") or "").strip().lower()
+    if state not in VIEWER_HANDOFF_STATES or not lock_mod._pid_alive(int(heartbeat["pid"])):
+        return None
+    if state == "cooldown":
+        updated = iso_epoch(heartbeat.get("updated_at"))
+        moment = time.time() if now is None else now
+        if updated is None or moment - updated > stale_seconds:
+            return None
+    return state
 
 
-def request_viewer_batch(dirs: dict[str, Path]) -> bool:
-    """After an automatic retry is queued: batch\\start.flag (``batch``), so a
-    Viewer whose batch ends before the retry is in the queue (a batch that is
-    not Watch ends a second after its queue is empty) starts another as soon
-    as it is idle. Not when stop.flag or start.flag is there, or the Viewer
-    stands by in Watch (it takes the queue by itself). True when written."""
-    if dirs["stop"].exists() or dirs["start"].exists() or _viewer_standing_by(dirs):
+def _queued_inis(dirs: dict[str, Path]) -> list[str]:
+    return sorted(path.name for path in dirs["queue"].glob("*.ini")) if dirs["queue"].is_dir() else []
+
+
+def request_viewer_batch(
+    dirs: dict[str, Path], job_id: str, *, stale_seconds: float = 60.0, now: float | None = None
+) -> bool:
+    """After the automatic retry job_id is queued: batch\\start.flag
+    (``batch``), so the Viewer records it when its batch has ended before
+    the retry was in the queue (a batch that is not Watch ends a second after
+    its queue is empty). Only when all of these hold: no stop.flag, no
+    start.flag, a live Viewer that is idle or in cooldown
+    (viewer_handing_off), and the retry is the only .ini in queue\\ (with
+    others there, the batch that runs takes it by itself, or a person just
+    cancelled and nothing should start). True when written."""
+    if dirs["stop"].exists() or dirs["start"].exists():
         return False
-    atomic_write_text(dirs["start"], "batch\r\n")
+    if viewer_handing_off(dirs, stale_seconds=stale_seconds, now=now) is None:
+        return False
+    if _queued_inis(dirs) != ["%s.ini" % job_id]:
+        return False
+    atomic_write_text(dirs["start"], START_FLAG_TEXT)
     return True
+
+
+def _read_start_flag(dirs: dict[str, Path]) -> tuple[str, int] | None:
+    """(its first word, lower case; its mtime in ns) or None when there is none."""
+    try:
+        raw = dirs["start"].read_bytes()
+        stamp = dirs["start"].stat().st_mtime_ns
+    except OSError:
+        return None
+    text = raw.decode("utf-8", errors="replace").lstrip("\ufeff").strip().lower()
+    return text.split()[0] if text.split() else "", stamp
+
+
+def _start_flag_stamp(dirs: dict[str, Path]) -> int | None:
+    try:
+        return dirs["start"].stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _release_own_start_flag(dirs: dict[str, Path], state: dict, reason: str, log=print) -> bool:
+    """Take back the start.flag this batch wrote for its retry (under the
+    batch's lock): deleted only while it still says ``batch`` and is the
+    very file written (same mtime); a ``watch`` or a person's own is left.
+    The batch's start_flag_job_id is cleared either way. True when deleted."""
+    job_id = state.get("start_flag_job_id")
+    if not job_id:
+        return False
+    removed = False
+    current = _read_start_flag(dirs)
+    written = state.get("start_flag_mtime_ns")
+    if current is not None and current[0] == "batch" and (written is None or written == current[1]):
+        try:
+            dirs["start"].unlink()
+            removed = True
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log("%s  收回 start.flag 失敗（%s），下一輪再試" % (job_id, exc))
+            return False
+    state["start_flag_job_id"] = None
+    state["start_flag_mtime_ns"] = None
+    state["start_flag_released_at"] = now_iso()
+    state["start_flag_release_reason"] = reason
+    if removed:
+        log("%s  已收回 Python 寫的 start.flag（%s）" % (job_id, START_FLAG_RELEASE_TEXT.get(reason, reason)))
+    return removed
+
+
+START_FLAG_RELEASE_TEXT = {
+    "result": "第 2 次已有結果",
+    "left_queue": "第 2 次已離開 queue",
+    "stop_flag": "stop.flag 在",
+    "viewer_gone": "Viewer 已不在",
+}
+
+
+def _start_flag_release_reason(dirs: dict[str, Path], state: dict, job_id: str) -> str | None:
+    if dirs["stop"].exists():
+        return "stop_flag"
+    job = (state.get("jobs") or {}).get(job_id) or {}
+    if job.get("processed_result") or (dirs["done"] / ("%s.result.json" % job_id)).exists():
+        return "result"
+    if not (dirs["queue"] / ("%s.ini" % job_id)).exists():
+        return "left_queue"
+    heartbeat = read_heartbeat(dirs)
+    if heartbeat is None or not lock_mod._pid_alive(int(heartbeat["pid"])):
+        return "viewer_gone"
+    return None
+
+
+def release_stale_start_flag(dirs: dict[str, Path], *, log=print) -> list[str]:
+    """Every pass (and on stop): the start.flag Python wrote for a retry,
+    once that retry has its result or left queue\\, stop.flag is there, or
+    the Viewer is gone, so it never starts a batch a person stopped. Only
+    while a start.flag that says ``batch`` is there. Returns the batches
+    whose flag was taken back."""
+    current = _read_start_flag(dirs)
+    if current is None or current[0] != "batch":
+        return []
+    released = []
+    for listed in list_states(dirs):
+        job_id = listed.get("start_flag_job_id")
+        if not job_id or listed.get("start_flag_mtime_ns") not in (None, current[1]):
+            continue
+        if _start_flag_release_reason(dirs, listed, str(job_id)) is None:
+            continue
+        batch_id = str(listed["batch_id"])
+        try:
+            with batch_lock(dirs, batch_id, timeout=WATCHDOG_LOCK_TIMEOUT):
+                state = load_state(dirs, batch_id)
+                if state is None or state.get("start_flag_job_id") != job_id:
+                    continue
+                reason = _start_flag_release_reason(dirs, state, str(job_id))
+                if reason is None:
+                    continue
+                _release_own_start_flag(dirs, state, reason, log)
+                save_state(dirs, state)
+        except (LockError, BatchError):
+            continue
+        released.append(batch_id)
+    return released
 
 
 def _apply_breaker(dirs: dict[str, Path], state: dict, job: dict, result: dict, fields: dict) -> list[str]:
@@ -1168,6 +1323,7 @@ def _commit_job_result(
     notify_event: str,
     log,
     auto_retry: bool = True,
+    viewer_stale_seconds: float = 60.0,
 ) -> str:
     from .mirai import write_batch_complete_notify, write_job_notify
 
@@ -1184,6 +1340,9 @@ def _commit_job_result(
         if keep_decision:
             merged["status"] = job.get("status")
         _mark_job(job, **merged)
+        if state.get("start_flag_job_id") == job_id:
+            # The retry start.flag was written for has its result: take the flag back.
+            _release_own_start_flag(dirs, state, "result", log)
         notes = _apply_breaker(dirs, state, job, result, fields)
         retry = _auto_retry_wanted(dirs, state, job, auto_retry)
         if retry:
@@ -1220,9 +1379,17 @@ def _commit_job_result(
             else:
                 job["auto_retry_job_id"] = queued["new_job_id"]
                 log("%s  自動重錄：%s" % (job_id, queued["new_job_id"]))
-                if request_viewer_batch(dirs):
-                    job["auto_retry_start_flag"] = True
-                    log("%s  已寫 start.flag，Viewer 閒下來會接著錄 %s" % (job_id, queued["new_job_id"]))
+                new_job_id = queued["new_job_id"]
+                try:
+                    if request_viewer_batch(dirs, new_job_id, stale_seconds=viewer_stale_seconds):
+                        job["auto_retry_start_flag"] = True
+                        state["start_flag_job_id"] = new_job_id
+                        state["start_flag_mtime_ns"] = _start_flag_stamp(dirs)
+                        state["start_flag_written_at"] = now_iso()
+                        log("%s  已寫 start.flag，Viewer 閒下來會接著錄 %s" % (job_id, new_job_id))
+                except OSError as exc:
+                    # The retry is queued and the state is saved below either way.
+                    log("%s  start.flag 沒寫成（%s）；%s 留在 queue，下次開始批次時會錄" % (job_id, exc, new_job_id))
         complete = None
         if batch_has_all_results(state):
             complete = write_batch_complete_notify(dirs, state)
@@ -1256,6 +1423,7 @@ def process_result_file(
     limits = _watch_limits(config_path)
     wait_limit = float(limits["take_wait_seconds"])
     retry_limit = int(limits["analyze_retry_limit"])
+    viewer_stale = float(limits["viewer_stale_seconds"])
     if not result_path.is_file():
         return "ignored"
     if not file_stable(result_path, stable_seconds):
@@ -1338,6 +1506,7 @@ def process_result_file(
             notify_event="take_failed",
             log=log,
             auto_retry=auto_retry,
+            viewer_stale_seconds=viewer_stale,
         )
 
     if take_json is not None:
@@ -1353,6 +1522,7 @@ def process_result_file(
                     notify_event="take_failed",
                     log=log,
                     auto_retry=auto_retry,
+                    viewer_stale_seconds=viewer_stale,
                 )
 
     if ok:
@@ -1370,6 +1540,7 @@ def process_result_file(
                     notify_event="take_failed",
                     log=log,
                     auto_retry=auto_retry,
+                    viewer_stale_seconds=viewer_stale,
                 )
             return "pending"
         trio = _take_paths(take_json)
@@ -1397,6 +1568,7 @@ def process_result_file(
                 notify_event="take_failed",
                 log=log,
                 auto_retry=auto_retry,
+                viewer_stale_seconds=viewer_stale,
             )
         try:
             report = analyze_take(
@@ -1418,6 +1590,7 @@ def process_result_file(
                     notify_event="take_failed",
                     log=log,
                     auto_retry=auto_retry,
+                    viewer_stale_seconds=viewer_stale,
                 )
             return "pending"
         except TakeError as exc:
@@ -1431,6 +1604,7 @@ def process_result_file(
                 notify_event="take_failed",
                 log=log,
                 auto_retry=auto_retry,
+                viewer_stale_seconds=viewer_stale,
             )
         except Exception as exc:  # noqa: BLE001 — retry, then fail instead of hanging
             wait = _note_wait(dirs, job_id, "analyze-error")
@@ -1448,6 +1622,7 @@ def process_result_file(
                     notify_event="take_failed",
                     log=log,
                     auto_retry=auto_retry,
+                    viewer_stale_seconds=viewer_stale,
                 )
             return "pending"
         contact = _contact_for_notify(Path(report["contact"]) if report.get("contact") else None)
@@ -1473,6 +1648,7 @@ def process_result_file(
             notify_event="take_ready",
             log=log,
             auto_retry=auto_retry,
+            viewer_stale_seconds=viewer_stale,
         )
 
     if failed_path is not None and failed_path.is_file() and not file_stable(failed_path, min(stable_seconds, 0.05)):
@@ -1497,6 +1673,7 @@ def process_result_file(
         notify_event="take_failed",
         log=log,
         auto_retry=auto_retry,
+        viewer_stale_seconds=viewer_stale,
     )
 
 
@@ -1559,6 +1736,12 @@ def process_pending(
             log("%s  處理失敗：%s" % (path.name, exc))
             continue
         counts[status] = counts.get(status, 0) + 1
+    try:
+        release_stale_start_flag(dirs, log=log)
+    except KeyboardInterrupt:
+        raise
+    except Exception as exc:  # noqa: BLE001 — never stops the watcher; tried again next pass
+        log("收回 start.flag 本輪失敗：%s" % exc)
     try:
         from .smoke import refresh_notify_summaries
 

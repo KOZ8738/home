@@ -24,7 +24,7 @@
     done\<job_id>.ini                Viewer 結束後移入
     done\<job_id>.result.json        Viewer 完成／失敗／拒絕時寫入
     stop.flag                        存在則 Viewer 錄完目前這段後不再取下一件（Watch 也結束；start.flag 不會被取用）
-    start.flag                       Viewer 閒置時取用：`watch` 常駐等待、`batch` 或空白跑一批（見下方）；Python 自動重錄後也會寫 `batch`
+    start.flag                       Viewer 閒置時取用：`watch` 常駐等待、`batch` 或空白跑一批（見下方）；Python 自動重錄後在特定條件下也會寫 `batch`，用不到時自己收回
     stop.flag.alerted                Viewer 自用：已為哪一個 stop.flag 寫過 batch_stopped 告警（Python 可忽略）
     viewer.heartbeat.json            Viewer 心跳（批次中約每 2 秒更新；見下方）
     alerts\<時間>-<序號>-<kind>.alert.json  Viewer 告警事件（需要人處理時；見下方）
@@ -141,7 +141,14 @@ ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `
 
 - 讀 `failure_kind`（`result.json` 沒有時看 `failed-*.json`；兩邊都沒有＝舊檔，存成 `null`，照以前處理）。不是小寫英數底線的值存成 `unknown`；這一版不認得但格式正確的字照存，當成不可自動重錄。存進 state 的 job（`failure_kind`），`take_failed` 的 `summary` 與總表原因前面加中文分類，例如 `MSFS 視窗縮小 [window_minimized]：…`。
 - **自動重錄一次**：只在下列條件**全部**成立時，用 `enqueue_rerecord(..., by="auto-watchdog")` 排第 2 次（新 job 有 `requested_by: "auto-watchdog"`，state 的 `auto_retry_count[label]` 加一）：分類屬於 `sim_quit`、`bridge_gone`、`acquire_timeout`、`game_controlled`、`no_frames`、`window_minimized`、`session_locked`、`viewer_gone`；這是第 1 次（`attempt` 1）而且這個 label 還沒自動重錄過；`stop.flag` 不存在；這批沒有熔斷；沒有人已經決策；沒有 `--no-auto-retry`。`bad_job`、`frame_generation`、`addon_blocked`、`disk_low`、`cancelled`、`encoder`、`unknown`、未知與沒有分類的失敗**永不**自動重錄。排了時 `take_failed` 的 `summary` 結尾加「（已自動排第 2 次重錄（<新 job_id>））」，該批不會在這時寫 `batch_complete`（還有一段在排隊）。
-- **非 Watch 批次自動重錄後會寫出 `start.flag`，由 Viewer 閒下來時自動接續錄完**：新 job 的 `.ini` 寫進 `queue\` 之後，Python 以 `.tmp`＋改名原子寫入 `batch\start.flag`（內容 `batch` 換行），但只在 `stop.flag` 不存在、`start.flag` 還不存在（不覆寫 Watch 或人寫的）、而且 Viewer 心跳不是 `standby`（`pid` 還在的 Watch 會自己從 `queue\` 取）時才寫。所以一批最後一段被自動重錄時，第 2 次不會孤零零留在 `queue\`。Viewer 還在錄這批時寫的 `start.flag` 要等這批結束、Viewer 閒下來才取用；那時第 2 次若已在這批裡錄完、`queue\` 是空的，旗標只被用掉並留一行 log（見下方 `start.flag`）。寫了時 state 的那個 job 有 `auto_retry_start_flag: true`。
+- **非 Watch 批次自動重錄後會寫出 `start.flag`，由 Viewer 閒下來時自動接續錄完——只在最後一段剛錄完時**：新 job 的 `.ini` 寫進 `queue\` 之後，Python 以 `.tmp`＋改名原子寫入 `batch\start.flag`（內容 `batch` 換行），而且只在下列條件**全部**成立時才寫（也就是最後一段剛錄完、Viewer 正在收尾或剛閒下來，佇列只剩這一筆重錄）：
+  - `stop.flag` 不存在，`start.flag` 也還不存在（不覆寫 Watch 或人寫的）；
+  - `viewer.heartbeat.json` 在、`pid` 還在執行，而且 `state` 是 `cooldown`（`updated_at` 在 `viewer_stale_seconds` 內）或 `idle`（`idle` 只寫一次、`updated_at` 不再更新，只看 `pid`）；
+  - `queue\` 裡的 `.ini` **只有**剛排的這一筆。
+
+  心跳是 `recording`、`standby`、`waiting_msfs`、`paused_minimized`、`paused_locked`、`halted`、`starting`、`stopping`，沒有心跳，或 `pid` 已不在（含 `viewer_gone`）時**一律不寫**：Viewer 還在跑這批時它自己會從 `queue\` 取到第 2 次；`queue\` 還有別的工作而 Viewer 已閒著，代表有人剛取消，不能替他重開；Viewer 不在時，也不讓下次開 `polaris-cam.exe` 時一開就錄。寫了時 state 的那個 job 有 `auto_retry_start_flag: true`，批次層記 `start_flag_job_id`（第 2 次的 job_id）、`start_flag_mtime_ns`、`start_flag_written_at`。
+- **用不到的 `start.flag` 由 Python 自己收回**：這個 `start.flag` 還在、內容仍是 `batch`（去掉 BOM 與空白後第一個字，不分大小寫）、而且修改時間就是寫入時那一個時，下列任一情況就把它刪掉：第 2 次已經有結果（成功、失敗或取消）；它已離開 `queue\`（被 Viewer 在同一批取走，或被人移走）；`stop.flag` 在（`batch_run.py stop` 當下就收回，`watch` 每一輪也會檢查）；Viewer 已不在（沒有心跳或 `pid` 結束）。收回後清掉 `start_flag_job_id`，記 `start_flag_released_at` 與 `start_flag_release_reason`（`result`、`left_queue`、`stop_flag`、`viewer_gone`）；job 的 `auto_retry_start_flag` 留著當紀錄。內容是 `watch` 或別人另外寫的 `start.flag` 一律不動。
+- 寫 `start.flag` 失敗（例如被防毒軟體鎖住而丟出 `OSError`）只記一行 log：第 2 次照樣留在 `queue\`、state（含 `auto_retry_job_id`）照常存檔，下次開始批次時會錄到。
 - **不再重試（poisoned）**：`attempt` ≥ 2 的 job 又失敗（不含取消、不含下面「MSFS 回來」的四種分類）時標 `poisoned: true`，label 加進 state 的 `poisoned_labels`，從此不自動重錄；`summary` 加「第 N 次仍失敗，不再自動重錄」。使用者仍可回覆「重錄」。
 - **MSFS 回來的退避不算（Level 2 第三輪補修）**：分類是 `sim_quit`、`bridge_gone`、`acquire_timeout`、`game_controlled` 的失敗，Python 的 `consecutive_failures` **不加一也不歸零**，也**不標 `poisoned`**（ChasePlane 擋住的除外，照樣立即熔斷）。這是 Viewer 等完 MSFS 後的退避（`MsfsReturn`，最多 6 次，之後它自己計數並熔斷），由 Viewer 負責；Python 不重複計算。每個 label 仍最多自動重錄一次：第 2 次又是這幾種分類時只標失敗、`summary` 加「第 N 次仍失敗（MSFS 回來時的等待，不計入熔斷），不再自動重錄」，不會排第 3 次。
 - **Python 熔斷**：state 的 `consecutive_failures` 遇到 `ok` 的 take 歸零，每段非取消（`cancelled` 不是 `true`、分類不是 `cancelled`）、不是上面四種 MSFS 分類的失敗加一。達到 3，或分類是 `disk_low`、`addon_blocked`、`frame_generation`（或 `failed-*.json` 的 `chaseplane: true`）時：state `halted: true`、`halted_reason`（`consecutive_failures` 或那個分類）、`halted_at`，不再自動重錄；`batch\stop.flag` 還不存在時寫入 `stop` 換行 `python_circuit_breaker`（已存在就不動，例如 Viewer 自己熔斷寫的）。熔斷那一段的 `summary` 加「批次已熔斷（…），已寫入 stop.flag」。
@@ -425,7 +432,7 @@ Level 2 第三輪起另有（舊檔沒有時當成 0／`false`／空）：批次
 
 ### `stop [--clear]`
 
-寫入或清除 `batch\stop.flag`。`--clear` 同時重設熔斷（見上方「解除熔斷」）：JSON 輸出 `{"ok": true, "stopped": false, "stop_flag": "...", "cleared": true, "reset_batches": ["<batch_id>", ...]}`。
+寫入或清除 `batch\stop.flag`。`--clear` 同時重設熔斷（見上方「解除熔斷」）：JSON 輸出 `{"ok": true, "stopped": false, "stop_flag": "...", "cleared": true, "reset_batches": ["<batch_id>", ...], "start_flag_released": [...]}`。兩種都會先收回 Python 為自動重錄寫、已用不到的 `start.flag`（`start_flag_released` 列出是哪幾批的），使用者之後刪掉 stop.flag 時 Viewer 不會自己重開。
 
 ### `batch_run.py` 結束碼
 

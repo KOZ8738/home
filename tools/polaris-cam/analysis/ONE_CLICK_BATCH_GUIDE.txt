@@ -29,8 +29,11 @@ Polaris Cam 0.3.12 一鍵 5 段批次測試（短版）
    這個指令只讀 polaris-cam.ini，不會改它。watch 開著時還會：收尾 Viewer 當掉或被關掉時留下的工作
    （看門狗）、MSFS／視窗造成的第 1 次失敗自動重錄一次（不要就加 --no-auto-retry）、連續 3 段失敗就寫
    stop.flag 停批，以及把 Viewer 的告警（等 MSFS、視窗縮小、鎖定、熔斷……）轉成 MIRAI 系統告警通知。
-   非 Watch 批次自動重錄後會寫出 start.flag，由 Viewer 閒下來時自動接續錄完
-   （stop.flag 在、已有 start.flag、或 Viewer 正在 Watch 待命時不寫）。
+   非 Watch 批次的最後一段剛錄完就被自動重錄時，會寫出 start.flag，由 Viewer 閒下來時自動接續錄完。
+   只在「Viewer 還開著、正在收尾（cooldown）或剛閒下來（idle），而且 queue 只剩這一筆重錄」時才寫；
+   Viewer 還在錄別段、在等待或暫停、正在 Watch 待命、已經關掉，或 queue 還有別的工作（例如你剛按了取消）時都不寫。
+   這筆重錄已經錄了、被取消或移走，或你按了 stop，Python 會把自己寫的 start.flag 收回，不會把你停掉的批次又拉起來；
+   內容是 watch 或你自己寫的 start.flag 不會被動到。
 
 4. 開始錄
    在 polaris-cam.exe 點「運動控制：執行批次佇列（batch）」。

@@ -385,8 +385,10 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   看門狗：Cam 被關掉、當掉或失聯而留在 batch\running 的工作，收尾成失敗（viewer_gone）；
   MSFS／視窗／鎖定／Cam 失聯這類「不是工作本身」的第 1 次失敗自動重錄一次（不要就加 --no-auto-retry），
   第 2 次還失敗就不再自動重錄；連續 3 段失敗或磁碟不足、ChasePlane、畫格生成時也寫 batch\stop.flag 停批。
-  非 Watch 批次自動重錄後會寫出 batch\start.flag，由 Cam 閒下來時自動接續錄完
-  （stop.flag 在、已有 start.flag、或 Cam 正在 Watch 待命時不寫）。
+  非 Watch 批次的最後一段剛錄完就被自動重錄時，會寫出 batch\start.flag，由 Cam 閒下來時自動接續錄完；
+  只在 Cam 還開著、正在收尾或剛閒下來，而且 queue 只剩這一筆重錄時才寫。Cam 還在錄、在等待或暫停、
+  Watch 待命、已關掉，或 queue 還有別的工作（例如剛按了取消）時不寫；這筆重錄錄過了、被取消或移走、
+  按了 stop，或 Cam 關掉時，watch 會把自己寫的 start.flag 收回（內容是 watch 或你自己寫的不動）。
   MSFS 回來後那幾次退避（sim_quit、bridge_gone、acquire_timeout、game_controlled）由 Cam 自己計數，
   watch 不把它們算進「連續 3 段失敗」；刪掉 stop.flag（或 batch_run.py stop --clear）後失敗次數從 0 重算。
   一段在 batch\running 超過 600 秒會被收尾，但 Cam 心跳正常、正在錄這一段時放寬到 3600 秒。

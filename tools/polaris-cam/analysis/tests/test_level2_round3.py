@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from cam_analysis import batch as batch_mod  # noqa: E402
 from cam_analysis import lock as lock_mod  # noqa: E402
 from cam_analysis.batch import (  # noqa: E402
     VIEWER_GONE_SUMMARY,
@@ -316,9 +317,9 @@ class RetryAndBreakerTest(unittest.TestCase):
         self.assertTrue(second_id.endswith("-a2"))
         self.assertEqual(state["auto_retry_count"], {"01-min": 1})
         self.assertEqual(_queue(self.motion), ["%s.ini" % second_id])
-        # Not a Watch run: start.flag so the idle Viewer records attempt 2.
-        self.assertEqual((self.motion / "batch" / "start.flag").read_bytes(), b"batch\r\n")
-        self.assertTrue(first["auto_retry_start_flag"])
+        # No live Viewer to hand it to: no start.flag (see StartFlagTest).
+        self.assertFalse((self.motion / "batch" / "start.flag").exists())
+        self.assertFalse(first.get("auto_retry_start_flag"))
         notify = _notify(self.motion, job_id)
         self.assertEqual(notify["event"], "take_failed")
         self.assertIn("MSFS 視窗縮小 [window_minimized]", notify["summary"])
@@ -504,29 +505,6 @@ class RetryAndBreakerTest(unittest.TestCase):
             batch_run_main(["--motion-dir", str(self.motion), "--json", "stop", "--clear"])
         self.assertEqual(json.loads(out.getvalue())["reset_batches"], [])
 
-    def test_start_flag_only_when_nothing_stops_or_watches(self):
-        dirs = ensure_batch_dirs(self.motion)
-        batch = self.motion / "batch"
-        start = batch / "start.flag"
-        (batch / "stop.flag").write_text("stop\r\n", encoding="utf-8")
-        self.assertFalse(request_viewer_batch(dirs))
-        self.assertFalse(start.exists())
-        (batch / "stop.flag").unlink()
-        # A live Viewer in Watch (standby) takes the queue by itself.
-        _heartbeat(self.motion, state="standby", active=None)
-        with patch.object(lock_mod, "_pid_alive", return_value=True):
-            self.assertFalse(request_viewer_batch(dirs))
-        self.assertFalse(start.exists())
-        # A standby heartbeat left by a Viewer that is gone: ask.
-        with patch.object(lock_mod, "_pid_alive", return_value=False):
-            self.assertTrue(request_viewer_batch(dirs))
-        self.assertEqual(start.read_bytes(), b"batch\r\n")
-        self.assertEqual(sorted(p.name for p in batch.iterdir() if "start" in p.name), ["start.flag"])
-        # One already there (Watch's, or a person's) is left as it is.
-        start.write_bytes(b"watch\r\n")
-        self.assertFalse(request_viewer_batch(dirs))
-        self.assertEqual(start.read_bytes(), b"watch\r\n")
-
     def test_no_start_flag_for_a_viewer_in_watch(self):
         job_id = _submit(self.folder, self.motion, ["01-a"], "sb")[0]
         _heartbeat(self.motion, state="standby", active=None)
@@ -576,6 +554,217 @@ class RetryAndBreakerTest(unittest.TestCase):
         text = summarize_failed({"ok": False, "summary": "視窗不見了", "failure_kind": "window_minimized"}, None)
         self.assertEqual(text, "MSFS 視窗縮小 [window_minimized]：視窗不見了")
         self.assertEqual(summarize_failed({"ok": False, "summary": "視窗不見了"}, None), "視窗不見了")
+
+
+class StartFlagTest(unittest.TestCase):
+    """batch\\start.flag after an automatic retry: only when the Viewer just
+    ended its batch (idle) or is between takes (cooldown) and the retry is
+    the only job queued; taken back once it is not needed."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self._tmp.name)
+        self.motion = self.folder / "motion"
+        self.config = write_fast_config(self.folder)
+        self.batch = self.motion / "batch"
+        self.start = self.batch / "start.flag"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def watch(self, *, alive: bool = True, log=QUIET) -> dict:
+        with patch.object(lock_mod, "_pid_alive", return_value=alive):
+            counts = watch_batch(motion_dir=self.motion, config_path=self.config, once=True, log=log)
+        self.assertEqual(counts.get("errors"), 0)
+        return counts
+
+    def state(self, batch_id: str) -> dict:
+        return load_state(batch_dirs(self.motion), batch_id)
+
+    def fail(self, job_id: str, batch_id: str, label: str, kind: str, *, attempt: int = 1, cancelled: bool = False) -> None:
+        simulate_viewer_failure(self.motion, job_id, batch_id, label, attempt=attempt, summary="錄影失敗了。", failure_kind=kind, cancelled=cancelled)
+
+    def handed_over(self, batch_id: str, viewer_state: str = "cooldown") -> tuple[str, str]:
+        """A one-take batch whose take fails while the Viewer is idle or in
+        cooldown: retried, and start.flag written. (job_id, retry job_id)"""
+        job_id = _submit(self.folder, self.motion, ["01-a"], batch_id)[0]
+        self.fail(job_id, batch_id, "01-a", "no_frames")
+        _heartbeat(self.motion, state=viewer_state, updated=None if viewer_state == "cooldown" else time.time() - 3600)
+        self.watch()
+        state = self.state(batch_id)
+        job = state["jobs"][job_id]
+        retry = job["next_job_id"]
+        self.assertEqual(_queue(self.motion), ["%s.ini" % retry])
+        self.assertEqual(self.start.read_bytes(), b"batch\r\n")
+        self.assertTrue(job["auto_retry_start_flag"])
+        self.assertEqual(state["start_flag_job_id"], retry)
+        self.assertEqual(state["start_flag_mtime_ns"], self.start.stat().st_mtime_ns)
+        return job_id, retry
+
+    def test_the_conditions_one_by_one(self):
+        dirs = ensure_batch_dirs(self.motion)
+        retry = _submit(self.folder, self.motion, ["01-a"], "cn")[0]  # the only job queued
+        with patch.object(lock_mod, "_pid_alive", return_value=True):
+            for state in ("recording", "standby", "waiting_msfs", "paused_minimized", "paused_locked", "halted", "starting", "stopping"):
+                _heartbeat(self.motion, state=state, active=retry if state == "recording" else None)
+                self.assertFalse(request_viewer_batch(dirs, retry), state)
+            _heartbeat(self.motion, state="cooldown", updated=time.time() - 120)  # its heartbeat stopped
+            self.assertFalse(request_viewer_batch(dirs, retry))
+            _heartbeat(self.motion, state="idle", updated=time.time() - 3600)
+            (self.batch / "stop.flag").write_text("stop\r\n", encoding="utf-8")
+            self.assertFalse(request_viewer_batch(dirs, retry))
+            (self.batch / "stop.flag").unlink()
+            other = self.batch / "queue" / "cn-001-99-other-a1.ini"
+            other.write_text("[job]\n", encoding="utf-8")
+            self.assertFalse(request_viewer_batch(dirs, retry))  # another job is queued
+            other.unlink()
+            self.assertFalse(request_viewer_batch(dirs, "cn-001-01-a-a2"))  # not the job queued
+        with patch.object(lock_mod, "_pid_alive", return_value=False):
+            self.assertFalse(request_viewer_batch(dirs, retry))  # the Viewer is gone
+        self.assertFalse(self.start.exists())
+        with patch.object(lock_mod, "_pid_alive", return_value=True):
+            # idle: written once and never updated, so an old updated_at is normal.
+            self.assertTrue(request_viewer_batch(dirs, retry))
+            self.assertEqual(self.start.read_bytes(), b"batch\r\n")
+            self.assertEqual(sorted(p.name for p in self.batch.iterdir() if "start" in p.name), ["start.flag"])
+            self.start.write_bytes(b"watch\r\n")  # one already there is left as it is
+            self.assertFalse(request_viewer_batch(dirs, retry))
+            self.assertEqual(self.start.read_bytes(), b"watch\r\n")
+            self.start.unlink()
+            _heartbeat(self.motion, state="cooldown")
+            self.assertTrue(request_viewer_batch(dirs, retry))
+            (self.batch / "viewer.heartbeat.json").unlink()
+            self.start.unlink()
+            self.assertFalse(request_viewer_batch(dirs, retry))  # no heartbeat at all
+
+    def test_no_start_flag_while_the_viewer_records_other_takes(self):
+        jobs = _submit(self.folder, self.motion, ["01-a", "02-b", "03-c"], "rec")
+        self.fail(jobs[0], "rec", "01-a", "window_minimized")
+        _claim(self.motion, jobs[1])
+        _heartbeat(self.motion, state="recording", active=jobs[1])
+        self.watch()
+        state = self.state("rec")
+        job = state["jobs"][jobs[0]]
+        self.assertEqual(job["status"], "rerecord_requested")
+        self.assertEqual(_queue(self.motion), sorted(["%s.ini" % job["next_job_id"], "%s.ini" % jobs[2]]))
+        self.assertFalse(self.start.exists())
+        self.assertFalse(job.get("auto_retry_start_flag"))
+        self.assertIsNone(state.get("start_flag_job_id"))
+
+    def test_cooldown_or_idle_with_only_the_retry_queued_hands_it_over(self):
+        for number, viewer_state in enumerate(("cooldown", "idle")):
+            with self.subTest(state=viewer_state):
+                batch_id = "ho%d" % number
+                _job_id, retry = self.handed_over(batch_id, viewer_state)
+                # Still waiting for the Viewer: a pass leaves it there.
+                self.watch()
+                self.assertEqual(self.start.read_bytes(), b"batch\r\n")
+                # The Viewer takes it and records attempt 2: the flag is gone by then.
+                self.start.unlink()
+                self.fail(retry, batch_id, "01-a", "no_frames", attempt=2)
+                self.watch()
+                self.assertEqual(_queue(self.motion), [])
+                self.assertIsNone(self.state(batch_id)["start_flag_job_id"])
+
+    def test_idle_with_jobs_a_cancel_left_gets_no_start_flag(self):
+        jobs = _submit(self.folder, self.motion, ["01-a", "02-b", "03-c"], "ic")
+        self.fail(jobs[0], "ic", "01-a", "no_frames")
+        self.fail(jobs[1], "ic", "02-b", "cancelled", cancelled=True)  # the person cancelled
+        _heartbeat(self.motion, state="idle", updated=time.time() - 3600)
+        self.watch()
+        retry = self.state("ic")["jobs"][jobs[0]]["next_job_id"]
+        self.assertEqual(_queue(self.motion), sorted(["%s.ini" % retry, "%s.ini" % jobs[2]]))
+        self.assertFalse(self.start.exists())
+
+    def test_no_start_flag_when_the_viewer_is_gone(self):
+        job_id = _submit(self.folder, self.motion, ["01-a"], "vg")[0]
+        self.fail(job_id, "vg", "01-a", "no_frames")
+        _heartbeat(self.motion, state="idle", updated=time.time() - 3600)
+        self.watch(alive=False)
+        self.assertEqual(self.state("vg")["jobs"][job_id]["status"], "rerecord_requested")
+        self.assertFalse(self.start.exists())
+
+    def test_taken_back_once_the_retry_has_its_result(self):
+        _job_id, retry = self.handed_over("rs")
+        # The Viewer took attempt 2 in the same batch (cooldown), so the flag is still there.
+        self.fail(retry, "rs", "01-a", "no_frames", attempt=2)
+        self.watch()
+        self.assertFalse(self.start.exists())
+        state = self.state("rs")
+        self.assertIsNone(state["start_flag_job_id"])
+        self.assertEqual(state["start_flag_release_reason"], "result")
+
+    def test_taken_back_once_the_retry_left_the_queue(self):
+        _job_id, retry = self.handed_over("lq")
+        _claim(self.motion, retry)
+        _heartbeat(self.motion, state="recording", active=retry)
+        self.watch()
+        self.assertFalse(self.start.exists())
+        self.assertEqual(self.state("lq")["start_flag_release_reason"], "left_queue")
+
+    def test_taken_back_when_the_viewer_is_gone_or_stopped(self):
+        _job_id, retry = self.handed_over("gone")
+        self.watch(alive=False)
+        self.assertFalse(self.start.exists())
+        self.assertEqual(self.state("gone")["start_flag_release_reason"], "viewer_gone")
+        self.assertEqual(_queue(self.motion), ["%s.ini" % retry])
+        (self.batch / "queue" / ("%s.ini" % retry)).unlink()
+        _job_id, retry = self.handed_over("stopped")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = batch_run_main(["--motion-dir", str(self.motion), "--json", "stop"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["start_flag_released"], ["stopped"])
+        self.assertFalse(self.start.exists())
+        self.assertEqual(self.state("stopped")["start_flag_release_reason"], "stop_flag")
+
+    def test_a_watch_or_a_persons_own_start_flag_is_never_taken(self):
+        _job_id, retry = self.handed_over("wf")
+        written = self.state("wf")["start_flag_mtime_ns"]
+        self.start.write_bytes(b"watch\r\n")
+        os.utime(self.start, ns=(written, written))  # even with the very same time: it says watch
+        self.fail(retry, "wf", "01-a", "no_frames", attempt=2)
+        self.watch()
+        self.assertEqual(self.start.read_bytes(), b"watch\r\n")
+        self.assertIsNone(self.state("wf")["start_flag_job_id"])
+        # A later "batch" of a person's own (another write) is not Python's either.
+        self.start.unlink()
+        _job_id, retry = self.handed_over("pf")
+        self.start.unlink()
+        time.sleep(0.05)
+        self.start.write_bytes(b"batch\r\n")
+        os.utime(self.start, ns=(time.time_ns(), time.time_ns() + 5_000_000_000))
+        _claim(self.motion, retry)
+        self.watch()
+        self.assertEqual(self.start.read_bytes(), b"batch\r\n")
+
+    def test_a_start_flag_that_cannot_be_written_loses_nothing(self):
+        job_id = _submit(self.folder, self.motion, ["01-a"], "oe")[0]
+        self.fail(job_id, "oe", "01-a", "no_frames")
+        _heartbeat(self.motion, state="idle", updated=time.time() - 3600)
+        real = batch_mod.atomic_write_text
+
+        def locked(path, text, **kwargs):
+            if Path(path).name == "start.flag":
+                raise PermissionError(13, "locked by another program", str(path))
+            return real(path, text, **kwargs)
+
+        lines: list[str] = []
+        with patch.object(batch_mod, "atomic_write_text", locked):
+            self.watch(log=lines.append)
+        state = self.state("oe")
+        job = state["jobs"][job_id]
+        self.assertEqual(job["status"], "rerecord_requested")
+        self.assertTrue(job["auto_retry_job_id"])
+        self.assertEqual(job["auto_retry_job_id"], job["next_job_id"])
+        self.assertFalse(job.get("auto_retry_start_flag"))
+        self.assertEqual(state["auto_retry_count"], {"01-a": 1})
+        self.assertIsNone(state.get("start_flag_job_id"))
+        self.assertTrue(job["processed_result"])
+        self.assertEqual(_queue(self.motion), ["%s.ini" % job["next_job_id"]])
+        self.assertFalse(self.start.exists())
+        self.assertIn("已自動排第 2 次重錄", _notify(self.motion, job_id)["summary"])
+        self.assertTrue(any("start.flag 沒寫成" in line for line in lines), lines)
 
 
 def _alert(folder: Path, name: str, payload) -> Path:

@@ -38,7 +38,8 @@ def _cli(script: str, argv: list[str]) -> subprocess.CompletedProcess:
     env.pop("PYTHONUTF8", None)
     env.pop("PYTHONIOENCODING", None)
     return subprocess.run(
-        [sys.executable, str(ROOT / script), *argv],
+        # The tests' own -B goes to the child too: no __pycache__ left behind.
+        [sys.executable, *(["-B"] if sys.dont_write_bytecode else []), str(ROOT / script), *argv],
         capture_output=True,
         env=env,
         cwd=str(ROOT),

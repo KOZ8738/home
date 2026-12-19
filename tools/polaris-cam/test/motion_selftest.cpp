@@ -14,12 +14,14 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 #include "../src/camera/motion_camera.hpp"
 #include "../src/shared/motion_link.hpp"
@@ -3316,8 +3318,11 @@ void verify_level2() {
     expect(with_session_lock(FailureKind::no_frames, true) == FailureKind::session_locked &&
                with_session_lock(FailureKind::window_minimized, true) == FailureKind::session_locked &&
                with_session_lock(FailureKind::no_frames, false) == FailureKind::no_frames &&
+               with_session_lock(FailureKind::game_controlled, true) == FailureKind::session_locked &&
+               with_session_lock(FailureKind::acquire_timeout, true) == FailureKind::session_locked &&
+               with_session_lock(FailureKind::game_controlled, false) == FailureKind::game_controlled &&
                with_session_lock(FailureKind::encoder, true) == FailureKind::encoder,
-           "L2-3 pictures or the window lost while Windows is locked are session_locked; other failures keep their kind");
+           "L2-3 pictures, the window or MSFS's camera lost while Windows is locked are session_locked; other failures keep their kind");
     GameWindowState minimised{true, true, false, true}, cloaked{true, false, true, false}, zero{true, false, false, true}, fine{true, false, false, false},
         gone{};
     expect(minimised.hidden() && cloaked.hidden() && zero.hidden() && !fine.hidden() && !gone.hidden(),
@@ -3953,13 +3958,15 @@ void verify_level2_round2() {
       FindClose(look);
     }
     expect(no_tmp, "R2-7 no .tmp left (each written through a .tmp of its own and a rename)");
-    const char* kinds[]{"waiting_msfs", "paused_minimized", "paused_locked", "resumed", "halted", "batch_stopped", "usercfg_missing"};
+    const char* kinds[]{"waiting_msfs", "paused_minimized", "paused_locked",   "resumed",
+                        "halted",       "batch_stopped",    "usercfg_missing", "paused_menu"};
     bool named = true;
-    for (unsigned i = 0; i < 7; ++i)
+    for (unsigned i = 0; i < 8; ++i)
       named = named && std::string(b::alert_kind_name(static_cast<b::AlertKind>(i))) == kinds[i];
     expect(named && b::alert_kind_of(b::BatchWait::waiting_msfs) == b::AlertKind::waiting_msfs &&
                b::alert_kind_of(b::BatchWait::paused_minimized) == b::AlertKind::paused_minimized &&
-               b::alert_kind_of(b::BatchWait::paused_locked) == b::AlertKind::paused_locked,
+               b::alert_kind_of(b::BatchWait::paused_locked) == b::AlertKind::paused_locked &&
+               b::alert_kind_of(b::BatchWait::paused_menu) == b::AlertKind::paused_menu,
            "R2-7 the kinds' names; each wait's alert kind");
     // Said once: again after it is over, when it becomes another, or after 30 minutes of the same.
     b::AlertGate gate;
@@ -3976,13 +3983,13 @@ void verify_level2_round2() {
   }
   {
     // R2-8 the heartbeat's states.
-    const char* states[]{"idle",    "starting",     "recording",        "cooldown",      "stopping",
-                         "standby", "waiting_msfs", "paused_minimized", "paused_locked", "halted"};
+    const char* states[]{"idle",         "starting",         "recording",     "cooldown", "stopping",   "standby",
+                         "waiting_msfs", "paused_minimized", "paused_locked", "halted",   "paused_menu"};
     bool named = true;
     std::set<std::string> seen;
-    for (unsigned i = 0; i < 10; ++i)
+    for (unsigned i = 0; i < 11; ++i)
       named = named && std::string(b::viewer_state_name(static_cast<b::ViewerState>(i))) == states[i] && seen.insert(states[i]).second;
-    expect(named && seen.size() == 10, "R2-8 the ten states, each its own name");
+    expect(named && seen.size() == 11, "R2-8 the eleven states, each its own name");
     const auto beat_of = [](b::ViewerState state, FailureKind kind) {
       b::ViewerHeartbeat beat;
       beat.pid = 4242;
@@ -3999,8 +4006,9 @@ void verify_level2_round2() {
                says(beat_of(b::ViewerState::waiting_msfs, FailureKind::sim_quit), "waiting_msfs", "\"sim_quit\"") &&
                says(beat_of(b::ViewerState::paused_minimized, FailureKind::window_minimized), "paused_minimized", "\"window_minimized\"") &&
                says(beat_of(b::ViewerState::paused_locked, FailureKind::session_locked), "paused_locked", "\"session_locked\"") &&
-               says(beat_of(b::ViewerState::halted, FailureKind::frame_generation), "halted", "\"frame_generation\""),
-           "R2-8 heartbeat_json: standby, waiting_msfs, paused_minimized, paused_locked and halted with their failure_kind");
+               says(beat_of(b::ViewerState::halted, FailureKind::frame_generation), "halted", "\"frame_generation\"") &&
+               says(beat_of(b::ViewerState::paused_menu, FailureKind::game_controlled), "paused_menu", "\"game_controlled\""),
+           "R2-8 heartbeat_json: standby, waiting_msfs, paused_minimized, paused_locked, paused_menu and halted with their failure_kind");
     expect(std::string(b::batch_wait_name(b::BatchWait::paused_locked)) == "paused_locked" &&
                std::string(b::batch_wait_name(b::BatchWait::none)) == "none",
            "R2-8 the waits' names for the log");
@@ -4169,6 +4177,222 @@ void verify_level2_round2() {
     expect(DeleteFileW(dirs.stop_flag.c_str()) && b::write_stop_flag(dirs, "frame_generation", error) && b::stop_flag_alert_due(dirs) &&
                !b::stop_flag_alert_due(dirs),
            "R2-11 deleted, then another halt writes it: said again, once");
+  }
+  {
+    // M14-1 0.3.14: a take Windows' lock stopped goes back to queue\ (take_back_after), not a failure.
+    using b::TakeBack;
+    b::MsfsReturn back;
+    const auto after = [&](bool paused, bool locked, bool user_ended, bool ok, bool chaseplane, FailureKind kind) {
+      return b::take_back_after(back, paused, locked, user_ended, ok, chaseplane, kind);
+    };
+    const bool locks = after(true, true, false, false, false, FailureKind::cancelled) == TakeBack::locked &&
+                       after(true, false, false, false, false, FailureKind::cancelled) == TakeBack::locked &&
+                       after(false, false, false, false, false, FailureKind::session_locked) == TakeBack::locked &&
+                       after(false, true, false, false, false, FailureKind::game_controlled) == TakeBack::locked &&
+                       after(false, true, false, false, false, FailureKind::acquire_timeout) == TakeBack::locked &&
+                       after(false, true, false, false, false, FailureKind::no_frames) == TakeBack::locked &&
+                       after(false, true, false, false, false, FailureKind::window_minimized) == TakeBack::locked &&
+                       after(false, true, false, false, false, FailureKind::encoder) == TakeBack::none &&
+                       after(false, false, false, false, false, FailureKind::no_frames) == TakeBack::none &&
+                       after(false, false, false, false, false, FailureKind::game_controlled) == TakeBack::none;
+    expect(locks && back.menu_backs == 0,
+           "M14-1 paused for the lock, session_locked, or MSFS's camera, its window or its pictures lost with the lock on: taken back "
+           "(paused_locked); the rest not");
+    expect(after(true, true, true, false, false, FailureKind::cancelled) == TakeBack::none &&
+               after(true, true, false, true, false, FailureKind::none) == TakeBack::none &&
+               after(false, true, false, false, true, FailureKind::game_controlled) == TakeBack::none,
+           "M14-1 cancelled by the user or the window closing, a take written, ChasePlane: never taken back");
+    // M14-2 the first take after any wait that loses MSFS's camera: MSFS's pause/ESC or main menu (paused_menu).
+    back = {};
+    back.paused_for();
+    bool menu = back.paused && !back.waited;
+    back.claimed();
+    menu = menu && back.first_after_wait && !back.first_job && !back.paused;
+    menu = menu && after(false, false, false, false, false, FailureKind::game_controlled) == TakeBack::menu && back.menu_backs == 1 &&
+           !back.first_after_wait && !back.first_job;
+    menu = menu && after(false, false, false, false, false, FailureKind::game_controlled) == TakeBack::none;
+    expect(menu,
+           "M14-2 the first take after a wait (the lock, the window) that loses MSFS's camera: taken back (paused_menu); "
+           "a later one is not");
+    back = {};
+    bool limit = true;
+    for (unsigned n = 1; n <= b::MenuBackLimit; ++n) {
+      back.paused_for();
+      back.claimed();
+      const FailureKind kind = n % 2 ? FailureKind::game_controlled : FailureKind::acquire_timeout;
+      limit = limit && after(false, false, false, false, false, kind) == TakeBack::menu && back.menu_backs == n;
+    }
+    back.paused_for();
+    back.claimed();
+    limit = limit && after(false, false, false, false, false, FailureKind::game_controlled) == TakeBack::none && back.first_after_wait;
+    b::Breaker breaker;
+    auto v = b::after_job(breaker, back, true, false, false, false, false, FailureKind::game_controlled);
+    limit = limit && v.counted && !v.backoff && !back.first_after_wait && breaker.consecutive == 1;
+    back.paused_for();
+    back.claimed();
+    v = b::after_job(breaker, back, true, false, false, true, false, FailureKind::none);
+    limit = limit && back.menu_backs == 0 && breaker.consecutive == 0;
+    expect(limit && b::MenuBackLimit == 6,
+           "M14-2 6 such take-backs until a take is written, then such a failure counts as always; a written take starts them again");
+    back = {};
+    breaker = {};
+    back.waiting();
+    back.claimed();
+    bool msfs = back.first_job && back.first_after_wait;
+    msfs = msfs && after(false, false, false, false, false, FailureKind::bridge_gone) == TakeBack::none && back.first_job;
+    v = b::after_job(breaker, back, true, false, false, false, false, FailureKind::bridge_gone);
+    msfs = msfs && v.backoff && v.wait == b::BatchWait::waiting_msfs && back.backoffs == 1;
+    back.waiting();
+    back.claimed();
+    msfs = msfs && after(false, false, false, false, false, FailureKind::acquire_timeout) == TakeBack::menu && !back.first_job &&
+           !back.first_after_wait && back.backoffs == 1;
+    expect(msfs,
+           "M14-2 MSFS back at its main menu: game_controlled / acquire_timeout taken back (paused_menu); bridge_gone and "
+           "sim_quit back off as before (R2-9)");
+    expect(b::wait_of(TakeBack::locked) == b::BatchWait::paused_locked && b::wait_of(TakeBack::menu) == b::BatchWait::paused_menu &&
+               b::wait_of(TakeBack::none) == b::BatchWait::none,
+           "M14-2 locked waits as paused_locked, menu as paused_menu");
+  }
+  {
+    // M14-3 requeue_job: running\<id>.ini back to queue\<id>.ini as it was, and taken again first.
+    const b::BatchDirs dirs = b::batch_dirs(root + L"\\requeue\\motion");
+    std::wstring error;
+    const std::string body = "[job]\nid=r-1\nattempt=2\nlabel=locked\n";
+    expect(b::ensure_dirs(dirs) && write_bytes(dirs.queue + L"\\r-1.ini", body) &&
+               write_bytes(dirs.queue + L"\\r-2.ini", "[job]\nid=r-2\n") && b::claim_next(dirs, L"r-1", error) &&
+               file_exists(dirs.running + L"\\r-1.ini"),
+           "M14-3 r-1 claimed (in running\\)");
+    std::string again;
+    expect(b::requeue_job(dirs, L"r-1", error) && error.empty() && !file_exists(dirs.running + L"\\r-1.ini") &&
+               b::read_file(dirs.queue + L"\\r-1.ini", again, error) && again == body && b::scan_queue(dirs.queue).size() == 2 &&
+               b::scan_queue(dirs.running).empty() && b::scan_queue(dirs.done).empty(),
+           "M14-3 back in queue\\ byte for byte; nothing in running\\ or done\\");
+    expect(!b::requeue_job(dirs, L"r-1", error) && error == L"running 裡已經沒有這個工作檔。",
+           "M14-3 a job no longer in running\\: refused, and said");
+    expect(!b::requeue_job(dirs, L"..\\r-1", error) && !error.empty(), "M14-3 an id that is no file name: refused");
+    b::Waiting w;
+    const std::set<std::wstring> none;
+    const auto there = [] {
+      b::WaitInputs i;
+      i.bridge = true;
+      return i;
+    };
+    const auto look = b::look_between_jobs(dirs, none, false, w, there, 1000);
+    expect(look.action == b::LookAction::claim && look.item.id == L"r-1" && look.left == 2,
+           "M14-3 the next look takes r-1 again (the window forgets it was seen)");
+  }
+  {
+    // M14-4 paused_menu waits for the probe; the lock, MSFS and its window first; 2 h at most.
+    using b::BatchWait;
+    using b::WaitStep;
+    const auto in = [](bool bridge, bool hidden, bool locked) {
+      b::WaitInputs i;
+      i.bridge = bridge;
+      i.window_hidden = hidden;
+      i.locked = locked;
+      return i;
+    };
+    const std::uint64_t t = 80000;
+    b::Waiting m;
+    b::wait_enter(m, BatchWait::paused_menu, FailureKind::none, t);
+    bool waits = b::wait_failure_kind(m.state, m.reason) == FailureKind::game_controlled &&
+                 b::viewer_state_of(m.state) == b::ViewerState::paused_menu && b::alert_kind_of(m.state) == b::AlertKind::paused_menu &&
+                 std::string(b::batch_wait_name(m.state)) == "paused_menu" && b::settle_of(m) == b::MenuStableMs &&
+                 b::wait_after_failure(FailureKind::game_controlled) == BatchWait::none;
+    waits = waits && b::wait_step(m, in(true, false, false), t + 1000) == WaitStep::waiting &&
+            b::wait_step(m, in(true, false, false), t + 3600000) == WaitStep::waiting && !m.clearing;
+    m.menu_passed = true;
+    waits =
+        waits && b::wait_step(m, in(true, false, false), t + 3601000) == WaitStep::resumed && m.state == BatchWait::none && !m.menu_passed;
+    expect(waits, "M14-4 paused_menu (game_controlled): waits while MSFS is there until the probe kept its camera, then resumed at once");
+    bool first = true;
+    for (const auto& [bridge, hidden, locked, to] :
+         {std::tuple{true, false, true, BatchWait::paused_locked}, std::tuple{false, false, false, BatchWait::waiting_msfs},
+          std::tuple{true, true, false, BatchWait::paused_minimized}}) {
+      b::Waiting l;
+      b::wait_enter(l, BatchWait::paused_menu, FailureKind::none, t);
+      l.menu_passed = true;
+      first = first && b::wait_step(l, in(bridge, hidden, locked), t + 1000) == WaitStep::changed && l.state == to && !l.menu_passed;
+    }
+    expect(first, "M14-4 the lock, MSFS gone or its window hidden come first (a probe passed before is forgotten)");
+    b::Waiting o;
+    b::wait_enter(o, BatchWait::paused_menu, FailureKind::none, t);
+    expect(b::wait_step(o, in(true, false, false), t + b::MsfsWaitLimitMs - 1) == WaitStep::waiting &&
+               b::wait_step(o, in(true, false, false), t + b::MsfsWaitLimitMs) == WaitStep::timed_out,
+           "M14-4 MSFS at its menu for 2 h: timed_out (the batch stops), as for MSFS gone");
+    b::Waiting a;
+    b::wait_enter(a, BatchWait::paused_menu, FailureKind::none, t);
+    b::Waiting k;
+    b::wait_enter(k, BatchWait::paused_locked, FailureKind::none, t);
+    expect(!b::wait_alert_ready(a, t) && !b::wait_alert_ready(a, t + b::MenuAlertAfterMs - 1) &&
+               b::wait_alert_ready(a, t + b::MenuAlertAfterMs) && b::MenuAlertAfterMs >= 15000 && b::MenuAlertAfterMs <= 30000 &&
+               b::wait_alert_ready(k, t),
+           "M14-4 paused_menu is said (alert) after 20 s of it (a probe may pass first); the other waits at once");
+  }
+  {
+    // M14-5 Windows unlocked: MSFS's camera is asked for before the job (paused_locked, then paused_menu).
+    const b::BatchDirs dirs = b::batch_dirs(root + L"\\unlock\\motion");
+    expect(b::ensure_dirs(dirs) && write_bytes(dirs.queue + L"\\u-1.ini", "[job]\nid=u-1\n"), "M14-5 a queued job");
+    bool locked = true;
+    const auto inputs = [&] {
+      b::WaitInputs i;
+      i.bridge = true;
+      i.locked = locked;
+      return i;
+    };
+    b::Waiting w;
+    const std::set<std::wstring> none;
+    const std::uint64_t t = 100000;
+    auto look = b::look_between_jobs(dirs, none, false, w, inputs, t);
+    bool menu = look.action == b::LookAction::wait && look.step == b::WaitStep::entered && w.state == b::BatchWait::paused_locked;
+    locked = false;
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 1000);
+    menu = menu && look.action == b::LookAction::wait && look.step == b::WaitStep::settling;
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 3000);
+    menu = menu && look.action == b::LookAction::wait && look.step == b::WaitStep::changed && w.state == b::BatchWait::paused_menu &&
+           w.since == t + 3000 && b::wait_failure_kind(w.state, w.reason) == FailureKind::game_controlled;
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 60000);
+    menu = menu && look.action == b::LookAction::wait && look.step == b::WaitStep::waiting && file_exists(dirs.queue + L"\\u-1.ini") &&
+           b::scan_queue(dirs.running).empty();
+    w.menu_passed = true;
+    look = b::look_between_jobs(dirs, none, false, w, inputs, t + 61000);
+    menu = menu && look.action == b::LookAction::claim && look.step == b::WaitStep::resumed && look.item.id == L"u-1";
+    expect(menu, "M14-5 unlocked 2 s: paused_menu, no claim; u-1 stays queued until the probe has passed, then it is claimed");
+    b::Waiting m;
+    b::wait_enter(m, b::BatchWait::paused_minimized, FailureKind::none, t);
+    look = b::look_between_jobs(dirs, none, false, m, inputs, t + 1000);
+    look = b::look_between_jobs(dirs, none, false, m, inputs, t + 3000);
+    expect(look.action == b::LookAction::claim && look.step == b::WaitStep::resumed,
+           "M14-5 the window restored: claimed as before (its first take is watched by take_back_after)");
+  }
+  {
+    // M14-6 paused_menu's probe: asked every 12 s, given back after 6 s not given or taken back, kept 10 s to pass.
+    using A = b::MenuProbeAction;
+    b::MenuProbe p;
+    const std::uint64_t t = 50000;
+    bool probe = b::menu_probe_step(p, false, t) == A::ask && p.asking && p.tries == 1;
+    probe = probe && b::menu_probe_step(p, false, t + 100) == A::keep && b::menu_probe_step(p, false, t + b::MenuProbeAskMs - 1) == A::keep;
+    probe =
+        probe && b::menu_probe_step(p, false, t + b::MenuProbeAskMs) == A::give_back && !p.asking && p.next_ms == t + b::MenuProbeEveryMs;
+    probe = probe && b::menu_probe_step(p, false, p.next_ms - 1) == A::none;
+    expect(probe && b::MenuProbeEveryMs >= 10000 && b::MenuProbeEveryMs <= 15000,
+           "M14-6 not given within 6 s: given back, asked again 12 s after the last ask");
+    const std::uint64_t again = p.next_ms;
+    bool lost = b::menu_probe_step(p, false, again) == A::ask && p.tries == 2;
+    lost = lost && b::menu_probe_step(p, true, again + 500) == A::keep && p.holding && p.began_ms == again + 500;
+    lost = lost && b::menu_probe_step(p, true, again + 7400) == A::keep;
+    lost = lost && b::menu_probe_step(p, false, again + 7500) == A::give_back && !p.asking && !p.holding &&
+           p.next_ms == again + b::MenuProbeEveryMs;
+    expect(lost, "M14-6 given, then taken back by MSFS about 7 s in (as on 12/19): given back, not passed");
+    const std::uint64_t late = p.next_ms;
+    bool rest = b::menu_probe_step(p, false, late) == A::ask && b::menu_probe_step(p, true, late + 100) == A::keep;
+    rest = rest && b::menu_probe_step(p, false, late + 11500) == A::give_back && p.next_ms == late + 11500 + b::MenuProbeRestMs;
+    expect(rest, "M14-6 the camera left alone 3 s at least before it is asked again");
+    const std::uint64_t last = p.next_ms;
+    bool passed = b::menu_probe_step(p, false, last) == A::ask && b::menu_probe_step(p, true, last + 300) == A::keep;
+    passed = passed && b::menu_probe_step(p, true, last + 300 + b::MenuStableMs - 1) == A::keep;
+    passed = passed && b::menu_probe_step(p, true, last + 300 + b::MenuStableMs) == A::passed && !p.asking && !p.holding && p.tries == 4;
+    expect(passed && b::MenuStableMs == 10000, "M14-6 given and kept for 10 s: passed (the camera given back, the job taken again)");
   }
   remove_tree(root);
 }

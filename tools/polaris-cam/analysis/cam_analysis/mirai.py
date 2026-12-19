@@ -8,7 +8,8 @@ import re
 import time
 from pathlib import Path
 
-from .atomic import atomic_write_json, now_iso, read_json_object
+from . import lock as lock_mod
+from .atomic import atomic_write_json, atomic_write_text, now_iso, read_json_object
 from .batch import (
     BatchError,
     assert_ini_text,
@@ -24,9 +25,11 @@ from .batch import (
     list_states,
     load_state,
     normalize_failure_kind,
+    read_heartbeat,
     read_json_lenient,
     save_state,
     validate_motion,
+    viewer_handing_off,
 )
 from .lock import ExclusiveLock, LockError
 
@@ -60,6 +63,7 @@ ALERT_PREFIX = {
     "waiting_msfs": "【等待 MSFS 回來】",
     "paused_minimized": "【MSFS 視窗縮小暫停】",
     "paused_locked": "【Windows 鎖定暫停】",
+    "paused_menu": "【MSFS 停在選單暫停】",
     "resumed": "【已恢復續錄】",
     "halted": "【批次已熔斷】",
     "batch_stopped": "【批次已停止】",
@@ -70,6 +74,7 @@ ALERT_DEFAULT_TEXT = {
     "waiting_msfs": "MSFS 不在或還沒準備好，Viewer 等它回來再續錄",
     "paused_minimized": "MSFS 的視窗被最小化，Viewer 暫停等它還原",
     "paused_locked": "Windows 鎖定中，Viewer 暫停等解鎖",
+    "paused_menu": "MSFS 停在暫停／ESC 選單，請在 MSFS 按「繼續」回到飛行畫面，回到後會自動從頭續錄這一段",
     "resumed": "Viewer 已恢復續錄",
     "halted": "連續失敗，批次已熔斷（batch\\stop.flag）",
     "batch_stopped": "批次已停止",
@@ -79,6 +84,7 @@ ALERT_VERDICT = {
     "waiting_msfs": "WARN",
     "paused_minimized": "WARN",
     "paused_locked": "WARN",
+    "paused_menu": "WARN",
     "resumed": "PASS",
     "usercfg_missing": "WARN",
     "halted": "FAIL",
@@ -551,6 +557,54 @@ def _decision_payload(
     }
 
 
+# --- 重錄 from MIRAI (Discord): the Viewer told to start -------------------------------
+# After decide(rerecord) has queued the new job, batch\start.flag (``batch``)
+# when no stop.flag and no start.flag is there and a live Viewer is idle or in
+# cooldown (viewer_handing_off), so a 重錄 from Discord records with no one at
+# the PC. Other jobs may be queued: the batch it starts takes them too. Not
+# Python's own retry flag: neither start_flag_job_id nor its mtime is kept, so
+# _release_own_start_flag never takes this file back.
+MIRAI_START_FLAG_TEXT = "batch\n"
+AUTO_START_REASONS = ("started", "stop_flag", "start_flag_exists", "viewer_busy", "viewer_not_running", "write_failed")
+VIEWER_STOPPED_STATES = frozenset({"halted", "stopping"})
+
+
+def _auto_start(started: bool, reason: str, message: str) -> dict:
+    return {"auto_started": started, "auto_start_reason": reason, "auto_start_message": message}
+
+
+def auto_start_rerecord(dirs: dict, new_job_id: str, *, stale_seconds: float = 60.0) -> dict:
+    """batch\start.flag for a 重錄 MIRAI queued (new_job_id): auto_started,
+    auto_start_reason (AUTO_START_REASONS) and auto_start_message, one plain
+    sentence. A job no longer in queue\ (a repeated decide: the Viewer took
+    it) is viewer_busy, and nothing is written."""
+    if not (dirs["queue"] / ("%s.ini" % new_job_id)).is_file():
+        return _auto_start(False, "viewer_busy", "這段重錄已經不在佇列裡（Viewer 已取走在錄或已錄完），不用再開始。")
+    if dirs["stop"].exists():
+        return _auto_start(
+            False, "stop_flag", "已排入重錄，但 batch\\stop.flag 還在（批次先前被停止），沒有自動開始；處理好後刪掉 stop.flag 再開始批次。"
+        )
+    if dirs["start"].exists():
+        return _auto_start(False, "start_flag_exists", "已排入重錄；batch\\start.flag 已經在，Viewer 讀到就會開始，沒有再寫一次。")
+    heartbeat = read_heartbeat(dirs)
+    if heartbeat is None or not lock_mod._pid_alive(int(heartbeat["pid"])):
+        return _auto_start(False, "viewer_not_running", "已排入重錄，但 Polaris Cam Viewer 沒有在執行，沒有自動開始；開啟 Viewer 後按「開始批次」。")
+    if viewer_handing_off(dirs, stale_seconds=stale_seconds) is None:
+        state = str(heartbeat.get("state") or "").strip().lower() or "?"
+        if state == "cooldown":
+            return _auto_start(
+                False, "viewer_not_running", "已排入重錄，但 Viewer 的心跳超過 %d 秒沒有更新，沒有自動開始；確認 Viewer 還有回應後按「開始批次」。" % int(stale_seconds)
+            )
+        if state in VIEWER_STOPPED_STATES:
+            return _auto_start(False, "viewer_busy", "已排入重錄，但 Viewer 的批次已停下（%s），沒有自動開始；請在 Viewer 按「開始批次」。" % state)
+        return _auto_start(False, "viewer_busy", "已排入重錄；Viewer 的批次正在進行（%s），會接著錄到這一段，不用另外開始。" % state)
+    try:
+        atomic_write_text(dirs["start"], MIRAI_START_FLAG_TEXT)
+    except OSError as exc:
+        return _auto_start(False, "write_failed", "已排入重錄，但 batch\\start.flag 寫不進去（%s），沒有自動開始；請在 Viewer 按「開始批次」。" % exc)
+    return _auto_start(True, "started", "已排入重錄，Viewer 會自動開始錄這一段。")
+
+
 def decide(
     job_id: str,
     decision: str,
@@ -586,6 +640,7 @@ def decide(
             by=by,
         )
         with batch_lock(dirs, batch_id):
+            started = auto_start_rerecord(dirs, queued["new_job_id"])
             record = _decision_payload(
                 job_id=job_id,
                 batch_id=batch_id,
@@ -596,6 +651,7 @@ def decide(
                 force=force,
                 next_job_id=queued["new_job_id"],
             )
+            record.update(started)
             if not queued.get("idempotent") or not decision_path.is_file():
                 atomic_write_json(decision_path, record)
         return {
@@ -609,6 +665,7 @@ def decide(
             "attempt": queued.get("attempt"),
             "parent_job_id": job_id,
             "decision_json": str(decision_path.resolve()),
+            **started,
         }
 
     with batch_lock(dirs, batch_id):

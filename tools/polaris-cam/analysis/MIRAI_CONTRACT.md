@@ -24,7 +24,7 @@
     done\<job_id>.ini                Viewer 結束後移入
     done\<job_id>.result.json        Viewer 完成／失敗／拒絕時寫入
     stop.flag                        存在則 Viewer 錄完目前這段後不再取下一件（Watch 也結束；start.flag 不會被取用）
-    start.flag                       Viewer 閒置時取用：`watch` 常駐等待、`batch` 或空白跑一批（見下方）；Python 自動重錄後在特定條件下也會寫 `batch`，用不到時自己收回
+    start.flag                       Viewer 閒置時取用：`watch` 常駐等待、`batch` 或空白跑一批（見下方）；Python 自動重錄後在特定條件下也會寫 `batch`，用不到時自己收回；MIRAI 判「重錄」後也可能寫 `batch`（0.3.14，見 `decide`）
     stop.flag.alerted                Viewer 自用：已為哪一個 stop.flag 寫過 batch_stopped 告警（Python 可忽略）
     viewer.heartbeat.json            Viewer 心跳（批次中約每 2 秒更新；見下方）
     alerts\<時間>-<序號>-<kind>.alert.json  Viewer 告警事件（需要人處理時；見下方）
@@ -118,13 +118,13 @@ Polaris Cam 0.3.12 起另可寫繞圈（`path=orbit`）與曲線（`path=curve`�
 | `sim_quit` | 模擬器關掉 SimConnect 連線（the simulator closed the connection） | 計一次失敗，之後**等 MSFS**（`waiting_msfs`） |
 | `bridge_gone` | MSFS 裡的 bridge 沒心跳、沒接上或其他失敗；開錄時連不上運動控制也算 | 計一次失敗，之後**等 MSFS**（開錄前偵測到時不取 job，只等） |
 | `acquire_timeout` | 等 MSFS 交出鏡頭逾時（例如下機走動的視角） | 計一次失敗，繼續 |
-| `game_controlled` | MSFS 拿回鏡頭：選單、暫停、過場、add-on camera 被關、鏡頭被別的東西移動 | 計一次失敗，繼續 |
+| `game_controlled` | MSFS 拿回鏡頭：選單、暫停、過場、add-on camera 被關、鏡頭被別的東西移動 | 計一次失敗，繼續（0.3.14：解鎖、視窗還原或 MSFS 回來後的**第一段**以它或 `acquire_timeout` 失敗時，那段退回 `queue\`、不算失敗，批次進 `paused_menu`；見「等待與暫停」） |
 | `window_minimized` | MSFS 視窗最小化、被系統隱藏（cloak）、畫面大小為 0，或錄影中視窗消失 | 計一次失敗，之後**暫停**（`paused_minimized`；開錄前偵測到時不取 job、不向 MSFS 要鏡頭；Viewer 只讀取視窗狀態，絕不還原或操作 MSFS 視窗） |
 | `no_frames` | 5 秒沒有新畫面、擷取失敗，或錄影中視窗大小改變 | 計一次失敗，繼續 |
 | `addon_blocked` | 偵測到 ChasePlane（`found()`），或鏡頭被另一個外掛拿走 | **立即熔斷** |
 | `frame_generation` | 畫格生成開著 | **立即熔斷** |
 | `disk_low` | 輸出資料夾所在磁碟剩餘空間低於 15 GiB（開錄前檢查；寫檔失敗時磁碟也不足亦歸此類） | **立即熔斷**（`stop.flag` 內容 `stop` 換行 `disk_low`）；清出空間後要先刪掉 stop.flag（或 `batch_run.py stop --clear`）再開始 |
-| `session_locked` | Windows 已鎖定（`WTS_SESSION_LOCK`）；鎖定期間失去視窗或畫面也歸此類 | 計一次失敗，之後**暫停**（`paused_locked`；開錄前偵測到時不取 job） |
+| `session_locked` | Windows 已鎖定（`WTS_SESSION_LOCK`）；鎖定期間失去視窗、畫面或 MSFS 的鏡頭（`game_controlled`、`acquire_timeout`，0.3.14）也歸此類 | 0.3.14 起批次中的這一段**退回 `queue\`**（不寫結果、不算失敗、不用掉重試），之後**暫停**（`paused_locked`；開錄前偵測到時不取 job）；退不回去時才照舊計一次失敗。手動單段錄影照舊立刻報錯 |
 | `cancelled` | 使用者取消、視窗關閉（`WM_CLOSE`／`WM_ENDSESSION`），或上次沒正常結束、下次開始時收尾 | 停批，不計入熔斷 |
 | `bad_job` | 工作檔格式壞掉、id 不一致、參數讓路徑規劃失敗 | 計一次失敗，繼續 |
 | `encoder` | H.264 編碼器或 MP4 失敗 | 計一次失敗，繼續 |
@@ -146,7 +146,7 @@ ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `
   - `viewer.heartbeat.json` 在、`pid` 還在執行，而且 `state` 是 `cooldown`（`updated_at` 在 `viewer_stale_seconds` 內）或 `idle`（`idle` 只寫一次、`updated_at` 不再更新，只看 `pid`）；
   - `queue\` 裡的 `.ini` **只有**剛排的這一筆。
 
-  心跳是 `recording`、`standby`、`waiting_msfs`、`paused_minimized`、`paused_locked`、`halted`、`starting`、`stopping`，沒有心跳，或 `pid` 已不在（含 `viewer_gone`）時**一律不寫**：Viewer 還在跑這批時它自己會從 `queue\` 取到第 2 次；`queue\` 還有別的工作而 Viewer 已閒著，代表有人剛取消，不能替他重開；Viewer 不在時，也不讓下次開 `polaris-cam.exe` 時一開就錄。寫了時 state 的那個 job 有 `auto_retry_start_flag: true`，批次層記 `start_flag_job_id`（第 2 次的 job_id）、`start_flag_mtime_ns`、`start_flag_written_at`。
+  心跳是 `recording`、`standby`、`waiting_msfs`、`paused_minimized`、`paused_locked`、`paused_menu`、`halted`、`starting`、`stopping`，沒有心跳，或 `pid` 已不在（含 `viewer_gone`）時**一律不寫**：Viewer 還在跑這批時它自己會從 `queue\` 取到第 2 次；`queue\` 還有別的工作而 Viewer 已閒著，代表有人剛取消，不能替他重開；Viewer 不在時，也不讓下次開 `polaris-cam.exe` 時一開就錄。寫了時 state 的那個 job 有 `auto_retry_start_flag: true`，批次層記 `start_flag_job_id`（第 2 次的 job_id）、`start_flag_mtime_ns`、`start_flag_written_at`。
 - **用不到的 `start.flag` 由 Python 自己收回**：這個 `start.flag` 還在、內容仍是 `batch`（去掉 BOM 與空白後第一個字，不分大小寫）、而且修改時間就是寫入時那一個時，下列任一情況就把它刪掉：第 2 次已經有結果（成功、失敗或取消）；它已離開 `queue\`（被 Viewer 在同一批取走，或被人移走）；`stop.flag` 在（`batch_run.py stop` 當下就收回，`watch` 每一輪也會檢查）；Viewer 已不在（沒有心跳或 `pid` 結束）。state 沒記到 `start_flag_mtime_ns`（`null`：舊的 state，或寫完當下就被取走）時一律不刪：那時在的 `batch` 可能是 MIRAI 或別人寫的，只清掉記錄（`stop` 的 `start_flag_released` 也不列這批）。收回後清掉 `start_flag_job_id`，記 `start_flag_released_at` 與 `start_flag_release_reason`（`result`、`left_queue`、`stop_flag`、`viewer_gone`）；job 的 `auto_retry_start_flag` 留著當紀錄。內容是 `watch` 或別人另外寫的 `start.flag` 一律不動。
 - 寫 `start.flag` 失敗（例如被防毒軟體鎖住而丟出 `OSError`）只記一行 log：第 2 次照樣留在 `queue\`、state（含 `auto_retry_job_id`）照常存檔，下次開始批次時會錄到。
 - **不再重試（poisoned）**：`attempt` ≥ 2 的 job 又失敗（不含取消、不含下面「MSFS 回來」的四種分類）時標 `poisoned: true`，label 加進 state 的 `poisoned_labels`，從此不自動重錄；`summary` 加「第 N 次仍失敗，不再自動重錄」。使用者仍可回覆「重錄」。
@@ -158,14 +158,15 @@ ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `
 
 `batch_run.py watch`／`process-once` 每一輪先檢查 `batch\running\*.ini`（每個 job 在它那批的鎖裡做，鎖 2 秒拿不到就留到下一輪；任何錯誤只記 log，不會讓監看停下）。門檻在 `thresholds.ini [watch]`：`running_grace_seconds`（10）、`viewer_stale_seconds`（60）、`running_job_timeout_seconds`（600）、`recording_job_timeout_seconds`（3600）。
 
-1. 檔案移動不會改修改時間（`running\` 的 `.ini` 時間是排進 queue 的時間），所以看門狗把**第一次看到它的時間**記在 `pending\<job_id>.running.json`，之後都從這個時間算。離開 `running\` 的 job，記錄會刪掉。
+1. 檔案移動不會改修改時間（`running\` 的 `.ini` 時間是排進 queue 的時間），所以看門狗把**第一次看到它的時間**記在 `pending\<job_id>.running.json`，之後都從這個時間算。離開 `running\` 的 job，記錄會刪掉。0.3.14 起 Viewer 會把 Windows 鎖定或 MSFS 選單中止的那一段從 `running\` 退回 `queue\`（見「等待與暫停」）：看門狗下一輪看不到它，只刪掉這份記錄，不寫 `viewer_gone`；它再被取走時從那時重新計時。
 2. 第一次看到後的 `running_grace_seconds` 內不動它。
 3. `done\<job_id>.result.json` 已經在：只把 `running\<job_id>.ini` 移到 `done\`。
 4. 讀 `viewer.heartbeat.json`（不存在、半寫、不是 JSON、`pid` 不是正整數或沒有 `state` 都算沒有心跳），用 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`＋`GetExitCodeProcess == STILL_ACTIVE` 看 `pid`（和 `state\*.lock` 相同；`ERROR_ACCESS_DENIED` 算還在，只有 `ERROR_INVALID_PARAMETER` 或已結束才算不在）。下列任一情況**連續一整個 `running_grace_seconds`** 就收尾（只讀到一次不算）：
    - 沒有有效心跳，或心跳的 `pid` 已經不在；
    - 心跳 `state` 是 `idle`、`halted` 或 `standby`（Viewer 沒在錄任何一段）；
    - 心跳 `state` 不是 `idle`／`halted`，但 `updated_at` 超過 `viewer_stale_seconds` 沒更新（Viewer 卡住）；
-   - 心跳在錄另一段（`active_job_id` 不是這個 job；`starting`、`stopping` 這兩個過渡狀態不看這一條）。
+   - 心跳在錄另一段（`active_job_id` 不是這個 job；`starting`、`stopping` 這兩個過渡狀態不看這一條）；
+   - 心跳是等待狀態（`waiting_msfs`、`paused_minimized`、`paused_locked`、`paused_menu`）而沒有 `active_job_id`：Viewer 錄到一半的工作都會退回 `queue\`，這時留在 `running\` 的不是它在錄的。等待本身可以持續到 2 小時，`queue\` 裡的工作不受看門狗影響。
 5. 在 `running\` 超過 `running_job_timeout_seconds`（600 秒）也收尾——但心跳是新的（`updated_at` 在 `viewer_stale_seconds` 內）、`pid` 還在、`state` 是 `recording` 而且 `active_job_id` 就是這個 job 時，改用 `recording_job_timeout_seconds`（3600 秒；兩者取大，設 0＝不放寬），長鏡頭（最多 1800 張、每張確認）不會錄到一半被切掉。沒有心跳、心跳過期、心跳在錄別段或在其他狀態時照 600 秒。
 6. 收尾照 Viewer `complete_job` 的順序：先 `assert_safe_id(job_id)`、從 `.ini` 讀 `batch_id`、`label`、`attempt`，再把 `running\<id>.ini` 移到 `done\<id>.ini`；移之前已經不見（Viewer 剛好自己收了）或移完 `result.json` 已出現時就不寫。否則原子寫入：
 
@@ -208,10 +209,10 @@ Viewer 在批次狀態改變時（開始、開錄某段、段間冷卻、待命�
 }
 ```
 
-- `state`：`idle`、`starting`、`recording`、`cooldown`、`stopping`，以及（Level 2 第二輪起）`standby`（Watch 待命，佇列空）、`waiting_msfs`、`paused_minimized`、`paused_locked`、`halted`（熔斷後，直到下一次開始批次）。
+- `state`：`idle`、`starting`、`recording`、`cooldown`、`stopping`，以及（Level 2 第二輪起）`standby`（Watch 待命，佇列空）、`waiting_msfs`、`paused_minimized`、`paused_locked`、`halted`（熔斷後，直到下一次開始批次），以及（0.3.14 起）`paused_menu`（MSFS 停在暫停／ESC 選單或主選單，等它交回鏡頭）。
 - `active_job_id`：只在 `recording` 時有值，否則 `null`。
 - `batch_id`：目前或最後一段的批次；這次沒跑過批次時為 `null`。
-- `failure_kind`：等待／暫停中是在等什麼（`waiting_msfs` 為 `sim_quit` 或 `bridge_gone`，`paused_minimized` 為 `window_minimized`，`paused_locked` 為 `session_locked`）；其他時候是最後一段的失敗分類，或批次停下的原因；最後一段成功時為 `null`。
+- `failure_kind`：等待／暫停中是在等什麼（`waiting_msfs` 為 `sim_quit` 或 `bridge_gone`，`paused_minimized` 為 `window_minimized`，`paused_locked` 為 `session_locked`，`paused_menu` 為 `game_controlled`）；其他時候是最後一段的失敗分類，或批次停下的原因；最後一段成功時為 `null`。
 - 判斷 Viewer 是否還活著：看 `pid` 是否仍在執行、`updated_at` 是否在幾秒內更新（批次中，包含 Watch 待命與等待中）。
 - `idle` 與 `halted` 時 `updated_at` 不會再更新（只在變成這兩個狀態時寫一次），這是正常的；這時請只看 `pid`。
 - Python 看門狗怎麼用心跳：見上方「Python 看門狗」。
@@ -233,10 +234,12 @@ Viewer 在批次（含 Watch 待命）或錄影進行中會要求 Windows 不關
 
 ## 等待與暫停（Level 2 第二輪）
 
-每段從 `queue\` 取出之前，Viewer 先看：Windows 鎖定 → `paused_locked`（Viewer 啟動時 session 已經鎖著也看得出來：註冊通知後以 `WTSQuerySessionInformationW(WTS_CURRENT_SESSION, WTSSessionInfoEx)` 查一次，`SessionFlags == WTS_SESSIONSTATE_LOCK`（0）即為鎖定；Windows 7 的旗標相反，所以只在 Windows 8 以上查）；MSFS 不在或運動控制沒回應（bridge 心跳、運動控制區塊心跳與版本，和「記下起點」用的檢查相同）→ `waiting_msfs`；MSFS 視窗最小化／隱藏／大小 0 → `paused_minimized`（只讀，不還原、不送鏡頭指令）。有一項不對就**不取 job**（留在 `queue\`），每秒再看一次；MSFS 回來穩定 5 秒、視窗還原或解鎖穩定 2 秒後自動續錄。`waiting_msfs` 超過 2 小時就停止批次（`batch_stopped`，不寫 stop.flag）。等待中 `stop.flag` 或使用者取消也會停批。錄影中遇到這些狀況的 job 先寫好 `done\<job_id>.result.json`（`ok: false`）並把 `.ini` 移到 `done\`，之後才進入等待；不會從半途續錄。等待告警只在佇列裡確實還有下一件時才寫（一般批次佇列空了就直接結束；Watch 佇列空了是 `standby`，不等 MSFS）。
+每段從 `queue\` 取出之前，Viewer 先看：Windows 鎖定 → `paused_locked`（Viewer 啟動時 session 已經鎖著也看得出來：註冊通知後以 `WTSQuerySessionInformationW(WTS_CURRENT_SESSION, WTSSessionInfoEx)` 查一次，`SessionFlags == WTS_SESSIONSTATE_LOCK`（0）即為鎖定；Windows 7 的旗標相反，所以只在 Windows 8 以上查）；MSFS 不在或運動控制沒回應（bridge 心跳、運動控制區塊心跳與版本，和「記下起點」用的檢查相同）→ `waiting_msfs`；MSFS 視窗最小化／隱藏／大小 0 → `paused_minimized`（只讀，不還原、不送鏡頭指令）。有一項不對就**不取 job**（留在 `queue\`），每秒再看一次；MSFS 回來穩定 5 秒、視窗還原或解鎖穩定 2 秒後自動續錄。`waiting_msfs` 超過 2 小時就停止批次（`batch_stopped`，不寫 stop.flag）。等待中 `stop.flag` 或使用者取消也會停批。錄影中遇到這些狀況的 job 先寫好 `done\<job_id>.result.json`（`ok: false`）並把 `.ini` 移到 `done\`，之後才進入等待；不會從半途續錄（例外：0.3.14 起 Windows 鎖定與 MSFS 選單，見下方，那一段退回 `queue\` 之後從頭重錄）。等待告警只在佇列裡確實還有下一件時才寫（一般批次佇列空了就直接結束；Watch 佇列空了是 `standby`，不等 MSFS）。
 
 - **`sim_quit` 之後**：MSFS 關閉要好幾秒，這段時間它的 bridge 仍在寫心跳與 `status.pid`。Viewer 記下 `sim_quit` 當下的 `pid`；只要 bridge 回報的還是這個 `pid`，就仍算 `waiting_msfs`（不開始穩定計時、不取 job）。等 bridge 消失、或出現另一個非 0 的 `pid`（新開的 MSFS），才開始那 5 秒。MSFS 一直沒有真正結束時，2 小時後照常停批。
-- **Level 2 的「MSFS 回來」**指的是 MSFS 裡的 Polaris Cam bridge 已載入且有心跳（運動控制有回應），**不是** Level 3 的「已離開主選單、在飛行中」閘門；MSFS 回到主選單時 bridge 就有心跳了。因此等完 MSFS 後的**第一段**若以 `game_controlled`、`acquire_timeout`、`bridge_gone` 或 `sim_quit` 失敗：結果照常寫進 `done\`（`ok: false`），**不計入熔斷**，批次再回到 `waiting_msfs`，這次穩定 15 秒（只寫 log，不寫告警；心跳仍是 `waiting_msfs`），之後的第一段同樣處理。這種退避最多 6 次（有一段 `ok: true` 就歸零），超過之後照一般失敗計算，連續 3 段一樣熔斷。第一段的其他失敗（`bad_job`、`frame_generation`、`addon_blocked`、`disk_low`、`encoder` 等）照常計算或熔斷。沒有人在 MSFS 前面時，MSFS 重開後停在主選單的情況 Level 2 無法自己解決，最後會熔斷（`consecutive_failures`）。
+- **Windows 鎖定（0.3.14）**：批次錄影中收到 `WTS_SESSION_LOCK` 時，Viewer 立刻溫和中止這一段（還回鏡頭，不寫 `failed-*.json`），把 `running\<job_id>.ini` 原子搬回 `queue\<job_id>.ini`（內容不變），不寫 `done\` 的結果、不計入熔斷、不用掉 Python 的自動重錄，這次批次的件數也退回去，然後進 `paused_locked`。錄影中因失去視窗、畫面或 MSFS 的鏡頭而失敗、當時 Windows 已鎖定的那一段也一樣退回。`.ini` 搬不回去（例如被防毒軟體鎖住）時才照舊寫一筆 `session_locked` 結果。手動單段錄影不受影響，照舊立刻報錯。
+- **MSFS 停在暫停／ESC 選單（0.3.14，`paused_menu`）**：Windows 鎖定時 MSFS 會開暫停選單並拿回鏡頭，解鎖後仍停在那裡。因此解鎖穩定 2 秒後不直接取 job，而是進 `paused_menu`（心跳 `paused_menu`、`failure_kind` 為 `game_controlled`；工作留在 `queue\`）。另外，解鎖、視窗還原或 MSFS 回來之後的**第一段**若以 `game_controlled` 或 `acquire_timeout` 失敗，那一段也照上面退回 `queue\`、不算失敗，進 `paused_menu`（有一段寫進 `done\` 前最多 6 次，之後照一般失敗計算）。`paused_menu` 中 Viewer 約每 12 秒以和「記下起點」相同的輕量方式向 MSFS 要一次鏡頭（不給姿勢、不寫任何檔、不跳視窗）：6 秒內沒拿到，或拿到後被 MSFS 收回，就還回去、等下一次；拿到且連續 10 秒沒被收回才算回到飛行畫面，這時還回鏡頭、從頭重錄那一段（寫 `resumed` 告警，內容「MSFS 已回到飛行畫面，批次從頭續錄這一段。」）。`paused_menu` 持續 20 秒才寫 `paused_menu` 告警（中途已回到飛行畫面就不寫），之後同一種等待每 30 分鐘再寫一次；解鎖後的告警內容是「Windows 解鎖後 MSFS 仍停在暫停／ESC 選單，請在 MSFS 按「繼續」回到飛行畫面，回到後會自動從頭續錄這一段。」。超過 2 小時沒回到飛行畫面就停止批次（`batch_stopped`，不寫 stop.flag，佇列原封不動）。等待中 Windows 又鎖定、MSFS 不在或視窗被縮小，照那一種等待處理。
+- **Level 2 的「MSFS 回來」**指的是 MSFS 裡的 Polaris Cam bridge 已載入且有心跳（運動控制有回應），**不是** Level 3 的「已離開主選單、在飛行中」閘門；MSFS 回到主選單時 bridge 就有心跳了。因此等完 MSFS 後的**第一段**若以 `bridge_gone` 或 `sim_quit` 失敗（0.3.14 起 `game_controlled`、`acquire_timeout` 改成上面的 `paused_menu`）：結果照常寫進 `done\`（`ok: false`），**不計入熔斷**，批次再回到 `waiting_msfs`，這次穩定 15 秒（只寫 log，不寫告警；心跳仍是 `waiting_msfs`），之後的第一段同樣處理。這種退避最多 6 次（有一段 `ok: true` 就歸零），超過之後照一般失敗計算，連續 3 段一樣熔斷。第一段的其他失敗（`bad_job`、`frame_generation`、`addon_blocked`、`disk_low`、`encoder` 等）照常計算或熔斷。沒有人在 MSFS 前面時，MSFS 重開後停在主選單的情況 Level 2 無法自己解決，最後會熔斷（`consecutive_failures`）。
 
 ## `alerts\<時間>-<序號>-<kind>.alert.json`（Level 2 第二輪）
 
@@ -260,7 +263,8 @@ Viewer 在需要人處理時寫一個告警檔（原子寫入；讀取端只讀 
 | `waiting_msfs` | 開始等 MSFS | `sim_quit` 或 `bridge_gone` |
 | `paused_minimized` | MSFS 視窗最小化／隱藏而暫停 | `window_minimized` |
 | `paused_locked` | Windows 鎖定而暫停 | `session_locked` |
-| `resumed` | 上面三種已說過的等待結束、批次繼續 | `null` |
+| `paused_menu` | MSFS 停在暫停／ESC 選單（或主選單）拿不到鏡頭而暫停，持續 20 秒才寫（0.3.14） | `game_controlled` |
+| `resumed` | 上面四種已說過的等待結束、批次繼續 | `null` |
 | `halted` | 熔斷（已寫 stop.flag） | 觸發的那段的分類（結果寫不進去時可能是 `null`） |
 | `batch_stopped` | 無人值守批次結束且有失敗，或非預期停止（視窗關閉、等 MSFS 超過 2 小時、無法開始）；熔斷已寫 `halted` 時不再重複 | 最後一段的分類或 `null` |
 | `usercfg_missing` | 無人值守時找不到 `UserCfg.opt`（無法確認畫格生成），批次照常繼續；同一個 `usercfg=` 只寫一次 | `null` |
@@ -285,6 +289,7 @@ Viewer 在需要人處理時寫一個告警檔（原子寫入；讀取端只讀 
 | `waiting_msfs` | `WARN` | 【等待 MSFS 回來】 |
 | `paused_minimized` | `WARN` | 【MSFS 視窗縮小暫停】 |
 | `paused_locked` | `WARN` | 【Windows 鎖定暫停】 |
+| `paused_menu` | `WARN` | 【MSFS 停在選單暫停】 |
 | `resumed` | `PASS` | 【已恢復續錄】 |
 | `usercfg_missing` | `WARN` | 【未找到 UserCfg.opt】 |
 | `halted` | `FAIL` | 【批次已熔斷】 |
@@ -389,7 +394,7 @@ Level 2 第三輪起另有（舊檔沒有時當成 0／`false`／空）：批次
 }
 ```
 
-`decision` 為 `pass` 或 `rerecord`。
+`decision` 為 `pass` 或 `rerecord`。`rerecord` 的決策檔另有 `auto_started`、`auto_start_reason`、`auto_start_message`（0.3.14，見下方 `decide`；同一舊 job 重複判重錄（`idempotent`）時不改寫決策檔，保留第一次的）。
 
 ## CLI：`batch_run.py`
 
@@ -541,9 +546,22 @@ Level 2 第三輪起另有（舊檔沒有時當成 0／`false`／空）：批次
   "queue_ini": "C:\\...\\batch\\queue\\...-a2.ini",
   "attempt": 2,
   "parent_job_id": "...-a1",
-  "decision_json": "..."
+  "decision_json": "...",
+  "auto_started": true,
+  "auto_start_reason": "started",
+  "auto_start_message": "已排入重錄，Viewer 會自動開始錄這一段。"
 }
 ```
+
+**重錄後自動開始（0.3.14）**：新 job 的 `.ini` 寫進 `queue\` 之後，`decide` 在下列條件**全部**成立時以 `.tmp`＋改名原子寫入 `batch\start.flag`（內容 `batch` 換行，`"batch\n"`），讓沒人在電腦前時從 Discord 回「重錄」也會開始錄：`stop.flag` 不存在；`start.flag` 不存在（不覆寫 Watch、Python 或人寫的）；`viewer.heartbeat.json` 在、`pid` 還在執行，`state` 是 `idle` 或 `cooldown`（`cooldown` 的 `updated_at` 在 60 秒內；和 Python 自動重錄的 `viewer_handing_off` 同一個判斷）。佇列裡**可以有其他工作**（Viewer 會一起錄）。這個 `start.flag` 不是 Python 自動重錄的：state 不記 `start_flag_job_id`／`start_flag_mtime_ns`，Python 的收回邏輯（只收回修改時間就是自己寫的那一個）永遠不會刪它。輸出多三欄：
+
+| 欄位 | 說明 |
+| --- | --- |
+| `auto_started` | `true`＝已寫 `start.flag` |
+| `auto_start_reason` | `started`；沒寫時：`stop_flag`（stop.flag 在）、`start_flag_exists`（start.flag 已經在，不再寫）、`viewer_busy`（Viewer 正在跑批次：`recording`、`starting`、`standby`、等待／暫停中——它會自己接著錄到；或已停下：`halted`、`stopping`；或重複判重錄時這段已不在 `queue\`）、`viewer_not_running`（沒有心跳、`pid` 不在，或 `cooldown` 心跳超過 60 秒沒更新）、`write_failed`（寫檔失敗，例如被鎖住） |
+| `auto_start_message` | 給人看的一句繁體中文，可直接回覆在 Discord，例如「已排入重錄，但 Polaris Cam Viewer 沒有在執行，沒有自動開始；開啟 Viewer 後按「開始批次」。」 |
+
+沒寫 `start.flag` 時新 job 一樣留在 `queue\`，下次開始批次時會錄到。
 
 同一舊 job 已重錄過且未加 `--force`：不再寫新 queue 檔，回傳既有 `new_job_id`，`idempotent: true`，並同樣帶 `decision_json`。
 

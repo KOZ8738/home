@@ -519,6 +519,29 @@ inline bool claim_next(const BatchDirs& dirs, const std::wstring& job_id, std::w
   }
   return claim_job(dirs, job_id, error);
 }
+// A claimed job taken back as it was: running\<id>.ini to queue\<id>.ini.
+// Nothing goes to done\, so for Python it never ran: no result, no failure
+// counted, no retry spent. Used when Windows locks during the take, or MSFS
+// keeps its camera at its pause/ESC menu (take_back_after). False, and why,
+// when it could not be moved: the window then writes the take's result as
+// for any other.
+inline bool requeue_job(const BatchDirs& dirs, const std::wstring& job_id, std::wstring& error) {
+  error.clear();
+  if (!job_id_safe(job_id)) {
+    error = L"job id 不能用在路徑上。";
+    return false;
+  }
+  if (!ensure_directory(dirs.queue)) {
+    error = L"queue 資料夾建不起來。";
+    return false;
+  }
+  DWORD code = 0;
+  if (!move_replace(dirs.running + L"\\" + job_id + L".ini", dirs.queue + L"\\" + job_id + L".ini", &code)) {
+    error = code == ERROR_FILE_NOT_FOUND ? L"running 裡已經沒有這個工作檔。" : L"工作檔搬不回 queue。";
+    return false;
+  }
+  return true;
+}
 
 struct JobResult {
   int schema = 1;
@@ -946,9 +969,22 @@ inline bool stop_flag_alert_due(const BatchDirs& dirs) {
 // that is working from one that is gone (pid) or stuck (updated_at).
 inline constexpr unsigned HeartbeatMs = 2000;
 // Between two jobs a batch can also be: in standby (a Watch run with an empty
-// queue), waiting for MSFS, paused while its window is minimised or Windows is
-// locked; and, once it has stopped itself (stop.flag written), halted.
-enum class ViewerState { idle, starting, recording, cooldown, stopping, standby, waiting_msfs, paused_minimized, paused_locked, halted };
+// queue), waiting for MSFS, paused while its window is minimised, Windows is
+// locked or MSFS stays at its pause/ESC menu; and, once it has stopped itself
+// (stop.flag written), halted.
+enum class ViewerState {
+  idle,
+  starting,
+  recording,
+  cooldown,
+  stopping,
+  standby,
+  waiting_msfs,
+  paused_minimized,
+  paused_locked,
+  halted,
+  paused_menu,
+};
 inline const char* viewer_state_name(ViewerState state) noexcept {
   switch (state) {
     case ViewerState::idle:
@@ -971,6 +1007,8 @@ inline const char* viewer_state_name(ViewerState state) noexcept {
       return "paused_locked";
     case ViewerState::halted:
       return "halted";
+    case ViewerState::paused_menu:
+      return "paused_menu";
   }
   return "idle";
 }
@@ -1114,8 +1152,9 @@ inline StartFlagLook take_start_flag(const BatchDirs& dirs, StartFlag& out) {
 // "MSFS back" at Level 2 is Polaris Cam's bridge loaded in a new MSFS and
 // heartbeating (motion_ready); MSFS may still be at its main menu. Whether it
 // is in flight is Level 3's gate. A first job that then fails as MSFS's menu
-// makes a take fail backs off instead (MsfsReturn).
-enum class BatchWait { none, waiting_msfs, paused_minimized, paused_locked };
+// makes a take fail goes back to queue\ and waits for MSFS's flight view
+// (paused_menu, take_back_after); MSFS gone again backs off (MsfsReturn).
+enum class BatchWait { none, waiting_msfs, paused_minimized, paused_locked, paused_menu };
 inline constexpr unsigned WaitPollMs = 1000;
 inline constexpr unsigned MsfsSettleMs = 5000;    // MSFS back: its add-ons and camera time to come up
 inline constexpr unsigned WindowSettleMs = 2000;  // the window restored
@@ -1131,6 +1170,8 @@ inline const char* batch_wait_name(BatchWait wait) noexcept {
       return "paused_minimized";
     case BatchWait::paused_locked:
       return "paused_locked";
+    case BatchWait::paused_menu:
+      return "paused_menu";
   }
   return "none";
 }
@@ -1142,16 +1183,29 @@ inline ViewerState viewer_state_of(BatchWait wait) noexcept {
       return ViewerState::paused_minimized;
     case BatchWait::paused_locked:
       return ViewerState::paused_locked;
+    case BatchWait::paused_menu:
+      return ViewerState::paused_menu;
     case BatchWait::none:
       break;
   }
   return ViewerState::starting;
 }
+inline constexpr unsigned MenuStableMs = 10000;  // paused_menu: the camera kept this long (MenuProbe)
 inline unsigned wait_settle_ms(BatchWait wait) noexcept {
-  return wait == BatchWait::waiting_msfs ? MsfsSettleMs : wait == BatchWait::paused_locked ? UnlockSettleMs : WindowSettleMs;
+  switch (wait) {
+    case BatchWait::waiting_msfs:
+      return MsfsSettleMs;
+    case BatchWait::paused_locked:
+      return UnlockSettleMs;
+    case BatchWait::paused_menu:
+      return MenuStableMs;
+    default:
+      return WindowSettleMs;
+  }
 }
 // The heartbeat's failure_kind while waiting: why MSFS is waited for (sim_quit
-// after a take that saw it quit, else bridge_gone), or the window's or the lock's.
+// after a take that saw it quit, else bridge_gone), or the window's, the
+// lock's, or MSFS's menu's (game_controlled).
 inline FailureKind wait_failure_kind(BatchWait wait, FailureKind reason) noexcept {
   switch (wait) {
     case BatchWait::waiting_msfs:
@@ -1160,6 +1214,8 @@ inline FailureKind wait_failure_kind(BatchWait wait, FailureKind reason) noexcep
       return FailureKind::window_minimized;
     case BatchWait::paused_locked:
       return FailureKind::session_locked;
+    case BatchWait::paused_menu:
+      return FailureKind::game_controlled;
     case BatchWait::none:
       break;
   }
@@ -1237,6 +1293,8 @@ struct Waiting {
   // only in the log. Both end when MSFS, its window or the lock really need waiting for.
   unsigned settle_ms = 0;  // 0: wait_settle_ms(state)
   bool quiet = false;
+  // paused_menu: the window's probe kept MSFS's camera for MenuStableMs (MenuProbe).
+  bool menu_passed = false;
 };
 inline unsigned settle_of(const Waiting& wait) noexcept {
   return wait.settle_ms ? wait.settle_ms : wait_settle_ms(wait.state);
@@ -1252,7 +1310,10 @@ enum class WaitStep { go, entered, changed, waiting, settling, resumed, timed_ou
 // became another (each said once). waiting: still. settling: right again,
 // not yet for the settle time (going wrong again starts it over). resumed:
 // right for the settle time; the job may be claimed. timed_out: MSFS not back
-// within MsfsWaitLimitMs; the batch stops.
+// within MsfsWaitLimitMs (or still at its menu, paused_menu); the batch stops.
+// paused_menu has no input of its own: it is over when the window's probe has
+// kept MSFS's camera (menu_passed), and the lock, MSFS gone or its window
+// minimised come first, as anywhere.
 inline WaitStep wait_step(Waiting& wait, const WaitInputs& in, std::uint64_t now) noexcept {
   const BatchWait needed = wait_needed(in);
   if (wait.state == BatchWait::none) {
@@ -1275,6 +1336,13 @@ inline WaitStep wait_step(Waiting& wait, const WaitInputs& in, std::uint64_t now
       return WaitStep::timed_out;
     return WaitStep::waiting;
   }
+  if (wait.state == BatchWait::paused_menu) {
+    if (wait.menu_passed) {
+      wait = {};
+      return WaitStep::resumed;
+    }
+    return now - wait.since >= MsfsWaitLimitMs ? WaitStep::timed_out : WaitStep::waiting;
+  }
   if (!wait.clearing) {
     wait.clearing = true;
     wait.clear_since = now;
@@ -1290,6 +1358,8 @@ inline WaitStep wait_step(Waiting& wait, const WaitInputs& in, std::uint64_t now
 // is now, then (only with a job to take) what that job would wait for. No file
 // is moved here: the window claims `item` only on claim, so a batch that waits
 // leaves every job in queue\. `inputs` is asked only when there is a job.
+// Windows unlocked is not yet a claim: MSFS opens its pause menu when the
+// desktop locks, so its camera is asked for first (paused_menu, changed).
 enum class LookAction { stop_flag, queue_empty, standby, wait, timed_out, claim };
 struct Look {
   LookAction action = LookAction::queue_empty;
@@ -1316,7 +1386,12 @@ inline Look look_between_jobs(const BatchDirs& dirs,
       wait = {};
     return look;
   }
+  const BatchWait was = wait.state;
   look.step = wait_step(wait, inputs(), now);
+  if (look.step == WaitStep::resumed && was == BatchWait::paused_locked) {
+    wait_enter(wait, BatchWait::paused_menu, FailureKind::game_controlled, now);
+    look.step = WaitStep::changed;
+  }
   switch (look.step) {
     case WaitStep::go:
     case WaitStep::resumed:
@@ -1436,10 +1511,17 @@ struct MsfsReturn {
   bool waited = false;     // the batch waited for MSFS since its last claim
   bool first_job = false;  // the job claimed now is the first since MSFS was waited for
   unsigned backoffs = 0;   // backed off since the last take that was written
-  void waiting() noexcept { waited = true; }
+  // Any wait (MSFS, its window, the lock, its menu) since the last claim, and
+  // whether the job claimed now is the first since: take_back_after.
+  bool paused = false;
+  bool first_after_wait = false;
+  unsigned menu_backs = 0;  // jobs taken back for MSFS's menu since the last take that was written
+  void waiting() noexcept { waited = paused = true; }
+  void paused_for() noexcept { paused = true; }
   void claimed() noexcept {
     first_job = waited;
-    waited = false;
+    first_after_wait = paused;
+    waited = paused = false;
   }
 };
 inline JobVerdict after_job(Breaker& breaker,
@@ -1451,7 +1533,7 @@ inline JobVerdict after_job(Breaker& breaker,
                             bool chaseplane_blocked,
                             FailureKind kind) noexcept {
   const bool first = back.first_job;
-  back.first_job = false;
+  back.first_job = back.first_after_wait = false;
   if (first && stored && !closing && !cancelled && !ok && !chaseplane_blocked && msfs_menu_failure(kind) &&
       back.backoffs < MsfsBackoffLimit) {
     ++back.backoffs;
@@ -1463,8 +1545,100 @@ inline JobVerdict after_job(Breaker& breaker,
   }
   const JobVerdict verdict = after_job(breaker, stored, closing, cancelled, ok, chaseplane_blocked, kind);
   if (ok && stored)
-    back.backoffs = 0;
+    back.backoffs = back.menu_backs = 0;
   return verdict;
+}
+
+// --- a take Windows' lock or MSFS's menu stopped: its job back to queue\ ----------------
+// Before any result is written, what a take that wrote no take means for its
+// job. locked: the take was paused for the lock (MotionTake::pause), or it
+// lost the game's window, its pictures or MSFS's camera while Windows was
+// locked (session_locked, or such a failure seen with the lock on now). menu:
+// the first take after a wait lost MSFS's camera to MSFS (game_controlled,
+// acquire_timeout): MSFS is at its pause/ESC menu (after an unlock) or its main
+// menu (after MSFS came back), up to MenuBackLimit times until a take is
+// written. Either way the job goes back to queue\ (requeue_job) with nothing in
+// done\, the breaker and the retries untouched, and the batch waits:
+// paused_locked, or paused_menu. none: its result as always (after_job). A
+// take the user cancelled, the window closing, or ChasePlane is never taken back.
+enum class TakeBack { none, locked, menu };
+inline constexpr unsigned MenuBackLimit = 6;
+inline bool lock_failure(FailureKind kind) noexcept {
+  return kind == FailureKind::session_locked || kind == FailureKind::game_controlled || kind == FailureKind::acquire_timeout ||
+         kind == FailureKind::no_frames || kind == FailureKind::window_minimized;
+}
+inline TakeBack
+take_back_after(MsfsReturn& back, bool paused, bool locked, bool user_ended, bool ok, bool chaseplane_blocked, FailureKind kind) noexcept {
+  if (ok || user_ended || chaseplane_blocked)
+    return TakeBack::none;
+  TakeBack verdict = TakeBack::none;
+  if (paused || kind == FailureKind::session_locked || (locked && lock_failure(kind)))
+    verdict = TakeBack::locked;
+  else if (back.first_after_wait && (kind == FailureKind::game_controlled || kind == FailureKind::acquire_timeout) &&
+           back.menu_backs < MenuBackLimit)
+    verdict = TakeBack::menu;
+  if (verdict == TakeBack::none)
+    return verdict;
+  if (verdict == TakeBack::menu)
+    ++back.menu_backs;
+  back.first_job = back.first_after_wait = false;
+  return verdict;
+}
+inline BatchWait wait_of(TakeBack back) noexcept {
+  return back == TakeBack::locked ? BatchWait::paused_locked : back == TakeBack::menu ? BatchWait::paused_menu : BatchWait::none;
+}
+
+// --- paused_menu: MSFS's camera asked for now and then, and kept -----------------------
+// While the batch is paused at MSFS's menu, the window asks MSFS for its camera
+// every MenuProbeEveryMs (from one ask to the next, the camera left alone
+// MenuProbeRestMs at least in between), as 記下起點 does when the camera cannot be read
+// otherwise: a session of its own, no pose given (the view stays where it is),
+// nothing written to a file, no message. given: the bridge says this session
+// has the camera and MSFS does not keep it (camera_acquired, not
+// game_controlled). Not given within MenuProbeAskMs, or taken back by MSFS
+// before MenuStableMs, and it is given back (give_back) and asked again later;
+// kept for MenuStableMs (on 12/19 MSFS's pause menu gave the camera and took it
+// back about 7 s into the take) and the probe has passed: the camera goes back
+// and the job is claimed again, from its beginning.
+inline constexpr unsigned MenuProbeEveryMs = 12000;
+inline constexpr unsigned MenuProbeAskMs = 6000;
+inline constexpr unsigned MenuProbeRestMs = 3000;
+inline constexpr unsigned MenuProbeBeatMs = 100;     // the probe's request heartbeat
+inline constexpr unsigned MenuAlertAfterMs = 20000;  // paused_menu said (alert) once it has lasted this long
+enum class MenuProbeAction { none, ask, keep, give_back, passed };
+struct MenuProbe {
+  bool asking = false;   // a session is open, the camera asked for
+  bool holding = false;  // and given since began_ms
+  std::uint64_t asked_ms = 0, began_ms = 0, next_ms = 0;
+  unsigned tries = 0;
+};
+inline MenuProbeAction menu_probe_step(MenuProbe& probe, bool given, std::uint64_t now) noexcept {
+  if (!probe.asking) {
+    if (now < probe.next_ms)
+      return MenuProbeAction::none;
+    probe.asking = true;
+    probe.holding = false;
+    probe.asked_ms = probe.began_ms = now;
+    ++probe.tries;
+    return MenuProbeAction::ask;
+  }
+  if (!probe.holding) {
+    if (given) {
+      probe.holding = true;
+      probe.began_ms = now;
+      return MenuProbeAction::keep;
+    }
+    if (now - probe.began_ms < MenuProbeAskMs)
+      return MenuProbeAction::keep;
+  } else if (given) {
+    if (now - probe.began_ms < MenuStableMs)
+      return MenuProbeAction::keep;
+    probe.asking = probe.holding = false;
+    return MenuProbeAction::passed;
+  }
+  probe.asking = probe.holding = false;
+  probe.next_ms = std::max<std::uint64_t>(probe.asked_ms + MenuProbeEveryMs, now + MenuProbeRestMs);
+  return MenuProbeAction::give_back;
 }
 
 // How a batch ended, for its batch_stopped alert.
@@ -1501,7 +1675,7 @@ inline bool batch_stopped_alert(bool unattended, BatchEnd end, unsigned failures
 // One file per event that needs someone: a wait or a pause began, it is over,
 // the batch halted or stopped, MSFS's settings could not be read. Written
 // through a .tmp of its own and a rename; read only *.alert.json.
-enum class AlertKind { waiting_msfs, paused_minimized, paused_locked, resumed, halted, batch_stopped, usercfg_missing };
+enum class AlertKind { waiting_msfs, paused_minimized, paused_locked, resumed, halted, batch_stopped, usercfg_missing, paused_menu };
 inline const char* alert_kind_name(AlertKind kind) noexcept {
   switch (kind) {
     case AlertKind::waiting_msfs:
@@ -1518,12 +1692,15 @@ inline const char* alert_kind_name(AlertKind kind) noexcept {
       return "batch_stopped";
     case AlertKind::usercfg_missing:
       return "usercfg_missing";
+    case AlertKind::paused_menu:
+      return "paused_menu";
   }
   return "batch_stopped";
 }
 inline AlertKind alert_kind_of(BatchWait wait) noexcept {
   return wait == BatchWait::paused_minimized ? AlertKind::paused_minimized
          : wait == BatchWait::paused_locked  ? AlertKind::paused_locked
+         : wait == BatchWait::paused_menu    ? AlertKind::paused_menu
                                              : AlertKind::waiting_msfs;
 }
 struct AlertEvent {
@@ -1629,7 +1806,9 @@ inline HaltWritten write_halt(const BatchDirs& dirs, BatchStop stop, AlertEvent 
   return out;
 }
 // A wait or pause is said once: again only after it is really over (resumed),
-// when it becomes another, or after AlertRepeatMs of the same.
+// when it becomes another, or after AlertRepeatMs of the same. paused_menu is
+// said only once it has lasted MenuAlertAfterMs (wait_alert_ready): MSFS's
+// menu after an unlock is often gone by the first probe.
 inline constexpr std::uint64_t AlertRepeatMs = 30ULL * 60 * 1000;
 struct AlertGate {
   BatchWait said = BatchWait::none;
@@ -1642,6 +1821,7 @@ struct AlertGate {
     return true;
   }
   // The wait is over. True when it had been said (a resumed alert is due).
+  // (Its kind is `said` until then.)
   bool recovered() noexcept {
     const bool was = said != BatchWait::none;
     said = BatchWait::none;
@@ -1649,4 +1829,7 @@ struct AlertGate {
     return was;
   }
 };
+inline bool wait_alert_ready(const Waiting& wait, std::uint64_t now) noexcept {
+  return wait.state != BatchWait::paused_menu || now - wait.since >= MenuAlertAfterMs;
+}
 }  // namespace polaris_cam::motion::batch

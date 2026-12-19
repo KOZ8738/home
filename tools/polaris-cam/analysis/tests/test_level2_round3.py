@@ -606,7 +606,9 @@ class StartFlagTest(unittest.TestCase):
         dirs = ensure_batch_dirs(self.motion)
         retry = _submit(self.folder, self.motion, ["01-a"], "cn")[0]  # the only job queued
         with patch.object(lock_mod, "_pid_alive", return_value=True):
-            for state in ("recording", "standby", "waiting_msfs", "paused_minimized", "paused_locked", "halted", "starting", "stopping"):
+            for state in (
+                "recording", "standby", "waiting_msfs", "paused_minimized", "paused_locked", "paused_menu", "halted", "starting", "stopping"
+            ):
                 _heartbeat(self.motion, state=state, active=retry if state == "recording" else None)
                 self.assertFalse(request_viewer_batch(dirs, retry), state)
             _heartbeat(self.motion, state="cooldown", updated=time.time() - 120)  # its heartbeat stopped

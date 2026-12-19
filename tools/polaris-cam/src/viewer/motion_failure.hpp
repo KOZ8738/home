@@ -168,10 +168,13 @@ inline int capture_window_index(const std::vector<WindowCandidate>& windows) noe
   return c.iconic || c.client_area <= 0 ? -1 : best;
 }
 
-// A take that failed for the window or for its pictures while the Windows
-// session was locked failed because of the lock.
+// A take that failed for the window, for its pictures or for MSFS's camera
+// while the Windows session was locked failed because of the lock: MSFS opens
+// its pause (ESC) menu when the desktop locks and takes its camera back
+// (game_controlled, or acquire_timeout when it is asked for then), as on 12/19.
 inline FailureKind with_session_lock(FailureKind kind, bool locked) noexcept {
-  if (locked && (kind == FailureKind::no_frames || kind == FailureKind::window_minimized))
+  if (locked && (kind == FailureKind::no_frames || kind == FailureKind::window_minimized || kind == FailureKind::game_controlled ||
+                 kind == FailureKind::acquire_timeout))
     return FailureKind::session_locked;
   return kind;
 }

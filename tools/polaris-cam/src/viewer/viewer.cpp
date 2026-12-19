@@ -49,6 +49,7 @@ using std::min;
 #include "motion_settings.hpp"
 #include "motion_take.hpp"
 #include "motion_words.hpp"
+#include "preview_pace.hpp"
 #include "remote_stream.hpp"
 #include "replay_buffer.hpp"
 #include "replay_choice.hpp"
@@ -786,11 +787,10 @@ void end_copies(Feed& feed) {
   }
   app.context->End(feed.copied);
 }
+// Read without D3D11_ASYNC_GETDATA_DONOTFLUSH, which held previews still for a second at a time
+// (preview_pace.hpp).
 bool copies_done(Feed& feed) {
-  if (!feed.copied || !app.context)
-    return true;
-  // S_FALSE: still copying. A failure (a removed device) does not hold the slot.
-  return app.context->GetData(feed.copied, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_FALSE;
+  return polaris_cam::preview::copies_done(app.context, feed.copied);
 }
 bool open_textures(Feed& feed, unsigned index, std::uint32_t pid, std::uint32_t generation) {
   for (unsigned slot = 0; slot < Slots; ++slot) {
@@ -1257,10 +1257,10 @@ void tick() {
   for (unsigned index = 0; index < Feeds; ++index)
     update_failure(index, readable ? &link->status.feeds[index] : nullptr);
   if (now - app.rate_ms >= 1000) {
-    const double seconds = app.rate_ms ? static_cast<double>(now - app.rate_ms) / 1000.0 : 0;
+    const std::uint64_t elapsed = app.rate_ms ? now - app.rate_ms : 0;
     for (unsigned index = 0; index < Feeds; ++index) {
       auto& feed = app.feeds[index];
-      feed.fps = seconds > 0 && feed.frames >= feed.counted ? static_cast<double>(feed.frames - feed.counted) / seconds : 0;
+      feed.fps = polaris_cam::preview::label_rate(feed.frames, feed.counted, elapsed);
       feed.counted = feed.frames;
     }
     app.rate_ms = now;
@@ -2707,6 +2707,12 @@ struct BatchRun {
   motion::batch::QuitWatch quit;        // the MSFS a take saw quit, not MSFS back until it is gone
   motion::batch::MsfsReturn msfs_back;  // the first job after MSFS was waited for (back-off)
   motion::batch::ViewerState beat_state = motion::batch::ViewerState::idle;  // what the heartbeat said last
+  // 0.3.14: Windows locked or MSFS at its pause/ESC menu.
+  motion::batch::BatchWait resumed_from = motion::batch::BatchWait::none;  // the wait that ended before the last claim
+  motion::batch::BatchWait menu_after = motion::batch::BatchWait::none;    // paused_menu: what it followed (the lock?)
+  motion::batch::MenuProbe probe;                                          // paused_menu: MSFS's camera asked for now and then
+  std::uint32_t probe_session = 0;
+  std::uint64_t probe_beat_ms = 0;
 } motion_batch;
 // The window's wait for a cancelled take to give the camera back when it closes.
 constexpr unsigned BatchCloseWaitMs = 30000;
@@ -2813,6 +2819,17 @@ void session_changed(WPARAM change) {
   session_watch.locked = change == WTS_SESSION_LOCK;
   motion_take.set_session_locked(session_watch.locked);
   note(session_watch.locked ? L"motion: the Windows session is locked" : L"motion: the Windows session is unlocked");
+  // A batch's take stops at once (MSFS opens its pause menu as the desktop
+  // locks and takes its camera back): paused, not failed. Its job goes back to
+  // batch\queue when the take has ended (batch_on_take_done, take_back_after)
+  // and is taken again from its beginning once MSFS gives its camera again.
+  // A single take from the menu is not touched: it fails and says why, as always.
+  if (session_watch.locked && motion_batch.active && !motion_batch.summary_posted && motion_batch.have_current && motion_take.active() &&
+      !motion_batch.abort) {
+    motion_take.pause();
+    note(L"motion batch: %ls paused for the lock; it goes back to batch\\queue and is recorded again from its beginning",
+         motion_batch.job.id.c_str());
+  }
 }
 // batch\viewer.heartbeat.json: what the batch is doing now, from its state.
 motion::batch::ViewerState batch_viewer_state() {
@@ -2842,8 +2859,9 @@ void batch_beat(motion::batch::ViewerState state) {
     beat.active_job_id = motion_batch.job.id;
   if (state != ViewerState::idle || motion_batch.taken_n)
     beat.batch_id = motion_batch.job.spec.batch_id;
-  // While it waits, what for: sim_quit or bridge_gone, window_minimized, session_locked.
-  const bool waiting = state == ViewerState::waiting_msfs || state == ViewerState::paused_minimized || state == ViewerState::paused_locked;
+  // While it waits, what for: sim_quit or bridge_gone, window_minimized, session_locked, game_controlled (its menu).
+  const bool waiting = state == ViewerState::waiting_msfs || state == ViewerState::paused_minimized ||
+                       state == ViewerState::paused_locked || state == ViewerState::paused_menu;
   beat.failure_kind =
       waiting ? motion::batch::wait_failure_kind(motion_batch.wait.state, motion_batch.wait.reason) : motion_batch.last_kind;
   beat.updated_at = motion::batch::local_iso8601();
@@ -2908,9 +2926,11 @@ void note_lines(const std::wstring& text) {
     start = end + 1;
   }
 }
+void batch_probe_stop();
 void batch_end(const std::wstring& extra, motion::batch::BatchEnd why) {
   if (motion_batch.summary_posted)
     return;
+  batch_probe_stop();
   motion_batch.summary_posted = true;
   motion_batch.active = false;
   motion_batch.cool_until = 0;
@@ -2973,12 +2993,18 @@ std::wstring batch_wait_words(motion::batch::BatchWait wait) {
       return L"MSFS 不在了（或 MSFS 裡的 Polaris Cam 沒有回應；剛換新版的話 MSFS 要整個關掉重開），批次在等它回來；還沒開錄的工作留在 "
              L"batch\\queue。"
              L"MSFS 回來（Polaris Cam 在 MSFS 裡有回應）穩定 5 秒後自動續錄，等超過 2 小時就停止批次。"
-             L"MSFS 還在主選單時，回來後的第一段失敗不算入連續失敗，會再等 15 秒重試（最多 6 次）。";
+             L"MSFS 還在主選單、回來後的第一段拿不到鏡頭時，那一段退回佇列、暫停等你進到飛行畫面（不算失敗）。";
     case motion::batch::BatchWait::paused_minimized:
       return L"MSFS 的視窗被最小化或隱藏了，已暫停批次（Cam 不會去動 MSFS 的視窗，也沒有再送鏡頭指令）。"
              L"請還原 MSFS 視窗，還原 2 秒後自動續錄。";
     case motion::batch::BatchWait::paused_locked:
-      return L"Windows 已鎖定，已暫停批次（鎖定時擷取不到畫面）。解鎖 2 秒後自動續錄。";
+      return L"Windows 已鎖定，已暫停批次（鎖定時擷取不到畫面）。錄到一半的那一段已退回 batch\\queue，不算失敗；"
+             L"解鎖後先確認 MSFS 交得出鏡頭，再從頭續錄。";
+    case motion::batch::BatchWait::paused_menu:
+      return motion_batch.menu_after == motion::batch::BatchWait::paused_locked
+                 ? L"Windows 解鎖後 MSFS 仍停在暫停／ESC 選單，請在 MSFS 按「繼續」回到飛行畫面，回到後會自動從頭續錄這一段。"
+                 : L"MSFS 仍停在暫停／ESC 選單（或主選單），拿不到鏡頭；請在 MSFS 按「繼續」（或進入飛行）回到飛行畫面，"
+                   L"回到後會自動從頭續錄這一段。";
     case motion::batch::BatchWait::none:
       break;
   }
@@ -2992,6 +3018,8 @@ std::wstring batch_resumed_words(motion::batch::BatchWait was) {
       return L"MSFS 的視窗已還原，批次繼續。";
     case motion::batch::BatchWait::paused_locked:
       return L"Windows 已解鎖，批次繼續。";
+    case motion::batch::BatchWait::paused_menu:
+      return L"MSFS 已回到飛行畫面，批次從頭續錄這一段。";
     case motion::batch::BatchWait::none:
       break;
   }
@@ -3000,7 +3028,7 @@ std::wstring batch_resumed_words(motion::batch::BatchWait was) {
 // The wait's alert, unless the same was said within AlertRepeatMs and has not ended.
 void batch_wait_alert(const std::wstring& job_id, std::uint64_t now) {
   const auto& wait = motion_batch.wait;
-  if (motion_batch.gate.due(wait.state, now))
+  if (motion::batch::wait_alert_ready(wait, now) && motion_batch.gate.due(wait.state, now))
     batch_alert(motion::batch::alert_kind_of(wait.state), motion::batch::wait_failure_kind(wait.state, wait.reason), job_id,
                 batch_wait_words(wait.state));
 }
@@ -3011,6 +3039,8 @@ void batch_wait_note() {
        motion::failure_kind_name(motion::batch::wait_failure_kind(wait.state, wait.reason)));
   if (wait.state == motion::batch::BatchWait::waiting_msfs)
     motion_batch.msfs_back.waiting();
+  else
+    motion_batch.msfs_back.paused_for();
 }
 // A queued job waits (`job_id`): the encoders given back, the wait's alert
 // (once; none for a back-off) and the heartbeat when its state is another.
@@ -3118,6 +3148,7 @@ std::wstring batch_title() {
     const unsigned minutes = static_cast<unsigned>((GetTickCount64() - wait.since) / 60000);
     const wchar_t* what = wait.state == motion::batch::BatchWait::waiting_msfs       ? L"等 MSFS 連線"
                           : wait.state == motion::batch::BatchWait::paused_minimized ? L"暫停，MSFS 視窗最小化了"
+                          : wait.state == motion::batch::BatchWait::paused_menu      ? L"暫停，等 MSFS 回到飛行畫面（按「繼續」）"
                                                                                      : L"暫停，Windows 已鎖定";
     std::swprintf(text, 256, L"%ls：%ls（%u 分）%ls", name, what, minutes, wait.clearing ? L"，恢復中" : L"");
     return text;
@@ -3342,24 +3373,34 @@ void batch_look(std::uint64_t now) {
         batch_beat();
       }
       return;
-    case LookAction::timed_out:
-      note(L"motion batch: MSFS not back within %u minutes", static_cast<unsigned>(motion::batch::MsfsWaitLimitMs / 60000));
+    case LookAction::timed_out: {
+      const bool menu = motion_batch.wait.state == motion::batch::BatchWait::paused_menu;
+      note(menu ? L"motion batch: MSFS not back at its flight view within %u minutes" : L"motion batch: MSFS not back within %u minutes",
+           static_cast<unsigned>(motion::batch::MsfsWaitLimitMs / 60000));
       motion_batch.last_kind = motion::batch::wait_failure_kind(motion_batch.wait.state, motion_batch.wait.reason);
-      batch_end(motion::batch::batch_stop_words(motion::batch::BatchStop::waited_too_long), motion::batch::BatchEnd::waited_too_long);
+      batch_end(menu ? L"MSFS 停在暫停／ESC 選單超過 2 小時，批次已停止；佇列裡沒開錄的工作原封不動。"
+                     : motion::batch::batch_stop_words(motion::batch::BatchStop::waited_too_long),
+                motion::batch::BatchEnd::waited_too_long);
       return;
+    }
     case LookAction::wait:
       // A job is queued and waits: said (the alert once, again after
       // AlertRepeatMs of the same), whether the wait began here or after a take.
       motion_batch.standby = false;
       motion_batch.known_left = look.left;
-      if (look.step == WaitStep::entered || look.step == WaitStep::changed)
+      if (look.step == WaitStep::entered || look.step == WaitStep::changed) {
+        // Windows unlocked: MSFS's camera is asked for before the job (paused_menu).
+        if (motion_batch.wait.state == motion::batch::BatchWait::paused_menu)
+          motion_batch.menu_after = was;
         batch_wait_note();
+      }
       batch_waiting(look.item.id, now);
       return;
     case LookAction::claim:
       break;
   }
   motion_batch.standby = false;
+  motion_batch.resumed_from = look.step == WaitStep::resumed ? was : motion::batch::BatchWait::none;
   if (look.step == WaitStep::resumed)
     note(L"motion batch: %hs is over (right again for %u ms), the batch goes on", motion::batch::batch_wait_name(was), settle);
   // A wait that was said is over: said once, whether it ended here or while nothing was queued.
@@ -3368,12 +3409,58 @@ void batch_look(std::uint64_t now) {
     batch_alert(motion::batch::AlertKind::resumed, motion::FailureKind::none, look.item.id, batch_resumed_words(said));
   batch_claim(look.item, look.left);
 }
+// The job that was recording goes back to batch\queue as it was claimed
+// (motion::batch::take_back_after): nothing in done\, the breaker and Python's
+// retries untouched, the run's counts as before the claim; the batch then
+// waits for the lock or for MSFS's menu, and takes the job again from its
+// beginning. False when its .ini could not be moved: its result is written.
+bool batch_take_back(motion::batch::TakeBack back, const motion::TakeOutput& out) {
+  const auto& job = motion_batch.job;
+  std::wstring error;
+  if (!motion::batch::requeue_job(motion_batch.dirs, job.id, error)) {
+    note(L"motion batch: %ls could not go back to batch\\queue (%ls); its result is written instead", job.id.c_str(), error.c_str());
+    return false;
+  }
+  motion_batch.seen.erase(job.id);
+  if (motion_batch.taken_n)
+    --motion_batch.taken_n;
+  motion_batch.have_current = false;
+  motion_batch.started_at.clear();
+  batch_count();
+  const auto wait = motion::batch::wait_of(back);
+  if (wait == motion::batch::BatchWait::paused_menu && motion_batch.resumed_from != motion::batch::BatchWait::paused_menu)
+    motion_batch.menu_after = motion_batch.resumed_from;
+  const auto now = GetTickCount64();
+  motion::batch::wait_enter(motion_batch.wait, wait, motion::batch::wait_failure_kind(wait, motion::FailureKind::none), now);
+  note(L"motion batch: %ls went back to batch\\queue (%hs, the take %hs): no result, not counted, recorded again from its beginning",
+       job.id.c_str(), motion::batch::batch_wait_name(wait), out.paused ? "paused" : motion::failure_kind_name(out.failure_kind));
+  if (wait == motion::batch::BatchWait::paused_menu)
+    note(L"motion batch: MSFS kept its camera (its pause/ESC menu?); %u of %u such returns until a take is written",
+         motion_batch.msfs_back.menu_backs, motion::batch::MenuBackLimit);
+  if (!out.failed_json.empty())
+    note(L"motion batch: what the take saw stays in %ls", out.failed_json.c_str());
+  batch_wait_note();
+  motion_batch.cool_until = 0;
+  motion_batch.looked_at = 0;
+  batch_beat();
+  return true;
+}
 void batch_on_take_done() {
   if (!motion_batch.have_current)
     return;
   motion::TakeOutput out;
   if (!motion_take.take_result(out))
     return;
+  const auto back =
+      motion::batch::take_back_after(motion_batch.msfs_back, out.paused, session_watch.locked, motion_batch.abort || motion_batch.closing,
+                                     out.ok, out.chaseplane_blocked, out.failure_kind);
+  if (back != motion::batch::TakeBack::none && batch_take_back(back, out))
+    return;
+  if (out.paused && !motion_batch.abort && !motion_batch.closing) {
+    // Paused for the lock but not taken back: a take Windows' lock stopped, as before 0.3.14.
+    out.cancelled = false;
+    out.failure_kind = motion::FailureKind::session_locked;
+  }
   const auto& job = motion_batch.job;
   auto result = batch_result_base(job);
   result.started_at = motion_batch.started_at.empty() ? motion::batch::local_iso8601() : motion_batch.started_at;
@@ -3413,6 +3500,81 @@ void batch_on_take_done() {
   const std::wstring id = job.id;
   batch_after(verdict, result.failure_kind, id, stored ? std::wstring() : store_why);
 }
+// paused_menu's probe (motion::batch::MenuProbe): a session of its own with
+// the bridge that asks for MSFS's camera with no pose, as 記下起點 does, and
+// writes no file. Its request is written again every MenuProbeBeatMs while it
+// asks, and given back (session 0) when it is done or the batch leaves paused_menu.
+void batch_probe_write(bool live) {
+  auto* block = motion_link.get();
+  if (!block)
+    return;
+  motion::write_request(*block, [&](motion::Request& request) {
+    request.session = live ? motion_batch.probe_session : 0;
+    request.step = 0;
+    request.look = 0;
+    request.reserved = 0;
+    request.heartbeat_ms = live ? GetTickCount64() : 0;
+  });
+  motion_batch.probe_beat_ms = GetTickCount64();
+}
+void batch_probe_stop() {
+  auto& probe = motion_batch.probe;
+  if (probe.asking) {
+    batch_probe_write(false);
+    note(L"motion batch: paused_menu's probe stopped, MSFS's camera given back");
+  }
+  probe = {};
+}
+void batch_menu_probe(std::uint64_t now) {
+  using motion::batch::MenuProbeAction;
+  auto& probe = motion_batch.probe;
+  if (motion_batch.wait.state != motion::batch::BatchWait::paused_menu || motion_batch.wait.menu_passed || motion_batch.have_current ||
+      motion_batch.abort) {
+    if (probe.asking || probe.tries)
+      batch_probe_stop();
+    return;
+  }
+  if (!motion_link.get())
+    motion_link.open();
+  const auto* block = motion_link.get();
+  if (!block || !fresh_heartbeat(block->bridge_heartbeat_ms, now, 4000) || block->status.version != motion::MotionVersion) {
+    // MSFS gone: the next look waits for it (waiting_msfs), which stops the probe.
+    return;
+  }
+  motion::Status status{};
+  const bool ours = probe.asking && motion::read_status(*block, status) && status.session == motion_batch.probe_session &&
+                    status.state == motion::bridge_open;
+  const bool given = ours && status.status_packets && status.acquired == motion::camera_acquired && !status.game_controlled;
+  switch (motion::batch::menu_probe_step(probe, given, now)) {
+    case MenuProbeAction::none:
+      return;
+    case MenuProbeAction::ask:
+      motion_batch.probe_session =
+          ((motion_batch.probe_session ? motion_batch.probe_session + 2 : static_cast<std::uint32_t>(now)) & 0x7fffffffu) | 1u;
+      batch_probe_write(true);
+      note(L"motion batch: paused_menu: asking MSFS for its camera (probe %u)", probe.tries);
+      return;
+    case MenuProbeAction::keep:
+      if (given && now == probe.began_ms)
+        note(L"motion batch: paused_menu: MSFS gave its camera; kept %u s before the job", motion::batch::MenuStableMs / 1000);
+      if (now - motion_batch.probe_beat_ms >= motion::batch::MenuProbeBeatMs)
+        batch_probe_write(true);
+      return;
+    case MenuProbeAction::give_back:
+      batch_probe_write(false);
+      note(L"motion batch: paused_menu: MSFS keeps its camera (acquired %u, game_controlled %u); asked again in %u s",
+           ours ? status.acquired : motion::NoValue, ours ? status.game_controlled : motion::NoValue,
+           static_cast<unsigned>((probe.next_ms - now) / 1000));
+      return;
+    case MenuProbeAction::passed:
+      batch_probe_write(false);
+      motion_batch.wait.menu_passed = true;
+      motion_batch.looked_at = 0;
+      note(L"motion batch: paused_menu: MSFS kept giving its camera for %u s; given back, the job is taken again",
+           motion::batch::MenuStableMs / 1000);
+      return;
+  }
+}
 void batch_tick(std::uint64_t now) {
   if (!motion_batch.active || motion_batch.summary_posted)
     return;
@@ -3421,6 +3583,7 @@ void batch_tick(std::uint64_t now) {
     batch_count();
   if (now - motion_batch.beat_at >= motion::batch::HeartbeatMs)
     batch_beat();
+  batch_menu_probe(now);
   if (motion_batch.have_current || motion_take.active() || motion_take.result_waiting())
     return;
   if (motion_batch.abort) {
@@ -3489,7 +3652,7 @@ std::wstring batch_checklist(const motion::SimulatorSettings& simulator) {
   text += !simulator.found ? L"請自己確認。\n" : hdr ? L"【還開著】設定檔寫 HDR10 1，擷取到的顏色會不對。\n" : L"設定檔寫的是關閉。\n";
   text += L"4. 遊戲介面藏起來，頭部追蹤關掉，飛機停好，MSFS 視窗不要最小化。\n";
   text +=
-      L"MSFS 不在、視窗最小化或 Windows 鎖定時會暫停等待，工作留在 batch\\queue，恢復後自動續錄；"
+      L"MSFS 不在、視窗最小化、Windows 鎖定或 MSFS 停在暫停選單時會暫停等待，工作留在 batch\\queue，恢復後自動從頭續錄；"
       L"連續 3 段失敗、偵測到 ChasePlane、畫格生成開著或磁碟不足時會停下並寫入 batch\\stop.flag。\n";
   return text;
 }

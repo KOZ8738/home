@@ -31,13 +31,16 @@
 //   polaris-cam-selftest --dump-picture <take.mp4> <n> <out.bmp>
 //       Picture n of a take as a grey .bmp, for test/verify_motion_import.py.
 #include <windows.h>
+#include <d3d11.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <dxgi1_4.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <vector>
 #include "../src/camera/render_schedule.hpp"
@@ -45,6 +48,7 @@
 #include "../src/graphics/broadcast_output.hpp"
 #include "../src/profiles/discovered.hpp"
 #include "../src/shared/broadcast_link.hpp"
+#include "../src/viewer/preview_pace.hpp"
 #include "../src/viewer/replay_choice.hpp"
 #include "../src/viewer/waiting_status.hpp"
 #include "motion_selftest.hpp"
@@ -727,8 +731,132 @@ void verify_sent_size() {
   expect(none(status(0, {{{feed_live, 1, 1920, 1080}, Off, Off, Off}})), "no camera rendered by the bridge: no size");
 }
 
+// The labels' readings of a preview over `seconds`: the bridge announces 15 pictures a second, the
+// window passes every 15 ms, and a picture is only taken once the copies of the one before are done
+// (show_newest). done(now) says whether they are; taken(now) is told of each picture taken.
+template <class Done, class Taken>
+std::vector<int> preview_readings(unsigned seconds, Done done, Taken taken, std::uint64_t (*clock)()) {
+  std::vector<int> readings;
+  const auto start = clock();
+  std::uint64_t frames = 0, counted = 0, rate_ms = 0;
+  bool rated = false;
+  for (auto now = start; now - start < seconds * 1000ull; now = clock()) {
+    const auto announced = (now - start) * 15 / 1000 + 1;
+    if (announced != frames && done(now)) {
+      frames = announced;
+      taken(now);
+    }
+    if (!rated || now - rate_ms >= 1000) {
+      if (rated)
+        readings.push_back(static_cast<int>(std::lround(polaris_cam::preview::label_rate(frames, counted, now - rate_ms))));
+      counted = frames;
+      rate_ms = now;
+      rated = true;
+    }
+  }
+  return readings;
+}
+std::string readings_text(const std::vector<int>& readings) {
+  std::string text;
+  for (const int reading : readings)
+    text += " " + std::to_string(reading);
+  return text;
+}
+bool even(const std::vector<int>& readings, int low, int high) {
+  return !readings.empty() && std::all_of(readings.begin(), readings.end(), [&](int r) { return r >= low && r <= high; });
+}
+// The 0.3.14 preview fix (preview_pace.hpp). First as a model of what was measured: the driver keeps
+// a query's End in its buffer until a read without DONOTFLUSH sends it, or it sends the buffer itself,
+// here every 1130 ms (what a reading of 17 at 15 fps says); a query sent is done 2 ms later. Then on a
+// Direct3D 11 device (the software adapter, or the graphics card with --hardware), the window's own
+// copy, End and Flush, read both ways: with DONOTFLUSH only printed (the software adapter sends its
+// End anyway; NVIDIA's driver did not), with CopiesDoneFlags required to be even.
+void verify_preview_pace(bool hardware) {
+  static std::uint64_t model_ms = 0;
+  const auto model_clock = []() -> std::uint64_t { return model_ms++; };
+  const auto model = [&](UINT flags) {
+    model_ms = 0;
+    std::uint64_t ended = 0, sent = 0, driver_sends = 500;
+    bool pending = false, in_buffer = false;
+    const auto done = [&](std::uint64_t now) {
+      if (now % 15)
+        return false;  // the window's passes
+      for (; driver_sends <= now; driver_sends += 1130)
+        if (in_buffer && ended <= driver_sends) {
+          in_buffer = false;
+          sent = driver_sends;
+        }
+      if (in_buffer && !(flags & D3D11_ASYNC_GETDATA_DONOTFLUSH)) {
+        in_buffer = false;
+        sent = now;
+      }
+      return !pending || (!in_buffer && now >= sent + 2);
+    };
+    const auto taken = [&](std::uint64_t now) {
+      pending = in_buffer = true;
+      ended = now;
+    };
+    return preview_readings(12, done, taken, model_clock);
+  };
+  const auto before = model(D3D11_ASYNC_GETDATA_DONOTFLUSH), after = model(polaris_cam::preview::CopiesDoneFlags);
+  std::printf("preview model, 15 fps: DONOTFLUSH%s | CopiesDoneFlags%s\n", readings_text(before).c_str(), readings_text(after).c_str());
+  expect(std::count(before.begin(), before.end(), 0) >= 1 && std::count(before.begin(), before.end(), 17) >= 8,
+         "the 12/19 preview, modelled: with DONOTFLUSH the label reads 17, 17, 17, then 0 (pictures in batches)");
+  expect(even(after, 14, 16), "the same preview with CopiesDoneFlags reads 14 to 16 every second (a picture as each comes)");
+  expect(polaris_cam::preview::label_rate(30, 15, 1000) == 15 && polaris_cam::preview::label_rate(30, 15, 0) == 0 &&
+             polaris_cam::preview::label_rate(3, 15, 1000) == 0,
+         "a label's rate: announced pictures over the time since the last reading; 0 with no time or a count started again");
+
+  ID3D11Device* device = nullptr;
+  ID3D11DeviceContext* context = nullptr;
+  ID3D11Texture2D *picture = nullptr, *shown = nullptr;
+  ID3D11Query* copied = nullptr;
+  D3D11_TEXTURE2D_DESC desc{};
+  desc.Width = 1280;
+  desc.Height = 720;
+  desc.MipLevels = desc.ArraySize = 1;
+  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  desc.SampleDesc.Count = 1;
+  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  D3D11_QUERY_DESC query{};
+  query.Query = D3D11_QUERY_EVENT;
+  const bool made = SUCCEEDED(D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                                D3D11_SDK_VERSION, &device, nullptr, &context)) &&
+                    SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &picture)) &&
+                    SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &shown)) && SUCCEEDED(device->CreateQuery(&query, &copied));
+  expect(made, "a Direct3D 11 device for the preview's copies");
+  if (made) {
+    const auto real = [&](bool fixed) {
+      context->Flush();
+      Sleep(50);  // the last run's query is done
+      const auto done = [&](std::uint64_t) {
+        return fixed ? polaris_cam::preview::copies_done(context, copied)
+                     : context->GetData(copied, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_FALSE;
+      };
+      const auto taken = [&](std::uint64_t) {  // show_newest's copy, End and Flush
+        context->CopyResource(shown, picture);
+        context->Flush();
+        context->End(copied);
+        context->Flush();
+      };
+      return preview_readings(3, done, taken, [] {
+        Sleep(1);  // the window's wait between passes
+        return static_cast<std::uint64_t>(GetTickCount64());
+      });
+    };
+    const auto old_way = real(false), new_way = real(true);
+    std::printf("preview on %s, 15 fps: DONOTFLUSH%s | CopiesDoneFlags%s\n", hardware ? "the graphics card" : "the software adapter",
+                readings_text(old_way).c_str(), readings_text(new_way).c_str());
+    expect(even(new_way, 13, 17), "the window's copies read with CopiesDoneFlags: 13 to 17 pictures every second");
+  }
+  for (IUnknown* object : std::initializer_list<IUnknown*>{copied, shown, picture, context, device})
+    if (object)
+      object->Release();
+}
+
 int verify(bool hardware) {
   verify_request();
+  verify_preview_pace(hardware);
   verify_status_text();
   verify_waiting_status();
   verify_replay_cameras();
@@ -1013,6 +1141,10 @@ int serve(int seconds, const wchar_t* expected_path, bool hardware, const polari
     unsigned writing = NoSlot, newest = NoSlot, phase = 0;
     std::uint64_t frames = 0, total = 0, next_ms = 0;
     bool read = false;
+    // The pictures the window took (each names a slot other than the one it named before), a second at a time.
+    unsigned named = NoSlot, taken = 0;
+    std::uint64_t second_ms = 0;
+    std::vector<unsigned> seconds;
   };
   std::array<Camera, Feeds> cameras;
   std::uint32_t generation = 0;
@@ -1062,6 +1194,17 @@ int serve(int seconds, const wchar_t* expected_path, bool hardware, const polari
       }
       const auto reading = static_cast<unsigned>(load(announced.reading));
       camera.read = camera.read || (camera.frames && reading < Slots);
+      if (camera.frames && reading < Slots && reading != camera.named) {
+        camera.named = reading;
+        if (!camera.second_ms)
+          camera.second_ms = now;
+        ++camera.taken;
+      }
+      if (camera.second_ms && now - camera.second_ms >= 1000) {
+        camera.seconds.push_back(camera.taken);
+        camera.taken = 0;
+        camera.second_ms += 1000;
+      }
       const bool wanted = request.on && ((request.feed_mask >> feed) & 1u);
       if (!wanted) {
         if (camera.output.generation() && camera.writing == NoSlot && camera.output.release_textures()) {
@@ -1168,6 +1311,12 @@ int serve(int seconds, const wchar_t* expected_path, bool hardware, const polari
   for (unsigned feed = 0; feed < Feeds; ++feed) {
     std::printf("camera %u: %llu pictures sent%s\n", feed + 1, static_cast<unsigned long long>(cameras[feed].total),
                 cameras[feed].read ? ", read by a window" : "");
+    if (!cameras[feed].seconds.empty()) {
+      std::printf("camera %u: pictures the window took, a second at a time:", feed + 1);
+      for (const unsigned taken : cameras[feed].seconds)
+        std::printf(" %u", taken);
+      std::printf("\n");
+    }
     read = read || cameras[feed].read;
   }
   if (motion) {

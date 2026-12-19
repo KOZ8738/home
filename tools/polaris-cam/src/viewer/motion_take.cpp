@@ -1746,6 +1746,10 @@ bool MotionTake::active() const noexcept {
 void MotionTake::cancel() noexcept {
   cancel_ = true;
 }
+void MotionTake::pause() noexcept {
+  paused_ = true;
+  cancel_ = true;
+}
 void MotionTake::set_session_locked(bool locked) noexcept {
   session_locked_ = locked;
 }
@@ -1786,6 +1790,7 @@ bool MotionTake::take_result(TakeOutput& out) {
   out = {};
   out.ok = state == TakeState::done;
   out.cancelled = cancelled_;
+  out.paused = paused_out_;
   out.summary = summary_;
   out.folder = settings_.folder;
   out.take_stem = take_stem_;
@@ -1834,6 +1839,7 @@ bool MotionTake::start(Block* block, const TakeSettings& settings, std::wstring&
   settings_ = settings;
   path_ = path;
   cancel_ = false;
+  paused_ = false;
   {
     const std::lock_guard lock(mutex_);
     progress_ = L"運動控制：開始";
@@ -1843,6 +1849,7 @@ bool MotionTake::start(Block* block, const TakeSettings& settings, std::wstring&
     take_json_.clear();
     failed_json_.clear();
     cancelled_ = false;
+    paused_out_ = false;
     chaseplane_blocked_ = false;
     failure_kind_ = FailureKind::none;
     reported_ = false;
@@ -1858,7 +1865,7 @@ void MotionTake::run() {
   std::wstring text;
   bool ok = false;
   std::wstring stem, json, failed;
-  bool cancelled = false, chaseplane = false;
+  bool cancelled = false, chaseplane = false, paused = false;
   FailureKind kind = FailureKind::none;
   {
     Work work(*this);
@@ -1866,6 +1873,7 @@ void MotionTake::run() {
     // window or pictures lost while Windows is locked are the lock's.
     const auto settle_kind = [&](FailureKind thrown) {
       cancelled = cancel_.load();
+      paused = cancelled && paused_.load();
       kind = cancelled ? FailureKind::cancelled : with_session_lock(thrown, session_locked_.load());
     };
     try {
@@ -1886,7 +1894,7 @@ void MotionTake::run() {
       text = stop.why;
       try {
         text += work.diagnose();
-        if (!work.write_failed(text, kind))
+        if (!paused && !work.write_failed(text, kind))
           text += L"\n\n失敗診斷檔沒有寫成（資料夾建不起來或磁碟滿了）。";
       } catch (...) {
       }
@@ -1895,7 +1903,7 @@ void MotionTake::run() {
       text = L"運動控制出錯：" + widen(error.what());
       try {
         text += work.diagnose();
-        if (!work.write_failed(text, kind))
+        if (!paused && !work.write_failed(text, kind))
           text += L"\n\n失敗診斷檔沒有寫成（資料夾建不起來或磁碟滿了）。";
       } catch (...) {
       }
@@ -1916,6 +1924,7 @@ void MotionTake::run() {
     take_json_ = json;
     failed_json_.clear();
     cancelled_ = false;
+    paused_out_ = false;
     chaseplane_blocked_ = false;
     failure_kind_ = FailureKind::none;
   } else {
@@ -1923,6 +1932,7 @@ void MotionTake::run() {
     take_json_.clear();
     failed_json_ = failed;
     cancelled_ = cancelled;
+    paused_out_ = paused;
     chaseplane_blocked_ = chaseplane;
     failure_kind_ = kind == FailureKind::none ? FailureKind::unknown : kind;
   }

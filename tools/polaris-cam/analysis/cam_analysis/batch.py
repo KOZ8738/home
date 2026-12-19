@@ -161,6 +161,12 @@ VIEWER_IDLE_STATES = frozenset({"idle", "halted", "standby"})
 # Between two states for a moment: only a stale heartbeat or the job's own
 # timeout counts then.
 VIEWER_SETTLING_STATES = frozenset({"starting", "stopping"})
+# Waiting with a batch on (MSFS gone, its window hidden, Windows locked, MSFS at
+# its pause/ESC menu, 0.3.14): no job in running\ is the Viewer's then. A take
+# the lock or the menu stopped has its job moved back to queue\ (no result,
+# not a failure), so the watchdog finds nothing of it in running\ and only
+# forgets its pending\<id>.running.json; the wait itself may last 2 h.
+VIEWER_WAITING_STATES = frozenset({"waiting_msfs", "paused_minimized", "paused_locked", "paused_menu"})
 VIEWER_GONE_SUMMARY = "Viewer 已結束、當機或逾時失聯，遺留工作已由 Python 看門狗收尾。"
 WATCHDOG_LOCK_TIMEOUT = 2.0
 
@@ -1865,6 +1871,8 @@ def viewer_not_on_job(heartbeat: dict | None, alive: bool, job_id: str, now: flo
     if state in VIEWER_SETTLING_STATES:
         return None
     active = heartbeat.get("active_job_id")
+    if state in VIEWER_WAITING_STATES and not active:
+        return "Viewer 在 %s 等待中，沒有在錄這段（它錄到一半的工作會退回 queue）" % state
     if active != job_id:
         return "Viewer 正在 %s（%s），不是這段" % (state or "?", active or "沒有錄影")
     return None

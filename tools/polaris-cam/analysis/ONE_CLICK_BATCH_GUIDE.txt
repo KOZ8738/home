@@ -1,4 +1,4 @@
-Polaris Cam 0.3.13 一鍵 5 段批次測試（短版）
+Polaris Cam 0.3.14 一鍵 5 段批次測試（短版）
 
 一次錄 5 段：直線、繞圈 frame、繞圈 center、繞圈 fixed、曲線（catmull、照關鍵點）。
 錄完自動產生一張總表。
@@ -37,6 +37,9 @@ Polaris Cam 0.3.13 一鍵 5 段批次測試（短版）
    Viewer 還在錄別段、在等待或暫停、正在 Watch 待命、已經關掉，或 queue 還有別的工作（例如你剛按了取消）時都不寫。
    這筆重錄已經錄了、被取消或移走，或你按了 stop，Python 會把自己寫的 start.flag 收回，不會把你停掉的批次又拉起來；
    內容是 watch 或你自己寫的 start.flag 不會被動到。
+   （0.3.14 起）在 Discord 回「重錄」時，Viewer 開著而且閒著（idle）或正在收尾（cooldown）、沒有 stop.flag、
+   也還沒有 start.flag，就會直接寫 start.flag 讓 Viewer 自己開始錄；沒寫時回覆會說為什麼（Viewer 沒開、
+   正在錄別段、stop.flag 還在……），重錄的工作一樣留在 queue，下次開始批次時會錄到。這個 start.flag 不會被收回。
 
 4. 開始錄
    在 polaris-cam.exe 點「運動控制：執行批次佇列（batch）」。
@@ -62,7 +65,9 @@ Polaris Cam 0.3.13 一鍵 5 段批次測試（短版）
    一定要先把工作檔排好再寫 start.flag。
    錄影時的保護（不用你做什麼）：
    - MSFS 視窗被縮小 → 暫停，還原 2 秒後續錄；Cam 不會去動 MSFS 的視窗。
-   - Windows 鎖定 → 暫停，解鎖 2 秒後續錄。
+   - Windows 鎖定 → 錄到一半的那一段退回 queue（不算失敗、不寫結果），暫停等解鎖。
+     解鎖後 MSFS 常會停在暫停／ESC 選單：Cam 大約每 12 秒輕輕問一次 MSFS 交不交得出鏡頭（不寫檔、不跳視窗），
+     停超過 20 秒會發告警「請在 MSFS 按「繼續」回到飛行畫面」；回到飛行畫面後自動從頭重錄那一段。
    - MSFS 關掉 → 等它回來（taxi-cam.exe 要常駐，見第 1 步），最多等 2 小時。
      MSFS 回來後那幾次退避（sim_quit、bridge_gone、acquire_timeout、game_controlled）由 Cam 自己計數，
      batch_run.py watch 不把它們算進「連續 3 段失敗」，也不標成「不再自動重錄」。

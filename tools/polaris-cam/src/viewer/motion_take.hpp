@@ -63,6 +63,8 @@ struct TakeOutput {
   bool chaseplane_blocked = false;
   // Why it failed, as a stable word (motion_failure.hpp); none when ok.
   FailureKind failure_kind = FailureKind::none;
+  // Stopped by pause(): cancelled too, and no failed-*.json was written.
+  bool paused = false;
 };
 
 class MotionTake {
@@ -78,6 +80,10 @@ class MotionTake {
   bool start(Block* block, const TakeSettings& settings, std::wstring& why, FailureKind* refused = nullptr);
   // Stops it: nothing is written, the camera goes back.
   void cancel() noexcept;
+  // Stops it as cancel() does, for a batch that pauses (Windows locked) and
+  // takes its job again later from the beginning: not a failure, so no
+  // failed-*.json either; take_result says paused.
+  void pause() noexcept;
   bool active() const noexcept;
   // The Windows session is locked (WM_WTSSESSION_CHANGE): a take that loses
   // its window or its pictures meanwhile fails as session_locked.
@@ -105,12 +111,14 @@ class MotionTake {
   Path path_;
   std::atomic<TakeState> state_{TakeState::idle};
   std::atomic<bool> cancel_{false};
+  std::atomic<bool> paused_{false};
   std::atomic<bool> session_locked_{false};
   std::thread thread_;
   mutable std::mutex mutex_;
   std::wstring progress_, summary_, tag_;
   std::wstring take_stem_, take_json_, failed_json_;
   bool cancelled_ = false;
+  bool paused_out_ = false;
   bool chaseplane_blocked_ = false;
   FailureKind failure_kind_ = FailureKind::none;
   bool reported_ = true;

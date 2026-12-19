@@ -257,26 +257,36 @@ while one of them is not right, at a locked Windows session (`paused_locked`), M
 (`waiting_msfs`: Polaris Cam's bridge and the motion block's heartbeat, as 記下起點 asks) and the game window minimised,
 cloaked or 0 in size (`paused_minimized`; the window is only read with `IsIconic`, `DWMWA_CLOAKED`, `GetClientRect` and
 `GetWindowPlacement`, never restored or touched, and no camera is asked for; the game window is the largest by the size
-it has or will have again, so a minimised game window is seen even with a smaller panel open beside it). While it
-waits the job stays in `queue`; it goes on once MSFS has been back for 5 s, or the window restored or Windows unlocked
-for 2 s, and stops after 2 h without MSFS. A Windows session that is locked already when the window starts is seen
-too (`WTSQuerySessionInformationW`, `WTSSessionInfoEx`, Windows 8 and later). A take that ends because of one of them
-(`sim_quit`, `bridge_gone`, `window_minimized`, `session_locked`; a take that loses its window while recording stops
-at once and gives the camera back) has its result written to `done` (`ok: false`) first, and the batch then waits: a
-take is never picked up half way. After `sim_quit` the MSFS that quit is not MSFS back while its process (the bridge's
-`pid`) is still there closing; the 5 s start only once its bridge is gone or another MSFS's is there. "MSFS back"
-means Polaris Cam's bridge loaded and answering, which it is at MSFS's main menu too (whether MSFS is in flight is
-Level 3's): the first job after a wait for MSFS that fails with `game_controlled`, `acquire_timeout`, `bridge_gone` or
-`sim_quit` has its result written, is not counted, and the batch waits for MSFS again, 15 s this time, up to 6 times
-until a take is written; after that such failures count like any other. The batch halts (writes `batch\stop.flag`, takes no other job, says `halted`) at once for less than 15 GiB free on
-the output disk (`disk_low`), ChasePlane or another camera add-on (`addon_blocked`), Frame Generation on
-(`frame_generation`) or a result that cannot be stored, and after 3 failed jobs in a row (a written take starts the
-count again; a cancel is not counted). While a batch or a take runs the display and the system are kept awake
-(`SetThreadExecutionState`), and let go when it ends or the window closes. `batch\viewer.heartbeat.json` (`schema` 1:
-`pid`, `state` idle, starting, recording, cooldown, stopping, standby, waiting_msfs, paused_minimized, paused_locked or
-halted, `active_job_id`, `batch_id`, `failure_kind`, `updated_at`) is written when the batch changes state, about
-every 2 s while it runs, and idle (or halted) when it ends or when a window that ran a batch closes. Reading
-`output_dir` never writes `polaris-cam.ini`; only a single take adds its missing `[motion]` keys, as before.
+it has or will have again, so a minimised game window is seen even with a smaller panel open beside it). While it waits
+the job stays in `queue`; it goes on once MSFS has been back for 5 s or the window restored for 2 s, and stops after 2 h
+without MSFS. Windows unlocked for 2 s is not yet a take (0.3.14): MSFS opens its pause (ESC) menu as the desktop locks
+and keeps its camera, so the batch waits in `paused_menu` and asks MSFS for its camera about every 12 s as 記下起點 does (no
+pose, nothing written, no message box); given and kept for 10 s it is given back and the job is taken; not given within
+6 s, or taken back, it is asked again; after 20 s the alert says to press 繼續 in MSFS, and after 2 h the batch stops. A
+Windows session that is locked already when the window starts is seen too (`WTSQuerySessionInformationW`,
+`WTSSessionInfoEx`, Windows 8 and later). A take that ends because of one of them (`sim_quit`, `bridge_gone`,
+`window_minimized`; a take that loses its window while recording stops at once and gives the camera back) has its result
+written to `done` (`ok: false`) first, and the batch then waits: a take is never picked up half way. A take of a batch
+that Windows' lock stops (`WTS_SESSION_LOCK` pauses it at once; a take that loses its window, its pictures or MSFS's
+camera while Windows is locked is `session_locked`) is not a failure (0.3.14): its `running\<id>.ini` goes back to
+`queue\<id>.ini` as it was, no result and no `failed-*.json` is written, nothing is counted and the job is taken again
+from its beginning; so is the first take after any wait that loses MSFS's camera (`game_controlled`, `acquire_timeout`:
+MSFS at its pause or main menu), which waits in `paused_menu` too, up to 6 times until a take is written. A single take
+from the menu still fails and says so at once. After `sim_quit` the MSFS that quit is not MSFS back while its process
+(the bridge's `pid`) is still there closing; the 5 s start only once its bridge is gone or another MSFS's is there.
+"MSFS back" means Polaris Cam's bridge loaded and answering, which it is at MSFS's main menu too (whether MSFS is in
+flight is Level 3's): the first job after a wait for MSFS that fails with `bridge_gone` or `sim_quit` has its result
+written, is not counted, and the batch waits for MSFS again, 15 s this time, up to 6 times until a take is written;
+after that such failures count like any other. The batch halts (writes `batch\stop.flag`, takes no other job, says
+`halted`) at once for less than 15 GiB free on the output disk (`disk_low`), ChasePlane or another camera add-on
+(`addon_blocked`), Frame Generation on (`frame_generation`) or a result that cannot be stored, and after 3 failed jobs
+in a row (a written take starts the count again; a cancel is not counted). While a batch or a take runs the display and
+the system are kept awake (`SetThreadExecutionState`), and let go when it ends or the window closes.
+`batch\viewer.heartbeat.json` (`schema` 1: `pid`, `state` idle, starting, recording, cooldown, stopping, standby,
+waiting_msfs, paused_minimized, paused_locked, paused_menu or halted, `active_job_id`, `batch_id`, `failure_kind`,
+`updated_at`) is written when the batch changes state, about every 2 s while it runs, and idle (or halted) when it ends
+or when a window that ran a batch closes. Reading `output_dir` never writes `polaris-cam.ini`; only a single take adds
+its missing `[motion]` keys, as before.
 
 A batch can also run with no one at the window. `polaris-cam.exe --batch` records the queue as it is and as it grows
 until it is empty; `--watch` does too and then stands by (`standby`), taking each job a scheduler adds later, until
@@ -285,20 +295,20 @@ until it is empty; `--watch` does too and then stands by (`standby`), taking eac
 brought to the front (a start without them still restores it, as before). While the window is idle it looks once a
 second at `batch\start.flag` (write it through a `.tmp` and a rename, after the jobs' `.ini`: `batch` with an empty
 queue is used up with a line in the log and nothing else): `watch` starts Watch, `batch` or nothing a single batch; it
-is deleted before anything starts, and left alone while `batch\stop.flag` is there. An unattended start that
-`stop.flag` refuses writes its `batch_stopped` alert once for each `stop.flag` (by its last write time, kept in
-`batch\stop.flag.alerted`). A launch asked for while a batch from the menu is being confirmed is used up when it
-starts (`--watch` makes it Watch). The system menu's 運動控制：常駐等待批次佇列（Watch）, checked while it runs, asks
-once and then runs the same way; chosen while a batch runs it makes that batch Watch without a question, as `--watch`
-does; choosing it again stops Watch and cancels the take that records. Both menu items say first, before any
-question, that `batch\stop.flag` is there and has to be deleted. Started any of these ways nothing is asked and no message box is shown, not
-even the summary: the log has it, a missing `UserCfg.opt` is said as an alert and the batch goes on, and Frame
-Generation or ChasePlane still refuse the job and halt. What needs someone is written to
-`batch\alerts\<yyyyMMdd-HHmmss>-<seq>-<kind>.alert.json` (`schema` 1, `alert_id`, `kind` waiting_msfs,
-paused_minimized, paused_locked, resumed, halted, batch_stopped or usercfg_missing, `failure_kind`, `batch_id`,
-`job_id`, `message`, `created_at`): a wait once until it is over (then `resumed`), becomes another, or has lasted 30
-minutes (none for the 15 s waits after a first job at MSFS's menu, which only the log says); a halt; the end of an
-unattended batch that had a failure or stopped for something other than its queue, `stop.flag` or a cancel. A wait
+is deleted before anything starts, and left alone while `batch\stop.flag` is there. An unattended start that `stop.flag`
+refuses writes its `batch_stopped` alert once for each `stop.flag` (by its last write time, kept in
+`batch\stop.flag.alerted`). A launch asked for while a batch from the menu is being confirmed is used up when it starts
+(`--watch` makes it Watch). The system menu's 運動控制：常駐等待批次佇列（Watch）, checked while it runs, asks once and then runs the
+same way; chosen while a batch runs it makes that batch Watch without a question, as `--watch` does; choosing it again
+stops Watch and cancels the take that records. Both menu items say first, before any question, that `batch\stop.flag` is
+there and has to be deleted. Started any of these ways nothing is asked and no message box is shown, not even the
+summary: the log has it, a missing `UserCfg.opt` is said as an alert and the batch goes on, and Frame Generation or
+ChasePlane still refuse the job and halt. What needs someone is written to
+`batch\alerts\<yyyyMMdd-HHmmss>-<seq>-<kind>.alert.json` (`schema` 1, `alert_id`, `kind` waiting_msfs, paused_minimized,
+paused_locked, paused_menu (after 20 s of it), resumed, halted, batch_stopped or usercfg_missing, `failure_kind`,
+`batch_id`, `job_id`, `message`, `created_at`): a wait once until it is over (then `resumed`), becomes another, or has
+lasted 30 minutes (none for the 15 s waits after a first job at MSFS's menu, which only the log says); a halt; the end
+of an unattended batch that had a failure or stopped for something other than its queue, `stop.flag` or a cancel. A wait
 after a take is said only when a job is queued for it. The window never deletes an alert (`batch_run.py watch` turns
 each into a MIRAI notification and moves it to `alerts\processed\`), and file names sort in time order
 (`analysis/MIRAI_CONTRACT.md`).
@@ -323,7 +333,12 @@ after a halt, or with `--no-auto-retry`), and then writes `batch\start.flag` (`b
 when its last take just ended: no `stop.flag` or `start.flag`, a live window whose heartbeat says `cooldown` (fresh) or
 `idle`, and the retry the only job in `queue\` (never while it records, waits, pauses, stands by in Watch or is gone,
 or when other jobs are queued, as after a cancel); the flag is taken back once the retry has its result or left the
-queue, on `stop`, or when the window is gone (a `watch` or anyone else's flag is left alone); an attempt 2 that fails
+queue, on `stop`, or when the window is gone (a `watch` or anyone else's flag is left alone). A 重錄 from MIRAI
+(`mirai_bridge.py decide`, 0.3.14) writes `batch\start.flag` (`batch`) as well once the job is queued, whatever else is
+queued, when there is no `stop.flag` or `start.flag` and the window is live and `idle` or in `cooldown`; its output and
+`<job_id>.decision.json` say `auto_started`, `auto_start_reason` and `auto_start_message`, and that flag is never taken
+back. A job the window moved back to `queue\` for the lock or MSFS's menu is not reaped: its `running` track is only
+forgotten. An attempt 2 that fails
 again is `poisoned` and left to a person. 3 failures in a row, or `disk_low`, `addon_blocked` or `frame_generation`,
 halt the batch on the Python side too (`stop.flag` with `python_circuit_breaker` when there is none); `sim_quit`,
 `bridge_gone`, `acquire_timeout` and `game_controlled` are the window's own back-off once MSFS is back and neither
@@ -383,7 +398,9 @@ Common mistakes (常見誤用):
    (the two missing rows repeat the first and last) into the one of its three shared textures that is neither the newest
    nor being read, and announces it once the GPU has finished.
 4. The window opens the textures by name with Direct3D 11 on the same adapter, says which one it is copying, and copies it
-   into its preview and its output window.
+   into its preview and its output window. It takes the next picture once its last copy has finished on the GPU, as an
+   event query says; the query is read with flags 0 (0.3.14, `preview_pace.hpp`), since one read with DONOTFLUSH left
+   its end in NVIDIA's command buffer for about a second and the preview showed a picture a second.
 
 While the simulator's process has less than 0.8 GB of the graphics memory budget Windows gives it left, the memory guard
 stops wanting the cameras: the views park as with the broadcast off, but keep their size, their textures and their last
@@ -453,6 +470,16 @@ four bytes of the old message): the window never reads half of one and half of t
   the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
   changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
   block of its own.
+- 0.3.14: fixes from the runs of 12/19. The preview of a camera at 10 to 15 fps (720p, cockpit) no longer shows about
+  one picture a second with its fps reading 17, 17, 17, 0: the window waited for its last copy with an event query read
+  with `D3D11_ASYNC_GETDATA_DONOTFLUSH`, which on NVIDIA left the query's end unsent even after `Flush()` until the
+  driver flushed by itself about every 1.1 s, and the next picture waited on that same query; it is read with flags 0
+  now (`preview_pace.hpp`), and the fps is counted over the time that really passed. A batch's take that Windows' lock
+  stops is paused, not failed: its job goes back to `queue\` with no result and nothing counted, and after the unlock
+  the batch waits in `paused_menu` (MSFS at its pause/ESC menu) asking MSFS for its camera now and then, says so after
+  20 s and records the job again from its beginning once MSFS is back at its flight view; the first take after any
+  wait that loses MSFS's camera does the same. A 重錄 from MIRAI starts an idle window by itself (`batch\start.flag`).
+  The bridge, the link (version 4), motion control's block and `motion_take.cpp`'s pictures are unchanged.
 - 0.3.13: the framing panel (取景微調面板, "Motion control" above): 取景… in the window or 運動控制：打開取景微調面板 in the
   system menu; the selected camera moved by steps, turned to the target, a marked point loaded into it, and its place
   written as a start, an end, a curve's key or the target in 記下…'s own way; 目標點設定 writes the target's place

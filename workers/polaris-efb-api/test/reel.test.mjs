@@ -410,6 +410,35 @@ await test('admin GET /admin/api/reels and /admin/api/reels/<id>: whoever sees F
   assert.equal((await adminApi(W, 'fw@p.test', '/admin/api/reels/bad')).status, 404);
 });
 
+await test('the list\'s Landed is the touchdown (t0 + the touchdown on the recording\'s clock, UTC), not when the server took the reel in (t, still the order); unknown: null, and the page says Received', async () => {
+  const W = mkEnv(), F = fly(), t0 = NOW - 3 * 3600_000;
+  const j = await (await navCall(W.env, PAW6, '/api/nav/reel/telemetry', { body: telBody(F.S, { k: 'rec-landed000001', t0 }) })).json();
+  assert.ok(Number.isFinite(j.summary.tdT) && j.summary.tdT > 0, 'a touchdown on the recording');
+  NOW += 60_000; const k = await (await navCall(W.env, PAW6, '/api/nav/reel/telemetry', { body: telBody(F.S, { k: 'rec-landed000002', t0: 'x' }) })).json();
+  const L = (await (await adminApi(W, 'fw@p.test', '/admin/api/reels')).json()).reels, a = L.find((x) => x.id === j.id), b = L.find((x) => x.id === k.id);
+  assert.deepEqual(L.map((x) => x.id), [k.id, j.id], 'newest received first, as before');
+  assert.equal(a.tdAt, t0 + j.summary.tdT); assert.notEqual(a.tdAt, a.t); assert.ok(a.t >= NOW - 60_000, 't is still when it came in');
+  assert.equal(b.t0, null); assert.equal(b.tdAt, null, 'no start time: no touchdown time');
+  const full = (await (await adminApi(W, 'fw@p.test', '/admin/api/reels/' + j.id)).json()).reel; assert.equal(full.tdAt, a.tdAt);
+  /* the view itself: both numbers or nothing */
+  /* the view itself: both numbers or nothing; and only a time that can be: t0 is the simulator PC's own clock, so a
+     touchdown more than 5 minutes after the reel came in, or more than 30 hours before, is a clock that is off */
+  const TD = 1797053100000, v = (meta, t = TD + 20 * 60_000) => RM.reelView({ id: 'AAAAAAAAAAAAAAAA', t, meta: JSON.stringify(meta), clips: '[]' }, false).tdAt;
+  assert.equal(v({ t0: 1797052596000, summary: { tdT: 504000 } }), TD);
+  for (const [t, want] of [[TD, TD], [TD - 5 * 60_000, TD], [TD - 5 * 60_000 - 1, null], [TD + 30 * 3600_000, TD], [TD + 30 * 3600_000 + 1, null], [null, null]])
+    assert.equal(v({ t0: 1797052596000, summary: { tdT: 504000 } }, t), want, 'received ' + (t == null ? '?' : (t - TD) / 60_000 + ' min after the touchdown'));
+  assert.equal(v({ t0: 1797052596000 + 3 * 3600_000, summary: { tdT: 504000 } }), null, 'a PC clock 3 hours fast: the touchdown would be after the reel came in');
+  assert.equal(v({ t0: 1797052596000, summary: { tdT: null } }), null); assert.equal(v({ summary: { tdT: 504000 } }), null); assert.equal(v({ t0: 1797052596000 }), null); assert.equal(v({ t0: '1797052596000', summary: { tdT: 5 } }), null);
+  /* the page: Landed shows tdAt; without it, the time it was received, said so */
+  const S = [...ADMIN_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).join('\n'), i = S.indexOf('function bxRow('), e = S.indexOf('function bxListUi(');
+  assert.ok(i > 0 && e > i);
+  const g = { esc: (s) => String(s), fmt: (t) => 'T' + t, bxFpm: (x) => String(x), bxSevTag: () => '' }; vm.createContext(g); vm.runInContext(S.slice(i, e), g);
+  const cell = (r) => g.bxRow({ id: 'AAAAAAAAAAAAAAAA', u: 'PAW0006', clips: 0, codes: [], ...r }).match(/^<tr[^>]*><td>(.*?)<\/td>/)[1];
+  assert.equal(cell({ t: 9, tdAt: 5 }), 'T5');
+  assert.match(cell({ t: 9, tdAt: null }), /^<span class="hint" title="[^"]*received[^"]*">Received T9<\/span>$/);
+  assert.ok(S.includes('esc(R.tdAt?"landed "+fmt(R.tdAt):"received "+fmt(R.t))'), 'the player\'s line too');
+});
+
 await test('admin clip: streamed from R2 with Accept-Ranges and Range (206 Partial Content, Content-Range), 416 past the end; HEAD; not listed 404', async () => {
   const W = W1, ev = W.want[0].evId, p = '/admin/api/reels/' + W.id + '/clip/' + ev + '/0', full = W.r2.get(clipKey(W.id, ev, 0)).v, size = full.length;
   let r = await adminApi(W, 'fw@p.test', p);

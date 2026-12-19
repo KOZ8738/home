@@ -265,6 +265,44 @@
     113.218333,
     "Huanghua"
    ]
+  },
+  {
+   "gen": 1797151395,
+   "callsign": "OVO114",
+   "from": "ZSWX",
+   "to": "ZGSD",
+   "type": "A21N",
+   "reg": "N261SB",
+   "out": 1797153300,
+   "fromPos": [
+    31.493333,
+    120.428333,
+    "Shuofang"
+   ],
+   "toPos": [
+    22.008333,
+    113.378333,
+    "Jinwan"
+   ]
+  },
+  {
+   "gen": 1797596705,
+   "callsign": "OVO114",
+   "from": "KBDL",
+   "to": "KLAS",
+   "type": "A35K",
+   "reg": "B-32AH",
+   "out": 1797596700,
+   "fromPos": [
+    41.939033,
+    -72.684317,
+    "Bradley Intl"
+   ],
+   "toPos": [
+    36.080342,
+    -115.15245,
+    "Reid Intl"
+   ]
   }
  ]
 }

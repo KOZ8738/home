@@ -162,11 +162,17 @@ async function dropFiles(env, rows) {
   const L = [...keys];
   for (let i = 0; i < L.length; i += 1000) { try { await B.delete(L.slice(i, i + 1000)); } catch (e) { console.warn('[reel] delete', e && e.message); } }
 }
-/* a reel as staff see it (full: with what FOQA found, for the player) */
+/* a reel as staff see it (full: with what FOQA found, for the player). t is when the server took it in (the list's
+   order); tdAt when it touched down (UTC ms): the recording's start (t0) plus the touchdown on its clock (tdT), null
+   when either is not known. t0 is the simulator PC's own clock, so a touchdown after the reel came in (more than
+   TD_AHEAD) or long before it (TD_BEHIND, past any flight and a late upload) is a clock that is off: not known either */
+const TD_AHEAD = 5 * 60_000, TD_BEHIND = 30 * 3600_000;
 export function reelView(row, full) {
-  const m = parse(row.meta, {}), clips = parse(row.clips, []), ev = Array.isArray(m.events) ? m.events : [];
+  const m = parse(row.meta, {}), clips = parse(row.clips, []), ev = Array.isArray(m.events) ? m.events : [], sm = m.summary || {};
+  const td = fin(m.t0) && fin(sm.tdT) ? m.t0 + sm.tdT : null;
   const out = { id: row.id, u: row.u, t: row.t, fid: row.fid, flight: row.flight, dep: row.dep, arr: row.arr, ac: row.ac, worst: row.worst, score: row.score,
-    tdVs: row.tdvs, tdG: row.tdg, n: m.n || 0, durationMs: (m.summary && m.summary.durationMs) || 0, t0: m.t0 || null,
+    tdVs: row.tdvs, tdG: row.tdg, n: m.n || 0, durationMs: sm.durationMs || 0, t0: m.t0 || null,
+    tdAt: td != null && fin(row.t) && td <= row.t + TD_AHEAD && td >= row.t - TD_BEHIND ? td : null,
     codes: [...new Set(ev.filter((e) => e.sev !== 'ok' || e.code === 'TOUCHDOWN').map((e) => e.code))], clips: clips.length };
   if (full) Object.assign(out, { events: ev, summary: m.summary || {}, want: m.want || [], clips, oo: m.oo || {}, vapp: m.vapp || null, rwy: m.rwy || null, bytes: m.bytes || 0 });
   return out;

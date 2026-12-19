@@ -39,6 +39,8 @@
 # - the preset's config\attached_objects.cfg, and each attachment's own
 #   config\attached_objects.cfg, for which part hangs on which node of which;
 # - each part's model .xml for its LOD00 .gltf, and the .gltf and its .bin;
+# - each part's compiled behaviours (the model .xml's <Behaviors> and the files it includes),
+#   for which of the .gltf's animations MSFS plays: only those are posed (behavior_animations());
 # - flight_model.cfg (common's, then the preset's over it): the reference datum,
 #   the gear's contact points and static_cg_height.
 #
@@ -129,6 +131,9 @@ CHOCKS = re.compile(r"GSE_CHOCK", re.I)
 # pose its nodes are exported in (for the A350-1000 every door and hatch: closed;
 # the ailerons and the wings' flex: neutral), unless PARKED_POSES or --pose names it.
 GEAR_ANIMATIONS = {"gear_0": "nose", "gear_1": "left", "gear_2": "right"}
+# A gear in two clips (MSFS 2024; the A350 V2's main gear, its old Gear_N kept but not played):
+# Gear_N_Deploy and Gear_N_Compression (gear_clip_keys()).
+GEAR_SPLIT = ("_deploy", "_compression")
 # The gear doors, closed (key 0). The A350's are each a 10-key clip, 0 closed, its end open; MSFS
 # sets them from the iniBuilds systems' L:INI_GEAR<N>_DOOR_RATIO (x 100), which a take does not
 # record (closed, parked, in take-20261219-142307).
@@ -240,6 +245,59 @@ def lod_models(xml_path):
     return [find_path(folder, name) for _, name in lods]
 
 
+def behavior_text(path):
+    """A behaviour file's (or model .xml's) text, its comments and its code (<Strings>) taken out.
+    Read as text, not as XML: a compiled one (MSFS 2024) names elements by its nodes' names
+    (<PartIDs><900_DOOR_PANEL_.../>) and its strings by their numbers (<7091530237880561797>...),
+    which XML does not allow. OSError when it cannot be read."""
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        text = f.read()
+    return re.sub(r"<!--.*?-->|<Strings\b[^>]*/>|<Strings\b.*?</Strings>", "", text, flags=re.S)
+
+
+def behavior_animations(xml_path):
+    """The animations a model's behaviours play (names, lower case): MSFS plays a glTF animation
+    only when an <Animation Name="..."> of them names it (by name: the glTF's have no other key).
+    The A350 V2's main gear keeps its old Gear_1 clip, which no behaviour names any more:
+    GEAR_1_DEPLOY ((L:INI_GEAR1_POSITION) 2 *) and GEAR_1_COMPRESSION ((A:CONTACT POINT
+    COMPRESSION:1, percent)) are, and pose the gear another way (gear_clip_keys()).
+    Read from compiled behaviours only (MSFS 2024's Compiled="True": every animation listed), the
+    model .xml's <Behaviors> and the files it includes (IncludeBase / Include RelativeFile, from the
+    .xml's folder). None when that cannot be told: no <Behaviors>, one not compiled or using a
+    template (a template makes animations it does not list), a file not there or not read, or no
+    animation named at all."""
+    try:
+        behaviors = re.search(r"<Behaviors\b([^>]*)>(.*?)</Behaviors>", behavior_text(xml_path), re.S)
+    except OSError:
+        return None
+    if behaviors is None:
+        return None
+    names = set()
+
+    def read(attributes, body, folder, depth):
+        if not re.search(r'\bCompiled\s*=\s*"true"', attributes, re.I) or depth > 8:
+            return False
+        if re.search(r"<UseTemplate\b|\bModelBehaviorFile\s*=", body):
+            return False
+        names.update(name.lower() for name in re.findall(r'<Animation\b[^>]*?\sName\s*=\s*"([^"]+)"', body))
+        for include in re.findall(r"<(?:Include|IncludeBase)\b([^>]*)>", body):
+            relative = re.search(r'\bRelativeFile\s*=\s*"([^"]+)"', include)
+            if relative is None:
+                return False
+            path = find_path(folder, relative.group(1))
+            try:
+                root = re.search(r"<ModelBehaviors\b([^>]*)>(.*)</ModelBehaviors>", behavior_text(path), re.S)
+            except OSError:
+                return False
+            if root is None or not read(root.group(1), root.group(2), os.path.dirname(path), depth + 1):
+                return False
+        return True
+
+    if not read(behaviors.group(1), behaviors.group(2), os.path.dirname(os.path.abspath(xml_path)), 0) or not names:
+        return None
+    return names
+
+
 class Part:
     """One model of the exterior: where its glTF is and where it hangs."""
 
@@ -250,6 +308,7 @@ class Part:
         self.node = node  # the parent's node it hangs on; None: the parent's origin
         self.source = source  # the .cfg section that put it there
         self.merges = []  # glTF files merged into this model ([MERGE_MODEL]): more nodes to hang on
+        self.played = None  # the animations its behaviours play (behavior_animations()); None: not known
 
     def __repr__(self):
         return "Part(%s <- %s @ %s)" % (self.name, self.parent.name if self.parent else "-", self.node or "origin")
@@ -291,6 +350,7 @@ def resolve_exterior(aircraft_dir, preset, lod=0):
     if not models:
         raise ValueError("the exterior model %s (model.cfg's [models] exterior) names no model file: no <LODS>/<LOD ModelFile=...>" % exterior_xml)
     root = Part("exterior", models[min(lod, len(models) - 1)], source=find_path(model_dir, "model.cfg"))
+    root.played = behavior_animations(exterior_xml)
     parts, skipped = [root], []
 
     def attach(cfg_path, parent, depth):
@@ -315,6 +375,7 @@ def resolve_exterior(aircraft_dir, preset, lod=0):
                 continue
             gltf = files[min(lod, len(files) - 1)]
             part = Part(_part_name(gltf), gltf, parent, values.get("attach_to_node") or None, where)
+            part.played = behavior_animations(xml_path)
             parts.append(part)
             child_cfg = find_path(root_dir, "config", "attached_objects.cfg")
             if depth < 8 and os.path.isfile(child_cfg):
@@ -663,17 +724,19 @@ def clip_share(key):
     return None
 
 
-def animation_pose(gltf, keys):
+def animation_pose(gltf, keys, played=None):
     """The nodes' TRS with animations at keyframes: keys {animation name (any case): keyframe}, a
     keyframe being a number (the clip's own, KEY_FPS a second; past the clip's end, its end) or a
     share of the clip, "N%". The share is how MSFS reads a behaviour's code: over the animation's
     Length, whatever the clip's own length (the A350's rudder: code 50 of 100, centred, is the
-    middle of a 2-key clip). Returns ({node: {path: value}}, {animation name: keyframe used})."""
+    middle of a 2-key clip). played: the animations (lower case) that may be posed, the others left
+    as exported (posed_animations(): those MSFS plays); None: any.
+    Returns ({node: {path: value}}, {animation name: keyframe used})."""
     wanted = {name.lower(): key for name, key in keys.items()}
     overrides, used = {}, {}
     for animation in gltf.json.get("animations", []):
         key = wanted.get(animation.get("name", "").lower())
-        if key is None:
+        if key is None or (played is not None and animation.get("name", "").lower() not in played):
             continue
         used[animation["name"]] = key
         samplers = {}
@@ -700,6 +763,17 @@ def animation_pose(gltf, keys):
 
 def animation_names(gltf_json):
     return [a.get("name", "") for a in gltf_json.get("animations", [])]
+
+
+def posed_animations(names, played):
+    """Of a part's glTF animations (names), the ones MSFS plays, which alone are posed (lower case):
+    those its behaviours name (played: behavior_animations()). When that is not known (None): all,
+    but a gear's single clip (Gear_N) where the model also has the two that replaced it
+    (gear_clip_keys(): Gear_N_Deploy and Gear_N_Compression), one way or the other, not both."""
+    lower = {name.lower() for name in names}
+    if played is not None:
+        return lower & set(played)
+    return lower - {a for a in GEAR_ANIMATIONS if all(a + s in lower for s in GEAR_SPLIT)}
 
 
 def skipped_nodes(gltf_json, chocks=False):
@@ -1301,19 +1375,62 @@ def parse_poses(values):
 def given_poses(keys, poses, names, why="--pose"):
     """Lay poses ({animation: key}, any case) over keys (build_holdout()'s {animation in lower case:
     (key, note)}): a given key wins over a solved or default one. names: every part's animation
-    names. Returns warnings: a pose that names no animation of any part (a misspelling would
-    otherwise leave the part as it was, unnoticed)."""
+    names that may be posed (MSFS plays them: posed_animations()). Returns warnings: a pose that
+    names none of them (a misspelling, or a clip no behaviour plays, would otherwise leave the part
+    as it was, unnoticed)."""
     known = {name.lower() for name in names}
     warnings = []
     for name, key in (poses or {}).items():
         keys[name.lower()] = (key, "given (%s %s=%s)" % (why, name, key_text(key)))
         if name.lower() not in known:
-            warnings.append("%s %s=%s: no part has an animation %s; nothing posed by it" % (why, name, key_text(key), name))
+            warnings.append("%s %s=%s: no part has an animation %s that MSFS plays (its behaviours name); nothing posed by it" % (
+                why, name, key_text(key), name))
     return warnings
 
 
 GEAR_EXTENDED_KEY = 100.0  # Gear_N: 0 up, 100 down and extended, 200 fully compressed
 GEAR_COMPRESSED_KEY = 200.0
+
+
+def gear_clip_keys(animation, key):
+    """A gear's keyframe (key: its Gear_N's, 0 up, 100 down, 200 fully compressed) for each clip that
+    may pose that gear: Gear_N itself (one clip down and compressed, a behaviour's Length 200: the
+    A350's nose gear, and its fuselage's own Gear_1 / Gear_2, the main gear's strut doors), and the
+    two an MSFS 2024 model plays instead (the A350 V2's main gear): Gear_N_Deploy, 0 .. 100 % down,
+    and Gear_N_Compression, 0 .. 100 % compressed, each a share of its clip (Length 100).
+    {animation (lower case): key}; posed_animations() says which a part plays."""
+    k = float(key)
+    deploy, compression = (animation.lower() + s for s in GEAR_SPLIT)
+    return {animation.lower(): k, deploy: "%g%%" % min(max(k, 0.0), 100.0), compression: "%g%%" % min(max(k - 100.0, 0.0), 100.0)}
+
+
+def with_gear_clips(keys):
+    """keys (build_holdout()'s {animation: (key, note)}) with each gear's key (Gear_N's) also for the
+    clips that may pose that gear instead (gear_clip_keys(): Gear_N_Deploy, Gear_N_Compression),
+    a key already there kept. Each part is then posed by the ones it plays (posed_animations()).
+    A share of Gear_N ("75%") is of its 0 .. 200."""
+    for animation in GEAR_ANIMATIONS:
+        if animation in keys:
+            key = keys[animation][0]
+            share = clip_share(key)
+            k = share * GEAR_COMPRESSED_KEY if share is not None else key
+            for name, value in gear_clip_keys(animation, k).items():
+                keys.setdefault(name, (value, "as %s = %s" % (animation, key_text(key))))
+    return keys
+
+
+def lay_poses(keys, names, poses):
+    """PARKED_POSES, then poses, over keys (given_poses()), then each gear's key also for the clips
+    that may pose it (with_gear_clips()): a gear given as Gear_N (--pose Gear_1=175) poses a gear in
+    two clips too, and a clip given itself (--pose Gear_1_Compression=50%) wins. names: the
+    animations that may be posed (posed_animations()), a gear's Gear_N counted where a part plays
+    its two clips. Returns warnings."""
+    lower = {name.lower() for name in names}
+    names = list(names) + [a for a in GEAR_ANIMATIONS if lower & set(gear_clip_keys(a, 0))]
+    warnings = given_poses(keys, PARKED_POSES, names, "PARKED_POSES")
+    warnings += given_poses(keys, poses, names)
+    with_gear_clips(keys)
+    return warnings
 
 
 def gear_contact(contacts, side):
@@ -1337,30 +1454,46 @@ def cfg_gear_key(point, normal, height):
             "cfg: contact point %s (%s) %.3f m below the ground, %.1f %% of its travel" % (point.get("role", "?"), point.get("key", "?"), below, 100 * compression))
 
 
-def ground_plane_keys(parts, gltfs, place_body, normal, height, mode="ground", contacts=None):
+def ground_plane_keys(parts, gltfs, place_body, normal, height, mode="ground", contacts=None, posed=None):
     """The Gear_0/1/2 keyframe of each gear, standing on the ground plane (body frame: points p with
     normal . p == height, normal the world's up in the reference point's axes).
     mode "ground": the tyres' lowest point on the plane (by their own vertices, skins evaluated);
     mode "cfg": MSFS's own formula (cfg_gear_key()) from the gear's contact point (contacts:
     contact_points(), by role), by its tyres when it has none.
+    A gear is posed by the clips its part plays (posed: {part: posed_animations()}, else from each
+    part's played): Gear_N, or Gear_N_Deploy and Gear_N_Compression (gear_clip_keys()); either way
+    its key is Gear_N's, 100 extended .. 200 compressed.
     Returns ({animation: (key, note)}, warnings). Warned of, as the stand-in is then most likely off
     the take's aircraft there: a gear no part animates (left as exported); in cfg mode, a gear with
     no contact point; a gear with no tyres (no lowest point: MSFS's formula when it has a contact
     point, else extended, key 100); the ground out of a gear's travel (the nearer end taken)."""
     keys, warnings = {}, []
     n = np.array(normal, dtype=np.float64)
+    posed = posed or {}
+
+    def plays(part):
+        if part not in posed:
+            posed[part] = posed_animations(animation_names(gltfs[part].json), getattr(part, "played", None))
+        return posed[part]
+
     for animation, side in GEAR_ANIMATIONS.items():
-        part = next((p for p in parts if animation in [a.lower() for a in animation_names(gltfs[p].json)] and "gear" in p.name.lower()), None)
+        part = next((p for p in parts if "gear" in p.name.lower() and plays(p) & set(gear_clip_keys(animation, 0))), None)
         if part is None:
             warnings.append("%s (%s gear): no gear part has this animation: that gear is left as its model is exported, "
                             "not stood on the ground" % (animation, side))
             continue
         gltf = gltfs[part]
         point = gear_contact(contacts, side)
+
+        def clips(key, part=part, animation=animation):
+            """Which of the gear's clips its part plays at key, when not Gear_N itself."""
+            split = [(name, value) for name, value in gear_clip_keys(animation, key).items() if name != animation and name in plays(part)]
+            return "; %s plays %s" % (part.name, ", ".join("%s %s" % (name, value) for name, value in split)) if split else ""
+
         if mode == "cfg":
             key = cfg_gear_key(point, n, height) if point is not None else None
             if key is not None:
-                keys[animation] = key
+                keys[animation] = (key[0], key[1] + clips(key[0]))
                 continue
             warnings.append("%s (%s gear): %s in flight_model.cfg for MSFS's formula: stood on the ground by its tyres instead" % (
                 animation, side, "no contact point" if point is None else "its contact point has no travel"))
@@ -1368,7 +1501,7 @@ def ground_plane_keys(parts, gltfs, place_body, normal, height, mode="ground", c
 
         def lowest(k, gltf=gltf, part=part, animation=animation):
             if k not in cache:
-                overrides, _ = animation_pose(gltf, {animation: k})
+                overrides, _ = animation_pose(gltf, gear_clip_keys(animation, k), plays(part))
                 points = tyre_points(gltf, overrides, place_body[part])
                 cache[k] = float((points @ n).min()) if len(points) else float("nan")
             return cache[k]
@@ -1376,18 +1509,19 @@ def ground_plane_keys(parts, gltfs, place_body, normal, height, mode="ground", c
         if math.isnan(lowest(GEAR_EXTENDED_KEY)):
             key = cfg_gear_key(point, n, height) if point is not None else None
             if key is not None:
-                keys[animation] = (key[0], "no tyres in %s; %s" % (part.name, key[1]))
+                keys[animation] = (key[0], "no tyres in %s; %s%s" % (part.name, key[1], clips(key[0])))
                 what = "MSFS's formula from its contact point (key %.2f)" % key[0]
             else:
-                keys[animation] = (GEAR_EXTENDED_KEY, "no tyres in %s, no contact point: extended (key %g)" % (part.name, GEAR_EXTENDED_KEY))
+                keys[animation] = (GEAR_EXTENDED_KEY, "no tyres in %s, no contact point: extended (key %g)%s" % (
+                    part.name, GEAR_EXTENDED_KEY, clips(GEAR_EXTENDED_KEY)))
                 what = "no contact point either: left extended (key %g)" % GEAR_EXTENDED_KEY
             warnings.append("%s (%s gear): no tyres (no mesh under a node named *TIRE*) in %s to stand on the ground; %s" % (
                 animation, side, part.name, what))
             continue
         k, low, clamped = solve_gear_key(lowest, height, GEAR_EXTENDED_KEY, GEAR_COMPRESSED_KEY, 24)
         extended, compressed = lowest(GEAR_EXTENDED_KEY) - height, lowest(GEAR_COMPRESSED_KEY) - height
-        keys[animation] = (k, "ground: lowest tyre point %.4f m from the ground%s (extended %.3f, compressed %.3f)" % (
-            low - height, ", clamped" if clamped else "", extended, compressed))
+        keys[animation] = (k, "ground: lowest tyre point %.4f m from the ground%s (extended %.3f, compressed %.3f)%s" % (
+            low - height, ", clamped" if clamped else "", extended, compressed, clips(k)))
         if clamped:
             warnings.append("%s (%s gear): the ground is out of its travel, its tyres' lowest point %.3f m from it at key %g "
                             "(extended %.3f, compressed %.3f): the take's ground or reference point may be off" % (
@@ -1749,8 +1883,10 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
     gear: "ground" (tyres on the take's ground), "cfg" (MSFS's formula from flight_model.cfg's contact
     points) or a number (one keyframe for all three, 100 extended .. 200 compressed).
     door_key: the gear doors' keyframe (DOOR_ANIMATIONS; 0 closed). poses: {animation: keyframe}
-    for any animation of any part, over all the others (given_poses()): the aircraft as the take
-    shows it where PARKED_POSES does not (the nose gear's doors open: {"Gear_0_Doors": "100%"}).
+    for any animation of any part that MSFS plays, over all the others (given_poses()): the
+    aircraft as the take shows it where PARKED_POSES does not (the nose gear's doors open:
+    {"Gear_0_Doors": "100%"}). Only the animations each part's behaviours play are posed
+    (posed_animations()); the rest as exported (built.report["not_played"]).
     ground: (normal, height) to stand on instead of the scene's (see _scene_ground).
     check: compare each part Blender imported with this script's own reading (importer_check()).
     update_viewport: every 3D view's Solid shading coloured by object (set_mode()).
@@ -1771,6 +1907,8 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
         anchor = static_anchor(parts, gltfs, place, chocks)
         for part in parts:
             skin_spaces(gltfs[part], chocks, anchor, place[part])
+        # Only the animations MSFS plays are posed (the others as exported): each part's behaviours'.
+        posed = {part: posed_animations(animation_names(gltfs[part].json), part.played) for part in parts}
 
         # The gear: on the ground the take measured, else MSFS's own idea of it.
         keys = {name: (door_key, "doors closed (key %g)" % door_key) for name in DOOR_ANIMATIONS}
@@ -1791,13 +1929,17 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
                     built.warnings.append("No ground in the scene and no static_cg_height in flight_model.cfg (the preset's or common's): "
                                           "the gear is left extended (key %g), not stood on any ground." % GEAR_EXTENDED_KEY)
             if ground is not None:
-                gear_keys, warnings = ground_plane_keys(parts, gltfs, place_body, ground[0], ground[1], gear, contacts)
+                gear_keys, warnings = ground_plane_keys(parts, gltfs, place_body, ground[0], ground[1], gear, contacts, posed)
                 keys.update(gear_keys)
                 built.warnings += warnings
-        names = [a for part in parts for a in animation_names(gltfs[part].json)]
-        built.warnings += given_poses(keys, PARKED_POSES, names, "PARKED_POSES")
-        built.warnings += given_poses(keys, poses, names)
+        names = [a for part in parts for a in animation_names(gltfs[part].json) if a.lower() in posed[part]]
+        built.warnings += lay_poses(keys, names, poses)
         built.report["gear_keys"] = {a: k for a, k in keys.items()}
+        built.report["not_played"] = {}  # the clips left as exported: no behaviour of their part plays them
+        for part in parts:
+            unplayed = [a for a in animation_names(gltfs[part].json) if a.lower() not in posed[part]]
+            if unplayed:
+                built.report["not_played"][part.name] = unplayed
 
         # The parts, posed, through Blender's importer, baked into the reference point's axes; an
         # earlier run's stand-in in the collection first taken away (not two of them on top).
@@ -1827,7 +1969,7 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
             for part in parts:
                 if part.parent is None and not any(True for n in gltfs[part].json.get("nodes", []) if "mesh" in n):
                     continue  # the exterior's own model is only a helper node
-                overrides, used = animation_pose(gltfs[part], {a: k for a, (k, _) in keys.items()})
+                overrides, used = animation_pose(gltfs[part], {a: k for a, (k, _) in keys.items()}, posed[part])
                 prepared, report = prepare_gltf(gltfs[part], overrides, chocks)
                 built.warnings += prepare_warnings(part.name, report)
                 obj, faces = _import_baked(part.name, prepared, folder, place_body[part], collection)
@@ -2258,6 +2400,8 @@ def describe(built):
     lines.append("extensions seen: " + ", ".join("%s (%s)" % (n, "/".join(sorted(w))) for n, w in sorted(extensions.items())))
     for where, what, why in built.report.get("skipped_attachments", []):
         lines.append("attachment left out: %s (%s)" % (what, why))
+    for name, unplayed in sorted(built.report.get("not_played", {}).items()):
+        lines.append("%s: not played by MSFS (no behaviour of it names them), left as exported: %s" % (name, ", ".join(unplayed)))
     for animation, (key, note) in sorted(built.report.get("gear_keys", {}).items()):
         lines.append("%s = %s: %s" % (animation, key if clip_share(key) is not None else "%.2f" % key, note))
     return lines
@@ -2279,11 +2423,13 @@ def make_parser():
                         help="shadow-catcher (default, Cycles): hides what is behind it, the CG's shadows fall on it; "
                              "holdout: hides what is behind it (EEVEE too); ghost, wire: seen, to check where it is")
     parser.add_argument("--chocks", action="store_true", help="keep the wheel chocks (ground equipment) when the take shows them")
-    parser.add_argument("--gear", default="ground", help="ground | cfg | a keyframe (100 extended .. 200 compressed)")
+    parser.add_argument("--gear", default="ground",
+                        help="ground | cfg | a keyframe (Gear_N's: 100 extended .. 200 compressed; "
+                             "a gear in two clips: Gear_N_Deploy 100%% and Gear_N_Compression (KEY - 100)%%)")
     parser.add_argument("--pose", action="append", default=[], metavar="ANIMATION=KEY",
-                        help="pose any animation at a keyframe, as the take shows the aircraft (again for each one); "
-                             "KEY a keyframe or N%% of the clip (MSFS's code over its Length), "
-                             "e.g. Gear_0_Doors=100%%: the nose gear's forward doors open")
+                        help="pose any animation MSFS plays (one its part's behaviours name) at a keyframe, as the take "
+                             "shows the aircraft (again for each one); KEY a keyframe or N%% of the clip (MSFS's code "
+                             "over its Length), e.g. Gear_0_Doors=100%%: the nose gear's forward doors open")
     parser.add_argument("--viewport", action="store_true",
                         help="every 3D view's Solid shading coloured by object, the stand-in seen through there")
     parser.add_argument("--test-walls", action="store_true", help="two bright walls through the left main gear's bogie")

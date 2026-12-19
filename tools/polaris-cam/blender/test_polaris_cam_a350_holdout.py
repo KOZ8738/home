@@ -218,6 +218,99 @@ class Package(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"Jet\.xml.*no <LODS>/<LOD"):
             H.resolve_exterior(self.aircraft, "Jet_Default")
 
+    def test_attachment_on_a_node_and_what_it_plays(self):
+        # As the A350 V2's Part_Exterior_A350_Attachments (its refuel panel's switches, hung on the
+        # fuselage's AP_A35K_FUEL_PANEL): a part like any other, its compiled behaviours read.
+        sim = os.path.join(self.root, "SimObjects")
+        write(os.path.join(sim, "Parts", "Body", "config", "attached_objects.cfg"),
+              "[SIM_ATTACHMENT.0]\nattachment_root = SimObjects\\Parts\\Wing\nattachment_file = model\\Wing.xml\nattach_to_model = Exterior\nattach_to_node = WING_ROOT\n"
+              "[SIM_ATTACHMENT.1]\nattachment_root = SimObjects\\Parts\\Part_Exterior_Jet_Attachments\nattachment_file = model/Fuel_Panel.xml\n"
+              "attach_to_model = exterior\nattach_to_node = AP_FUEL_PANEL\nattach_to_model_minsize = 1\nalways_execute_associate_js = 1\n"
+              "always_execute_model_behavior = 1\nalias = Jet_Fuel_Panel\n")
+        panel = os.path.join(sim, "Parts", "Part_Exterior_Jet_Attachments", "model")
+        write(os.path.join(panel, "Fuel_Panel.xml"),
+              '<ModelInfo><LODS><LOD minSize="1.1" ModelFile="Fuel_Panel_LOD00.gltf"/><LOD minSize="1" ModelFile="../../LODFriend.gltf"/></LODS>'
+              '<Behaviors Compiled="True" Version="1" Revision="2"><IncludeBase RelativeFile="Fuel_Panel.behavior.xml"/></Behaviors></ModelInfo>')
+        write(os.path.join(panel, "Fuel_Panel.behavior.xml"),
+              '<ModelBehaviors Compiled="True"><Animation OwnerID="1" Name="FUEL_PANEL_L" Length="100"><Parameter>'
+              '<Code StringID="1"/></Parameter></Animation><Strings Count="1"><1>(L:X) 100 *</1></Strings></ModelBehaviors>')
+        parts, _ = H.resolve_exterior(self.aircraft, "Jet_Default")
+        panel_part = parts[-1]
+        self.assertEqual((panel_part.name, panel_part.parent.name, panel_part.node), ("Fuel_Panel", "Body", "AP_FUEL_PANEL"))
+        self.assertEqual(os.path.basename(panel_part.gltf), "Fuel_Panel_LOD00.gltf")
+        self.assertEqual(panel_part.played, {"fuel_panel_l"})
+        self.assertIsNone(parts[1].played)  # Body.xml has no behaviours: not known
+
+
+class Behaviors(unittest.TestCase):
+    """behavior_animations(): which animations MSFS plays, from compiled behaviours only."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="polaris_a350_behavior_")
+
+    def tearDown(self):
+        shutil.rmtree(self.folder)
+
+    def model(self, behaviors, files=None):
+        for name, text in (files or {}).items():
+            write(os.path.join(self.folder, name), text)
+        path = os.path.join(self.folder, "Model.xml")
+        write(path, '<?xml version="1.0" encoding="utf-8"?>\n<ModelInfo><LODS><LOD minSize="0" ModelFile="M.gltf"/></LODS>%s</ModelInfo>' % behaviors)
+        return H.behavior_animations(path)
+
+    # As the A350 V2's: node names as element names (some starting with a digit), the code as
+    # <Strings> named by their numbers; neither is XML.
+    COMPILED = ('<?xml version="1.0" encoding="utf-8"?>\n<ModelBehaviors Compiled="True" Version="2" Revision="1">\n'
+                '<Components Count="1"><Component ID="GEAR_L"><Animations Count="2"/><PartIDs Count="1"><900_DOOR_HANDLE/></PartIDs>'
+                '</Component></Components>\n<Animations Count="2">\n'
+                '<Animation OwnerID="1" Name="GEAR_1_DEPLOY" Guid="{60CE3700}" Length="100.000000" Autoplay="True" Type="Sim">'
+                '<Parameter><Code StringID="7091530237880561797"/></Parameter></Animation>\n'
+                '<Animation OwnerID="1" Name="GEAR_1_COMPRESSION" Length="100.000000"><Parameter><Code StringID="693391646846727608"/></Parameter></Animation>\n'
+                '<!-- <Animation OwnerID="1" Name="COMMENTED_OUT" Length="1"/> -->\n</Animations>\n'
+                '<Strings Count="2"><7091530237880561797>(L:INI_GEAR1_POSITION, Number) 2 *</7091530237880561797>'
+                '<693391646846727608>(A:CONTACT POINT COMPRESSION:1, percent)</693391646846727608></Strings>\n</ModelBehaviors>')
+
+    def test_compiled(self):
+        self.assertEqual(self.model('<Behaviors Compiled="True"><IncludeBase RelativeFile="Gear.behavior.xml"/></Behaviors>', {"Gear.behavior.xml": self.COMPILED}),
+                         {"gear_1_deploy", "gear_1_compression"})
+        # Included from an included file, from its own folder.
+        self.assertEqual(self.model('<Behaviors Compiled="True"><Include RelativeFile="sub/Top.behavior.xml"/></Behaviors>', {
+            "sub/Top.behavior.xml": '<ModelBehaviors Compiled="True"><IncludeBase RelativeFile="Gear.behavior.xml"/>'
+                                    '<Animation Name="Rudder" Length="100"/></ModelBehaviors>',
+            "sub/Gear.behavior.xml": self.COMPILED}), {"rudder", "gear_1_deploy", "gear_1_compression"})
+
+    def test_not_known(self):
+        include = '<Behaviors Compiled="True"><IncludeBase RelativeFile="B.behavior.xml"/></Behaviors>'
+        self.assertIsNone(self.model(""))  # no behaviours
+        self.assertIsNone(self.model(include))  # the file is not there
+        self.assertIsNone(self.model('<Behaviors><IncludeBase RelativeFile="B.behavior.xml"/></Behaviors>', {"B.behavior.xml": self.COMPILED}))
+        self.assertIsNone(self.model(include, {"B.behavior.xml": self.COMPILED.replace('Compiled="True" ', "")}))  # not compiled
+        self.assertIsNone(self.model(include, {"B.behavior.xml": '<ModelBehaviors Compiled="True"><UseTemplate Name="ASOBO_GEAR"/>'
+                                                                 '<Animation Name="A" Length="1"/></ModelBehaviors>'}))  # a template
+        self.assertIsNone(self.model('<Behaviors Compiled="True"><Include ModelBehaviorFile="Asobo\\Common.xml"/></Behaviors>'))
+        self.assertIsNone(self.model(include, {"B.behavior.xml": '<ModelBehaviors Compiled="True"><Animations Count="0"/></ModelBehaviors>'}))
+
+    def test_posed_animations(self):
+        names = ["Gear_1", "GEAR_1_DEPLOY", "GEAR_1_COMPRESSION", "Brake_Fans", "Gear_0"]
+        self.assertEqual(H.posed_animations(names, {"gear_1_deploy", "gear_1_compression", "brake_fans", "elsewhere"}),
+                         {"gear_1_deploy", "gear_1_compression", "brake_fans"})
+        # Not known: all, but the single clip where the two that replaced it are there too.
+        self.assertEqual(H.posed_animations(names, None), {"gear_1_deploy", "gear_1_compression", "brake_fans", "gear_0"})
+        self.assertEqual(H.posed_animations(["Gear_1", "GEAR_1_DEPLOY"], None), {"gear_1", "gear_1_deploy"})
+
+    def test_gear_clip_keys(self):
+        # The A350 V2's codes: Gear_1 (L:INI_GEAR1_POSITION) (A:CONTACT POINT COMPRESSION:1, percent)
+        # 2 / + 2 * over 200; Gear_1_Deploy (L:INI_GEAR1_POSITION) 2 * and Gear_1_Compression the
+        # compression, each over 100.
+        self.assertEqual(H.gear_clip_keys("Gear_1", 162.5), {"gear_1": 162.5, "gear_1_deploy": "100%", "gear_1_compression": "62.5%"})
+        self.assertEqual(H.gear_clip_keys("gear_2", 40), {"gear_2": 40.0, "gear_2_deploy": "40%", "gear_2_compression": "0%"})
+        self.assertEqual(H.gear_clip_keys("gear_0", 250)["gear_0_compression"], "100%")
+        keys = {"gear_1": (162.5, "ground: ..."), "gear_1_compression": ("10%", "given (--pose Gear_1_Compression=10%)")}
+        H.with_gear_clips(keys)
+        self.assertEqual(keys["gear_1_deploy"], ("100%", "as gear_1 = 162.5"))
+        self.assertEqual(keys["gear_1_compression"][0], "10%")  # one already there kept
+        self.assertNotIn("gear_0_deploy", keys)  # no key for the nose gear: nothing made up
+
 
 class Axes(unittest.TestCase):
     def test_gltf_to_body(self):
@@ -385,6 +478,11 @@ class Prepare(unittest.TestCase):
         np.testing.assert_allclose(H.animation_pose(self.gltf, {"mover": "100%"})[0][5]["translation"], (0, 10, 0))
         np.testing.assert_allclose(H.animation_pose(self.gltf, {"mover": "0%"})[0][5]["translation"], (0, 0, 0))
         self.assertEqual((H.clip_share("50%"), H.clip_share(" 12.5 % "), H.clip_share(50.0)), (0.5, 0.125, None))
+
+    def test_animation_pose_only_what_is_played(self):
+        # A clip no behaviour plays is left as exported, whatever key it is given.
+        self.assertEqual(H.animation_pose(self.gltf, {"mover": 50}, played={"something_else"}), ({}, {}))
+        self.assertEqual(H.animation_pose(self.gltf, {"mover": 50}, played={"mover"})[1], {"mover": 50})
 
     def test_skipped_nodes(self):
         skipped = H.skipped_nodes(self.gltf.json)
@@ -637,6 +735,91 @@ class Gear(unittest.TestCase):
         self.assertTrue(all("no gear part has this animation" in w for w in warnings))
 
 
+def split_gear_gltf(folder, name, n, tyre=(-3.0, -2.0)):
+    """A gear part as the A350 V2's main gear: a strut that GEAR_N_DEPLOY lowers from 2 m up to 1 m
+    down over its clip (keys 0 .. 100), a shock absorber under it that GEAR_N_COMPRESSION pushes
+    1 m up over its own (0 .. 100), a tyre box under that; and the old Gear_N clip, kept but
+    stale: the strut lowered over keys 0 .. 100, then nothing (the shock absorber not in it), so
+    by it the tyre never comes up. The tyre's lowest point (body frame) by the two clips at
+    deploy 100 %: tyre[0] - 1 + compression share."""
+    b = Blob()
+    lo, hi = tyre
+    pos = b.add("3f", [(-0.5, lo, -0.5), (0.5, lo, -0.5), (0.5, hi, 0.5), (-0.5, hi, 0.5)], "VEC3", 5126)
+    idx = b.add("H", [(0,), (1,), (2,), (0,), (2,), (3,)], "SCALAR", 5123)
+    t100 = b.add("f", [(0.0,), (100 / H.KEY_FPS,)], "SCALAR", 5126)
+    t200 = b.add("f", [(0.0,), (100 / H.KEY_FPS,), (200 / H.KEY_FPS,)], "SCALAR", 5126)
+    lower = b.add("3f", [(0, 2, 0), (0, -1, 0)], "VEC3", 5126)
+    push = b.add("3f", [(0, 0, 0), (0, 1, 0)], "VEC3", 5126)
+    stale = b.add("3f", [(0, 2, 0), (0, -1, 0), (0, -1, 0)], "VEC3", 5126)
+
+    def clip(clip_name, node, times, values):
+        return {"name": clip_name, "channels": [{"sampler": 0, "target": {"node": node, "path": "translation"}}],
+                "samplers": [{"input": times, "output": values}]}
+
+    doc = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "STRUT", "children": [1]}, {"name": "SHOCK", "children": [2]}, {"name": "TIRE", "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": pos}, "indices": idx}]}],
+        "animations": [clip("Gear_%d" % n, 0, t200, stale), clip("GEAR_%d_COMPRESSION" % n, 1, t100, push),
+                       clip("GEAR_%d_DEPLOY" % n, 0, t100, lower)],
+        "bufferViews": b.views, "accessors": b.accessors,
+    }
+    return gltf_file(folder, name, doc, bytes(b.data))
+
+
+class GearInTwoClips(unittest.TestCase):
+    """A main gear posed by GEAR_N_DEPLOY and GEAR_N_COMPRESSION (the A350 V2's), its old Gear_N clip
+    kept in the .gltf but played by no behaviour: stood on the ground by the two."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="polaris_a350_gear2_")
+        self.left = H.Part("Gear_Main_L", split_gear_gltf(self.folder, "Gear_Main_L", 1))
+        self.gltfs = {self.left: H.Gltf(self.left.gltf)}
+        self.place = {self.left: H.GLTF_TO_BODY}
+
+    def tearDown(self):
+        for g in self.gltfs.values():
+            g.close()
+        shutil.rmtree(self.folder)
+
+    def keys(self, played):
+        self.left.played = played
+        keys, warnings = H.ground_plane_keys([self.left], self.gltfs, self.place, (0.0, 0.0, 1.0), -3.5)
+        return keys, [w for w in warnings if w.startswith("gear_1")]
+
+    def test_by_the_two_clips(self):
+        for played in ({"gear_1_deploy", "gear_1_compression", "gear_1_wheels"}, None):  # by its behaviours, or not known
+            keys, warnings = self.keys(played)
+            key, note = keys["gear_1"]
+            self.assertAlmostEqual(key, 150.0, places=3)  # -3 - 1 + 0.5 = -3.5: compressed half way
+            self.assertRegex(note, r"Gear_Main_L plays gear_1_deploy 100%, gear_1_compression (49\.99\d*|50(\.000\d*)?)%$")
+            self.assertEqual(warnings, [])
+        # The stand-in posed as build_holdout() does: each clip the part plays at the gear's key.
+        keys = H.with_gear_clips(dict(keys))
+        posed = H.posed_animations(H.animation_names(self.gltfs[self.left].json), self.left.played)
+        overrides, used = H.animation_pose(self.gltfs[self.left], {a: k for a, (k, _) in keys.items()}, posed)
+        self.assertEqual(sorted(used), ["GEAR_1_COMPRESSION", "GEAR_1_DEPLOY"])  # not the stale Gear_1
+        np.testing.assert_allclose(overrides[0]["translation"], (0, -1, 0), atol=1e-6)
+        np.testing.assert_allclose(overrides[1]["translation"], (0, 0.5, 0), atol=1e-4)
+        self.assertAlmostEqual(float(H.tyre_points(self.gltfs[self.left], overrides, self.place[self.left])[:, 2].min()), -3.5, places=3)
+
+    def test_an_old_behaviour_plays_the_single_clip(self):
+        keys, warnings = self.keys({"gear_1"})
+        self.assertEqual(keys["gear_1"][0], 200.0)  # by the stale clip the tyre never comes up: clamped, warned
+        self.assertNotIn("plays", keys["gear_1"][1])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("out of its travel", warnings[0])
+
+    def test_cfg_and_given(self):
+        point = {"key": "point.1", "role": "left", "forward": -5.0, "right": -10.0,
+                 "up": (-3.5 - 0.25 * 1.25 * H.FEET) / H.FEET, "wheel_radius": 2.0, "static_compression": 1.0, "max_static_ratio": 1.25}
+        self.left.played = {"gear_1_deploy", "gear_1_compression"}
+        keys, _ = H.ground_plane_keys([self.left], self.gltfs, self.place, (0.0, 0.0, 1.0), -3.5, "cfg", {"Left": point})
+        self.assertAlmostEqual(keys["gear_1"][0], 125.0, places=6)
+        self.assertIn("gear_1_compression 25%", keys["gear_1"][1])
+        self.assertEqual(H.with_gear_clips({"gear_1": (175.0, "given")})["gear_1_compression"], ("75%", "as gear_1 = 175"))
+
+
 class Placements(unittest.TestCase):
     """placements(): on the node named, in the parent's model or one merged into it, else warned of."""
 
@@ -784,6 +967,29 @@ class Poses(unittest.TestCase):
         self.assertTrue(all(H.clip_share(k) is not None for k, _ in keys.values()))
         H.given_poses(keys, {"Rudder": 0.0}, names)
         self.assertEqual(keys["rudder"][0], 0.0)
+
+    def test_a_gear_in_two_clips_given(self):
+        # The A350 V2: the main gear plays GEAR_1_DEPLOY and GEAR_1_COMPRESSION, not Gear_1 (the
+        # fuselage's own Gear_1 aside). A gear given as Gear_1 poses the two clips; a clip given itself wins.
+        names = ["Pack_Outlet_L", "Pack_Outlet_R", "Pack_Inlet_L", "Pack_Inlet_R", "Elevator_Left", "Elevator_Right", "Rudder",
+                 "GEAR_1_DEPLOY", "GEAR_1_COMPRESSION", "Gear_0"]
+        keys = {"gear_1": (162.9, "ground: ..."), "gear_0": (138.0, "ground: ...")}
+        self.assertEqual(H.lay_poses(keys, names, {"Gear_1": 175}), [])  # no part plays Gear_1 itself: no warning
+        self.assertEqual(keys["gear_1"][0], 175.0)
+        self.assertEqual(keys["gear_1_compression"], ("75%", "as gear_1 = 175"))
+        self.assertEqual(keys["gear_1_deploy"][0], "100%")
+        self.assertEqual(keys["gear_0_compression"][0], "38%")  # a gear in one clip: unused (no part plays it), harmless
+        self.assertEqual(keys["rudder"][0], "50%")  # PARKED_POSES too
+        keys = {"gear_1": (162.9, "ground: ...")}
+        self.assertEqual(H.lay_poses(keys, names, {"Gear_1_Compression": "50%"}), [])
+        self.assertEqual(keys["gear_1_compression"], ("50%", "given (--pose Gear_1_Compression=50%)"))
+        self.assertEqual(keys["gear_1_deploy"][0], "100%")
+        keys = {"gear_1": (162.9, "ground: ...")}
+        H.lay_poses(keys, names, {"Gear_1": "75%"})  # a share of Gear_N's 0 .. 200
+        self.assertEqual(keys["gear_1_compression"][0], "50%")
+        warnings = H.lay_poses({}, names[:7], {"Gear_1": 175})  # nothing plays a gear_1 clip: warned
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Gear_1=175: no part has an animation Gear_1 that MSFS plays", warnings[0])
 
 
 class Modes(unittest.TestCase):

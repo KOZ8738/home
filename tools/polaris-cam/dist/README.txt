@@ -340,6 +340,9 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 - 標題列圖示選「運動控制：執行批次佇列（batch）」。只要有任何一段沒設 skip_confirm_dialog=1，
   整批開始前會問一次；之後不再跳窗。每段錄完先把鏡頭還給 MSFS，約等一秒再錄下一段。
 - 進度在標題列（運動控制批次 2/5：錄影中 120 / 210）。再點一次同一個選單會停掉目前這段，並且不再錄後面的。
+- 從選單開始的批次結束時，結果顯示在一個深色的「批次結束通知」小視窗（0.3.14f1 起，不再是要按確定才能繼續的訊息框）：
+  按「確定」、Enter、Esc 或右上角關閉只關這個通知，不會關掉 Cam。通知開著時 Cam 照常運作，
+  收到 batch\start.flag（例如 Discord 回「重錄」）或你再開始批次／Watch 時，通知會自動關掉並馬上開始錄。
 - 每一段結束後，工作檔會到 batch\done，旁邊有 <工作編號>.result.json（成功、失敗或取消都有）。
   batch\stop.flag 存在，整批會停，還沒錄的留在 queue；畫格生成開著或偵測到 ChasePlane 會「熔斷」（見下）。
   「偵測到 ChasePlane」只算真的擋鏡頭的（程式在跑、exe.xml 開著，或套件在且 exe.xml 沒停用）；
@@ -357,7 +360,8 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   搬回 batch\queue（不寫 result.json、不算失敗、不用掉自動重錄），暫停等解鎖，之後從頭重錄這一段。
   鎖定時 MSFS 會開暫停／ESC 選單並收回鏡頭，解鎖後通常還停在那裡：這時 Cam 進入 paused_menu，
   大約每 12 秒輕輕問一次 MSFS 交不交得出鏡頭（不給姿勢、不寫檔、不跳視窗），拿到而且 10 秒沒被收回
-  才算回到飛行畫面，把鏡頭還回去後從頭重錄。停在選單超過 20 秒會寫告警：
+  才算回到飛行畫面，把鏡頭還回去後從頭重錄。停在選單超過 20 秒會寫告警
+  （0.3.14f1 起，已經拿到鏡頭、正在確認那 10 秒時不寫；確認中鏡頭又被收回，下一次檢查時才補寫）：
   「Windows 解鎖後 MSFS 仍停在暫停／ESC 選單，請在 MSFS 按「繼續」回到飛行畫面，回到後會自動從頭續錄這一段。」
   回到後再寫一則恢復（resumed）；等超過 2 小時就停止批次（queue 原封不動）。
   視窗還原或 MSFS 回來後的第一段如果因為鏡頭拿不到（game_controlled、acquire_timeout）而失敗，
@@ -378,7 +382,8 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
 - batch\viewer.heartbeat.json 是 Cam 的心跳（批次中約每 2 秒更新，結束或關窗時寫 idle，熔斷後是 halted；
   idle 和 halted 時不會再更新 updated_at，這是正常的）。
   state 會是 idle、starting、recording、cooldown、stopping、standby（常駐待命）、waiting_msfs、
-  paused_minimized、paused_locked、paused_menu（0.3.14，MSFS 停在選單）、halted。
+  paused_minimized、paused_locked、paused_menu（0.3.14，MSFS 停在選單）、halted、
+  dialog（0.3.14f1：沒在跑批次，但 Cam 自己的確認或訊息視窗開著；關掉後馬上改回 idle）。
 - 批次進行中再放進 batch\queue 的工作（例如重錄）會接著錄，標題列的總段數會跟著變。
 - 工作編號只能用英數字開頭，之後只有英數字、點、底線、連字號（最多 120 字，不能有 ..）。
   工作檔要是 UTF-8、有 [job] 區段且每行都是 key=value，否則直接記為失敗放到 done，不會用預設值開錄。
@@ -394,7 +399,8 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   （例如 Discord 的「重錄」）會自動接著錄；寫入 batch\stop.flag 或再點選單才停。
 - Cam 已經開著時再用 --batch／--watch 啟動：會通知開著的那個視窗開始，自己馬上結束，
   不會把 Cam 視窗拉到最前面（不帶參數啟動仍和以前一樣把 Cam 視窗叫出來）。
-- batch\start.flag：Cam 閒著時每秒看一次。內容寫 watch 就是常駐等待，寫 batch 或空白就是跑一批。
+- batch\start.flag：Cam 閒著時每秒看一次（Cam 自己的確認或訊息視窗開著時先不看，關掉後才開始；
+  批次結束通知不算，開著時照常開始並把通知關掉）。內容寫 watch 就是常駐等待，寫 batch 或空白就是跑一批。
   Cam 會先刪掉它再開始（同一個旗標不會開兩次）；batch\stop.flag 還在時不會動它。
   請先寫成 .tmp 再改名成 start.flag，而且要在工作檔都放進 queue 之後才寫
   （寫 batch 但 queue 是空的，旗標會被用掉，只在 log 留一行，不會告警）。
@@ -425,6 +431,8 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   按了 stop，或 Cam 關掉時，watch 會把自己寫的 start.flag 收回（內容是 watch 或你自己寫的不動）。
   Discord 回「重錄」（0.3.14 起）：Cam 開著而且閒著或正在收尾、沒有 stop.flag 也還沒有 start.flag 時，
   會直接寫 batch\start.flag 讓 Cam 自己開始錄（queue 裡有別的工作也一起錄）；沒寫時回覆會說為什麼。
+  Cam 開著確認或訊息視窗時（心跳是 dialog，0.3.14f1）不寫，回覆會請你關掉視窗後再回一次「重錄」，
+  或回電腦按「執行批次佇列」。
   這個 start.flag 不會被 watch 收回。
   MSFS 回來後那幾次退避（sim_quit、bridge_gone、acquire_timeout、game_controlled）由 Cam 自己計數，
   watch 不把它們算進「連續 3 段失敗」；刪掉 stop.flag（或 batch_run.py stop --clear）後失敗次數從 0 重算。

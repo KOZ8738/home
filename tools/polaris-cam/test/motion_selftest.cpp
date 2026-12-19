@@ -4324,9 +4324,9 @@ void verify_level2_round2() {
     b::wait_enter(a, BatchWait::paused_menu, FailureKind::none, t);
     b::Waiting k;
     b::wait_enter(k, BatchWait::paused_locked, FailureKind::none, t);
-    expect(!b::wait_alert_ready(a, t) && !b::wait_alert_ready(a, t + b::MenuAlertAfterMs - 1) &&
-               b::wait_alert_ready(a, t + b::MenuAlertAfterMs) && b::MenuAlertAfterMs >= 15000 && b::MenuAlertAfterMs <= 30000 &&
-               b::wait_alert_ready(k, t),
+    expect(!b::wait_alert_ready(a, t, false) && !b::wait_alert_ready(a, t + b::MenuAlertAfterMs - 1, false) &&
+               b::wait_alert_ready(a, t + b::MenuAlertAfterMs, false) && b::MenuAlertAfterMs >= 15000 && b::MenuAlertAfterMs <= 30000 &&
+               b::wait_alert_ready(k, t, false) && b::wait_alert_ready(k, t, true),
            "M14-4 paused_menu is said (alert) after 20 s of it (a probe may pass first); the other waits at once");
   }
   {
@@ -4393,6 +4393,122 @@ void verify_level2_round2() {
     passed = passed && b::menu_probe_step(p, true, last + 300 + b::MenuStableMs - 1) == A::keep;
     passed = passed && b::menu_probe_step(p, true, last + 300 + b::MenuStableMs) == A::passed && !p.asking && !p.holding && p.tries == 4;
     expect(passed && b::MenuStableMs == 10000, "M14-6 given and kept for 10 s: passed (the camera given back, the job taken again)");
+  }
+  {
+    // F1-1 0.3.14f1: paused_menu is not said while the probe keeps MSFS's camera. On 12/19 the
+    // second probe was given it 12 s in, paused_menu was said at 20 s and resumed at 22 s.
+    using A = b::MenuProbeAction;
+    using b::BatchWait;
+    constexpr std::uint64_t t = 70000;
+    const auto s = [](std::uint64_t ms) { return t + ms; };  // ms after paused_menu began
+    b::Waiting w;
+    b::wait_enter(w, BatchWait::paused_menu, FailureKind::none, t);
+    b::MenuProbe p;
+    bool kept = b::menu_probe_step(p, false, s(0)) == A::ask && b::menu_probe_step(p, false, s(6000)) == A::give_back &&
+                p.next_ms == s(12000);
+    kept = kept && b::menu_probe_step(p, false, s(12000)) == A::ask && !b::probe_holding(p);
+    kept = kept && b::menu_probe_step(p, true, s(12100)) == A::keep && b::probe_holding(p);
+    kept = kept && b::menu_probe_step(p, true, s(20000)) == A::keep && !b::wait_alert_ready(w, s(20000), b::probe_holding(p));
+    kept = kept && b::menu_probe_step(p, true, s(21000)) == A::keep && !b::wait_alert_ready(w, s(21000), b::probe_holding(p));
+    kept = kept && b::menu_probe_step(p, true, s(22100)) == A::passed && !b::probe_holding(p);
+    w.menu_passed = true;  // batch_menu_probe on passed
+    kept = kept && !b::wait_alert_ready(w, s(22100), b::probe_holding(p)) && !b::wait_alert_ready(w, s(40000), false);
+    expect(kept, "F1-1 given at 12 s and kept: no paused_menu alert at 20 s or 21 s; passed at 22 s, and none after it");
+    b::Waiting lw;
+    b::wait_enter(lw, BatchWait::paused_menu, FailureKind::none, t);
+    b::MenuProbe q;
+    bool lost = b::menu_probe_step(q, false, s(0)) == A::ask && b::menu_probe_step(q, false, s(6000)) == A::give_back;
+    lost = lost && b::menu_probe_step(q, false, s(12000)) == A::ask && b::menu_probe_step(q, true, s(12100)) == A::keep;
+    lost = lost && b::menu_probe_step(q, true, s(15000)) == A::keep && b::probe_holding(q) &&
+           !b::wait_alert_ready(lw, s(15000), b::probe_holding(q));
+    lost = lost && b::menu_probe_step(q, false, s(16000)) == A::give_back && !b::probe_holding(q);
+    lost = lost && b::menu_probe_step(q, false, s(19900)) == A::none && !b::wait_alert_ready(lw, s(19900), b::probe_holding(q));
+    lost = lost && b::menu_probe_step(q, false, s(20000)) == A::none && b::wait_alert_ready(lw, s(20000), b::probe_holding(q)) &&
+           b::wait_alert_ready(lw, s(21000), b::probe_holding(q));
+    b::AlertGate gate;
+    lost = lost && gate.due(lw.state, s(20000)) && !gate.due(lw.state, s(21000));
+    expect(lost, "F1-1 taken back by MSFS at 16 s, before its 10 s: said at the first look past 20 s, once");
+    b::Waiting nw;
+    b::wait_enter(nw, BatchWait::paused_menu, FailureKind::none, t);
+    b::MenuProbe r;
+    bool never = b::menu_probe_step(r, false, s(0)) == A::ask && b::menu_probe_step(r, false, s(3000)) == A::keep &&
+                 b::menu_probe_step(r, false, s(6000)) == A::give_back && b::menu_probe_step(r, false, s(12000)) == A::ask;
+    never = never && b::menu_probe_step(r, false, s(19900)) == A::give_back && !b::probe_holding(r) &&
+            !b::wait_alert_ready(nw, s(19900), b::probe_holding(r));
+    never = never && b::menu_probe_step(r, false, s(20000)) == A::none && b::wait_alert_ready(nw, s(20000), b::probe_holding(r));
+    expect(never, "F1-1 never given: said at 20 s, as in 0.3.14");
+  }
+  {
+    // F1-2 the probe's 'MSFS gave its camera' line: once for each time it is given, also when two
+    // passes share one millisecond (GetTickCount64 moves in steps: written twice on 12/19).
+    using A = b::MenuProbeAction;
+    b::MenuProbe p;
+    bool once = b::menu_probe_step(p, false, 1000) == A::ask && !b::menu_probe_held_news(p);
+    once = once && b::menu_probe_step(p, true, 1500) == A::keep && b::menu_probe_held_news(p);
+    once = once && b::menu_probe_step(p, true, 1500) == A::keep && p.began_ms == 1500 && !b::menu_probe_held_news(p);
+    once = once && b::menu_probe_step(p, true, 1516) == A::keep && !b::menu_probe_held_news(p);
+    once = once && b::menu_probe_step(p, false, 2000) == A::give_back && !b::menu_probe_held_news(p);
+    const std::uint64_t again = p.next_ms;
+    once = once && b::menu_probe_step(p, false, again) == A::ask && !b::menu_probe_held_news(p);
+    once = once && b::menu_probe_step(p, true, again + 100) == A::keep && b::menu_probe_held_news(p) && !b::menu_probe_held_news(p);
+    expect(once, "F1-2 MSFS gave its camera: one log line each time, none again in the same millisecond or while it is kept");
+  }
+  {
+    // F1-3 0.3.14f1: a message box of the window's own (on 12/19 the batch's summary box) and
+    // start.flag. The heartbeat says dialog, not idle, so MIRAI's 重錄 and Python's retry write
+    // no start.flag; start.flag waits for the box, never for the batch's end notice.
+    using b::ViewerState;
+    std::set<std::string> names;
+    for (unsigned i = 0; i <= static_cast<unsigned>(ViewerState::dialog); ++i)
+      names.insert(b::viewer_state_name(static_cast<ViewerState>(i)));
+    bool states = std::string(b::viewer_state_name(ViewerState::dialog)) == "dialog" && names.size() == 12 &&
+                  b::boxed_state(ViewerState::idle, true) == ViewerState::dialog &&
+                  b::boxed_state(ViewerState::idle, false) == ViewerState::idle;
+    for (const auto other : {ViewerState::starting, ViewerState::recording, ViewerState::cooldown, ViewerState::stopping,
+                             ViewerState::standby, ViewerState::waiting_msfs, ViewerState::paused_minimized, ViewerState::paused_locked,
+                             ViewerState::halted, ViewerState::paused_menu, ViewerState::dialog})
+      states = states && b::boxed_state(other, true) == other && b::boxed_state(other, false) == other;
+    expect(states,
+           "F1-3 dialog is a state of its own; a box makes idle dialog and nothing else (cooldown's batch goes on under it, halted "
+           "stays)");
+    b::ModalBoxes boxes;
+    bool nested = !boxes.any() && boxes.open() && boxes.any() && !boxes.open() && !boxes.close() && boxes.any();
+    nested = nested && boxes.close() && !boxes.any() && !boxes.close() && !boxes.any() && boxes.open() && boxes.close();
+    expect(nested, "F1-3 boxes counted: said again as the first opens and as the last closes; a nested one, or one more close, is nothing");
+    // As the window does it: idle written after a batch, a box opens (dialog), the box closes (idle).
+    const b::BatchDirs dirs = b::batch_dirs(root + L"\\dialog\\motion");
+    b::ViewerHeartbeat beat;
+    beat.pid = GetCurrentProcessId();
+    beat.state = ViewerState::idle;
+    beat.batch_id = L"batch-a";
+    beat.updated_at = L"2026-12-19T12:30:40+08:00";
+    std::wstring error;
+    std::string json;
+    b::ModalBoxes open;
+    bool said = b::ensure_dirs(dirs) && b::write_heartbeat(dirs, beat, error);
+    if (open.open())
+      beat.state = b::boxed_state(ViewerState::idle, open.any());
+    said = said && b::write_heartbeat(dirs, beat, error) && b::read_file(b::heartbeat_path(dirs), json, error) &&
+           json.find("\"state\": \"dialog\",") != std::string::npos && json.find("\"failure_kind\": null,") != std::string::npos;
+    if (open.close())
+      beat.state = b::boxed_state(ViewerState::idle, open.any());
+    said = said && b::write_heartbeat(dirs, beat, error) && b::read_file(b::heartbeat_path(dirs), json, error) &&
+           json.find("\"state\": \"idle\",") != std::string::npos;
+    expect(said, "F1-3 viewer.heartbeat.json says dialog while the box is open, idle again once it is closed");
+    b::StartGate g;
+    bool gate = b::start_may_begin(g);
+    g.notice_open = true;
+    gate = gate && b::start_may_begin(g);
+    const auto held = [&g](bool b::StartGate::*field) {
+      b::StartGate one = g;
+      one.*field = true;
+      return !b::start_may_begin(one);
+    };
+    gate = gate && held(&b::StartGate::box_open) && held(&b::StartGate::window_disabled) && held(&b::StartGate::summary_pending) &&
+           held(&b::StartGate::batch_running) && held(&b::StartGate::take_running) && held(&b::StartGate::marking);
+    expect(gate,
+           "F1-3 start.flag waits for a box of the window's own, a disabled window, a summary not yet shown, a run, a take or 記下…; "
+           "the batch's end notice holds nothing");
   }
   remove_tree(root);
 }

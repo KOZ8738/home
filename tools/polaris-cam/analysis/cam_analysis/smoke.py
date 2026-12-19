@@ -246,7 +246,7 @@ def _template_payload(views: dict, *, source: str | None) -> dict:
         "version": 1,
         "exported_at": now_iso(),
         "source": source,
-        "_help": "Polaris Cam 0.3.14 取景範本：smoke_batch.py submit --template <這個檔> 會用這些取景排 5 段測試。"
+        "_help": "Polaris Cam 0.3.14f1 取景範本：smoke_batch.py submit --template <這個檔> 會用這些取景排 5 段測試。"
         "點是 7 個數字（位置 3、Pbh 3、fov 1），_world／world 是 3 個（緯度、經度、高度，可為 null）。",
         "views": {
             "start": views.get("start", ""),

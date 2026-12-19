@@ -146,7 +146,7 @@ ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `
   - `viewer.heartbeat.json` 在、`pid` 還在執行，而且 `state` 是 `cooldown`（`updated_at` 在 `viewer_stale_seconds` 內）或 `idle`（`idle` 只寫一次、`updated_at` 不再更新，只看 `pid`）；
   - `queue\` 裡的 `.ini` **只有**剛排的這一筆。
 
-  心跳是 `recording`、`standby`、`waiting_msfs`、`paused_minimized`、`paused_locked`、`paused_menu`、`halted`、`starting`、`stopping`，沒有心跳，或 `pid` 已不在（含 `viewer_gone`）時**一律不寫**：Viewer 還在跑這批時它自己會從 `queue\` 取到第 2 次；`queue\` 還有別的工作而 Viewer 已閒著，代表有人剛取消，不能替他重開；Viewer 不在時，也不讓下次開 `polaris-cam.exe` 時一開就錄。寫了時 state 的那個 job 有 `auto_retry_start_flag: true`，批次層記 `start_flag_job_id`（第 2 次的 job_id）、`start_flag_mtime_ns`、`start_flag_written_at`。
+  心跳是 `recording`、`standby`、`waiting_msfs`、`paused_minimized`、`paused_locked`、`paused_menu`、`halted`、`starting`、`stopping`、`dialog`（0.3.14f1：Viewer 自己的對話框開著，關掉前不取 `start.flag`），沒有心跳，或 `pid` 已不在（含 `viewer_gone`）時**一律不寫**：Viewer 還在跑這批時它自己會從 `queue\` 取到第 2 次；`queue\` 還有別的工作而 Viewer 已閒著，代表有人剛取消，不能替他重開；Viewer 不在時，也不讓下次開 `polaris-cam.exe` 時一開就錄。寫了時 state 的那個 job 有 `auto_retry_start_flag: true`，批次層記 `start_flag_job_id`（第 2 次的 job_id）、`start_flag_mtime_ns`、`start_flag_written_at`。
 - **用不到的 `start.flag` 由 Python 自己收回**：這個 `start.flag` 還在、內容仍是 `batch`（去掉 BOM 與空白後第一個字，不分大小寫）、而且修改時間就是寫入時那一個時，下列任一情況就把它刪掉：第 2 次已經有結果（成功、失敗或取消）；它已離開 `queue\`（被 Viewer 在同一批取走，或被人移走）；`stop.flag` 在（`batch_run.py stop` 當下就收回，`watch` 每一輪也會檢查）；Viewer 已不在（沒有心跳或 `pid` 結束）。state 沒記到 `start_flag_mtime_ns`（`null`：舊的 state，或寫完當下就被取走）時一律不刪：那時在的 `batch` 可能是 MIRAI 或別人寫的，只清掉記錄（`stop` 的 `start_flag_released` 也不列這批）。收回後清掉 `start_flag_job_id`，記 `start_flag_released_at` 與 `start_flag_release_reason`（`result`、`left_queue`、`stop_flag`、`viewer_gone`）；job 的 `auto_retry_start_flag` 留著當紀錄。內容是 `watch` 或別人另外寫的 `start.flag` 一律不動。
 - 寫 `start.flag` 失敗（例如被防毒軟體鎖住而丟出 `OSError`）只記一行 log：第 2 次照樣留在 `queue\`、state（含 `auto_retry_job_id`）照常存檔，下次開始批次時會錄到。
 - **不再重試（poisoned）**：`attempt` ≥ 2 的 job 又失敗（不含取消、不含下面「MSFS 回來」的四種分類）時標 `poisoned: true`，label 加進 state 的 `poisoned_labels`，從此不自動重錄；`summary` 加「第 N 次仍失敗，不再自動重錄」。使用者仍可回覆「重錄」。
@@ -163,7 +163,7 @@ ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `
 3. `done\<job_id>.result.json` 已經在：只把 `running\<job_id>.ini` 移到 `done\`。
 4. 讀 `viewer.heartbeat.json`（不存在、半寫、不是 JSON、`pid` 不是正整數或沒有 `state` 都算沒有心跳），用 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`＋`GetExitCodeProcess == STILL_ACTIVE` 看 `pid`（和 `state\*.lock` 相同；`ERROR_ACCESS_DENIED` 算還在，只有 `ERROR_INVALID_PARAMETER` 或已結束才算不在）。下列任一情況**連續一整個 `running_grace_seconds`** 就收尾（只讀到一次不算）：
    - 沒有有效心跳，或心跳的 `pid` 已經不在；
-   - 心跳 `state` 是 `idle`、`halted` 或 `standby`（Viewer 沒在錄任何一段）；
+   - 心跳 `state` 是 `idle`、`halted`、`standby` 或 `dialog`（Viewer 沒在錄任何一段；`dialog` 見下方「`viewer.heartbeat.json`」）；
    - 心跳 `state` 不是 `idle`／`halted`，但 `updated_at` 超過 `viewer_stale_seconds` 沒更新（Viewer 卡住）；
    - 心跳在錄另一段（`active_job_id` 不是這個 job；`starting`、`stopping` 這兩個過渡狀態不看這一條）；
    - 心跳是等待狀態（`waiting_msfs`、`paused_minimized`、`paused_locked`、`paused_menu`）而沒有 `active_job_id`：Viewer 錄到一半的工作都會退回 `queue\`，這時留在 `running\` 的不是它在錄的。等待本身可以持續到 2 小時，`queue\` 裡的工作不受看門狗影響。
@@ -197,6 +197,8 @@ ChasePlane 的熔斷仍以 take 的結構化旗標為準（`failed-*.json` 的 `
 
 Viewer 在批次狀態改變時（開始、開錄某段、段間冷卻、待命、等待／暫停、停止中、結束）與批次進行中約每 2 秒，以原子寫入更新 `batch\viewer.heartbeat.json`；批次結束、或這次跑過批次的視窗關閉時寫 `state: "idle"`（熔斷後是 `"halted"`；沒跑過批次的視窗關閉時不會覆寫別次留下的心跳）。沒有 `batch\` 資料夾時不會為了心跳去建立它。
 
+0.3.14f1 起，沒在跑批次（原本是 `idle`）而 Viewer 自己的對話框（`MessageBoxW`：確認、警告、錯誤，主視窗或取景微調面板上的；疊開的也算，用計數）開著時，心跳改寫 `state: "dialog"`：第一個對話框打開的當下寫一次，最後一個關掉的當下再寫回原本的狀態（`idle`）。對話框開著時 Viewer 不取用 `start.flag`，所以這時不能把它當成「閒著、會自己開始」。這次執行沒寫過心跳的視窗不會因為對話框去改別次留下的心跳；`halted` 不會被改成 `dialog`。批次進行中（含段間的 `cooldown`）對話框開著時批次照常進行（計時器照跑，會自己從 `queue\` 取下一段），心跳照實寫，不改成 `dialog`。由選單開始的批次結束時的「批次結束通知」是不擋住的獨立小視窗，不算對話框（見「告警」）。
+
 ```json
 {
   "schema": 1,
@@ -209,12 +211,12 @@ Viewer 在批次狀態改變時（開始、開錄某段、段間冷卻、待命�
 }
 ```
 
-- `state`：`idle`、`starting`、`recording`、`cooldown`、`stopping`，以及（Level 2 第二輪起）`standby`（Watch 待命，佇列空）、`waiting_msfs`、`paused_minimized`、`paused_locked`、`halted`（熔斷後，直到下一次開始批次），以及（0.3.14 起）`paused_menu`（MSFS 停在暫停／ESC 選單或主選單，等它交回鏡頭）。
+- `state`：`idle`、`starting`、`recording`、`cooldown`、`stopping`，以及（Level 2 第二輪起）`standby`（Watch 待命，佇列空）、`waiting_msfs`、`paused_minimized`、`paused_locked`、`halted`（熔斷後，直到下一次開始批次），以及（0.3.14 起）`paused_menu`（MSFS 停在暫停／ESC 選單或主選單，等它交回鏡頭），以及（0.3.14f1 起）`dialog`（沒在跑批次，但 Viewer 自己的對話框開著；見上）。
 - `active_job_id`：只在 `recording` 時有值，否則 `null`。
 - `batch_id`：目前或最後一段的批次；這次沒跑過批次時為 `null`。
 - `failure_kind`：等待／暫停中是在等什麼（`waiting_msfs` 為 `sim_quit` 或 `bridge_gone`，`paused_minimized` 為 `window_minimized`，`paused_locked` 為 `session_locked`，`paused_menu` 為 `game_controlled`）；其他時候是最後一段的失敗分類，或批次停下的原因；最後一段成功時為 `null`。
 - 判斷 Viewer 是否還活著：看 `pid` 是否仍在執行、`updated_at` 是否在幾秒內更新（批次中，包含 Watch 待命與等待中）。
-- `idle` 與 `halted` 時 `updated_at` 不會再更新（只在變成這兩個狀態時寫一次），這是正常的；這時請只看 `pid`。
+- `idle`、`halted` 與 `dialog` 時 `updated_at` 不會再更新（只在變成這些狀態時寫一次），這是正常的；這時請只看 `pid`。
 - Python 看門狗怎麼用心跳：見上方「Python 看門狗」。
 
 Viewer 在批次（含 Watch 待命）或錄影進行中會要求 Windows 不關螢幕、不睡眠（`SetThreadExecutionState`），結束、取消或關窗時還原。
@@ -224,7 +226,7 @@ Viewer 在批次（含 Watch 待命）或錄影進行中會要求 Windows 不關
 - `polaris-cam.exe --batch`：跑完 `queue\` 現有與執行中新增的工作就結束批次（視窗留著）。
 - `polaris-cam.exe --watch`：常駐等待（Watch）。佇列空了進 `standby`，每秒再看一次 `queue\`，之後寫入的 job 會自動接著錄；`stop.flag` 或再點一次選單才結束。兩個都帶時當成 `--watch`。
 - 視窗已經在跑（`Local\PolarisCam.Window` 已存在）時再用 `--batch`／`--watch` 啟動：新程序以 `WM_COPYDATA`（`dwData` `0x50434231` 批次、`0x50434232` Watch）通知原視窗，原視窗閒下來就開始，新程序結束（結束碼 0 已送達、2 找不到視窗、3 沒回應、4 沒接受）。不會把原視窗還原或拉到最前面。不帶參數啟動時仍和以前一樣叫出原視窗。原視窗正在跑一般批次時收到 `--watch`，那一批會改成 Watch 繼續。
-- `batch\start.flag`：Viewer 閒置（沒有批次、沒有錄影、沒有在記點、沒有自己的對話框開著）時每秒看一次。第一個非空白行（不分大小寫，可有 UTF-8 BOM）是 `watch` 就開 Watch，`batch`、空白或其他內容就跑一批。Viewer 讀完後先 `DeleteFileW`，刪成功才開始（不會重複觸發；寫入端還開著檔案時會等下一秒）。`stop.flag` 存在時不取用 `start.flag`（留著，等 stop.flag 刪掉才開始）。請用 `.tmp` 寫好再 rename 成 `start.flag`。
+- `batch\start.flag`：Viewer 閒置（沒有批次、沒有錄影、沒有在記點、沒有自己的對話框開著——0.3.14f1 起也包含取景微調面板上的對話框，這時心跳是 `dialog`）時每秒看一次。上一批的「批次結束通知」（0.3.14f1）不算對話框：開著時照常取用，開始時自動關掉它。第一個非空白行（不分大小寫，可有 UTF-8 BOM）是 `watch` 就開 Watch，`batch`、空白或其他內容就跑一批。Viewer 讀完後先 `DeleteFileW`，刪成功才開始（不會重複觸發；寫入端還開著檔案時會等下一秒）。`stop.flag` 存在時不取用 `start.flag`（留著，等 stop.flag 刪掉才開始）。請用 `.tmp` 寫好再 rename 成 `start.flag`。
 - **`start.flag` 一定要在 job 的 `.ini` 都寫進 `queue\` 之後才寫**：內容是 `batch` 而佇列是空的時候，旗標會被取用（刪掉），只留一行 log，不寫告警、不留任何狀態。
 - 系統選單「運動控制：常駐等待批次佇列（Watch）」：開始前確認一次，之後同上；跑的時候選單打勾，再點一次停止待命並取消正在錄的那段。一般批次（不論手動或 `--batch`）正在跑時點它，不跳對話框，直接把那一批改成 Watch（和 `WM_COPYDATA` 收到 `--watch` 相同）。
 - 手動批次或 Watch 的確認框開著時收到的 `--batch`／`--watch`（`WM_COPYDATA`）會在那一批開始時用掉：`--watch` 讓那一批直接變成 Watch，不會等它結束後自己再開一次。（確認框開著時不看 `start.flag`。）
@@ -271,7 +273,8 @@ Viewer 在需要人處理時寫一個告警檔（原子寫入；讀取端只讀 
 
 - 防洗版：同一種等待／暫停只寫一次，直到真的恢復（寫 `resumed`）、換成另一種、或同一種持續超過 30 分鐘才再寫。
 - `batch_id`／`job_id`：沒有時為 `null`；等待告警的 `job_id` 是正在等的那一件（還在 `queue\`）；錄影失敗後的等待也只在佇列裡確實有下一件時才寫，`job_id` 就是那一件。
-- 由手動「執行批次佇列（batch）」開始的批次結束時仍跳摘要視窗，不寫 `batch_stopped`；等待、恢復、熔斷的告警則一律寫。
+- 由手動「執行批次佇列（batch）」開始的批次結束時仍顯示摘要，不寫 `batch_stopped`；等待、恢復、熔斷的告警則一律寫。0.3.14f1 起摘要是深色的「批次結束通知」小視窗，不再是 `MessageBox`：不擋住 Viewer（`start.flag` 照常取用，心跳照常是 `idle`），按確定、Enter、Esc 或關閉只關通知；收到 `start.flag`、`--batch`／`--watch` 或從選單開始批次／Watch 時自動關掉。
+- `paused_menu` 告警（0.3.14f1）：Viewer 已經從 MSFS 拿到鏡頭、正在確認那 10 秒時不寫（12/19 第二次詢問在第 12 秒拿到鏡頭，第 20 秒仍寫了「請按繼續」，第 22 秒就恢復）；確認中被 MSFS 收回時，下一次檢查（已滿 20 秒）才補寫；確認通過就直接續錄，不寫 `paused_menu`。
 - **Viewer 從不刪除或搬移 alerts 檔**；處理過的告警由 Python 搬走或刪掉，否則資料夾會一直變大。
 - 檔名（`<yyyyMMdd-HHmmss>-<序號>`，本機時間）依字串排序就是時間順序；同一秒內以序號區分。
 - MSFS 主選單退避（見「等待與暫停」）只寫 log，不寫告警。
@@ -553,12 +556,12 @@ Level 2 第三輪起另有（舊檔沒有時當成 0／`false`／空）：批次
 }
 ```
 
-**重錄後自動開始（0.3.14）**：新 job 的 `.ini` 寫進 `queue\` 之後，`decide` 在下列條件**全部**成立時以 `.tmp`＋改名原子寫入 `batch\start.flag`（內容 `batch` 換行，`"batch\n"`），讓沒人在電腦前時從 Discord 回「重錄」也會開始錄：`stop.flag` 不存在；`start.flag` 不存在（不覆寫 Watch、Python 或人寫的）；`viewer.heartbeat.json` 在、`pid` 還在執行，`state` 是 `idle` 或 `cooldown`（`cooldown` 的 `updated_at` 在 60 秒內；和 Python 自動重錄的 `viewer_handing_off` 同一個判斷）。佇列裡**可以有其他工作**（Viewer 會一起錄）。這個 `start.flag` 不是 Python 自動重錄的：state 不記 `start_flag_job_id`／`start_flag_mtime_ns`，Python 的收回邏輯（只收回修改時間就是自己寫的那一個）永遠不會刪它。輸出多三欄：
+**重錄後自動開始（0.3.14）**：新 job 的 `.ini` 寫進 `queue\` 之後，`decide` 在下列條件**全部**成立時以 `.tmp`＋改名原子寫入 `batch\start.flag`（內容 `batch` 換行，`"batch\n"`），讓沒人在電腦前時從 Discord 回「重錄」也會開始錄：`stop.flag` 不存在；`start.flag` 不存在（不覆寫 Watch、Python 或人寫的）；`viewer.heartbeat.json` 在、`pid` 還在執行，`state` 是 `idle` 或 `cooldown`（`cooldown` 的 `updated_at` 在 60 秒內；和 Python 自動重錄的 `viewer_handing_off` 同一個判斷；`dialog` 不算，見下）。佇列裡**可以有其他工作**（Viewer 會一起錄）。這個 `start.flag` 不是 Python 自動重錄的：state 不記 `start_flag_job_id`／`start_flag_mtime_ns`，Python 的收回邏輯（只收回修改時間就是自己寫的那一個）永遠不會刪它。輸出多三欄：
 
 | 欄位 | 說明 |
 | --- | --- |
 | `auto_started` | `true`＝已寫 `start.flag` |
-| `auto_start_reason` | `started`；沒寫時：`stop_flag`（stop.flag 在）、`start_flag_exists`（start.flag 已經在，不再寫）、`viewer_busy`（Viewer 正在跑批次：`recording`、`starting`、`standby`、等待／暫停中——它會自己接著錄到；或已停下：`halted`、`stopping`；或重複判重錄時這段已不在 `queue\`）、`viewer_not_running`（沒有心跳、`pid` 不在，或 `cooldown` 心跳超過 60 秒沒更新）、`write_failed`（寫檔失敗，例如被鎖住） |
+| `auto_start_reason` | `started`；沒寫時：`stop_flag`（stop.flag 在）、`start_flag_exists`（start.flag 已經在，不再寫）、`viewer_busy`（Viewer 正在跑批次：`recording`、`starting`、`standby`、等待／暫停中——它會自己接著錄到；或已停下：`halted`、`stopping`；或 0.3.14f1 起 `dialog`：Viewer 自己的對話框開著，關掉前不取 `start.flag`，訊息是「已排入重錄，但目前 Polaris Cam 開著確認視窗，沒有自動開始；關掉視窗後可再觸發，或請回電腦按「執行批次佇列」。」，關掉後同一段再判一次「重錄」（`idempotent`）就會寫 `start.flag`；或重複判重錄時這段已不在 `queue\`）、`viewer_not_running`（沒有心跳、`pid` 不在，或 `cooldown` 心跳超過 60 秒沒更新）、`write_failed`（寫檔失敗，例如被鎖住） |
 | `auto_start_message` | 給人看的一句繁體中文，可直接回覆在 Discord，例如「已排入重錄，但 Polaris Cam Viewer 沒有在執行，沒有自動開始；開啟 Viewer 後按「開始批次」。」 |
 
 沒寫 `start.flag` 時新 job 一樣留在 `queue\`，下次開始批次時會錄到。

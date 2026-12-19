@@ -1504,6 +1504,16 @@ struct FramingPanel {
   bool filling = false;  // its controls are being set from code
   std::vector<motion::MarkedPoint> points;  // 載入已記的點's list, as it shows them
 } framing;
+// A batch's end (0.3.14f1, batch_notice_show): its summary in a window of its
+// own with the panel's look, owned by the main one and not modal, so that
+// tick() and batch\start.flag go on while it is open; a run that begins
+// closes it. Its client area's width and its one card, at 96 DPI.
+constexpr int NoticeWidth = 440;
+struct BatchNotice {
+  HWND window = nullptr;
+  RECT card{};
+} batch_notice;
+void batch_notice_close(const wchar_t* why);
 RECT scaled(const RECT& r) {
   return {px(r.left), px(r.top), px(r.right), px(r.bottom)};
 }
@@ -1521,14 +1531,19 @@ COLORREF surface_at(POINT point) {
         return look::Card;
   return look::Panel;
 }
-// The surface under a control: the main window's panel, or the framing panel's.
+// The surface under a control: the main window's panel, the framing panel's, or the batch notice's.
 COLORREF surface_of(HWND window) {
   RECT r{};
   GetWindowRect(window, &r);
   const HWND parent = GetParent(window);
   const bool framed = parent && parent == framing.window;
-  MapWindowPoints(nullptr, framed ? parent : app.main, reinterpret_cast<POINT*>(&r), 2);
+  const bool notice = parent && parent == batch_notice.window;
+  MapWindowPoints(nullptr, framed || notice ? parent : app.main, reinterpret_cast<POINT*>(&r), 2);
   const POINT middle{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+  if (notice) {
+    const RECT card = scaled(batch_notice.card);
+    return PtInRect(&card, middle) ? look::Card : look::Panel;
+  }
   return framed ? framing_surface_at(middle) : surface_at(middle);
 }
 // The status dot, left of the status text.
@@ -2554,6 +2569,28 @@ std::wstring motion_folder() {
     return {};
   return std::wstring(folder) + L"\\Polaris Cam\\motion";
 }
+// The window's own message boxes that are open now (motion::batch::ModalBoxes,
+// 0.3.14f1): while there is one, start.flag waits (batch_trigger_tick) and a
+// heartbeat that would say idle says dialog (boxes_beat).
+motion::batch::ModalBoxes modal_boxes;
+void boxes_beat();
+// Every MessageBoxW of the window's goes through one of these, nested ones too.
+struct ModalBox {
+  ModalBox() {
+    if (modal_boxes.open())
+      boxes_beat();
+  }
+  ~ModalBox() {
+    if (modal_boxes.close())
+      boxes_beat();
+  }
+  ModalBox(const ModalBox&) = delete;
+  ModalBox& operator=(const ModalBox&) = delete;
+};
+int modal_box(HWND owner, const std::wstring& text, const wchar_t* title, UINT type) {
+  const ModalBox box;
+  return MessageBoxW(owner, text.c_str(), title, type);
+}
 // A message box over the main window. The framing panel is owned by the main
 // window, not disabled with it: it waits too, disabled until the box is
 // answered, so that nothing is written from it that a take or a batch read
@@ -2564,7 +2601,7 @@ int main_box(const std::wstring& text, const wchar_t* title, UINT type) {
   const bool held = panel && IsWindowEnabled(panel);
   if (held)
     EnableWindow(panel, FALSE);
-  const int answer = MessageBoxW(app.main, text.c_str(), title, type);
+  const int answer = modal_box(app.main, text, title, type);
   if (held && IsWindow(panel))
     EnableWindow(panel, TRUE);
   return answer;
@@ -2572,7 +2609,7 @@ int main_box(const std::wstring& text, const wchar_t* title, UINT type) {
 // Shown over the main window, or over `owner` (the framing panel's own messages).
 void motion_message(const std::wstring& text, UINT icon = MB_ICONWARNING, HWND owner = nullptr) {
   if (owner && owner != app.main)
-    MessageBoxW(owner, text.c_str(), L"Polaris Cam 運動控制測試", MB_OK | icon);
+    modal_box(owner, text, L"Polaris Cam 運動控制測試", MB_OK | icon);
   else
     main_box(text, L"Polaris Cam 運動控制測試", MB_OK | icon);
 }
@@ -2831,8 +2868,10 @@ void session_changed(WPARAM change) {
          motion_batch.job.id.c_str());
   }
 }
-// batch\viewer.heartbeat.json: what the batch is doing now, from its state.
-motion::batch::ViewerState batch_viewer_state() {
+// batch\viewer.heartbeat.json: what the batch is doing now, from its state
+// (batch_run_state), and dialog instead of idle while a message box of the
+// window's own is open (motion::batch::boxed_state).
+motion::batch::ViewerState batch_run_state() {
   using motion::batch::ViewerState;
   if (!motion_batch.active || motion_batch.summary_posted)
     return motion_batch.halted ? ViewerState::halted : ViewerState::idle;
@@ -2848,6 +2887,16 @@ motion::batch::ViewerState batch_viewer_state() {
     return ViewerState::cooldown;
   return ViewerState::starting;
 }
+motion::batch::ViewerState batch_viewer_state() {
+  return motion::batch::boxed_state(batch_run_state(), modal_boxes.any());
+}
+// The heartbeat this window wrote last in this run and where, kept past
+// motion_batch = {} (a run the menu opened and dropped: no queue, answered
+// no), so that a message box can still say dialog in it (boxes_beat).
+struct BeatWritten {
+  motion::batch::BatchDirs dirs;  // empty: none written in this run
+  motion::batch::ViewerHeartbeat beat;
+} beat_written;
 void batch_beat(motion::batch::ViewerState state) {
   if (motion_batch.dirs.root.empty())
     return;
@@ -2872,12 +2921,50 @@ void batch_beat(motion::batch::ViewerState state) {
       said = GetTickCount64();
       note(L"motion batch: viewer.heartbeat.json not written: %ls", error.c_str());
     }
+  } else {
+    beat_written = {motion_batch.dirs, beat};
   }
   motion_batch.beat_at = GetTickCount64();
   motion_batch.beat_state = state;
 }
 void batch_beat() {
   batch_beat(batch_viewer_state());
+}
+// A message box of the window's own opened (the first) or closed (the last):
+// the heartbeat is said again at once, dialog or as it is now. Only a
+// heartbeat this window wrote in this run: its run's (motion_batch), or, once
+// that was dropped, the one it wrote last if that said idle (or dialog); a
+// halted one, or another run's (its pid gone), is left as it is.
+void boxes_beat() {
+  using motion::batch::ViewerState;
+  if (motion_batch.beat_at) {
+    const auto state = batch_viewer_state();
+    if (state != motion_batch.beat_state) {
+      batch_beat(state);
+      note(L"motion batch: viewer.heartbeat.json says %hs (%ls)", motion::batch::viewer_state_name(state),
+           modal_boxes.any() ? L"a message box is open" : L"the message box is closed");
+    }
+    return;
+  }
+  auto& last = beat_written;
+  if (last.dirs.root.empty() || (last.beat.state != ViewerState::idle && last.beat.state != ViewerState::dialog))
+    return;
+  const auto state = motion::batch::boxed_state(ViewerState::idle, modal_boxes.any());
+  if (state == last.beat.state)
+    return;
+  auto beat = last.beat;
+  beat.pid = GetCurrentProcessId();
+  beat.state = state;
+  beat.active_job_id.clear();
+  beat.updated_at = motion::batch::local_iso8601();
+  std::wstring error;
+  if (motion::batch::write_heartbeat(last.dirs, beat, error)) {
+    last.beat = beat;
+    note(L"motion batch: viewer.heartbeat.json says %hs (%ls)", motion::batch::viewer_state_name(state),
+         modal_boxes.any() ? L"a message box is open" : L"the message box is closed");
+  } else {
+    note(L"motion batch: viewer.heartbeat.json not written (%hs): %ls", motion::batch::viewer_state_name(state), error.c_str());
+  }
 }
 // batch\alerts\: what needs someone, one file each (motion::batch::write_alert).
 unsigned alert_seq = 0;
@@ -3028,7 +3115,9 @@ std::wstring batch_resumed_words(motion::batch::BatchWait was) {
 // The wait's alert, unless the same was said within AlertRepeatMs and has not ended.
 void batch_wait_alert(const std::wstring& job_id, std::uint64_t now) {
   const auto& wait = motion_batch.wait;
-  if (motion::batch::wait_alert_ready(wait, now) && motion_batch.gate.due(wait.state, now))
+  // paused_menu: not while the probe keeps MSFS's camera (0.3.14f1).
+  const bool holding = motion::batch::probe_holding(motion_batch.probe);
+  if (motion::batch::wait_alert_ready(wait, now, holding) && motion_batch.gate.due(wait.state, now))
     batch_alert(motion::batch::alert_kind_of(wait.state), motion::batch::wait_failure_kind(wait.state, wait.reason), job_id,
                 batch_wait_words(wait.state));
 }
@@ -3555,8 +3644,11 @@ void batch_menu_probe(std::uint64_t now) {
       note(L"motion batch: paused_menu: asking MSFS for its camera (probe %u)", probe.tries);
       return;
     case MenuProbeAction::keep:
-      if (given && now == probe.began_ms)
-        note(L"motion batch: paused_menu: MSFS gave its camera; kept %u s before the job", motion::batch::MenuStableMs / 1000);
+      // Once for each time it is given (two passes may share a millisecond):
+      // no paused_menu alert while it is kept (wait_alert_ready).
+      if (given && motion::batch::menu_probe_held_news(probe))
+        note(L"motion batch: paused_menu: MSFS gave its camera; kept %u s before the job, no paused_menu alert meanwhile",
+             motion::batch::MenuStableMs / 1000);
       if (now - motion_batch.probe_beat_ms >= motion::batch::MenuProbeBeatMs)
         batch_probe_write(true);
       return;
@@ -3788,6 +3880,8 @@ void batch_go(std::size_t queued) {
          motion::batch::launch_name(batch_pending));
   }
   batch_pending = motion::batch::Launch::none;
+  // The last batch's end notice, if it is still open: this run is what matters now.
+  batch_notice_close(L"another run begins");
   motion_batch.active = true;
   motion_batch.known_left = queued;
   note(L"motion batch: %ls, %u job(s) queued%ls", motion_batch.watch_mode ? L"Watch" : L"batch", static_cast<unsigned>(queued),
@@ -3831,6 +3925,7 @@ void motion_batch_command() {
     batch_stop_command();
     return;
   }
+  batch_notice_close(L"the batch menu");
   // 記下起點 / 記下終點 owns the motion link until it finishes. The mark state
   // is defined further down, so the check lives in motion_mark_busy.
   if (motion_mark_busy())
@@ -3910,6 +4005,7 @@ void motion_watch_command() {
     batch_request(motion::batch::Launch::watch, L"the Watch menu");
     return;
   }
+  batch_notice_close(L"the Watch menu");
   if (motion_mark_busy())
     return;
   if (motion_take.active()) {
@@ -3978,13 +4074,37 @@ void batch_launch(motion::batch::Launch launch, const wchar_t* from) {
 }
 // While nothing runs: a launch asked for, or batch\start.flag (looked at every
 // WaitPollMs, read only; the folder from motion_folder, which never writes
-// polaris-cam.ini). Not while a message box of the window's own is open (it
-// disables the window), nor while a batch's summary waits to be shown.
+// polaris-cam.ini). Not while a message box of the window's own is open (over
+// the main window or the framing panel: modal_boxes, and the heartbeat says
+// dialog then), nor while a batch's summary waits to be shown. The notice of
+// the last batch's end does not hold it (0.3.14f1): the run that begins closes it.
 void batch_trigger_tick(std::uint64_t now) {
-  if (motion_batch.active || motion_take.active() || motion_take.result_waiting() || motion_mark_busy())
+  motion::batch::StartGate gate;
+  gate.batch_running = motion_batch.active;
+  gate.take_running = motion_take.active() || motion_take.result_waiting();
+  gate.marking = motion_mark_busy();
+  gate.summary_pending = !motion_batch.summary.empty();
+  gate.window_disabled = !IsWindowEnabled(app.main);
+  gate.box_open = modal_boxes.any();
+  gate.notice_open = batch_notice.window != nullptr;
+  // A start.flag that waits for a box of the window's own: said once for each time a box is up.
+  static bool box_said = false;
+  static std::uint64_t box_looked = 0;
+  if (!gate.box_open)
+    box_said = false;
+  if (!motion::batch::start_may_begin(gate)) {
+    if (gate.box_open && !gate.batch_running && !box_said && now - box_looked >= motion::batch::WaitPollMs) {
+      box_looked = now;
+      const auto folder = motion_folder();
+      const DWORD attr = folder.empty() ? INVALID_FILE_ATTRIBUTES
+                                        : GetFileAttributesW(motion::batch::start_flag_path(motion::batch::batch_dirs(folder)).c_str());
+      if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        box_said = true;
+        note(L"motion batch: start.flag waits: a message box of the window's own is open; taken once it is closed");
+      }
+    }
     return;
-  if (!motion_batch.summary.empty() || !IsWindowEnabled(app.main))
-    return;
+  }
   if (batch_pending != motion::batch::Launch::none) {
     const auto launch = batch_pending;
     batch_pending = motion::batch::Launch::none;
@@ -4918,6 +5038,130 @@ void framing_open() {
   ShowWindow(window, SW_SHOWNORMAL);
   note(L"framing panel: opened");
 }
+// --- a batch's end, said without a message box (0.3.14f1) -----------------------------
+// MotionBatchDone showed a batch's summary in a message box: the window's
+// thread waited in it, and batch\start.flag with it (on 12/19 a 重錄 from MIRAI
+// at 12:32:04 was recorded only once OK was pressed at 12:32:14, though the
+// heartbeat said idle). The notice is a window of its own (BatchNotice): 確定,
+// Enter, Esc or its close box close only it, and a run that begins
+// (start.flag, --batch / --watch, the menu's batch or Watch) closes it.
+constexpr wchar_t NoticeClass[] = L"PolarisCamBatchNotice";
+void batch_notice_close(const wchar_t* why) {
+  if (!batch_notice.window)
+    return;
+  note(L"motion batch: the last batch's end notice is closed (%ls)", why);
+  DestroyWindow(batch_notice.window);  // WM_DESTROY forgets it
+}
+void batch_notice_show(const std::wstring& summary, bool warn) {
+  batch_notice_close(L"another batch's end");
+  // Its first line (運動控制批次結束。) as the title, the rest under it.
+  const auto cut = summary.find(L'\n');
+  const std::wstring head = summary.substr(0, cut);
+  const std::wstring body = cut == std::wstring::npos ? std::wstring() : summary.substr(cut + 1);
+  constexpr int TextLeft = 28, TextWidth = NoticeWidth - 2 * TextLeft, HeadTop = 28, HeadHeight = 24;
+  constexpr int BodyTop = HeadTop + HeadHeight + 6, ButtonWidth = 112, ButtonHeight = 30;
+  // The body's height at the card's width in the window's font, back at 96 DPI.
+  int body_height = 0;
+  if (!body.empty()) {
+    if (HDC dc = GetDC(nullptr)) {
+      const HGDIOBJ was = SelectObject(dc, app.font);
+      RECT r{0, 0, px(TextWidth), 0};
+      DrawTextW(dc, body.c_str(), -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+      SelectObject(dc, was);
+      ReleaseDC(nullptr, dc);
+      body_height = std::min(MulDiv(r.bottom - r.top, 96, static_cast<int>(app.dpi)) + 4, 420);
+    }
+  }
+  const int card_bottom = (body.empty() ? HeadTop + HeadHeight : BodyTop + body_height) + 18;
+  batch_notice.card = {12, 12, NoticeWidth - 12, card_bottom};
+  const int button_top = card_bottom + 14, client_height = button_top + ButtonHeight + 16;
+  const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+  RECT frame{0, 0, px(NoticeWidth), px(client_height)};
+  AdjustWindowRectExForDpi(&frame, style, FALSE, WS_EX_CONTROLPARENT, app.dpi);
+  const int width = frame.right - frame.left, height = frame.bottom - frame.top;
+  // Over the middle of the main window, inside its monitor's work area.
+  RECT main{};
+  GetWindowRect(app.main, &main);
+  int x = (main.left + main.right - width) / 2, y = (main.top + main.bottom - height) / 2;
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  if (GetMonitorInfoW(MonitorFromWindow(app.main, MONITOR_DEFAULTTONEAREST), &monitor)) {
+    x = std::clamp<int>(x, monitor.rcWork.left, std::max<int>(monitor.rcWork.left, monitor.rcWork.right - width));
+    y = std::clamp<int>(y, monitor.rcWork.top, std::max<int>(monitor.rcWork.top, monitor.rcWork.bottom - height));
+  }
+  HWND window = CreateWindowExW(WS_EX_CONTROLPARENT, NoticeClass, L"Polaris Cam 運動控制批次", style, x, y, width, height, app.main,
+                                nullptr, app.instance, nullptr);
+  if (!window) {
+    note(L"motion batch: the end notice was not made (%lu); its summary:", GetLastError());
+    note_lines(summary);
+    return;
+  }
+  batch_notice.window = window;
+  dark_frame(window);
+  make_in(window, L"STATIC", head.c_str(), SS_NOPREFIX | SS_ENDELLIPSIS, TextLeft, HeadTop, TextWidth, HeadHeight, -1, app.bold,
+          warn ? look::Warn : look::Ok);
+  if (!body.empty())
+    make_in(window, L"STATIC", body.c_str(), SS_NOPREFIX | SS_EDITCONTROL, TextLeft, BodyTop, TextWidth, body_height, -1, nullptr,
+            look::Text);
+  const wchar_t* hint = L"這個通知不會擋住批次：收到 start.flag 或開始新的批次時會自動關閉。";
+  make_in(window, L"STATIC", hint, SS_NOPREFIX, 16, button_top, NoticeWidth - 16 - 16 - ButtonWidth - 16, 34, -1, app.small, look::Faint);
+  make_in(window, L"BUTTON", L"確定", WS_TABSTOP | BS_DEFPUSHBUTTON, NoticeWidth - 16 - ButtonWidth, button_top, ButtonWidth,
+          ButtonHeight, IDOK);
+  ShowWindow(window, SW_SHOWNORMAL);  // activated, its 確定 has the keyboard (WM_ACTIVATE)
+  MessageBeep(warn ? MB_ICONWARNING : MB_ICONINFORMATION);
+  note(L"motion batch: its end is shown in a notice, not a message box (start.flag is taken meanwhile)");
+}
+LRESULT CALLBACK notice_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+  switch (message) {
+    case WM_COMMAND:
+      // 確定, Enter (IsDialogMessageW: IDOK) or Esc (IDCANCEL): the notice only, never the main window.
+      if (LOWORD(wparam) == IDOK || LOWORD(wparam) == IDCANCEL)
+        DestroyWindow(window);
+      return 0;
+    case WM_NOTIFY: {
+      const auto* header = reinterpret_cast<const NMHDR*>(lparam);
+      wchar_t type[16]{};
+      if (header->code == static_cast<UINT>(NM_CUSTOMDRAW) && GetClassNameW(header->hwndFrom, type, 16) &&
+          std::wcscmp(type, L"Button") == 0)
+        return draw_button(*reinterpret_cast<const NMCUSTOMDRAW*>(lparam));
+      return 0;
+    }
+    case WM_ERASEBKGND: {
+      HDC dc = reinterpret_cast<HDC>(wparam);
+      RECT client{};
+      GetClientRect(window, &client);
+      fill(dc, client, look::Panel);
+      surface(dc, scaled(batch_notice.card), px(CardRadius), look::Card, look::Border);
+      return 1;
+    }
+    case WM_CTLCOLORSTATIC: {
+      HDC dc = reinterpret_cast<HDC>(wparam);
+      const auto child = reinterpret_cast<HWND>(lparam);
+      const auto color = GetWindowLongPtrW(child, GWLP_USERDATA);
+      SetTextColor(dc, color ? static_cast<COLORREF>(color - 1) : look::Muted);
+      SetBkMode(dc, TRANSPARENT);
+      return reinterpret_cast<LRESULT>(surface_of(child) == look::Card ? app.card_brush : app.panel_brush);
+    }
+    case WM_ACTIVATE: {
+      const HWND ok = LOWORD(wparam) != WA_INACTIVE ? GetDlgItem(window, IDOK) : nullptr;
+      if (!ok)
+        return DefWindowProcW(window, message, wparam, lparam);
+      SetFocus(ok);
+      return 0;
+    }
+    case WM_CLOSE:
+      DestroyWindow(window);  // the notice only
+      return 0;
+    case WM_DESTROY:
+      if (batch_notice.window == window) {
+        batch_notice.window = nullptr;
+        note(L"motion batch: the end notice closed");
+      }
+      return 0;
+    default:
+      return DefWindowProcW(window, message, wparam, lparam);
+  }
+}
 // The system menu's 運動控制測試: a take, or, while one runs, its end.
 void motion_command() {
   if (motion_batch.active) {
@@ -5257,11 +5501,12 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       return 0;
     case MotionBatchDone:
       // Only a batch someone started from the menu (an unattended one has none).
+      // In a notice, not a message box (0.3.14f1): start.flag is taken while it is open.
       if (!motion_batch.summary.empty()) {
         const std::wstring summary = motion_batch.summary;
         const unsigned failed = motion_batch.fail_n;
         motion_batch.summary.clear();
-        motion_message(summary, failed ? MB_ICONWARNING : MB_ICONINFORMATION);
+        batch_notice_show(summary, failed != 0);
       }
       return 0;
     case WM_CLOSE:
@@ -5286,9 +5531,10 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
       session_watch_stop(window);
       // Only a window that has written the heartbeat in this run says idle
       // again (or halted, after a halt): one that ran no batch leaves another
-      // run's (and its failure_kind) as it is.
+      // run's (and its failure_kind) as it is. Not dialog: the window is going,
+      // whatever box of its own is still open.
       if (!motion_batch.active && motion_batch.beat_at)
-        batch_beat(batch_viewer_state());
+        batch_beat(batch_run_state());
       PostQuitMessage(0);
       return 0;
     default:
@@ -5459,6 +5705,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   type.lpszClassName = FramingClass;
   type.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
   RegisterClassExW(&type);
+  type.lpfnWndProc = notice_proc;
+  type.lpszClassName = NoticeClass;
+  RegisterClassExW(&type);
 
   app.main = CreateWindowExW(0, MainClass, AppTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1240, 820, nullptr,
                              nullptr, instance, nullptr);
@@ -5562,6 +5811,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         continue;
       // The framing panel's keys (Tab, Enter in a field) are its own.
       if (framing.window && IsDialogMessageW(framing.window, &message))
+        continue;
+      // The batch's end notice: Enter and Esc close it (and only it).
+      if (batch_notice.window && IsDialogMessageW(batch_notice.window, &message))
         continue;
       if (IsDialogMessageW(app.main, &message))
         continue;

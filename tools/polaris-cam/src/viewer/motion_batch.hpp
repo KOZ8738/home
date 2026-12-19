@@ -971,7 +971,8 @@ inline constexpr unsigned HeartbeatMs = 2000;
 // Between two jobs a batch can also be: in standby (a Watch run with an empty
 // queue), waiting for MSFS, paused while its window is minimised, Windows is
 // locked or MSFS stays at its pause/ESC menu; and, once it has stopped itself
-// (stop.flag written), halted.
+// (stop.flag written), halted. dialog (0.3.14f1): no batch runs, but a message
+// box of the window's own is open (boxed_state), so start.flag waits for it.
 enum class ViewerState {
   idle,
   starting,
@@ -984,6 +985,7 @@ enum class ViewerState {
   paused_locked,
   halted,
   paused_menu,
+  dialog,
 };
 inline const char* viewer_state_name(ViewerState state) noexcept {
   switch (state) {
@@ -1009,6 +1011,8 @@ inline const char* viewer_state_name(ViewerState state) noexcept {
       return "halted";
     case ViewerState::paused_menu:
       return "paused_menu";
+    case ViewerState::dialog:
+      return "dialog";
   }
   return "idle";
 }
@@ -1051,6 +1055,45 @@ inline bool write_heartbeat(const BatchDirs& dirs, const ViewerHeartbeat& beat, 
     return false;
   }
   return write_atomic(heartbeat_path(dirs), heartbeat_json(beat), error);
+}
+
+// --- 0.3.14f1: the window's own message boxes ----------------------------------------------
+// A message box (MessageBoxW: a question, a warning, a refusal) holds the
+// window's thread in its own loop until it is answered. The timer still runs
+// tick() there, so a batch that runs goes on, but nothing starts from outside
+// meanwhile (start.flag, --batch / --watch: StartGate), and a heartbeat that
+// would say idle says dialog, so that neither MIRAI's 重錄 nor Python's
+// automatic retry writes start.flag and says the window starts by itself (on
+// 12/19 a batch's summary box held a 重錄's start.flag for 10 s). cooldown
+// stays: its batch goes on under the box and takes a queued job by itself.
+// Counted, since a box can open while another is up (one from a message
+// tick() posted): the heartbeat is said again as the first one opens and as
+// the last one closes.
+struct ModalBoxes {
+  unsigned depth = 0;
+  // True for the first box: the heartbeat is said again (dialog).
+  bool open() noexcept { return depth++ == 0; }
+  // True as the last box closes: the heartbeat is said again, as it is then.
+  bool close() noexcept { return depth && --depth == 0; }
+  bool any() const noexcept { return depth != 0; }
+};
+inline ViewerState boxed_state(ViewerState state, bool box_open) noexcept {
+  return box_open && state == ViewerState::idle ? ViewerState::dialog : state;
+}
+// Whether batch\start.flag, or a launch asked for from outside, may start a run now.
+struct StartGate {
+  bool batch_running = false;    // a batch or Watch runs
+  bool take_running = false;     // a take from the menu, or its result not shown yet
+  bool marking = false;          // 記下… reads MSFS's camera
+  bool summary_pending = false;  // a batch's end not yet shown (posted, MotionBatchDone)
+  bool window_disabled = false;  // the main window is disabled (a box over it)
+  bool box_open = false;         // a message box of the window's own (ModalBoxes)
+  // The last batch's end notice, a window of its own and not modal: open or
+  // not, it never holds a start; it is closed as the run begins.
+  bool notice_open = false;
+};
+inline bool start_may_begin(const StartGate& gate) noexcept {
+  return !gate.batch_running && !gate.take_running && !gate.marking && !gate.summary_pending && !gate.window_disabled && !gate.box_open;
 }
 
 // --- Level 2, round 2: started from outside, waiting, halting, alerts ------------------
@@ -1607,8 +1650,9 @@ inline constexpr unsigned MenuProbeBeatMs = 100;     // the probe's request hear
 inline constexpr unsigned MenuAlertAfterMs = 20000;  // paused_menu said (alert) once it has lasted this long
 enum class MenuProbeAction { none, ask, keep, give_back, passed };
 struct MenuProbe {
-  bool asking = false;   // a session is open, the camera asked for
-  bool holding = false;  // and given since began_ms
+  bool asking = false;     // a session is open, the camera asked for
+  bool holding = false;    // and given since began_ms
+  bool held_said = false;  // this holding is in the log (menu_probe_held_news), 0.3.14f1
   std::uint64_t asked_ms = 0, began_ms = 0, next_ms = 0;
   unsigned tries = 0;
 };
@@ -1618,6 +1662,7 @@ inline MenuProbeAction menu_probe_step(MenuProbe& probe, bool given, std::uint64
       return MenuProbeAction::none;
     probe.asking = true;
     probe.holding = false;
+    probe.held_said = false;
     probe.asked_ms = probe.began_ms = now;
     ++probe.tries;
     return MenuProbeAction::ask;
@@ -1625,6 +1670,7 @@ inline MenuProbeAction menu_probe_step(MenuProbe& probe, bool given, std::uint64
   if (!probe.holding) {
     if (given) {
       probe.holding = true;
+      probe.held_said = false;
       probe.began_ms = now;
       return MenuProbeAction::keep;
     }
@@ -1639,6 +1685,19 @@ inline MenuProbeAction menu_probe_step(MenuProbe& probe, bool given, std::uint64
   probe.asking = probe.holding = false;
   probe.next_ms = std::max<std::uint64_t>(probe.asked_ms + MenuProbeEveryMs, now + MenuProbeRestMs);
   return MenuProbeAction::give_back;
+}
+// MSFS has given its camera and the probe keeps it (MenuStableMs to pass), 0.3.14f1.
+inline bool probe_holding(const MenuProbe& probe) noexcept {
+  return probe.asking && probe.holding;
+}
+// True once for each holding: its one line in the log. Two passes in one tick
+// of the clock (GetTickCount64 moves in steps of about 16 ms) both saw
+// now == began_ms and wrote it twice on 12/19.
+inline bool menu_probe_held_news(MenuProbe& probe) noexcept {
+  if (!probe_holding(probe) || probe.held_said)
+    return false;
+  probe.held_said = true;
+  return true;
 }
 
 // How a batch ended, for its batch_stopped alert.
@@ -1808,7 +1867,10 @@ inline HaltWritten write_halt(const BatchDirs& dirs, BatchStop stop, AlertEvent 
 // A wait or pause is said once: again only after it is really over (resumed),
 // when it becomes another, or after AlertRepeatMs of the same. paused_menu is
 // said only once it has lasted MenuAlertAfterMs (wait_alert_ready): MSFS's
-// menu after an unlock is often gone by the first probe.
+// menu after an unlock is often gone by the first probe. Nor while the probe
+// keeps MSFS's camera (0.3.14f1): on 12/19 the second probe was given it at
+// 12 s, paused_menu was said at 20 s (請按「繼續」) and resumed 2 s later. Taken
+// back before MenuStableMs, it is said at the next look past MenuAlertAfterMs.
 inline constexpr std::uint64_t AlertRepeatMs = 30ULL * 60 * 1000;
 struct AlertGate {
   BatchWait said = BatchWait::none;
@@ -1829,7 +1891,12 @@ struct AlertGate {
     return was;
   }
 };
-inline bool wait_alert_ready(const Waiting& wait, std::uint64_t now) noexcept {
-  return wait.state != BatchWait::paused_menu || now - wait.since >= MenuAlertAfterMs;
+// menu_holding: probe_holding of the window's MenuProbe.
+inline bool wait_alert_ready(const Waiting& wait, std::uint64_t now, bool menu_holding) noexcept {
+  if (wait.state != BatchWait::paused_menu)
+    return true;
+  if (menu_holding || wait.menu_passed)
+    return false;
+  return now - wait.since >= MenuAlertAfterMs;
 }
 }  // namespace polaris_cam::motion::batch

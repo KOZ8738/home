@@ -157,7 +157,11 @@ PYTHON_BREAKER_REASON = "python_circuit_breaker"
 # The Viewer's batch\viewer.heartbeat.json, and what the Python watchdog does
 # with a job the Viewer left in running\.
 HEARTBEAT_NAME = "viewer.heartbeat.json"
-VIEWER_IDLE_STATES = frozenset({"idle", "halted", "standby"})
+# No batch runs, but a message box of the Viewer's own is open (0.3.14f1): it
+# takes no start.flag until the box is closed, so it is handed nothing
+# (viewer_handing_off), and no job in running\ is its.
+VIEWER_DIALOG_STATE = "dialog"
+VIEWER_IDLE_STATES = frozenset({"idle", "halted", "standby", VIEWER_DIALOG_STATE})
 # Between two states for a moment: only a stale heartbeat or the job's own
 # timeout counts then.
 VIEWER_SETTLING_STATES = frozenset({"starting", "stopping"})
@@ -1097,7 +1101,8 @@ def viewer_handing_off(dirs: dict[str, Path], *, stale_seconds: float = 60.0, no
     """``idle`` or ``cooldown`` when a live Viewer says so (cooldown with a
     heartbeat no older than stale_seconds; idle is written once and never
     updated, so its pid is enough); None for any other state (recording,
-    standby, waiting, paused, halted, starting, stopping), no heartbeat, or a
+    standby, waiting, paused, halted, starting, stopping, and dialog: a
+    message box of the Viewer's own is open, 0.3.14f1), no heartbeat, or a
     pid that is gone."""
     heartbeat = read_heartbeat(dirs)
     if heartbeat is None:
@@ -1854,7 +1859,7 @@ def iso_epoch(text) -> float | None:
 
 def viewer_not_on_job(heartbeat: dict | None, alive: bool, job_id: str, now: float, stale_seconds: float) -> str | None:
     """Why the Viewer is not recording job_id (None when it may be):
-    no heartbeat or its pid is gone; it says idle / halted / standby; its
+    no heartbeat or its pid is gone; it says idle / halted / standby / dialog; its
     heartbeat stopped (not idle or halted, updated_at older than
     stale_seconds); or it is busy with something else."""
     if heartbeat is None:

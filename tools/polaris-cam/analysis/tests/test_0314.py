@@ -255,6 +255,7 @@ class MiraiAutoStartTest(unittest.TestCase):
             ("viewer_busy", lambda: _heartbeat(self.motion, state="paused_menu", kind="game_controlled"), True),
             ("viewer_busy", lambda: _heartbeat(self.motion, state="halted"), True),
             ("viewer_busy", lambda: _heartbeat(self.motion, state="standby"), True),
+            ("viewer_busy", lambda: _heartbeat(self.motion, state="dialog"), True),  # 0.3.14f1: a message box is open
             ("viewer_not_running", lambda: (self.batch / "viewer.heartbeat.json").unlink(missing_ok=True), True),
             ("viewer_not_running", lambda: _heartbeat(self.motion, state="idle"), False),
             ("viewer_not_running", lambda: _heartbeat(self.motion, state="cooldown", updated=time.time() - 120), True),
@@ -348,6 +349,64 @@ class MiraiAutoStartTest(unittest.TestCase):
         after = load_state(dirs, "rr")
         self.assertIsNone(after["start_flag_job_id"])
         self.assertEqual(after["start_flag_release_reason"], "left_queue")
+
+
+class ViewerDialogTest(unittest.TestCase):
+    """0.3.14f1: no batch runs but a message box of the Viewer's own is open
+    (heartbeat ``dialog``; on 12/19 the batch's summary box held a 重錄's
+    start.flag for 10 s). The Viewer takes no start.flag until the box is
+    closed, so neither MIRAI's 重錄 nor Python's automatic retry writes one,
+    and the reason is one HOMEAI already knows (viewer_busy)."""
+
+    setUp = MiraiAutoStartTest.setUp
+    tearDown = MiraiAutoStartTest.tearDown
+    rerecord = MiraiAutoStartTest.rerecord
+    decision = MiraiAutoStartTest.decision
+    assert_fields = MiraiAutoStartTest.assert_fields
+
+    def test_a_viewer_with_a_box_open_is_not_handed_anything(self):
+        dirs = batch_dirs(self.motion)
+        _heartbeat(self.motion, state="dialog")
+        with patch.object(lock_mod, "_pid_alive", return_value=True):
+            self.assertIsNone(batch_mod.viewer_handing_off(dirs))
+            queued = self.batch / "queue" / "rr-001-01-a-a2.ini"
+            queued.write_text("[job]\nid=rr-001-01-a-a2\n", encoding="utf-8")  # Python's own retry, the only job queued
+            self.assertFalse(request_viewer_batch(dirs, "rr-001-01-a-a2"))
+            self.assertFalse(self.start.exists())
+            # The box closed: idle again, and the retry is handed over as before.
+            _heartbeat(self.motion, state="idle")
+            self.assertEqual(batch_mod.viewer_handing_off(dirs), "idle")
+            self.assertTrue(request_viewer_batch(dirs, "rr-001-01-a-a2"))
+        self.assertTrue(self.start.exists())
+
+    def test_mirai_says_close_the_box_and_starts_once_it_is_closed(self):
+        _heartbeat(self.motion, state="dialog", updated=time.time() - 3600)  # written once as the box opened
+        first = self.rerecord()
+        self.assert_fields(first, False, "viewer_busy")
+        self.assertEqual(AUTO_START_REASONS, ("started", "stop_flag", "start_flag_exists", "viewer_busy", "viewer_not_running", "write_failed"))
+        message = first["auto_start_message"]
+        self.assertIn("開著確認視窗", message)
+        self.assertIn("關掉視窗後可再觸發", message)
+        self.assertIn("執行批次佇列", message)
+        self.assertFalse(self.start.exists())
+        self.assertIn("%s.ini" % first["new_job_id"], _queue(self.motion))
+        self.assertEqual((self.decision()["auto_started"], self.decision()["auto_start_reason"]), (False, "viewer_busy"))
+        # The box closed (idle): the same 重錄 again starts it.
+        _heartbeat(self.motion, state="idle")
+        again = self.rerecord()
+        self.assertTrue(again["idempotent"])
+        self.assertEqual(again["new_job_id"], first["new_job_id"])
+        self.assert_fields(again, True, "started")
+        self.assertEqual(self.start.read_bytes(), b"batch\n")
+
+    def test_no_job_in_running_is_the_viewer_s_while_its_box_is_open(self):
+        t0 = time.time()
+        heartbeat = {"pid": 4242, "state": "dialog", "active_job_id": None, "updated_at": _iso(t0 - 600)}
+        why = viewer_not_on_job(heartbeat, True, self.jobs[0], t0, 60.0)
+        self.assertIn("dialog", why)
+        self.assertNotIn("沒有更新", why)  # not a stuck Viewer: its heartbeat is written once, as the box opens
+        self.assertIn("dialog", batch_mod.VIEWER_IDLE_STATES)
+        self.assertNotIn("dialog", batch_mod.VIEWER_HANDOFF_STATES)
 
 
 if __name__ == "__main__":

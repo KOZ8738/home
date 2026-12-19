@@ -11,6 +11,7 @@ from pathlib import Path
 from . import lock as lock_mod
 from .atomic import atomic_write_json, atomic_write_text, now_iso, read_json_object
 from .batch import (
+    VIEWER_DIALOG_STATE,
     BatchError,
     assert_ini_text,
     assert_safe_id,
@@ -563,7 +564,9 @@ def _decision_payload(
 # cooldown (viewer_handing_off), so a 重錄 from Discord records with no one at
 # the PC. Other jobs may be queued: the batch it starts takes them too. Not
 # Python's own retry flag: neither start_flag_job_id nor its mtime is kept, so
-# _release_own_start_flag never takes this file back.
+# _release_own_start_flag never takes this file back. A Viewer with a message
+# box of its own open (heartbeat dialog, 0.3.14f1) takes no start.flag until it
+# is closed: viewer_busy, with what to do.
 MIRAI_START_FLAG_TEXT = "batch\n"
 AUTO_START_REASONS = ("started", "stop_flag", "start_flag_exists", "viewer_busy", "viewer_not_running", "write_failed")
 VIEWER_STOPPED_STATES = frozenset({"halted", "stopping"})
@@ -594,6 +597,12 @@ def auto_start_rerecord(dirs: dict, new_job_id: str, *, stale_seconds: float = 6
         if state == "cooldown":
             return _auto_start(
                 False, "viewer_not_running", "已排入重錄，但 Viewer 的心跳超過 %d 秒沒有更新，沒有自動開始；確認 Viewer 還有回應後按「開始批次」。" % int(stale_seconds)
+            )
+        if state == VIEWER_DIALOG_STATE:
+            return _auto_start(
+                False,
+                "viewer_busy",
+                "已排入重錄，但目前 Polaris Cam 開著確認視窗，沒有自動開始；關掉視窗後可再觸發，或請回電腦按「執行批次佇列」。",
             )
         if state in VIEWER_STOPPED_STATES:
             return _auto_start(False, "viewer_busy", "已排入重錄，但 Viewer 的批次已停下（%s），沒有自動開始；請在 Viewer 按「開始批次」。" % state)

@@ -13,16 +13,18 @@
 #   blender --background --python polaris_cam_motion_import.py -- take.json --save take.blend
 #   blender --background take.blend --python polaris_cam_a350_holdout.py --
 #       [--aircraft <...\SimObjects\Airplanes\A350>] [--preset A350-1000_Default_Cabin] [--lod 0]
-#       [--mode holdout|ghost|wire] [--chocks] [--save out.blend]
+#       [--mode holdout|ghost|wire] [--chocks] [--pose ANIMATION=KEY|N%] [--save out.blend]
 # Or both in one go, with --take take.json (it runs the motion import first).
 # In Blender: Scripting > Open this file > Run Script adds the stand-in to the
-# open scene with the defaults below.
+# open scene with the defaults below. Run again, it replaces the one it made.
+# Whatever may put the stand-in off the take's aircraft is printed as WARNING:.
 #
 # What it reads, and nothing else (all of it read-only):
 # - the preset's config\attached_objects.cfg, and each attachment's own
 #   config\attached_objects.cfg, for which part hangs on which node of which;
 # - each part's model .xml for its LOD00 .gltf, and the .gltf and its .bin;
-# - flight_model.cfg's reference_datum_position (common, then the preset's).
+# - flight_model.cfg (common's, then the preset's over it): the reference datum,
+#   the gear's contact points and static_cg_height.
 #
 # The glTF files are MSFS's own flavour (3ds Max, Babylon exporter, ASOBO_*
 # extensions): Blender's importer refuses them as they are (MSFT_texture_dds
@@ -38,11 +40,17 @@
 #
 # Axes. glTF is Y up and right-handed; MSFS's models face +Z, so +X is the
 # aircraft's left. The motion import's reference point has X right, Y forward,
-# Z up. So a model point (x, y, z) is (-x, z, y) from the reference point, plus
-# the datum: MSFS's reference point (where SimConnect says the aircraft is, and
-# what the camera API's aircraft-relative places start from) is the model's
-# origin, and flight_model.cfg's reference_datum_position is where the datum is
-# from it (feet: forward, right, up). The A350's is 0, 0, 0.
+# Z up. So a model point (x, y, z) is (-x, z, y) from the model's origin.
+# The datum. flight_model.cfg's reference_datum_position is where the datum is
+# from the model's origin (feet: forward, right, up), and this script takes
+# MSFS's reference point (where SimConnect says the aircraft is, and what the
+# camera API's aircraft-relative places start from) to be the datum: a model
+# point is (-x, z, y) minus the datum from the reference point (datum_matrix()).
+# The A350's datum is 0, 0, 0 (common's flight_model.cfg; the preset's line is
+# commented out), so there the reference point is the model's origin and the
+# sign does not matter. Whether a datum that is not 0 is taken off (as here) or
+# added has not been checked against MSFS with such an aircraft: build_holdout()
+# warns when it is not 0.
 
 import base64
 import copy
@@ -102,10 +110,25 @@ SKIP_NODES = (
 )
 CHOCKS = re.compile(r"GSE_CHOCK", re.I)
 # The animations that make the aircraft stand parked; everything else keeps the
-# pose its nodes are exported in.
+# pose its nodes are exported in (for the A350-1000 every door and hatch: closed;
+# the ailerons and the wings' flex: neutral), unless PARKED_POSES or --pose names it.
 GEAR_ANIMATIONS = {"gear_0": "nose", "gear_1": "left", "gear_2": "right"}
+# The gear doors, closed (key 0). The A350's are each a 10-key clip, 0 closed, its end open; MSFS
+# sets them from the iniBuilds systems' L:INI_GEAR<N>_DOOR_RATIO (x 100), which a take does not
+# record (closed, parked, in take-20261219-142307).
 DOOR_ANIMATIONS = ("gear_0_doors", "gear_1_doors", "gear_2_doors")
 STEERING_ANIMATION = "gear_0_steering"
+# The A350's animations that MSFS never draws as they are exported (as a share of each clip: MSFS
+# reads a behaviour's code over the animation's Length, see animation_pose()):
+# - the air conditioning packs' ram air outlet flaps (belly, either side, 1.3 m behind the reference
+#   point): code (L:INI_OUTFLOW_VALVE) + 2 of 3, open on the ground, the outflow valve open (they
+#   hang 0.3 m under the belly beside the nose gear, seen from behind the main gear, all through
+#   take-20261219-142307; exported closed); their ram air inlet flaps, the same valve's (code of 2):
+#   half way;
+# - the elevators and the rudder: code 50 x deflection + 50 of 100, the middle of each clip
+#   (exported at one end: the rudder's trailing edge 0.73 m, the elevators' 0.46 m off neutral).
+PARKED_POSES = {"pack_outlet_l": "100%", "pack_outlet_r": "100%", "pack_inlet_l": "50%", "pack_inlet_r": "50%",
+                "elevator_left": "50%", "elevator_right": "50%", "rudder": "50%"}
 
 
 # --- MSFS package files ---------------------------------------------------------------------
@@ -247,7 +270,10 @@ def resolve_exterior(aircraft_dir, preset, lod=0):
     exterior = cfg_value(read_cfg(find_path(model_dir, "model.cfg")), "models", "exterior")
     if not exterior:
         raise ValueError("no [models] exterior in " + model_dir)
-    models = lod_models(find_path(model_dir, exterior))
+    exterior_xml = find_path(model_dir, exterior)
+    models = lod_models(exterior_xml)
+    if not models:
+        raise ValueError("the exterior model %s (model.cfg's [models] exterior) names no model file: no <LODS>/<LOD ModelFile=...>" % exterior_xml)
     root = Part("exterior", models[min(lod, len(models) - 1)], source=find_path(model_dir, "model.cfg"))
     parts, skipped = [root], []
 
@@ -282,38 +308,81 @@ def resolve_exterior(aircraft_dir, preset, lod=0):
     return parts, skipped
 
 
-def reference_datum(aircraft_dir, preset):
-    """flight_model.cfg's reference_datum_position in feet (forward, right, up): common's, then the preset's."""
-    sections = []
+def flight_model_sections(aircraft_dir, preset):
+    """flight_model.cfg's sections: common's, then the preset's (a later value overrides an earlier
+    one, as in MSFS). Also returns the files read, in that order ([] when there is neither)."""
+    sections, read = [], []
     for folder in (find_path(aircraft_dir, "common", "config"), find_path(find_preset(aircraft_dir, preset), "config")):
         path = os.path.join(folder, "flight_model.cfg")
         if os.path.isfile(path):
             sections += read_cfg(path)
+            read.append(path)
+    return sections, read
+
+
+def reference_datum(aircraft_dir, preset):
+    """flight_model.cfg's reference_datum_position in feet (forward, right, up): common's, then the preset's."""
+    sections, _ = flight_model_sections(aircraft_dir, preset)
     value = cfg_value(sections, "WEIGHT_AND_BALANCE", "reference_datum_position", "0,0,0")
     numbers = [float(v) for v in value.split(",")[:3]]
     return tuple(numbers + [0.0] * (3 - len(numbers)))
 
 
+def static_cg_height(aircraft_dir, preset):
+    """flight_model.cfg's [CONTACT_POINTS] static_cg_height in feet (the preset's, else common's),
+    or None when neither file has one."""
+    sections, _ = flight_model_sections(aircraft_dir, preset)
+    value = cfg_value(sections, "CONTACT_POINTS", "static_cg_height")
+    try:
+        return float(value) if value not in (None, "") else None
+    except ValueError:
+        return None
+
+
+GEAR_SIDES = ("nose", "left", "right")
+
+
 def contact_points(aircraft_dir, preset):
-    """flight_model.cfg's gear contact points (class 1): name -> dict in feet."""
-    path = os.path.join(find_path(find_preset(aircraft_dir, preset), "config"), "flight_model.cfg")
+    """flight_model.cfg's gear contact points (class 1, wheels): label -> dict in feet, common's
+    points first, the preset's over them (point.N by point.N). The label is the point's Name:"..."
+    (MSFS 2024's form) or, without one, its key (point.N, the older form).
+    Each gear MSFS animates (GEAR_ANIMATIONS) gets a "role": nose, left or right. By the name when
+    it says so (Nose..., Left..., Right...), else by where the point is among the wheels no name
+    has claimed: nose the most forward one, left and right the outermost of the others on each
+    side (a centre gear, on neither side, is none of them)."""
+    sections, _ = flight_model_sections(aircraft_dir, preset)
+    merged = {}
+    for name, values in sections:
+        if name == "CONTACT_POINTS":
+            merged.update((k, v) for k, v in values.items() if k.startswith("point."))
     points = {}
-    if not os.path.isfile(path):
-        return points
-    for name, values in read_cfg(path):
-        if name != "CONTACT_POINTS":
+    for key in sorted(merged, key=lambda k: (len(k), k)):
+        value = merged[key]
+        label = re.search(r'Name:\s*"?([^"#]+)"?', value)
+        fields = (value.split("#Properties:")[-1] if "#Properties:" in value else value).split(",")
+        try:
+            numbers = [float(v) for v in fields[:10]]
+        except ValueError:
             continue
-        for key, value in values.items():
-            if not key.startswith("point."):
-                continue
-            label = re.search(r'Name:\s*"?([^"#]+)"?', value)
-            fields = value.split("#Properties:")[-1] if "#Properties:" in value else value
-            numbers = [float(v) for v in re.split(r"\s*,\s*", fields.strip()) if re.match(r"^-?[\d.]+$", v.strip())]
-            if len(numbers) >= 10 and int(numbers[0]) == 1:
-                points[label.group(1).strip() if label else key] = {
-                    "forward": numbers[1], "right": numbers[2], "up": numbers[3], "wheel_radius": numbers[6],
-                    "static_compression": numbers[8], "max_static_ratio": numbers[9],
-                }
+        if len(numbers) == 10 and int(numbers[0]) == 1:
+            points[label.group(1).strip() if label else key] = {
+                "key": key, "forward": numbers[1], "right": numbers[2], "up": numbers[3], "wheel_radius": numbers[6],
+                "static_compression": numbers[8], "max_static_ratio": numbers[9],
+            }
+    for side in GEAR_SIDES:  # by name first
+        named = [p for label, p in points.items() if label != p["key"] and side in label.lower() and "role" not in p]
+        if named:
+            named[0]["role"] = side
+    roles = {p["role"] for p in points.values() if "role" in p}
+    free = [p for p in points.values() if "role" not in p]
+    if "nose" not in roles and free:
+        nose = max(free, key=lambda p: p["forward"])
+        nose["role"] = "nose"
+        free.remove(nose)
+    if "left" not in roles and any(p["right"] < 0 for p in free):
+        min((p for p in free if p["right"] < 0), key=lambda p: p["right"])["role"] = "left"
+    if "right" not in roles and any(p["right"] > 0 for p in free):
+        max((p for p in free if p["right"] > 0), key=lambda p: p["right"])["role"] = "right"
     return points
 
 
@@ -324,27 +393,46 @@ WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MA
 
 
 class Gltf:
-    """A .gltf's JSON and its first buffer, read-only (the .bin is mapped, never copied)."""
+    """A .gltf's JSON and its buffers, read-only (a .bin is mapped, never copied; a data: URI's
+    bytes are decoded)."""
 
     def __init__(self, path):
         self.path = os.path.abspath(path)
         with open(self.path, encoding="utf-8") as f:
             self.json = json.load(f)
-        self._bin = None
-        self._file = None
+        self._buffers = {}  # buffer index: (open file or None, mmap or bytes)
 
-    @property
-    def bin_path(self):
+    def buffer_uri(self, index=0):
         buffers = self.json.get("buffers") or []
-        if not buffers or "uri" not in buffers[0]:
-            return None
-        return os.path.join(os.path.dirname(self.path), urllib.parse.unquote(buffers[0]["uri"]))
+        if not 0 <= index < len(buffers):
+            raise ValueError("%s: no buffer %d (it has %d)" % (self.path, index, len(buffers)))
+        uri = buffers[index].get("uri")
+        if not uri:
+            raise ValueError("%s: buffer %d has no uri (a .glb's own binary chunk, or none at all): only a .gltf "
+                             "whose buffers are files or data: URIs is read" % (self.path, index))
+        return uri
 
-    def data(self):
-        if self._bin is None:
-            self._file = open(self.bin_path, "rb")
-            self._bin = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
-        return self._bin
+    def buffer_path(self, index=0):
+        """Buffer index's file (absolute), or None when its uri is a data: URI (its bytes are in the .gltf)."""
+        uri = self.buffer_uri(index)
+        if uri.startswith("data:"):
+            return None
+        return os.path.normpath(os.path.join(os.path.dirname(self.path), urllib.parse.unquote(uri)))
+
+    def data(self, index=0):
+        """Buffer index's bytes (mapped)."""
+        if index not in self._buffers:
+            path = self.buffer_path(index)
+            if path is None:
+                self._buffers[index] = (None, base64.b64decode(self.buffer_uri(index).split(",", 1)[1]))
+            else:
+                f = open(path, "rb")
+                try:
+                    self._buffers[index] = (f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ))
+                except BaseException:
+                    f.close()
+                    raise
+        return self._buffers[index][1]
 
     def rest_world(self):
         """Every node's 4x4 (rows) in the model, unposed (cached)."""
@@ -353,10 +441,11 @@ class Gltf:
         return self._rest
 
     def close(self):
-        if self._bin is not None:
-            self._bin.close()
-            self._file.close()
-            self._bin = self._file = None
+        for f, data in self._buffers.values():
+            if f is not None:
+                data.close()
+                f.close()
+        self._buffers = {}
 
     def accessor(self, index):
         """An accessor's elements as tuples (small ones: animation keys)."""
@@ -366,23 +455,29 @@ class Gltf:
         size = struct.calcsize(fmt)
         stride = view.get("byteStride") or size
         start = view.get("byteOffset", 0) + a.get("byteOffset", 0)
-        data = self.data()
+        data = self.data(view.get("buffer", 0))
         out = [struct.unpack_from(fmt, data, start + i * stride) for i in range(a["count"])]
         if a.get("normalized") and a["componentType"] != 5126:
             top = float((1 << (8 * struct.calcsize(COMPONENTS[a["componentType"]]) - (1 if COMPONENTS[a["componentType"]].islower() else 0))) - 1)
             out = [tuple(max(v / top, -1.0) for v in row) for row in out]
         return out
 
-    def array(self, index):
-        """An accessor's elements as a numpy array (count x width), float64."""
+    def array(self, index, first=0, count=None):
+        """An accessor's elements first .. first + count (all of them by default) as a numpy array
+        (count x width), float64. Only those are read and converted: the primitives that share one
+        large accessor (primitive_range()) each read their own slice of it."""
         a = self.json["accessors"][index]
+        count = a["count"] - first if count is None else count
+        if first < 0 or count < 0 or first + count > a["count"]:
+            raise ValueError("%s: accessor %d has %d elements, not %d from %d" % (self.path, index, a["count"], count, first))
         view = self.json["bufferViews"][a["bufferView"]]
         dtype = np.dtype("<" + COMPONENTS[a["componentType"]])
         width = WIDTH[a["type"]]
         stride = view.get("byteStride") or dtype.itemsize * width
-        start = view.get("byteOffset", 0) + a.get("byteOffset", 0)
-        raw = np.ndarray((a["count"], width), dtype, buffer=self.data(), offset=start, strides=(stride, dtype.itemsize))
+        start = view.get("byteOffset", 0) + a.get("byteOffset", 0) + first * stride
+        raw = np.ndarray((count, width), dtype, buffer=self.data(view.get("buffer", 0)), offset=start, strides=(stride, dtype.itemsize))
         out = raw.astype(np.float64)
+        del raw  # no view left on the mapped file: close() can unmap it
         if a.get("normalized") and a["componentType"] != 5126:
             out /= float(np.iinfo(dtype).max)
         return out
@@ -396,29 +491,45 @@ class Gltf:
 # then ends 8 m ahead of the wing, an engine's nacelle is torn. Everything here reads a primitive
 # through its slice, and prepare_gltf() gives Blender each slice as accessors of its own.
 
-def primitive_range(gltf_json, primitive):
-    """(first vertex, vertex count, first index, index count) of a primitive in its accessors: its
-    ASOBO_primitive slice, or the whole accessors (also when the slice does not fit in them)."""
+def primitive_slice(gltf_json, primitive):
+    """((first vertex, vertex count, first index, index count), problem) of a primitive in its
+    accessors: its ASOBO_primitive slice, problem None; or the whole accessors, glTF's own reading,
+    problem None when it has no slice and, when its slice does not fit in them, what is wrong with
+    it (prepare_gltf() counts those; build_holdout() warns: such a primitive may well be drawn wrong)."""
     accessors = gltf_json["accessors"]
     vertices = accessors[primitive["attributes"]["POSITION"]]["count"]
     indices = accessors[primitive["indices"]]["count"] if "indices" in primitive else vertices
+    whole = (0, vertices, 0, indices)
     asobo = (primitive.get("extras") or {}).get("ASOBO_primitive") or {}
+    if not asobo:
+        return whole, None
     try:
         base = int(asobo.get("BaseVertexIndex", 0))
         count = int(asobo.get("VertexCount", vertices - base))
         start = int(asobo.get("StartIndex", 0)) if "indices" in primitive else base
         n = 3 * int(asobo["PrimitiveCount"]) if "PrimitiveCount" in asobo and "indices" in primitive else (indices - start if "indices" in primitive else count)
-    except (TypeError, ValueError):
-        return 0, vertices, 0, indices
-    if min(base, start) < 0 or count <= 0 or n <= 0 or base + count > vertices or start + n > indices:
-        return 0, vertices, 0, indices
-    return base, count, start, n
+    except (TypeError, ValueError) as e:
+        return whole, "not numbers (%s)" % e
+    if min(base, start) < 0 or count <= 0 or n <= 0:
+        return whole, "BaseVertexIndex %d, VertexCount %d, StartIndex %d, %d indices: none may be negative or empty" % (base, count, start, n)
+    if base + count > vertices:
+        return whole, "vertices %d .. %d past the accessor's %d" % (base, base + count, vertices)
+    if start + n > indices:
+        return whole, "indices %d .. %d past the accessor's %d" % (start, start + n, indices)
+    return (base, count, start, n), None
+
+
+def primitive_range(gltf_json, primitive):
+    """(first vertex, vertex count, first index, index count) of a primitive in its accessors: its
+    ASOBO_primitive slice, or the whole accessors (also when the slice does not fit in them: see
+    primitive_slice())."""
+    return primitive_slice(gltf_json, primitive)[0]
 
 
 def primitive_attribute(gltf, primitive, name):
     """A primitive's vertex attribute (numpy, float64), only its slice (primitive_range())."""
     base, count, _, _ = primitive_range(gltf.json, primitive)
-    return gltf.array(primitive["attributes"][name])[base:base + count]
+    return gltf.array(primitive["attributes"][name], base, count)
 
 
 def primitive_indices(gltf, primitive):
@@ -426,7 +537,7 @@ def primitive_indices(gltf, primitive):
     base, count, start, n = primitive_range(gltf.json, primitive)
     if "indices" not in primitive:
         return np.arange(count, dtype=np.int64)
-    return gltf.array(primitive["indices"])[start:start + n].astype(np.int64).ravel()
+    return gltf.array(primitive["indices"], start, n).astype(np.int64).ravel()
 
 
 def quaternion_matrix(q):
@@ -529,9 +640,19 @@ def sample(times, values, t, path, interpolation="LINEAR"):
     return tuple(x + (y - x) * f for x, y in zip(values[lo], values[hi]))
 
 
+def clip_share(key):
+    """A key given as a share of its animation's clip ("50%"), as a fraction (0.5); None for a keyframe."""
+    if isinstance(key, str) and key.strip().endswith("%"):
+        return float(key.strip()[:-1]) / 100.0
+    return None
+
+
 def animation_pose(gltf, keys):
-    """The nodes' TRS with animations at keyframes: keys {animation name (any case): keyframe}.
-    Returns ({node: {path: value}}, {animation name: keyframe used})."""
+    """The nodes' TRS with animations at keyframes: keys {animation name (any case): keyframe}, a
+    keyframe being a number (the clip's own, KEY_FPS a second; past the clip's end, its end) or a
+    share of the clip, "N%". The share is how MSFS reads a behaviour's code: over the animation's
+    Length, whatever the clip's own length (the A350's rudder: code 50 of 100, centred, is the
+    middle of a 2-key clip). Returns ({node: {path: value}}, {animation name: keyframe used})."""
     wanted = {name.lower(): key for name, key in keys.items()}
     overrides, used = {}, {}
     for animation in gltf.json.get("animations", []):
@@ -539,14 +660,24 @@ def animation_pose(gltf, keys):
         if key is None:
             continue
         used[animation["name"]] = key
+        samplers = {}
+        for channel in animation["channels"]:
+            sampler = animation["samplers"][channel["sampler"]]
+            if channel["sampler"] not in samplers:
+                samplers[channel["sampler"]] = ([t[0] for t in gltf.accessor(sampler["input"])], gltf.accessor(sampler["output"]))
+        share = clip_share(key)
+        if share is not None:
+            end = max((times[-1] for times, _ in samplers.values()), default=0.0)
+            t = min(max(share, 0.0), 1.0) * end
+        else:
+            t = float(key) / KEY_FPS
         for channel in animation["channels"]:
             target = channel["target"]
             if target.get("node") is None or target["path"] not in ("translation", "rotation", "scale"):
                 continue
             sampler = animation["samplers"][channel["sampler"]]
-            times = [t[0] for t in gltf.accessor(sampler["input"])]
-            values = gltf.accessor(sampler["output"])
-            value = sample(times, values, key / KEY_FPS, target["path"], sampler.get("interpolation", "LINEAR"))
+            times, values = samplers[channel["sampler"]]
+            value = sample(times, values, t, target["path"], sampler.get("interpolation", "LINEAR"))
             overrides.setdefault(target["node"], {})[target["path"]] = value
     return overrides, used
 
@@ -821,6 +952,9 @@ def prepare_gltf(gltf, overrides=None, chocks=False):
       (w, 0, 0, 0), the same skin in a form glTF allows;
     - primitives that share their accessors, each drawing a slice of them (extras.ASOBO_primitive,
       see primitive_range()): accessors of their own over their slice, in the same buffer views;
+      a slice that does not fit its accessors: the whole accessors, as glTF reads them, each such
+      primitive listed in report["slice_fallbacks"] (build_holdout() warns of them);
+    - every buffer that is a file: its absolute path (a data: URI kept as it is);
     - primitives with a material MSFS never draws (_invisible_materials(): ASOBO_material_invisible,
       or fully transparent): left out;
     - nodes skipped_nodes() names: their meshes left out (the nodes stay, empty);
@@ -829,7 +963,8 @@ def prepare_gltf(gltf, overrides=None, chocks=False):
     - animations: gone, each node posed at overrides instead (animation_pose())."""
     source = gltf.json
     out = copy.deepcopy({k: v for k, v in source.items() if k not in ("materials", "textures", "images", "samplers", "animations")})
-    report = {"extensions": {}, "attributes_dropped": {}, "weights_widened": 0, "primitive_slices": 0, "invisible_primitives": 0, "skipped_nodes": {}, "posed_nodes": 0, "skin_spaces": {}}
+    report = {"extensions": {}, "attributes_dropped": {}, "weights_widened": 0, "primitive_slices": 0, "slice_fallbacks": [],
+              "invisible_primitives": 0, "skipped_nodes": {}, "posed_nodes": 0, "skin_spaces": {}}
     _all_extensions(source, report["extensions"])
     report["extensions"] = {name: sorted(where) for name, where in sorted(report["extensions"].items())}
     report["extensions_required"] = list(source.get("extensionsRequired") or [])
@@ -849,9 +984,13 @@ def prepare_gltf(gltf, overrides=None, chocks=False):
     strip(out)
     out["asset"] = {"version": "2.0", "generator": "polaris_cam_a350_holdout from " + str(source["asset"].get("generator", ""))}
 
-    # The buffer stays where it is.
-    bin_path = gltf.bin_path
-    out["buffers"][0] = {"byteLength": source["buffers"][0]["byteLength"], "uri": urllib.parse.quote(bin_path.replace("\\", "/"), safe="/:")}
+    # The buffers stay where they are: the copy is written elsewhere, so each one in a file is named
+    # by its absolute path (a data: URI is the bytes themselves, kept as it is).
+    out.setdefault("buffers", [])
+    for i, buffer in enumerate(source.get("buffers") or []):
+        path = gltf.buffer_path(i)  # a buffer without a uri: a clear ValueError
+        if path is not None:
+            out["buffers"][i] = {"byteLength": buffer["byteLength"], "uri": urllib.parse.quote(path.replace("\\", "/"), safe="/:")}
 
     invisible = _invisible_materials(source)
     extra = bytearray()
@@ -871,7 +1010,7 @@ def prepare_gltf(gltf, overrides=None, chocks=False):
             a.pop("min", None)
             a.pop("max", None)
             if index < len(source["accessors"]) and a["type"] == "VEC3" and a["componentType"] == 5126:
-                values = gltf.array(index)[first:first + count]  # POSITION wants its bounds
+                values = gltf.array(index, first, count)  # POSITION wants its bounds
                 a["min"], a["max"] = values.min(axis=0).tolist(), values.max(axis=0).tolist()
             out["accessors"].append(a)
             sliced[key] = len(out["accessors"]) - 1
@@ -884,7 +1023,9 @@ def prepare_gltf(gltf, overrides=None, chocks=False):
                 report["invisible_primitives"] += 1
                 continue
             original = source["meshes"][m]["primitives"][p]
-            first, count, start, n = primitive_range(source, original)
+            (first, count, start, n), problem = primitive_slice(source, original)
+            if problem:
+                report["slice_fallbacks"].append("mesh %d (%s) primitive %d: %s" % (m, mesh.get("name", ""), p, problem))
             whole = (first, count) == (0, source["accessors"][original["attributes"]["POSITION"]]["count"]) and (
                 "indices" not in original or (start, n) == (0, source["accessors"][original["indices"]]["count"]))
             attributes = primitive["attributes"]
@@ -954,12 +1095,25 @@ def prepare_gltf(gltf, overrides=None, chocks=False):
     return out, report
 
 
+def prepare_warnings(name, report):
+    """What in prepare_gltf()'s report for part name may put the stand-in wrong: for build_holdout()'s warnings."""
+    fallbacks = report.get("slice_fallbacks") or []
+    if not fallbacks:
+        return []
+    return ["%s: %d primitive(s) whose ASOBO_primitive slice does not fit their accessors, read whole as glTF says "
+            "(they may be drawn wrong, as a fuselage's skin is read that way): %s%s" % (
+                name, len(fallbacks), "; ".join(fallbacks[:3]), "; ..." if len(fallbacks) > 3 else "")]
+
+
 def placements(parts, gltfs, overrides=None):
     """Each part's 4x4 (rows) in the aircraft's exterior model: its parent's, times the node it
-    hangs on in its parent's model (posed as that model is), or the parent's origin.
-    gltfs: {part: Gltf}; overrides: {part: {node: {path: value}}}. Returns ({part: 4x4}, notes)."""
+    hangs on in its parent's model (posed as that model is) or in a model merged into it
+    ([MERGE_MODEL]), or the parent's origin when it names no node.
+    gltfs: {part: Gltf}; overrides: {part: {node: {path: value}}}. Returns ({part: 4x4}, warnings):
+    a part whose node is nowhere is put at its parent's origin, and warned of (it is then most
+    likely in the wrong place: an engine at its wing's origin)."""
     overrides = overrides or {}
-    out, notes = {}, []
+    out, warnings = {}, []
     worlds = {}
     for part in parts:  # parents come first (resolve_exterior's order)
         if part.parent is None:
@@ -976,17 +1130,26 @@ def placements(parts, gltfs, overrides=None):
         if index is not None:
             out[part] = mat_mul(base, worlds[parent][index])
             continue
+        unread = []
         for merged in parent.merges:  # a node a [MERGE_MODEL] brought in
-            with open(merged, encoding="utf-8") as f:
-                merged_json = json.load(f)
+            try:
+                with open(merged, encoding="utf-8") as f:
+                    merged_json = json.load(f)
+            except (OSError, ValueError) as e:
+                unread.append("%s (%s)" % (merged, e))
+                continue
             index = find_node(merged_json, part.node)
             if index is not None:
                 out[part] = mat_mul(base, world_matrices(merged_json)[index])
                 break
         else:
-            notes.append("%s: no node %s in %s; put at its origin" % (part.name, part.node, parent.name))
+            warnings.append("%s: no node %s in %s%s (%s); put at %s's origin, most likely in the wrong place" % (
+                part.name, part.node, parent.name, " or the models merged into it" if parent.merges else "",
+                part.source or "its .cfg", parent.name))
+            if unread:
+                warnings.append("%s: merged model(s) not read: %s" % (parent.name, "; ".join(unread)))
             out[part] = base
-    return out, notes
+    return out, warnings
 
 
 # --- the gear on the ground ------------------------------------------------------------------
@@ -996,12 +1159,24 @@ GLTF_TO_BODY = [[-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0
 
 
 def datum_matrix(datum_feet):
-    """Reference point <- model origin: the datum is reference_datum_position (feet: forward,
-    right, up) from the model's origin, and the reference point is the datum."""
+    """Reference point <- model origin, in the reference point's axes (right, forward, up): the
+    datum is reference_datum_position (feet: forward, right, up) from the model's origin and the
+    reference point is taken to be the datum (see the head of this file), so a point is the datum
+    less far ahead, right and up from it than from the model's origin: minus the datum.
+    Checked only with a datum of 0, 0, 0 (the A350's): see datum_warnings()."""
     forward, right, up = (v * FEET for v in datum_feet)
     m = [row[:] for row in IDENTITY]
     m[0][3], m[1][3], m[2][3] = -right, -forward, -up
     return m
+
+
+def datum_warnings(datum_feet):
+    """A datum that is not 0, 0, 0 moves the whole stand-in by it, a way not yet checked against MSFS."""
+    if not any(abs(v) > 1e-9 for v in datum_feet):
+        return []
+    return ["reference_datum_position is %s ft (forward, right, up), not 0: the stand-in is moved by minus it "
+            "(the reference point taken to be the datum), which has only been checked with a datum of 0 "
+            "(the A350's); check the alignment, the sign may be the other way" % ", ".join("%g" % v for v in datum_feet)]
 
 
 def mesh_points(gltf, overrides, placement, name_pattern=None, chocks=False):
@@ -1064,8 +1239,11 @@ def tyre_points(gltf, overrides, placement, chocks=False):
 def solve_gear_key(lowest, target, lo=100.0, hi=200.0, steps=40):
     """The keyframe k in [lo, hi] at which lowest(k) (the tyres' lowest height, falling as the
     gear goes from extended to compressed... or rising) equals target, by bisection.
-    Returns (k, lowest(k), clamped): clamped when target is out of [lowest(lo), lowest(hi)]."""
+    Returns (k, lowest(k), clamped): clamped when target is out of [lowest(lo), lowest(hi)].
+    A lowest() that is not a number (no tyres) is a ValueError, not some key half way."""
     f_lo, f_hi = lowest(lo) - target, lowest(hi) - target
+    if math.isnan(f_lo) or math.isnan(f_hi):
+        raise ValueError("the tyres' lowest point is not a number (no tyre vertices?)")
     if f_lo == 0:
         return lo, target, False
     if f_lo * f_hi > 0:
@@ -1083,29 +1261,93 @@ def solve_gear_key(lowest, target, lo=100.0, hi=200.0, steps=40):
     return k, lowest(k), False
 
 
+def key_text(key):
+    """A keyframe as text: a number as short as it goes, a share of the clip as given ("50%")."""
+    return key.strip() if clip_share(key) is not None else "%g" % key
+
+
+def parse_poses(values):
+    """--pose's values, ANIMATION=KEY each, KEY a keyframe (Gear_0_Doors=10) or a share of the clip
+    (Rudder=50%), as {animation: key} (a float, or the share as given); a ValueError for one that is not."""
+    out = {}
+    for value in values or ():
+        name, sep, key = value.partition("=")
+        try:
+            if not sep or not name.strip():
+                raise ValueError
+            share = clip_share(key)
+            out[name.strip()] = "%g%%" % (100 * share) if share is not None else float(key)
+        except ValueError:
+            raise ValueError("--pose %r: ANIMATION=KEY or ANIMATION=N%%, e.g. Gear_0_Doors=10 or Rudder=50%%" % value) from None
+    return out
+
+
+def given_poses(keys, poses, names, why="--pose"):
+    """Lay poses ({animation: key}, any case) over keys (build_holdout()'s {animation in lower case:
+    (key, note)}): a given key wins over a solved or default one. names: every part's animation
+    names. Returns warnings: a pose that names no animation of any part (a misspelling would
+    otherwise leave the part as it was, unnoticed)."""
+    known = {name.lower() for name in names}
+    warnings = []
+    for name, key in (poses or {}).items():
+        keys[name.lower()] = (key, "given (%s %s=%s)" % (why, name, key_text(key)))
+        if name.lower() not in known:
+            warnings.append("%s %s=%s: no part has an animation %s; nothing posed by it" % (why, name, key_text(key), name))
+    return warnings
+
+
+GEAR_EXTENDED_KEY = 100.0  # Gear_N: 0 up, 100 down and extended, 200 fully compressed
+GEAR_COMPRESSED_KEY = 200.0
+
+
+def gear_contact(contacts, side):
+    """The contact point (contact_points()) whose role is side (nose, left, right), or None."""
+    return next((p for p in (contacts or {}).values() if p.get("role") == side), None)
+
+
+def cfg_gear_key(point, normal, height):
+    """MSFS's own formula for a gear's keyframe on the ground plane (normal . p == height):
+    100 + compression percent, the compression being how far the contact point (extended) is below
+    the plane over its maximum (static compression x max/static ratio). (key, note), or None when
+    the point has no travel to compress."""
+    travel = point["static_compression"] * point["max_static_ratio"] * FEET
+    if not travel > 0:
+        return None
+    p = np.array([point["right"], point["forward"], point["up"]]) * FEET
+    below = height - np.asarray(normal, dtype=np.float64) @ p
+    compression = below / travel
+    c = min(max(compression, 0.0), 1.0)
+    return (GEAR_EXTENDED_KEY + (GEAR_COMPRESSED_KEY - GEAR_EXTENDED_KEY) * c,
+            "cfg: contact point %s (%s) %.3f m below the ground, %.1f %% of its travel" % (point.get("role", "?"), point.get("key", "?"), below, 100 * compression))
+
+
 def ground_plane_keys(parts, gltfs, place_body, normal, height, mode="ground", contacts=None):
     """The Gear_0/1/2 keyframe of each gear, standing on the ground plane (body frame: points p with
     normal . p == height, normal the world's up in the reference point's axes).
     mode "ground": the tyres' lowest point on the plane (by their own vertices, skins evaluated);
-    mode "cfg": MSFS's own formula, key = 100 + compression percent, the compression being how far
-    the contact point (flight_model.cfg, extended) is below the plane over its maximum (static
-    compression x max/static ratio). Returns {animation: (key, note)}."""
-    keys = {}
+    mode "cfg": MSFS's own formula (cfg_gear_key()) from the gear's contact point (contacts:
+    contact_points(), by role), by its tyres when it has none.
+    Returns ({animation: (key, note)}, warnings). Warned of, as the stand-in is then most likely off
+    the take's aircraft there: a gear no part animates (left as exported); in cfg mode, a gear with
+    no contact point; a gear with no tyres (no lowest point: MSFS's formula when it has a contact
+    point, else extended, key 100); the ground out of a gear's travel (the nearer end taken)."""
+    keys, warnings = {}, []
     n = np.array(normal, dtype=np.float64)
     for animation, side in GEAR_ANIMATIONS.items():
         part = next((p for p in parts if animation in [a.lower() for a in animation_names(gltfs[p].json)] and "gear" in p.name.lower()), None)
         if part is None:
+            warnings.append("%s (%s gear): no gear part has this animation: that gear is left as its model is exported, "
+                            "not stood on the ground" % (animation, side))
             continue
         gltf = gltfs[part]
-        if mode == "cfg" and contacts:
-            label = {"nose": "nose", "left": "left", "right": "right"}[side]
-            point = next((v for k, v in contacts.items() if label in k.lower()), None)
-            if point is not None:
-                p = np.array([point["right"], point["forward"], point["up"]]) * FEET
-                compression = (height - n @ p) / (point["static_compression"] * point["max_static_ratio"] * FEET)
-                c = min(max(compression, 0.0), 1.0)
-                keys[animation] = (100.0 + 100.0 * c, "cfg: contact point %s %.3f m below the ground, %.1f %% of its travel" % (label, (height - n @ p), 100 * compression))
+        point = gear_contact(contacts, side)
+        if mode == "cfg":
+            key = cfg_gear_key(point, n, height) if point is not None else None
+            if key is not None:
+                keys[animation] = key
                 continue
+            warnings.append("%s (%s gear): %s in flight_model.cfg for MSFS's formula: stood on the ground by its tyres instead" % (
+                animation, side, "no contact point" if point is None else "its contact point has no travel"))
         cache = {}
 
         def lowest(k, gltf=gltf, part=part, animation=animation):
@@ -1115,9 +1357,26 @@ def ground_plane_keys(parts, gltfs, place_body, normal, height, mode="ground", c
                 cache[k] = float((points @ n).min()) if len(points) else float("nan")
             return cache[k]
 
-        k, low, clamped = solve_gear_key(lowest, height, 100.0, 200.0, 24)
-        keys[animation] = (k, "ground: lowest tyre point %.4f m from the ground%s (extended %.3f, compressed %.3f)" % (low - height, ", clamped" if clamped else "", lowest(100.0) - height, lowest(200.0) - height))
-    return keys
+        if math.isnan(lowest(GEAR_EXTENDED_KEY)):
+            key = cfg_gear_key(point, n, height) if point is not None else None
+            if key is not None:
+                keys[animation] = (key[0], "no tyres in %s; %s" % (part.name, key[1]))
+                what = "MSFS's formula from its contact point (key %.2f)" % key[0]
+            else:
+                keys[animation] = (GEAR_EXTENDED_KEY, "no tyres in %s, no contact point: extended (key %g)" % (part.name, GEAR_EXTENDED_KEY))
+                what = "no contact point either: left extended (key %g)" % GEAR_EXTENDED_KEY
+            warnings.append("%s (%s gear): no tyres (no mesh under a node named *TIRE*) in %s to stand on the ground; %s" % (
+                animation, side, part.name, what))
+            continue
+        k, low, clamped = solve_gear_key(lowest, height, GEAR_EXTENDED_KEY, GEAR_COMPRESSED_KEY, 24)
+        extended, compressed = lowest(GEAR_EXTENDED_KEY) - height, lowest(GEAR_COMPRESSED_KEY) - height
+        keys[animation] = (k, "ground: lowest tyre point %.4f m from the ground%s (extended %.3f, compressed %.3f)" % (
+            low - height, ", clamped" if clamped else "", extended, compressed))
+        if clamped:
+            warnings.append("%s (%s gear): the ground is out of its travel, its tyres' lowest point %.3f m from it at key %g "
+                            "(extended %.3f, compressed %.3f): the take's ground or reference point may be off" % (
+                                animation, side, low - height, k, extended, compressed))
+    return keys, warnings
 
 
 # --- Blender ----------------------------------------------------------------------------------
@@ -1127,52 +1386,74 @@ BLENDER_TO_GLTF = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 
 COLOURS = {"holdout": (0.1, 0.8, 1.0, 0.25), "ghost": (0.1, 0.8, 1.0, 0.35), "wire": (0.1, 1.0, 0.6, 0.9)}
 
 
+# What Blender's glTF importer may add to bpy.data, in the order it is taken away again (objects
+# first, then what they used).
+IMPORTER_DATA = ("objects", "collections", "meshes", "armatures", "actions", "materials", "images", "textures",
+                 "node_groups", "cameras", "lights", "curves")
+
+
+def _data_snapshot():
+    """The data blocks there are now, of each kind the importer may add (IMPORTER_DATA)."""
+    return {kind: set(getattr(bpy.data, kind)) for kind in IMPORTER_DATA if hasattr(bpy.data, kind)}
+
+
+def _remove_new_data(before):
+    """Remove every data block added since before (_data_snapshot()), and nothing else: not the
+    unused data the session had before (a material just made, an image loaded), as a purge would."""
+    removed = 0
+    for kind, old in before.items():
+        data = getattr(bpy.data, kind)
+        for item in [item for item in data if item not in old]:
+            data.remove(item)
+            removed += 1
+    return removed
+
+
 def _import_baked(name, prepared, folder, to_body, collection):
     """Import a prepared glTF with Blender's own importer, then bake what it made (skins and all,
-    posed) into one mesh in the reference point's axes: one object per part, nothing else left."""
+    posed) into one mesh in the reference point's axes: one object per part, nothing else left
+    (all the importer made is removed again, also when the import or the baking fails)."""
     path = os.path.join(folder, re.sub(r"[^\w.-]", "_", name) + ".gltf")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(prepared, f)
-    before_objects = set(bpy.data.objects)
-    before_collections = set(bpy.data.collections)
-    result = bpy.ops.import_scene.gltf(
-        filepath=path, import_shading="FLAT", merge_vertices=False, import_select_created_objects=False,
-        import_scene_extras=False, import_scene_as_collection=True, import_pack_images=False,
-        guess_original_bind_pose=False,  # the rest pose is the bind pose (prepare_gltf's skins say so)
-    )
-    if "FINISHED" not in result:
-        raise RuntimeError("Blender's glTF importer did not finish %s: %s" % (name, result))
-    new = [o for o in bpy.data.objects if o not in before_objects]
-    # Not the model: the importer's bone display shape (an icosphere in "glTF_not_exported").
-    shapes = {b.custom_shape for o in new if o.type == "ARMATURE" for b in o.pose.bones if b.custom_shape}
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    to_body = Matrix(to_body) @ Matrix(GLTF_TO_BLENDER).inverted()
+    before = _data_snapshot()
     coordinates, triangles, count = [], [], 0
-    for obj in new:
-        if obj.type != "MESH" or obj in shapes or any(c.name.startswith("glTF_not_exported") for c in obj.users_collection):
-            continue
-        evaluated = obj.evaluated_get(depsgraph)
-        mesh = evaluated.to_mesh()
-        try:
-            vertices = len(mesh.vertices)
-            if not vertices:
+    try:
+        result = bpy.ops.import_scene.gltf(
+            filepath=path, import_shading="FLAT", merge_vertices=False, import_select_created_objects=False,
+            import_scene_extras=False, import_scene_as_collection=True, import_pack_images=False,
+            guess_original_bind_pose=False,  # the rest pose is the bind pose (prepare_gltf's skins say so)
+        )
+        if "FINISHED" not in result:
+            raise RuntimeError("Blender's glTF importer did not finish %s: %s" % (name, result))
+        new = [o for o in bpy.data.objects if o not in before["objects"]]
+        # Not the model: the importer's bone display shape (an icosphere in "glTF_not_exported").
+        shapes = {b.custom_shape for o in new if o.type == "ARMATURE" for b in o.pose.bones if b.custom_shape}
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        to_body = Matrix(to_body) @ Matrix(GLTF_TO_BLENDER).inverted()
+        for obj in new:
+            if obj.type != "MESH" or obj in shapes or any(c.name.startswith("glTF_not_exported") for c in obj.users_collection):
                 continue
-            co = np.empty(vertices * 3, dtype=np.float32)
-            mesh.vertices.foreach_get("co", co)
-            m = np.array(to_body @ evaluated.matrix_world, dtype=np.float64)
-            co = co.reshape(-1, 3).astype(np.float64) @ m[:3, :3].T + m[:3, 3]
-            mesh.calc_loop_triangles()
-            tri = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int64)
-            mesh.loop_triangles.foreach_get("vertices", tri)
-            coordinates.append(co.astype(np.float32))
-            triangles.append(tri + count)
-            count += vertices
-        finally:
-            evaluated.to_mesh_clear()
-    for obj in new:
-        bpy.data.objects.remove(obj, do_unlink=True)
-    for c in [c for c in bpy.data.collections if c not in before_collections]:
-        bpy.data.collections.remove(c)
+            evaluated = obj.evaluated_get(depsgraph)
+            mesh = evaluated.to_mesh()
+            try:
+                vertices = len(mesh.vertices)
+                if not vertices:
+                    continue
+                co = np.empty(vertices * 3, dtype=np.float32)
+                mesh.vertices.foreach_get("co", co)
+                m = np.array(to_body @ evaluated.matrix_world, dtype=np.float64)
+                co = co.reshape(-1, 3).astype(np.float64) @ m[:3, :3].T + m[:3, 3]
+                mesh.calc_loop_triangles()
+                tri = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int64)
+                mesh.loop_triangles.foreach_get("vertices", tri)
+                coordinates.append(co.astype(np.float32))
+                triangles.append(tri + count)
+                count += vertices
+            finally:
+                evaluated.to_mesh_clear()
+    finally:
+        _remove_new_data(before)
     if not coordinates:
         return None, 0
     co = np.concatenate(coordinates)
@@ -1240,26 +1521,33 @@ def _debug_material(mode, alpha):
     return material
 
 
-def collection_meshes(collection):
-    """The mesh objects in collection and its children (walked, not all_objects: that one's cache
+def collection_objects(collection):
+    """The objects in collection and its children (walked, not all_objects: that one's cache
     can lag behind objects linked in the same script run)."""
     out, seen = [], set()
     stack = [collection]
     while stack:
         c = stack.pop()
         for obj in c.objects:
-            if obj.type == "MESH" and obj.name not in seen:
+            if obj.name not in seen:
                 seen.add(obj.name)
                 out.append(obj)
         stack.extend(c.children)
     return out
 
 
-def set_mode(mode="holdout", alpha=None, collection=None):
+def collection_meshes(collection):
+    """The mesh objects in collection and its children."""
+    return [obj for obj in collection_objects(collection) if obj.type == "MESH"]
+
+
+def set_mode(mode="holdout", alpha=None, collection=None, update_viewport=False):
     """holdout: invisible in the render but hiding what is behind it (Object > Visibility >
     Holdout: Cycles and EEVEE alike, the compositor sees alpha 0 there and shows the video);
     ghost: seen in the render as a see-through tint; wire: its triangles' edges.
-    In the viewport all three are see-through (Solid shading with Color: Object)."""
+    In the viewport all three are see-through with Solid shading's Color: Object (each object's
+    colour carries the tint). The 3D views' own shading is the user's: it is changed (every 3D
+    view's Color set to Object) only when update_viewport is given."""
     if mode not in COLOURS:
         raise ValueError("mode: holdout, ghost or wire")
     collection = collection or bpy.data.collections.get(COLLECTION)
@@ -1278,11 +1566,12 @@ def set_mode(mode="holdout", alpha=None, collection=None):
         obj.show_wire = mode != "wire"
         count += 1
     collection["polaris_mode"] = mode
-    for screen in bpy.data.screens:  # Solid shading's colour from the object, so the tint is see-through
-        for area in screen.areas:
-            for space in area.spaces:
-                if space.type == "VIEW_3D":
-                    space.shading.color_type = "OBJECT"
+    if update_viewport:
+        for screen in bpy.data.screens:  # Solid shading's colour from the object, so the tint is see-through
+            for area in screen.areas:
+                for space in area.spaces:
+                    if space.type == "VIEW_3D":
+                        space.shading.color_type = "OBJECT"
     return count
 
 
@@ -1336,21 +1625,60 @@ def importer_check(obj, expected, samples=5000):
             "blender_to_script_m": worst(co, tree_of(expected)), "bbox_difference_m": round(box, 5)}
 
 
+HOLDOUT_ROOT = "A350 holdout (model origin = reference point)"
+
+
+def _remove_objects(objects):
+    """Remove objects, and each one's mesh when nothing else uses it then. Returns how many objects."""
+    meshes = {o.data for o in objects if o.type == "MESH" and o.data is not None}
+    count = 0
+    for obj in objects:
+        bpy.data.objects.remove(obj, do_unlink=True)
+        count += 1
+    for mesh in meshes:
+        if mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+    return count
+
+
+def remove_holdout(collection):
+    """Take away what build_holdout() put in collection before: its root empty(s) and the parts
+    (objects with polaris_source), each part's mesh with it when nothing else uses that mesh.
+    Nothing else in the scene is touched: an object of the user's in the collection stays, and one
+    hung on an old root (the test walls, the user's own) is kept for the new root to take, as
+    (object, matrix_basis, matrix_parent_inverse). Returns (objects removed, kept)."""
+    roots = [o for o in collection_objects(collection) if o.type == "EMPTY" and (
+        o.get("polaris_holdout_root") or re.sub(r"\.\d{3,}$", "", o.name) == HOLDOUT_ROOT)]
+    parts = [o for o in collection_meshes(collection) if "polaris_source" in o.keys()]
+    gone = set(roots) | set(parts)
+    kept = [(child, child.matrix_basis.copy(), child.matrix_parent_inverse.copy())
+            for root in roots for child in root.children if child not in gone]
+    return _remove_objects(parts + roots), kept
+
+
 def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET, lod=0, mode="holdout", chocks=False,
-                  gear="ground", ground=None, door_key=0.0, steering_key=50.0, check=True):
-    """The stand-in, under the motion import's reference point (or the world's origin without one).
+                  gear="ground", ground=None, door_key=0.0, steering_key=50.0, check=True, update_viewport=False, poses=None):
+    """The stand-in, under the motion import's reference point (or the world's origin without one),
+    in place of any an earlier run left in the collection (remove_holdout()).
     gear: "ground" (tyres on the take's ground), "cfg" (MSFS's formula from flight_model.cfg's contact
     points) or a number (one keyframe for all three, 100 extended .. 200 compressed).
+    door_key: the gear doors' keyframe (DOOR_ANIMATIONS; 0 closed). poses: {animation: keyframe}
+    for any animation of any part, over all the others (given_poses()): the aircraft as the take
+    shows it where PARKED_POSES does not (the nose gear's doors open: {"Gear_0_Doors": "100%"}).
     ground: (normal, height) to stand on instead of the scene's (see _scene_ground).
-    check: compare each part Blender imported with this script's own reading (importer_check())."""
+    check: compare each part Blender imported with this script's own reading (importer_check()).
+    update_viewport: every 3D view's Solid shading coloured by object (set_mode()).
+    built.warnings: whatever may have put the stand-in off the take's aircraft (a node a part
+    hangs on not found, a gear not stood on the ground, a primitive read whole, a datum not 0...)."""
     built = Built()
     scene = context.scene
     parts, skipped = resolve_exterior(aircraft_dir, preset, lod)
     gltfs = {part: Gltf(part.gltf) for part in parts}
     try:
         datum = reference_datum(aircraft_dir, preset)
-        place, notes = placements(parts, gltfs)
-        built.notes += notes
+        built.warnings += datum_warnings(datum)
+        place, warnings = placements(parts, gltfs)
+        built.warnings += warnings
         body = mat_mul(datum_matrix(datum), GLTF_TO_BODY)
         place_body = {part: mat_mul(body, place[part]) for part in parts}
         anchor = static_anchor(parts, gltfs, place, chocks)
@@ -1367,18 +1695,33 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
             keys.update({a: (float(gear), "given") for a in GEAR_ANIMATIONS})
         else:
             if ground is None:
-                flight_model = os.path.join(find_path(find_preset(aircraft_dir, preset), "config"), "flight_model.cfg")
-                static = float(cfg_value(read_cfg(flight_model), "CONTACT_POINTS", "static_cg_height", "0") or 0)
-                ground = ((0.0, 0.0, 1.0), -static * FEET)
-                built.warnings.append("No ground in the scene: the gear stands on flight_model.cfg's static_cg_height (%.3f m below the reference point)." % (static * FEET))
-            keys.update(ground_plane_keys(parts, gltfs, place_body, ground[0], ground[1], gear, contacts))
+                static = static_cg_height(aircraft_dir, preset)
+                if static is not None:
+                    ground = ((0.0, 0.0, 1.0), -static * FEET)
+                    built.warnings.append("No ground in the scene: the gear stands on flight_model.cfg's static_cg_height (%.3f m below the reference point)." % (static * FEET))
+                else:
+                    keys.update({a: (GEAR_EXTENDED_KEY, "no ground: extended (key %g)" % GEAR_EXTENDED_KEY) for a in GEAR_ANIMATIONS})
+                    built.warnings.append("No ground in the scene and no static_cg_height in flight_model.cfg (the preset's or common's): "
+                                          "the gear is left extended (key %g), not stood on any ground." % GEAR_EXTENDED_KEY)
+            if ground is not None:
+                gear_keys, warnings = ground_plane_keys(parts, gltfs, place_body, ground[0], ground[1], gear, contacts)
+                keys.update(gear_keys)
+                built.warnings += warnings
+        names = [a for part in parts for a in animation_names(gltfs[part].json)]
+        built.warnings += given_poses(keys, PARKED_POSES, names, "PARKED_POSES")
+        built.warnings += given_poses(keys, poses, names)
         built.report["gear_keys"] = {a: k for a, k in keys.items()}
 
-        # The parts, posed, through Blender's importer, baked into the reference point's axes.
+        # The parts, posed, through Blender's importer, baked into the reference point's axes; an
+        # earlier run's stand-in in the collection first taken away (not two of them on top).
         collection = bpy.data.collections.get(COLLECTION) or bpy.data.collections.new(COLLECTION)
         if collection.name not in scene.collection.children:
             scene.collection.children.link(collection)
-        root = bpy.data.objects.new("A350 holdout (model origin = reference point)", None)
+        removed, kept = remove_holdout(collection)
+        if removed:
+            built.notes.append("an earlier stand-in taken away first (%d objects)" % removed)
+        root = bpy.data.objects.new(HOLDOUT_ROOT, None)
+        root["polaris_holdout_root"] = True
         root.empty_display_type = "PLAIN_AXES"
         root.empty_display_size = 3.0
         collection.objects.link(root)
@@ -1387,6 +1730,10 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
             root.parent = reference
         else:
             built.warnings.append("No '%s' in the scene (polaris_cam_motion_import.py makes it): the stand-in is at the world's origin." % REFERENCE_POINT)
+        for child, basis, inverse in kept:  # hung on the earlier root (the test walls, the user's own): on this one now
+            child.parent = root
+            child.matrix_parent_inverse = inverse
+            child.matrix_basis = basis
         built.root = root
         built.report["parts"] = []
         with tempfile.TemporaryDirectory(prefix="polaris_a350_") as folder:
@@ -1395,6 +1742,7 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
                     continue  # the exterior's own model is only a helper node
                 overrides, used = animation_pose(gltfs[part], {a: k for a, (k, _) in keys.items()})
                 prepared, report = prepare_gltf(gltfs[part], overrides, chocks)
+                built.warnings += prepare_warnings(part.name, report)
                 obj, faces = _import_baked(part.name, prepared, folder, place_body[part], collection)
                 if obj is None:
                     built.notes.append("%s: nothing left to import" % part.name)
@@ -1410,10 +1758,9 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
                     expected = np.vstack([p for _, _, _, p in mesh_points(gltfs[part], overrides, place_body[part], chocks=chocks)])
                     report["importer_check"] = importer_check(obj, expected)
                 built.report["parts"].append(report)
-        bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
         built.report["skipped_attachments"] = skipped
         built.report["datum_feet"] = datum
-        set_mode(mode, collection=collection)
+        set_mode(mode, collection=collection, update_viewport=update_viewport)
     finally:
         for gltf in gltfs.values():
             gltf.close()
@@ -1424,18 +1771,21 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
 def add_test_walls(context, built, gear_part="A35K_Gear_Main_L", height=1.6, thickness=0.1):
     """Two thin walls through a main gear's bogie, crossed: one across the aircraft between the
     middle and aft axles, one along it between the inner and outer wheels. Bright and unlit,
-    so in the render it is plain where a tyre hides them (holdout) and where not."""
+    so in the render it is plain where a tyre hides them (holdout) and where not. In place of any
+    an earlier run made."""
     near = built.tyres.get(gear_part)
     if near is None or not len(near):
         return []
+    names = ("Polaris test wall across", "Polaris test wall along")
+    _remove_objects([o for o in bpy.data.objects if o.get("polaris_test_wall") or re.sub(r"\.\d{3,}$", "", o.name) in names])
     low = near[:, 2].min()
     centre = (near.min(axis=0) + near.max(axis=0)) / 2
     length = near[:, 1].max() - near[:, 1].min()
     width = near[:, 0].max() - near[:, 0].min()
     walls = []
     for name, size, offset, colour in (
-        ("Polaris test wall across", (width + 3.0, thickness, height), (0.0, -length / 6, 0.0), (1.0, 0.35, 0.0, 1.0)),
-        ("Polaris test wall along", (thickness, length + 3.0, height), (0.0, 0.0, 0.0), (1.0, 0.0, 0.8, 1.0)),
+        (names[0], (width + 3.0, thickness, height), (0.0, -length / 6, 0.0), (1.0, 0.35, 0.0, 1.0)),
+        (names[1], (thickness, length + 3.0, height), (0.0, 0.0, 0.0), (1.0, 0.0, 0.8, 1.0)),
     ):
         mesh = bpy.data.meshes.new(name)
         x, y, z = (s / 2 for s in size)
@@ -1444,7 +1794,8 @@ def add_test_walls(context, built, gear_part="A35K_Gear_Main_L", height=1.6, thi
             [], [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)],
         )
         wall = bpy.data.objects.new(name, mesh)
-        material = bpy.data.materials.new(name)
+        wall["polaris_test_wall"] = True
+        material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
         material.diffuse_color = colour
         tree = _node_tree(material)
         tree.nodes.clear()
@@ -1461,25 +1812,47 @@ def add_test_walls(context, built, gear_part="A35K_Gear_Main_L", height=1.6, thi
 
 
 def _use_gpu(scene):
-    """Cycles on the GPU when there is one (OptiX, else CUDA/HIP/oneAPI/Metal), else the CPU."""
+    """Cycles on the GPU when there is one (OptiX, else CUDA/HIP/oneAPI/Metal), else the CPU.
+    That is set in Cycles' preferences (the compute device type, which devices are used), which are
+    the user's, not the scene's: returns (what is used, undo), undo() putting them back as they
+    were, Blender's "preferences changed" flag too (nothing for it to save on quitting)."""
     scene.cycles.device = "CPU"
     try:
         preferences = bpy.context.preferences.addons["cycles"].preferences
     except KeyError:
-        return "CPU"
-    for kind in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
+        return "CPU", lambda: None
+    user = bpy.context.preferences
+    dirty = user.is_dirty
+    kind_before = preferences.compute_device_type
+    use_before = {(d.type, d.id): d.use for d in preferences.devices}
+
+    def undo():
         try:
-            preferences.compute_device_type = kind
+            preferences.compute_device_type = kind_before
         except TypeError:
-            continue
-        preferences.get_devices()
-        devices = [d for d in preferences.devices if d.type == kind]
-        if devices:
-            for d in preferences.devices:
-                d.use = d.type == kind
-            scene.cycles.device = "GPU"
-            return "%s (%s)" % (kind, ", ".join(d.name for d in devices))
-    return "CPU"
+            pass
+        for d in preferences.devices:  # one first listed now: Cycles' own default for it
+            d.use = use_before.get((d.type, d.id), d.type != "CPU")
+        user.is_dirty = dirty
+
+    try:
+        for kind in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
+            try:
+                preferences.compute_device_type = kind
+            except TypeError:
+                continue
+            preferences.get_devices()
+            devices = [d for d in preferences.devices if d.type == kind]
+            if devices:
+                for d in preferences.devices:
+                    d.use = d.type == kind
+                scene.cycles.device = "GPU"
+                return "%s (%s)" % (kind, ", ".join(d.name for d in devices)), undo
+        preferences.compute_device_type = kind_before
+        return "CPU", undo
+    except BaseException:
+        undo()
+        raise
 
 
 def _render(scene, path):
@@ -1533,16 +1906,25 @@ def render_checks(context, built, pictures, prefix, eevee=False, samples=16):
     stacked: on top the video with the stand-in's silhouette (Workbench) laid over it, a tint and
     an outline (does it line up?); under it what the compositor makes of the holdout in Cycles
     (do the test walls, if any, vanish behind the tyres?). eevee: the first picture's composite
-    in EEVEE too (prefix_fNNN_eevee.png). Returns [(path, notes)]."""
+    in EEVEE too (prefix_fNNN_eevee.png). Returns [(path, notes)].
+    Everything it changes is put back as it was (a .blend saved after it is as it was before; the
+    preferences too, see _use_gpu()): the engine, the film, the compositing, the output path and
+    format, the Workbench shading, the frame, each object's render visibility and holdout, and
+    Cycles' samples, denoising, persistent data and device."""
     scene = context.scene
     collection = bpy.data.collections.get(COLLECTION)
     stand_in = collection_meshes(collection) if collection else []
     saved = {o: (o.hide_render, getattr(o, "is_holdout", False)) for o in scene.objects}
     render = scene.render
     keep = (render.engine, render.film_transparent, render.use_compositing, render.filepath, scene.frame_current)
+    keep_persistent = render.use_persistent_data
+    cycles = getattr(scene, "cycles", None)
+    keep_cycles = (cycles.samples, cycles.use_denoising, cycles.device) if cycles is not None else None
+    image_settings = render.image_settings
+    keep_image = [(name, getattr(image_settings, name)) for name in ("media_type", "file_format", "color_mode", "color_depth") if hasattr(image_settings, name)]
     shading = scene.display.shading
     keep_shading = (shading.light, shading.color_type, tuple(shading.single_color))
-    device = None
+    device, undo_gpu = None, None
     out = []
     folder = tempfile.mkdtemp(prefix="polaris_a350_check_")
     try:
@@ -1561,7 +1943,7 @@ def render_checks(context, built, pictures, prefix, eevee=False, samples=16):
             # 2. The video alone: the compositor with nothing in front of it.
             render.engine = "CYCLES"
             if device is None:
-                device = _use_gpu(scene)
+                device, undo_gpu = _use_gpu(scene)
                 scene.cycles.samples = samples
                 scene.cycles.use_denoising = False
                 render.use_persistent_data = True
@@ -1598,6 +1980,16 @@ def render_checks(context, built, pictures, prefix, eevee=False, samples=16):
             if hasattr(o, "is_holdout"):
                 o.is_holdout = holdout
         render.engine, render.film_transparent, render.use_compositing, render.filepath = keep[:4]
+        render.use_persistent_data = keep_persistent
+        if cycles is not None:
+            cycles.samples, cycles.use_denoising, cycles.device = keep_cycles
+        if undo_gpu is not None:
+            undo_gpu()
+        for name, value in keep_image:  # the media type first: it decides which formats there are
+            try:
+                setattr(image_settings, name, value)
+            except (TypeError, ValueError):
+                pass
         shading.light, shading.color_type, shading.single_color = keep_shading
         scene.frame_set(keep[4])
         for name in os.listdir(folder):
@@ -1620,7 +2012,7 @@ def describe(built):
     for where, what, why in built.report.get("skipped_attachments", []):
         lines.append("attachment left out: %s (%s)" % (what, why))
     for animation, (key, note) in sorted(built.report.get("gear_keys", {}).items()):
-        lines.append("%s = %.2f: %s" % (animation, key, note))
+        lines.append("%s = %s: %s" % (animation, key if clip_share(key) is not None else "%.2f" % key, note))
     return lines
 
 
@@ -1635,6 +2027,12 @@ def _command_line(argv):
     parser.add_argument("--mode", default="holdout", choices=tuple(COLOURS))
     parser.add_argument("--chocks", action="store_true", help="keep the wheel chocks (ground equipment) when the take shows them")
     parser.add_argument("--gear", default="ground", help="ground | cfg | a keyframe (100 extended .. 200 compressed)")
+    parser.add_argument("--pose", action="append", default=[], metavar="ANIMATION=KEY",
+                        help="pose any animation at a keyframe, as the take shows the aircraft (again for each one); "
+                             "KEY a keyframe or N%% of the clip (MSFS's code over its Length), "
+                             "e.g. Gear_0_Doors=100%%: the nose gear's forward doors open")
+    parser.add_argument("--viewport", action="store_true",
+                        help="every 3D view's Solid shading coloured by object, the stand-in seen through there")
     parser.add_argument("--test-walls", action="store_true", help="two bright walls through the left main gear's bogie")
     parser.add_argument("--report", help="write what was done as JSON here")
     parser.add_argument("--check-frames", help="video pictures to check, e.g. 0,85,125,209 (see render_checks)")
@@ -1644,6 +2042,10 @@ def _command_line(argv):
     parser.add_argument("--clean", action="store_true", help="first remove Blender's startup Cube, Light and Camera")
     parser.add_argument("--save")
     a = parser.parse_args(argv)
+    try:
+        poses = parse_poses(a.pose)
+    except ValueError as e:
+        parser.error(str(e))
     if a.clean:
         for name, kind in (("Cube", "MESH"), ("Light", "LIGHT"), ("Camera", "CAMERA")):
             obj = bpy.data.objects.get(name)
@@ -1663,7 +2065,8 @@ def _command_line(argv):
         for line in result.notes:
             print(line)
     gear = a.gear if a.gear in ("ground", "cfg") else float(a.gear)
-    built = build_holdout(bpy.context, a.aircraft, a.preset, a.lod, a.mode, a.chocks, gear, check=not a.no_importer_check)
+    built = build_holdout(bpy.context, a.aircraft, a.preset, a.lod, a.mode, a.chocks, gear, check=not a.no_importer_check,
+                          update_viewport=a.viewport, poses=poses)
     for line in built.warnings:
         print("WARNING:", line)
     for line in describe(built) + built.notes:
@@ -1678,7 +2081,7 @@ def _command_line(argv):
             print("check:", path, "-", notes)
     if a.report:
         with open(a.report, "w", encoding="utf-8") as f:
-            json.dump(built.report, f, indent=1, default=str)
+            json.dump(dict(built.report, warnings=built.warnings), f, indent=1, default=str)
     if a.save:
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(a.save), compress=True)
         print("saved", a.save)
@@ -1695,3 +2098,4 @@ if __name__ == "__main__" and bpy is not None:
             print("WARNING:", line)
         for line in describe(built) + built.notes:
             print(line)
+        print("Seen through in the viewport: Viewport Shading > Color > Object (left as it was: set_mode(..., update_viewport=True) sets it).")

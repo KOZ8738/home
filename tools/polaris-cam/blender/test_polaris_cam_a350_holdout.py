@@ -5,6 +5,7 @@
 #
 # Every package file here is made up in a temporary folder: no MSFS model is read.
 
+import base64
 import json
 import math
 import os
@@ -13,6 +14,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import urllib.parse
 
 sys.dont_write_bytecode = True  # no __pycache__ beside the script
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -155,6 +157,64 @@ class Package(unittest.TestCase):
         self.assertEqual(points["Left_main_gear"]["right"], -12.0)
         self.assertEqual(points["Left_main_gear"]["static_compression"], 1.5)
         self.assertEqual(points["Nosewheel"]["max_static_ratio"], 1.25)
+        # Their roles by their names; no point for the right main gear.
+        self.assertEqual(points["Nosewheel"]["role"], "nose")
+        self.assertEqual(points["Left_main_gear"]["role"], "left")
+        self.assertIsNone(H.gear_contact(points, "right"))
+
+    def flight_models(self, common, preset):
+        for folder, text in ((os.path.join(self.aircraft, "common", "config"), common),
+                             (os.path.join(self.aircraft, "presets", "vendor", "Jet_Default", "config"), preset)):
+            path = os.path.join(folder, "flight_model.cfg")
+            if text is not None:
+                write(path, text)
+            elif os.path.exists(path):
+                os.remove(path)
+
+    def test_contact_points_common_then_preset(self):
+        self.flight_models(
+            "[CONTACT_POINTS]\nstatic_cg_height = 12\n"
+            'point.0 = Name:"Nose"#Properties:1,40,0,-9,1000,0,1.5,75,1,1.25,0.25,22,22,0,0,0,1\n'
+            'point.1 = Name:"Left"#Properties:1,-5,-10,-10,1500,1,2,0,1.5,1.3,0.4,22,22,2,0,0,2\n'
+            'point.2 = Name:"Right"#Properties:1,-5,10,-10,1500,1,2,0,1.5,1.3,0.4,22,22,3,0,0,2\n',
+            # The preset's point.1 over common's; its points 0 and 2 are common's.
+            "[CONTACT_POINTS]\n"
+            'point.1 = Name:"Left_main_gear"#Properties:1,-6,-11,-10.5,1500,1,2,0,1.6,1.3,0.4,22,22,2,0,0,2\n')
+        points = H.contact_points(self.aircraft, "Jet_Default")
+        self.assertEqual(sorted(points), ["Left_main_gear", "Nose", "Right"])
+        self.assertEqual(points["Left_main_gear"]["right"], -11.0)
+        self.assertEqual(points["Left_main_gear"]["static_compression"], 1.6)
+        self.assertEqual({side: H.gear_contact(points, side)["key"] for side in H.GEAR_SIDES},
+                         {"nose": "point.0", "left": "point.1", "right": "point.2"})
+        self.assertEqual(H.static_cg_height(self.aircraft, "Jet_Default"), 12.0)  # common's: the preset has none
+
+    def test_contact_points_without_names(self):
+        # The older form: no Name:, the points' places say which gear is which (the nose the most
+        # forward, the mains the outermost each side; the centre gear none of them).
+        self.flight_models(
+            "[CONTACT_POINTS]\n"
+            "point.0 = 1, -4, 10.5, -10, 1500, 1, 2, 0, 1.5, 1.3, 0.4, 22, 22, 3, 0, 0, 2\n"
+            "point.1 = 1, 42, 0, -9, 1000, 0, 1.5, 75, 1, 1.25, 0.25, 22, 22, 0, 0, 0, 1\n"
+            "point.2 = 1, -4, -10.5, -10, 1500, 1, 2, 0, 1.5, 1.3, 0.4, 22, 22, 2, 0, 0, 2\n"
+            "point.3 = 1, -8, 0, -10, 1500, 1, 2, 0, 1.5, 1.3, 0.4, 22, 22, 4, 0, 0, 2\n"
+            "point.4 = 2, -60, 0, 0, 1500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\n"
+            "point.5 = 1, -4, 5, -10, 1500, 1, 2, 0, 1.5, 1.3, 0.4, 22, 22, 5, 0, 0, 2\n",
+            "[CONTACT_POINTS]\nstatic_cg_height = 15 ; the preset's\n")
+        points = H.contact_points(self.aircraft, "Jet_Default")
+        self.assertEqual(sorted(points), ["point.0", "point.1", "point.2", "point.3", "point.5"])  # class 1 only
+        self.assertEqual({side: H.gear_contact(points, side)["key"] for side in H.GEAR_SIDES},
+                         {"nose": "point.1", "left": "point.2", "right": "point.0"})
+        self.assertNotIn("role", points["point.3"])  # the centre gear
+        self.assertNotIn("role", points["point.5"])  # an inner one
+        self.assertEqual(H.static_cg_height(self.aircraft, "Jet_Default"), 15.0)  # the preset's over common's
+        self.flight_models(None, None)
+        self.assertEqual(H.contact_points(self.aircraft, "Jet_Default"), {})
+        self.assertIsNone(H.static_cg_height(self.aircraft, "Jet_Default"))  # build_holdout() warns, gear extended
+
+    def test_exterior_without_lods(self):
+        write(os.path.join(self.aircraft, "presets", "vendor", "Jet_Default", "model", "Jet.xml"), "<ModelInfo><LODS/></ModelInfo>")
+        with self.assertRaisesRegex(ValueError, r"Jet\.xml.*no <LODS>/<LOD"):
+            H.resolve_exterior(self.aircraft, "Jet_Default")
 
 
 class Axes(unittest.TestCase):
@@ -170,6 +230,13 @@ class Axes(unittest.TestCase):
         m = np.array(H.datum_matrix((10.0, 0.0, 0.0)))  # the datum 10 ft ahead of the model origin
         np.testing.assert_allclose(m @ [0, 0, 0, 1], [0, -10 * H.FEET, 0, 1])
         np.testing.assert_allclose(np.array(H.datum_matrix((0, 0, 0))), np.eye(4))
+
+    def test_datum_warnings(self):
+        self.assertEqual(H.datum_warnings((0.0, 0.0, 0.0)), [])  # the A350's: checked
+        warnings = H.datum_warnings((10.0, 0.0, -1.5))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("10, 0, -1.5", warnings[0])
+        self.assertIn("sign", warnings[0])
 
     def test_importer_axes_round_trip(self):
         np.testing.assert_allclose(np.array(H.GLTF_TO_BLENDER) @ np.array(H.BLENDER_TO_GLTF), np.eye(4))
@@ -210,6 +277,9 @@ class Transforms(unittest.TestCase):
         k, low, clamped = H.solve_gear_key(lowest, -5, 100, 200)
         self.assertEqual(k, 200)
         self.assertTrue(clamped)
+        # No tyres (no lowest point): an error, not a key half way.
+        with self.assertRaises(ValueError):
+            H.solve_gear_key(lambda k: float("nan"), -0.6, 100, 200)
 
 
 class Skins(unittest.TestCase):
@@ -295,12 +365,24 @@ class Prepare(unittest.TestCase):
     def test_reading(self):
         np.testing.assert_allclose(self.gltf.array(0)[2], [1, 1, 0])  # through the stride
         self.assertAlmostEqual(self.gltf.accessor(2)[0][2], 1.0)  # normalized byte
+        np.testing.assert_array_equal(self.gltf.array(2, 1, 2), self.gltf.array(2)[1:3])  # a slice of it, normalized too
         self.assertEqual(H.find_node(self.gltf.json, "BODY"), 0)
 
     def test_animation_pose(self):
         overrides, used = H.animation_pose(self.gltf, {"MOVER": 50})
         self.assertEqual(used, {"mover": 50})
         np.testing.assert_allclose(overrides[5]["translation"], (0, 5, 0))
+        # Past the clip's end: its end.
+        np.testing.assert_allclose(H.animation_pose(self.gltf, {"mover": 250})[0][5]["translation"], (0, 10, 0))
+
+    def test_animation_pose_share_of_the_clip(self):
+        # As MSFS reads a behaviour's code over the animation's Length: "N%" of this clip (100 keys long).
+        overrides, used = H.animation_pose(self.gltf, {"mover": "25%"})
+        self.assertEqual(used, {"mover": "25%"})
+        np.testing.assert_allclose(overrides[5]["translation"], (0, 2.5, 0), atol=1e-6)
+        np.testing.assert_allclose(H.animation_pose(self.gltf, {"mover": "100%"})[0][5]["translation"], (0, 10, 0))
+        np.testing.assert_allclose(H.animation_pose(self.gltf, {"mover": "0%"})[0][5]["translation"], (0, 0, 0))
+        self.assertEqual((H.clip_share("50%"), H.clip_share(" 12.5 % "), H.clip_share(50.0)), (0.5, 0.125, None))
 
     def test_skipped_nodes(self):
         skipped = H.skipped_nodes(self.gltf.json)
@@ -356,7 +438,6 @@ class Prepare(unittest.TestCase):
         self.assertEqual(prepared["accessors"][skin["inverseBindMatrices"]]["type"], "MAT4")
         self.assertEqual(report["skin_spaces"]["MODEL_SPACE_SKINNED"]["space"], "model")
         # What is left is a glTF a reader takes: every accessor in range of its view.
-        import base64
         extra = base64.b64decode(prepared["buffers"][1]["uri"].split(",", 1)[1])
         for a in prepared["accessors"]:
             view = prepared["bufferViews"][a["bufferView"]]
@@ -403,6 +484,41 @@ class Slices(unittest.TestCase):
         np.testing.assert_allclose(H.primitive_attribute(self.gltf, primitives[1], "POSITION")[:, 2], 2.0)
         self.assertEqual(H.primitive_indices(self.gltf, primitives[1]).tolist(), [0, 1, 2, 0, 2, 3])
 
+    def test_slice_problems(self):
+        primitives = self.gltf.json["meshes"][0]["primitives"]
+        self.assertEqual(H.primitive_slice(self.gltf.json, primitives[1]), ((4, 4, 6, 6), None))
+        whole, problem = H.primitive_slice(self.gltf.json, primitives[2])
+        self.assertEqual(whole, (0, 8, 0, 12))
+        self.assertIn("vertices 4 .. 13 past the accessor's 8", problem)
+        bad = dict(primitives[1], extras={"ASOBO_primitive": {"BaseVertexIndex": "x", "PrimitiveCount": 2}})
+        self.assertIn("not numbers", H.primitive_slice(self.gltf.json, bad)[1])
+        far = dict(primitives[1], extras={"ASOBO_primitive": {"StartIndex": 9, "PrimitiveCount": 2, "VertexCount": 4}})
+        self.assertIn("indices 9 .. 15 past the accessor's 12", H.primitive_slice(self.gltf.json, far)[1])
+        plain = {"attributes": {"POSITION": 0}, "indices": 1}  # no slice at all: the whole, nothing wrong
+        self.assertEqual(H.primitive_slice(self.gltf.json, plain), ((0, 8, 0, 12), None))
+
+    def test_slice_fallback_warned(self):
+        _, report = H.prepare_gltf(self.gltf)
+        self.assertEqual(len(report["slice_fallbacks"]), 1)
+        self.assertIn("primitive 2", report["slice_fallbacks"][0])
+        warnings = H.prepare_warnings("Sliced", report)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Sliced: 1 primitive(s)", warnings[0])
+        self.assertIn("read whole", warnings[0])
+        self.assertEqual(H.prepare_warnings("Sliced", dict(report, slice_fallbacks=[])), [])
+
+    def test_array_slice_reads_only_the_slice(self):
+        # The same values as the whole accessor sliced, through its stride, for every slice.
+        position, indices = 0, 1
+        whole = self.gltf.array(position)
+        for first, count in ((0, 8), (0, 4), (4, 4), (3, 2), (7, 1), (8, 0)):
+            np.testing.assert_array_equal(self.gltf.array(position, first, count), whole[first:first + count])
+        np.testing.assert_array_equal(self.gltf.array(indices, 6, 6), self.gltf.array(indices)[6:12])
+        np.testing.assert_array_equal(self.gltf.array(position, 5), whole[5:])
+        for first, count in ((-1, 2), (7, 2), (0, 9)):
+            with self.assertRaises(ValueError):
+                self.gltf.array(position, first, count)
+
     def test_points_and_prepare(self):
         points = [p for _, _, _, p in H.mesh_points(self.gltf, {}, H.IDENTITY)]
         self.assertEqual(sorted(float(p[:, 2].mean()) for p in points[:2]), [0.0, 2.0])  # not the low one twice
@@ -424,6 +540,248 @@ class Slices(unittest.TestCase):
             self.assertEqual(out.json["meshes"][0]["primitives"][2]["attributes"]["POSITION"], 0)
         finally:
             out.close()
+
+
+def gear_gltf(folder, name, animation, tyre=(-3.0, -2.0), tyre_node="TIRE"):
+    """A gear part: a strut node with a box under it, the box named tyre_node; animation moves the
+    strut up 2 m over keys 0 .. 200 (1 m from extended, 100, to compressed, 200): the tyre's
+    lowest point (body frame: glTF's Y is up) is tyre[0] - 1 + key / 100."""
+    b = Blob()
+    lo, hi = tyre
+    box = [(-0.5, lo, -0.5), (0.5, lo, -0.5), (0.5, hi, 0.5), (-0.5, hi, 0.5)]
+    pos = b.add("3f", box, "VEC3", 5126)
+    idx = b.add("H", [(0,), (1,), (2,), (0,), (2,), (3,)], "SCALAR", 5123)
+    times = b.add("f", [(0.0,), (200 / H.KEY_FPS,)], "SCALAR", 5126)
+    moves = b.add("3f", [(0, -1, 0), (0, 1, 0)], "VEC3", 5126)
+    doc = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "STRUT", "children": [1]}, {"name": tyre_node, "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": pos}, "indices": idx}]}],
+        "animations": [{"name": animation, "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+                        "samplers": [{"input": times, "output": moves}]}],
+        "bufferViews": b.views, "accessors": b.accessors,
+    }
+    return gltf_file(folder, name, doc, bytes(b.data))
+
+
+class Gear(unittest.TestCase):
+    """ground_plane_keys(): each gear on the ground, or warned of."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="polaris_a350_gear_")
+        self.nose = H.Part("Gear_Nose", gear_gltf(self.folder, "Gear_Nose", "Gear_0"))
+        self.left = H.Part("Gear_Main_L", gear_gltf(self.folder, "Gear_Main_L", "Gear_1", tyre=(-6.0, -5.0)))  # 3 m too low
+        self.right = H.Part("Gear_Main_R", gear_gltf(self.folder, "Gear_Main_R", "Gear_2", tyre_node="STRUT_COVER"))  # no tyres
+        self.parts = [self.nose, self.left, self.right]
+        self.gltfs = {p: H.Gltf(p.gltf) for p in self.parts}
+        self.place = {p: H.GLTF_TO_BODY for p in self.parts}
+
+    def tearDown(self):
+        for g in self.gltfs.values():
+            g.close()
+        shutil.rmtree(self.folder)
+
+    def keys(self, height, mode="ground", contacts=None, parts=None):
+        return H.ground_plane_keys(parts or self.parts, self.gltfs, self.place, (0.0, 0.0, 1.0), height, mode, contacts)
+
+    def test_ground(self):
+        keys, warnings = self.keys(-2.5)
+        key, note = keys["gear_0"]
+        self.assertAlmostEqual(key, 150.0, places=3)  # -3 - 1 + 150 / 100 = -2.5
+        self.assertIn("ground: lowest tyre point 0.0000 m", note)
+        self.assertNotIn("clamped", note)
+        self.assertFalse([w for w in warnings if w.startswith("gear_0")])
+
+    def test_out_of_travel_clamped_and_warned(self):
+        keys, warnings = self.keys(-2.5)
+        key, note = keys["gear_1"]
+        self.assertEqual(key, 200.0)  # the nearer end: compressed, its tyres still 2.5 m below the ground
+        self.assertIn("clamped", note)
+        warned = [w for w in warnings if w.startswith("gear_1")]
+        self.assertEqual(len(warned), 1)
+        self.assertIn("out of its travel", warned[0])
+
+    def test_no_tyres_warned_not_half_way(self):
+        keys, warnings = self.keys(-2.5)
+        self.assertEqual(keys["gear_2"][0], H.GEAR_EXTENDED_KEY)  # extended, not some key half way
+        warned = [w for w in warnings if w.startswith("gear_2")]
+        self.assertEqual(len(warned), 1)
+        self.assertIn("no tyres", warned[0])
+        self.assertIn("left extended", warned[0])
+        # With a contact point for it: MSFS's own formula instead.
+        point = {"key": "point.2", "role": "right", "forward": -5.0, "right": 10.0,
+                 "up": (-2.5 - 0.5 * 1.25 * H.FEET) / H.FEET,  # half its travel (1.25 ft) below the ground at -2.5 m
+                 "wheel_radius": 2.0, "static_compression": 1.0, "max_static_ratio": 1.25}
+        keys, warnings = self.keys(-2.5, contacts={"Right": point})
+        self.assertAlmostEqual(keys["gear_2"][0], 150.0, places=6)
+        self.assertIn("MSFS's formula", [w for w in warnings if w.startswith("gear_2")][0])
+
+    def test_cfg(self):
+        nose = {"key": "point.0", "role": "nose", "forward": 50.0, "right": 0.0, "up": -10.0, "wheel_radius": 1.5,
+                "static_compression": 1.0, "max_static_ratio": 1.25}
+        keys, warnings = self.keys(-2.9, "cfg", {"Nose": nose})
+        below = -2.9 + 10.0 * H.FEET
+        self.assertAlmostEqual(keys["gear_0"][0], 100.0 + 100.0 * below / (1.25 * H.FEET), places=6)
+        self.assertIn("cfg: contact point nose (point.0)", keys["gear_0"][1])
+        self.assertFalse([w for w in warnings if w.startswith("gear_0")])
+        # No contact point for the left main gear: by its tyres, and said so.
+        self.assertTrue(keys["gear_1"][1].startswith("ground:"))
+        self.assertTrue(any(w.startswith("gear_1") and "no contact point" in w for w in warnings))
+
+    def test_gear_without_a_part_warned(self):
+        keys, warnings = self.keys(-2.5, parts=[self.nose])
+        self.assertEqual(sorted(keys), ["gear_0"])
+        self.assertEqual(sorted(w.split(" ")[0] for w in warnings), ["gear_1", "gear_2"])
+        self.assertTrue(all("no gear part has this animation" in w for w in warnings))
+
+
+class Placements(unittest.TestCase):
+    """placements(): on the node named, in the parent's model or one merged into it, else warned of."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="polaris_a350_place_")
+
+        def model(name, nodes):
+            path = os.path.join(self.folder, name + ".gltf")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"asset": {"version": "2.0"}, "nodes": nodes}, f)
+            return path
+
+        body = model("Body", [{"name": "ROOT", "translation": [1, 0, 0], "children": [1]},
+                              {"name": "WING_ROOT", "translation": [0, 2, 0], "extensions": {"ASOBO_unique_id": {"id": "WING_ROOT_ID"}}}])
+        merged = model("Merged", [{"name": "PYLON", "translation": [0, 0, 5]}])
+        self.root = H.Part("exterior", model("Helper", []))
+        self.body = H.Part("Body", body, self.root)
+        self.body.merges = [os.path.join(self.folder, "Missing.gltf"), merged]
+        self.wing = H.Part("Wing", model("Wing", []), self.body, "WING_ROOT")
+        self.by_id = H.Part("Flap", model("Flap", []), self.body, "WING_ROOT_ID")
+        self.engine = H.Part("Engine", model("Engine", []), self.body, "PYLON", "Body\\config\\attached_objects.cfg [SIM_ATTACHMENT.3]")
+        self.lost = H.Part("Lost", model("Lost", []), self.body, "NOWHERE", "Body\\config\\attached_objects.cfg [SIM_ATTACHMENT.4]")
+        self.parts = [self.root, self.body, self.wing, self.by_id, self.engine, self.lost]
+        self.gltfs = {p: H.Gltf(p.gltf) for p in self.parts}
+
+    def tearDown(self):
+        for g in self.gltfs.values():
+            g.close()
+        shutil.rmtree(self.folder)
+
+    def test_placements(self):
+        place, warnings = H.placements(self.parts, self.gltfs)
+        origin = lambda part: (np.array(place[part]) @ [0, 0, 0, 1])[:3].tolist()  # noqa: E731
+        self.assertEqual(origin(self.body), [0, 0, 0])  # no node: its parent's origin, nothing to warn of
+        self.assertEqual(origin(self.wing), [1, 2, 0])  # ROOT, then WING_ROOT
+        self.assertEqual(origin(self.by_id), [1, 2, 0])  # by its ASOBO_unique_id
+        self.assertEqual(origin(self.engine), [0, 0, 5])  # in the [MERGE_MODEL] (the missing one passed over)
+        self.assertEqual(origin(self.lost), [0, 0, 0])  # nowhere: its parent's origin...
+        self.assertEqual(len(warnings), 2)  # ...warned of, with the merged model that could not be read
+        self.assertIn("Lost: no node NOWHERE in Body or the models merged into it", warnings[0])
+        self.assertIn("[SIM_ATTACHMENT.4]", warnings[0])
+        self.assertIn("wrong place", warnings[0])
+        self.assertIn("Missing.gltf", warnings[1])
+
+    def test_no_warning_when_all_found(self):
+        parts = [p for p in self.parts if p is not self.lost]
+        _, warnings = H.placements(parts, self.gltfs)
+        self.assertEqual(warnings, [])
+
+
+class Buffers(unittest.TestCase):
+    """A .gltf's buffers: each read where it is, each in a file named by its absolute path in
+    prepare_gltf()'s copy; a buffer with no uri a clear error."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="polaris_a350_buffers_")
+        os.makedirs(os.path.join(self.folder, "sub dir"))
+        first = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+        second = struct.pack("<9f", 0, 0, 5, 1, 0, 5, 0, 1, 5)
+        embedded = struct.pack("<3H", 0, 1, 2) + b"\0\0"
+        with open(os.path.join(self.folder, "a.bin"), "wb") as f:
+            f.write(first)
+        with open(os.path.join(self.folder, "sub dir", "b.bin"), "wb") as f:
+            f.write(second)
+        self.doc = {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "TWO", "mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 2}, {"attributes": {"POSITION": 1}, "indices": 2}]}],
+            "buffers": [{"byteLength": 36, "uri": "a.bin"}, {"byteLength": 36, "uri": "sub%20dir/b.bin"},
+                        {"byteLength": 8, "uri": "data:application/octet-stream;base64," + base64.b64encode(embedded).decode()}],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}, {"buffer": 1, "byteLength": 36}, {"buffer": 2, "byteLength": 6}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+                          {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 5], "max": [1, 1, 5]},
+                          {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"}],
+        }
+        self.path = os.path.join(self.folder, "Two.gltf")
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(self.doc, f)
+        self.gltf = H.Gltf(self.path)
+
+    def tearDown(self):
+        self.gltf.close()
+        shutil.rmtree(self.folder)
+
+    def test_each_buffer_read(self):
+        np.testing.assert_allclose(self.gltf.array(0)[:, 2], 0.0)
+        np.testing.assert_allclose(self.gltf.array(1)[:, 2], 5.0)  # the second file, not the first
+        self.assertEqual(self.gltf.accessor(1)[2], (0.0, 1.0, 5.0))
+        self.assertEqual(self.gltf.array(2).ravel().tolist(), [0, 1, 2])  # the data: URI
+        self.assertEqual(self.gltf.buffer_path(1), os.path.join(self.folder, "sub dir", "b.bin"))
+        self.assertIsNone(self.gltf.buffer_path(2))
+
+    def test_every_file_buffer_rewritten(self):
+        prepared, _ = H.prepare_gltf(self.gltf)
+        uris = [b["uri"] for b in prepared["buffers"]]
+        self.assertEqual(len(uris), 3)  # nothing to add: no weights to widen, no skins
+        for uri, name in ((uris[0], "a.bin"), (uris[1], "b.bin")):
+            path = urllib.parse.unquote(uri)
+            self.assertTrue(os.path.isabs(path), uri)
+            self.assertTrue(os.path.samefile(path, os.path.join(self.folder, *(["sub dir"] if name == "b.bin" else []), name)), uri)
+        self.assertEqual(uris[2], self.doc["buffers"][2]["uri"])  # the data: URI kept as it is
+
+    def test_buffer_without_uri(self):
+        doc = dict(self.doc, buffers=[{"byteLength": 36}] + self.doc["buffers"][1:])
+        path = os.path.join(self.folder, "NoUri.gltf")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        gltf = H.Gltf(path)
+        try:
+            with self.assertRaisesRegex(ValueError, r"NoUri\.gltf: buffer 0 has no uri"):
+                gltf.array(0)
+            with self.assertRaisesRegex(ValueError, "buffer 0 has no uri"):
+                H.prepare_gltf(gltf)
+            with self.assertRaisesRegex(ValueError, "no buffer 7"):
+                gltf.data(7)
+        finally:
+            gltf.close()
+
+
+class Poses(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(H.parse_poses(["Gear_0_Doors=100", " Cargo_Door_Fwd = 50 ", "Rudder=50%", "Elevator_Left= 12.5 %"]),
+                         {"Gear_0_Doors": 100.0, "Cargo_Door_Fwd": 50.0, "Rudder": "50%", "Elevator_Left": "12.5%"})
+        self.assertEqual(H.parse_poses(None), {})
+        for bad in ("Gear_0_Doors", "=100", "Gear_0_Doors=open", "Rudder=half%"):
+            with self.assertRaises(ValueError):
+                H.parse_poses([bad])
+
+    def test_given_over_the_rest(self):
+        keys = {"gear_0_doors": (0.0, "doors closed (key 0)"), "gear_0": (156.6, "ground: ...")}
+        warnings = H.given_poses(keys, {"Gear_0_Doors": 100, "Gear_O_Doors": 100}, ["Gear_0", "Gear_0_Doors"])
+        self.assertEqual(keys["gear_0_doors"], (100.0, "given (--pose Gear_0_Doors=100)"))
+        self.assertEqual(keys["gear_0"][0], 156.6)
+        self.assertEqual(len(warnings), 1)  # the misspelt one (a letter O), which poses nothing
+        self.assertIn("Gear_O_Doors=100: no part has an animation", warnings[0])
+
+    def test_parked_defaults(self):
+        # The A350's animations MSFS never draws as exported: as a share of each clip, laid over
+        # the defaults, under what --pose gives.
+        keys = {}
+        names = ["Pack_Outlet_L", "Pack_Outlet_R", "Pack_Inlet_L", "Pack_Inlet_R", "Elevator_Left", "Elevator_Right", "Rudder"]
+        self.assertEqual(H.given_poses(keys, H.PARKED_POSES, names, "PARKED_POSES"), [])
+        self.assertEqual(keys["pack_outlet_l"], ("100%", "given (PARKED_POSES pack_outlet_l=100%)"))
+        self.assertEqual(keys["rudder"][0], "50%")
+        self.assertTrue(all(H.clip_share(k) is not None for k, _ in keys.values()))
+        H.given_poses(keys, {"Rudder": 0.0}, names)
+        self.assertEqual(keys["rudder"][0], 0.0)
 
 
 if __name__ == "__main__":

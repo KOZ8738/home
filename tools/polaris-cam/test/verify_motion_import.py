@@ -52,7 +52,9 @@ def picture(path):
 def main(arguments):
     take_path = arguments[0]
     importer = load_importer()
-    result = importer.import_take(bpy.context, take_path, add_cube=False, composite=False)
+    # Only the camera is checked, nothing rendered: the render engine, Cycles' GPU preferences and
+    # the film are left as they are (no Cycles, no shadow catcher).
+    result = importer.import_take(bpy.context, take_path, add_cube=False, composite=False, cycles=False, shadow_catcher=False)
     for line in result.warnings:
         print("WARNING:", line)
     scene = bpy.context.scene

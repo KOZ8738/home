@@ -78,9 +78,35 @@ class CyclesPreferences:
         return gpus + [self.cpu] if gpus else []
 
 
-def preferences(cycles=None):
-    addons = {} if cycles is None else {"cycles": types.SimpleNamespace(preferences=cycles)}
-    return types.SimpleNamespace(addons=addons)
+class Preferences:
+    """bpy.context.preferences as far as cycles_gpu() and use_cycles() use them: the add-ons and
+    the "preferences changed" flag, each value it is set to recorded."""
+
+    def __init__(self, cycles=None, dirty=False):
+        self.addons = {} if cycles is None else {"cycles": types.SimpleNamespace(preferences=cycles)}
+        self._dirty = dirty
+        self.dirty_set = []
+
+    @property
+    def is_dirty(self):
+        return self._dirty
+
+    @is_dirty.setter
+    def is_dirty(self, value):
+        self.dirty_set.append(value)
+        self._dirty = value
+
+
+def preferences(cycles=None, dirty=False):
+    return Preferences(cycles, dirty)
+
+
+def context(user):
+    """bpy.context as far as use_cycles() uses it: a scene on EEVEE, Blender's Cycles defaults."""
+    cycles = types.SimpleNamespace(device="CPU", samples=4096, use_adaptive_sampling=True, adaptive_threshold=0.01,
+                                   denoiser="OPENIMAGEDENOISE", use_denoising=False, denoising_use_gpu=False)
+    render = types.SimpleNamespace(engine="BLENDER_EEVEE", use_persistent_data=False)
+    return types.SimpleNamespace(scene=types.SimpleNamespace(render=render, cycles=cycles), preferences=user)
 
 
 class Gpu(unittest.TestCase):
@@ -117,6 +143,105 @@ class Gpu(unittest.TestCase):
         self.assertEqual(M.cycles_gpu(preferences(cycles)), (None, [], False))
         self.assertEqual(cycles.compute_device_type, "NONE")  # nothing changed
         self.assertEqual(M.cycles_gpu(preferences(None)), (None, [], False))  # no Cycles at all
+
+
+class Cycles(unittest.TestCase):
+    """use_cycles(): Blender's preferences marked changed when, and only when, the GPU was set in
+    them (Blender 5.2.1 does not mark them itself; unmarked, quitting would not save them)."""
+
+    def test_gpu_set_preferences_marked_changed(self):
+        optix = Device("OPTIX", "NVIDIA GeForce RTX 5060 Ti", False)
+        user = preferences(CyclesPreferences("NONE", {"OPTIX": [optix]}))
+        c = context(user)
+        notes, warnings = M.use_cycles(c)
+        self.assertEqual((c.scene.render.engine, c.scene.cycles.device, c.scene.cycles.denoising_use_gpu), ("CYCLES", "GPU", True))
+        self.assertTrue(optix.use)
+        self.assertTrue(user.is_dirty)
+        self.assertEqual(user.dirty_set, [True])
+        self.assertIn("marked changed", notes[0])
+        self.assertEqual(warnings, [])
+
+    def test_own_choice_preferences_untouched(self):
+        for dirty in (False, True):
+            user = preferences(CyclesPreferences("CUDA", {"CUDA": [Device("CUDA", "RTX", True)]}), dirty)
+            c = context(user)
+            notes, _ = M.use_cycles(c)
+            self.assertEqual(c.scene.cycles.device, "GPU")
+            self.assertEqual((user.is_dirty, user.dirty_set), (dirty, []))  # neither set nor cleared
+            self.assertNotIn("marked changed", notes[0])
+
+    def test_cpu_preferences_untouched(self):
+        # --cpu with a GPU there, and no GPU at all: the preferences are not looked at, or not changed.
+        for gpu, cycles in ((False, CyclesPreferences("NONE", {"OPTIX": [Device("OPTIX", "RTX", False)]})),
+                            (True, CyclesPreferences("NONE", {}))):
+            user = preferences(cycles)
+            c = context(user)
+            M.use_cycles(c, gpu)
+            self.assertEqual((c.scene.render.engine, c.scene.cycles.device), ("CYCLES", "CPU"))
+            self.assertEqual(cycles.compute_device_type, "NONE")
+            self.assertEqual((user.is_dirty, user.dirty_set), (False, []))
+
+
+class Group:
+    def __init__(self, name, users=0, kind="CompositorNodeTree"):
+        self.name, self.users, self.bl_idname = name, users, kind
+
+
+class Groups:
+    """bpy.data.node_groups as far as drop_old_composites() uses it."""
+
+    def __init__(self, *groups):
+        self.groups = list(groups)
+
+    def __iter__(self):
+        return iter(self.groups)
+
+    def get(self, name):
+        return next((g for g in self.groups if g.name == name), None)
+
+    def remove(self, group):
+        self.groups.remove(group)
+
+
+class Composite(unittest.TestCase):
+    """drop_old_composites(): imports one after another leave one compositor group, not a pile
+    of unused ones (Blender 5)."""
+
+    def test_imported_again(self):
+        first = Group(M.COMPOSITE)  # the first import's, the scene's no more
+        new = Group(M.COMPOSITE + ".001", users=1)  # named so by Blender: the first's name was taken
+        groups = Groups(first, new)
+        M.drop_old_composites(groups, new, first)
+        self.assertEqual(groups.groups, [new])
+        self.assertEqual(new.name, M.COMPOSITE)
+
+    def test_earlier_imports_unused_dropped(self):
+        # What imports before this left: none of them the scene's, nothing uses them.
+        new = Group(M.COMPOSITE + ".003", users=1)
+        groups = Groups(Group(M.COMPOSITE), Group(M.COMPOSITE + ".001"), Group(M.COMPOSITE + ".002"), new)
+        M.drop_old_composites(groups, new, None)
+        self.assertEqual(groups.groups, [new])
+        self.assertEqual(new.name, M.COMPOSITE)
+
+    def test_the_scenes_own_unused_dropped(self):
+        # The compositor the scene had before the import: replaced, as Blender 4's nodes are cleared.
+        own = Group("Compositor Nodes")
+        new = Group(M.COMPOSITE, users=1)
+        groups = Groups(own, new)
+        M.drop_old_composites(groups, new, own)
+        self.assertEqual(groups.groups, [new])
+
+    def test_used_or_not_ours_kept(self):
+        shared = Group("Compositor Nodes", users=1)  # the scene's before, another scene's too
+        other_scene = Group(M.COMPOSITE, users=1)
+        faked = Group(M.COMPOSITE + ".001", users=1)  # a fake user
+        others = [Group("Their other compositor"), Group(M.COMPOSITE + " backup"), Group(M.COMPOSITE + ".004", kind="GeometryNodeTree")]
+        new = Group(M.COMPOSITE + ".002", users=1)
+        kept = [shared, other_scene, faked] + others + [new]
+        groups = Groups(*kept)
+        M.drop_old_composites(groups, new, shared)
+        self.assertEqual(groups.groups, kept)
+        self.assertEqual(new.name, M.COMPOSITE + ".002")  # the name is taken: left as Blender named it
 
 
 class Ground(unittest.TestCase):

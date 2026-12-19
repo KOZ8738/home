@@ -26,8 +26,9 @@
 # - The render is Cycles (--no-cycles: the engine as it was), on the GPU when there is
 #   one (--cpu: the CPU): the GPU Cycles' preferences already use, else the first of
 #   OptiX, CUDA, HIP, oneAPI and Metal with a device, which is then set there (Edit >
-#   Preferences > System; Blender keeps it when it saves its preferences). No GPU: the
-#   CPU, said so. Denoising on; the samples are the scene's (Blender's: 4096, adaptive).
+#   Preferences > System) and the preferences marked changed, for Blender to save it with
+#   them (on quitting, when it auto-saves them). No GPU: the CPU, said so. Denoising on;
+#   the samples are the scene's (Blender's: 4096, adaptive).
 # - "Polaris ground" is a 500 m square plane on the ground, a Cycles shadow catcher
 #   (--no-shadow-catcher: not rendered, only drawn): what Blender adds casts its shadows
 #   on the take's video. It casts none itself, has a plain grey diffuse material (the
@@ -68,6 +69,7 @@ from mathutils import Matrix, Vector
 
 FOV_AXES = ("vertical", "horizontal", "diagonal")
 SENSOR_WIDTH_MM = 36.0
+COMPOSITE = "Polaris Cam composite"  # the compositor's node group (Blender 5)
 GROUND = "Polaris ground"
 GROUND_MATERIAL = "Polaris ground shadow catcher"
 GROUND_SIZE = 500.0  # m across, centred under the reference point
@@ -175,6 +177,24 @@ def _multiply_node(tree):
     return node, a, b, result
 
 
+def drop_old_composites(groups, kept, previous=None):
+    """The compositor node groups (in groups, bpy.data.node_groups) left unused once kept took
+    previous's place as the scene's: previous and what earlier imports made (COMPOSITE,
+    COMPOSITE.001, ...), each removed when nothing uses it (a fake user is a use), so imports
+    one after another do not pile them up. kept then gets the name COMPOSITE when it is free."""
+
+    def earlier(group):
+        name = group.name
+        return name == COMPOSITE or (name.startswith(COMPOSITE + ".") and name[len(COMPOSITE) + 1 :].isdigit())
+
+    unused = [g for g in groups if g != kept and g.users == 0 and getattr(g, "bl_idname", "") == "CompositorNodeTree"
+              and ((previous is not None and g == previous) or earlier(g))]
+    for group in unused:
+        groups.remove(group)
+    if kept.name != COMPOSITE and groups.get(COMPOSITE) is None:
+        kept.name = COMPOSITE
+
+
 def _composite(scene, clip):
     """The take's video behind what Blender renders (the film transparent), shadows caught on it
     either way Cycles hands them over: in the render's alpha (the view layer's Shadow Catcher
@@ -184,9 +204,11 @@ def _composite(scene, clip):
     used: the video as it is, darkened once (by the alpha), never twice. Returns (tree, linked)."""
     scene.render.film_transparent = True
     if hasattr(scene, "compositing_node_group"):  # Blender 5: compositing is a node group
-        tree = bpy.data.node_groups.new("Polaris Cam composite", "CompositorNodeTree")
+        previous = scene.compositing_node_group
+        tree = bpy.data.node_groups.new(COMPOSITE, "CompositorNodeTree")
         tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
         scene.compositing_node_group = tree
+        drop_old_composites(bpy.data.node_groups, tree, previous)  # as Blender 4's below clears its nodes
         output = tree.nodes.new("NodeGroupOutput")
     else:  # Blender 4
         scene.use_nodes = True
@@ -311,7 +333,10 @@ def cycles_gpu(preferences):
 
 def use_cycles(context, gpu=True):
     """The scene rendered with Cycles, on the GPU when there is one (cycles_gpu()), denoised,
-    its data kept between frames (the stand-in's BVH is built once). Returns (notes, warnings)."""
+    its data kept between frames (the stand-in's BVH is built once). Returns (notes, warnings).
+    When cycles_gpu() set the GPU in the preferences, they are marked changed: Blender (5.2.1)
+    does not mark them itself when a script sets the device, so quitting would not save them
+    and the next session's Cycles would be back on the CPU, unsaid."""
     scene = context.scene
     notes, warnings = [], []
     try:
@@ -320,10 +345,13 @@ def use_cycles(context, gpu=True):
         return notes, ["Cycles is not enabled in this Blender (Preferences > Add-ons): the render engine is left %s, no shadow is caught." % scene.render.engine]
     cycles = scene.cycles
     backend, names, changed = cycles_gpu(context.preferences) if gpu else (None, [], False)
+    if changed:
+        context.preferences.is_dirty = True
     if backend is not None:
         cycles.device = "GPU"
         notes.append("Cycles on the GPU: %s (%s)%s." % (backend, ", ".join(names), (
-            "; set in Preferences > System > Cycles Render Devices, which had none (Blender keeps it when it saves its preferences)" if changed else "")))
+            "; set in Preferences > System > Cycles Render Devices, which had none, and the preferences marked changed"
+            " (Blender saves them on quitting when it auto-saves them, else Save Preferences there)" if changed else "")))
     else:
         cycles.device = "CPU"
         if gpu:

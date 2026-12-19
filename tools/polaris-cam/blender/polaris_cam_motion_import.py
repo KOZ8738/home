@@ -15,12 +15,29 @@
 # From a command line:
 #   blender --background [file.blend] --python polaris_cam_motion_import.py -- take.json
 #       [--fov-axis auto|vertical|horizontal|diagonal] [--frame-start 1] [--ground <m>]
-#       [--no-cube] [--no-composite] [--save out.blend]
+#       [--no-cube] [--no-composite] [--no-cycles] [--cpu] [--no-shadow-catcher] [--save out.blend]
 #
 # The world: the aircraft's reference point at the take's first picture is the
 # origin, Z is straight up, Y is the aircraft's heading along the ground and
 # X its right, in metres. The ground is a plane ground metres below the origin
 # when the take (or --ground) knows how far that is.
+#
+# Ready for CG (Blender 5.2 Cycles tested), unless asked not to:
+# - The render is Cycles (--no-cycles: the engine as it was), on the GPU when there is
+#   one (--cpu: the CPU): the GPU Cycles' preferences already use, else the first of
+#   OptiX, CUDA, HIP, oneAPI and Metal with a device, which is then set there (Edit >
+#   Preferences > System; Blender keeps it when it saves its preferences). No GPU: the
+#   CPU, said so. Denoising on; the samples are the scene's (Blender's: 4096, adaptive).
+# - "Polaris ground" is a 500 m square plane on the ground, a Cycles shadow catcher
+#   (--no-shadow-catcher: not rendered, only drawn): what Blender adds casts its shadows
+#   on the take's video. It casts none itself, has a plain grey diffuse material (the
+#   light CG bounces onto it is that grey's) and is drawn as a wire grid, 10 m cells,
+#   so the video shows through it in the viewport. EEVEE has no shadow catcher: there
+#   the material is a holdout (the video shows, no shadows).
+# - The compositor puts the video behind the render either way Cycles hands over the
+#   shadows: in the render's alpha (the Shadow Catcher pass off, Blender's default) or
+#   as that pass (View Layer > Passes > Shadow Catcher on): the video is multiplied by
+#   it, and by white while there is no such pass. Never both, so never twice as dark.
 #
 # MSFS gives a camera's field of view as one angle in radians; which angle (the
 # picture's width, height or diagonal) Polaris Cam measures before each take
@@ -32,7 +49,7 @@
 bl_info = {
     "name": "Polaris Cam motion take",
     "author": "Polaris",
-    "version": (0, 2, 0),
+    "version": (0, 3, 0),
     "blender": (4, 2, 0),
     "location": "File > Import > Polaris Cam motion take (.json)",
     "description": "A camera from a Polaris Cam motion-control take, frame by frame, with its video behind it",
@@ -51,6 +68,13 @@ from mathutils import Matrix, Vector
 
 FOV_AXES = ("vertical", "horizontal", "diagonal")
 SENSOR_WIDTH_MM = 36.0
+GROUND = "Polaris ground"
+GROUND_MATERIAL = "Polaris ground shadow catcher"
+GROUND_SIZE = 500.0  # m across, centred under the reference point
+GROUND_CELL = 10.0  # m: its grid, drawn as wire in the viewport
+CATCHER_GREY = 0.5  # the shadow catchers' diffuse colour: what tints the light CG bounces onto them
+GPU_BACKENDS = ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL")  # Cycles' GPU backends, the one tried first first
+FEW_SAMPLES = 64  # fewer Cycles samples than this: a preview setting, warned of
 
 
 class Take:
@@ -133,8 +157,31 @@ def _keyframes_linear():
     return lambda: setattr(edit, "keyframe_new_interpolation_type", before)
 
 
+def _multiply_node(tree):
+    """A compositor node multiplying two colours: (node, a, b, result), b white unless linked."""
+    try:
+        node = tree.nodes.new("ShaderNodeMix")  # Blender 5's compositor shares the Mix node
+        node.data_type = "RGBA"
+        sockets = {s.identifier: s for s in node.inputs}
+        factor, a, b = sockets["Factor_Float"], sockets["A_Color"], sockets["B_Color"]
+        result = next(s for s in node.outputs if s.identifier == "Result_Color")
+    except (RuntimeError, KeyError, StopIteration):  # Blender 4
+        node = tree.nodes.new("CompositorNodeMixRGB")
+        factor, a, b = node.inputs[0], node.inputs[1], node.inputs[2]
+        result = node.outputs[0]
+    node.blend_type = "MULTIPLY"
+    factor.default_value = 1.0
+    b.default_value = (1.0, 1.0, 1.0, 1.0)
+    return node, a, b, result
+
+
 def _composite(scene, clip):
-    """The take's video behind what Blender renders (the film transparent)."""
+    """The take's video behind what Blender renders (the film transparent), shadows caught on it
+    either way Cycles hands them over: in the render's alpha (the view layer's Shadow Catcher
+    pass off: Blender's default), or as that pass, which the video is multiplied by. The pass's
+    socket exists only while the pass is on: it is turned on to link it, then put back as it was.
+    While the pass is off its link is unavailable and the multiply's other colour, white, is
+    used: the video as it is, darkened once (by the alpha), never twice. Returns (tree, linked)."""
     scene.render.film_transparent = True
     if hasattr(scene, "compositing_node_group"):  # Blender 5: compositing is a node group
         tree = bpy.data.node_groups.new("Polaris Cam composite", "CompositorNodeTree")
@@ -149,16 +196,155 @@ def _composite(scene, clip):
     layers = tree.nodes.new("CompositorNodeRLayers")
     movie = tree.nodes.new("CompositorNodeMovieClip")
     movie.clip = clip
+    shadows, video_in, shadows_in, shadowed = _multiply_node(tree)
+    shadows.label = "Shadow Catcher pass (white without it)"
     over = tree.nodes.new("CompositorNodeAlphaOver")
     images = [s for s in over.inputs if s.type == "RGBA"]
-    tree.links.new(movie.outputs["Image"], images[0])  # behind
+    tree.links.new(movie.outputs["Image"], video_in)
+    tree.links.new(shadowed, images[0])  # behind
     tree.links.new(layers.outputs["Image"], images[1])  # in front
     tree.links.new(over.outputs[0], output.inputs[0])
-    layers.location, movie.location, over.location, output.location = (-300, 200), (-300, -150), (0, 0), (250, 0)
-    return tree
+    linked = False
+    view_layer = scene.view_layers[layers.layer] if layers.layer in scene.view_layers else bpy.context.view_layer
+    settings = getattr(view_layer, "cycles", None)
+    if settings is not None and hasattr(settings, "use_pass_shadow_catcher"):
+        before = settings.use_pass_shadow_catcher
+        settings.use_pass_shadow_catcher = True
+        try:
+            socket = layers.outputs.get("Shadow Catcher")
+            if socket is not None:
+                tree.links.new(socket, shadows_in)
+                linked = True
+        finally:
+            settings.use_pass_shadow_catcher = before
+    layers.location, movie.location, shadows.location, over.location, output.location = (-500, 250), (-500, -150), (-250, -100), (0, 0), (250, 0)
+    return tree, linked
 
 
-def import_take(context, json_path, fov_axis="auto", frame_start=1, ground=None, add_cube=True, composite=True):
+def ground_grid(size=GROUND_SIZE, cell=GROUND_CELL):
+    """A square size across, centred on the origin at z 0, in cells about cell across:
+    (vertices, quads) for Mesh.from_pydata, the quads facing up."""
+    n = max(1, int(round(size / cell)))
+    step = size / n
+    vertices = [(-size / 2 + i * step, -size / 2 + j * step, 0.0) for j in range(n + 1) for i in range(n + 1)]
+    quads = [(j * (n + 1) + i, j * (n + 1) + i + 1, (j + 1) * (n + 1) + i + 1, (j + 1) * (n + 1) + i) for j in range(n) for i in range(n)]
+    return vertices, quads
+
+
+def _node_tree(material):
+    """The material's node tree (Blender 5 materials always have one; use_nodes is going)."""
+    if material.node_tree is None:
+        material.use_nodes = True
+    return material.node_tree
+
+
+def shadow_catcher_material(name, grey=CATCHER_GREY):
+    """A shadow catcher's material: in Cycles a plain grey diffuse (no gloss: nothing of the CG
+    is mirrored onto the video; the grey only tints the light CG bounces onto the catcher), in
+    EEVEE, which has no shadow catcher, a holdout (the video shows there, no shadows)."""
+    material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    material.diffuse_color = (grey, grey, grey, 1.0)
+    tree = _node_tree(material)
+    tree.nodes.clear()
+    diffuse = tree.nodes.new("ShaderNodeBsdfDiffuse")
+    diffuse.inputs["Color"].default_value = (grey, grey, grey, 1.0)
+    for target, shader, y in (("CYCLES", diffuse, 0), ("EEVEE", tree.nodes.new("ShaderNodeHoldout"), -200)):
+        out = tree.nodes.new("ShaderNodeOutputMaterial")
+        out.target = target
+        tree.links.new(shader.outputs[0], out.inputs["Surface"])
+        shader.location, out.location = (0, y), (250, y)
+    return material
+
+
+def _ground(scene, z, catcher=True):
+    """GROUND: a plane GROUND_SIZE across at height z, a Cycles shadow catcher that casts no
+    shadow (catcher False: not rendered at all), drawn as a wire grid. In place of one an
+    earlier import made (the holdout script finds the ground by this name)."""
+    old = bpy.data.objects.get(GROUND)
+    if old is not None:
+        mesh = old.data if old.type == "MESH" else None
+        bpy.data.objects.remove(old, do_unlink=True)
+        if mesh is not None and mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+    vertices, quads = ground_grid()
+    mesh = bpy.data.meshes.new(GROUND)
+    mesh.from_pydata(vertices, [], quads)
+    mesh.materials.append(shadow_catcher_material(GROUND_MATERIAL))
+    plane = bpy.data.objects.new(GROUND, mesh)
+    plane["polaris_ground"] = True
+    plane.location = (0.0, 0.0, z)
+    plane.display_type = "WIRE"
+    plane.is_shadow_catcher = catcher
+    plane.visible_shadow = False  # it could only shadow what is under the ground
+    plane.hide_render = not catcher
+    scene.collection.objects.link(plane)
+    return plane
+
+
+def cycles_gpu(preferences):
+    """The GPU Cycles renders on: (backend, device names, changed). The backend and devices
+    Cycles' preferences already use (changed False); else the first of GPU_BACKENDS with a
+    device, set there and its devices turned on (changed True: the preferences were changed);
+    (None, [], False) when there is no GPU (or no Cycles)."""
+    addon = preferences.addons.get("cycles")
+    if addon is None:
+        return None, [], False
+    cycles = addon.preferences
+    current = cycles.compute_device_type
+    if current not in ("", "NONE"):
+        used = [d.name for d in cycles.get_devices_for_type(current) if d.type == current and d.use]
+        if used:
+            return current, used, False
+    for backend in GPU_BACKENDS:
+        try:
+            if not any(d.type == backend for d in cycles.get_devices_for_type(backend)):
+                continue
+            cycles.compute_device_type = backend
+        except (TypeError, ValueError, RuntimeError):  # not a backend this Blender has
+            continue
+        devices = [d for d in cycles.get_devices_for_type(backend) if d.type == backend]
+        for d in devices:
+            d.use = True
+        return backend, [d.name for d in devices], True
+    return None, [], False
+
+
+def use_cycles(context, gpu=True):
+    """The scene rendered with Cycles, on the GPU when there is one (cycles_gpu()), denoised,
+    its data kept between frames (the stand-in's BVH is built once). Returns (notes, warnings)."""
+    scene = context.scene
+    notes, warnings = [], []
+    try:
+        scene.render.engine = "CYCLES"
+    except TypeError:
+        return notes, ["Cycles is not enabled in this Blender (Preferences > Add-ons): the render engine is left %s, no shadow is caught." % scene.render.engine]
+    cycles = scene.cycles
+    backend, names, changed = cycles_gpu(context.preferences) if gpu else (None, [], False)
+    if backend is not None:
+        cycles.device = "GPU"
+        notes.append("Cycles on the GPU: %s (%s)%s." % (backend, ", ".join(names), (
+            "; set in Preferences > System > Cycles Render Devices, which had none (Blender keeps it when it saves its preferences)" if changed else "")))
+    else:
+        cycles.device = "CPU"
+        if gpu:
+            warnings.append("No GPU Cycles can use (%s): Cycles renders on the CPU, much slower." % ", ".join(GPU_BACKENDS))
+        else:
+            notes.append("Cycles on the CPU (as asked).")
+    cycles.use_denoising = True
+    if hasattr(cycles, "denoising_use_gpu"):
+        cycles.denoising_use_gpu = backend is not None
+    scene.render.use_persistent_data = True
+    notes.append("Cycles: %d samples%s, denoised (%s), persistent data on." % (
+        cycles.samples, " adaptive (noise threshold %g)" % cycles.adaptive_threshold if cycles.use_adaptive_sampling else "", cycles.denoiser))
+    if cycles.samples < FEW_SAMPLES:
+        warnings.append("Cycles renders only %d samples (Render Properties > Sampling): caught shadows will be noisy." % cycles.samples)
+    return notes, warnings
+
+
+def import_take(context, json_path, fov_axis="auto", frame_start=1, ground=None, add_cube=True, composite=True,
+                cycles=True, gpu=True, shadow_catcher=True):
+    """cycles: render with Cycles (use_cycles()); gpu: on the GPU when there is one;
+    shadow_catcher: the ground a Cycles shadow catcher (else only drawn, not rendered)."""
     take = Take(json_path)
     result = Imported()
     scene = context.scene
@@ -284,12 +470,11 @@ def import_take(context, json_path, fov_axis="auto", frame_start=1, ground=None,
         ground = float(info["ground_m"])
     ground_z = -ground if ground is not None else None
     if ground_z is not None:
-        plane = bpy.data.objects.new("Polaris ground", None)
-        plane.empty_display_type = "CIRCLE"
-        plane.empty_display_size = 10.0
-        plane.rotation_euler = (math.pi / 2, 0, 0)
-        plane.location = (0, 0, ground_z)
-        scene.collection.objects.link(plane)
+        _ground(scene, ground_z, shadow_catcher)
+        if shadow_catcher:
+            result.notes.append("Ground: a shadow catcher %.0f m across, %.3f m below the reference point." % (GROUND_SIZE, ground))
+        else:
+            result.notes.append("Ground: drawn only, not rendered (no shadow catcher), %.3f m below the reference point." % ground)
     else:
         result.warnings.append(
             "The ground's distance below the aircraft's reference point is not known ([motion] ground in polaris-cam.ini, or --ground): "
@@ -316,12 +501,21 @@ def import_take(context, json_path, fov_axis="auto", frame_start=1, ground=None,
         cube.data.materials.append(material)
         result.notes.append("Test cube at (%.2f, %.2f, %.2f) m." % (spot.x, spot.y, floor))
 
+    if cycles:  # before the compositor: the Render Layers node has Cycles' passes only with Cycles
+        notes, warnings = use_cycles(context, gpu)
+        result.notes += notes
+        result.warnings += warnings
     if composite and clip is not None:
-        _composite(scene, clip)
+        _, linked = _composite(scene, clip)
         # The video's colours as they are (AgX or Filmic would change them).
         scene.view_settings.view_transform = "Standard"
         scene.view_settings.look = "None"
-        result.notes.append("Compositor: the video behind the render (film transparent, view transform Standard).")
+        result.notes.append("Compositor: the video behind the render (film transparent, view transform Standard)"
+                            + (", multiplied by the Shadow Catcher pass while that pass is on (View Layer > Passes)." if linked else "."))
+    if ground_z is not None and shadow_catcher:
+        scene.render.film_transparent = True  # a shadow catcher's shadows are in the alpha
+        if scene.render.engine != "CYCLES":
+            result.warnings.append("The render engine is %s: only Cycles catches shadows (in EEVEE the ground is a holdout)." % scene.render.engine)
 
     result.notes.append(
         "%s: %d frames at %d fps from frame %d, %dx%d, fov read as %s (lens %.3f mm on a %.0f mm sensor)."
@@ -354,6 +548,11 @@ class IMPORT_SCENE_OT_polaris_cam_motion(bpy.types.Operator):
     ground: FloatProperty(name="Ground below reference (m)", default=-1.0, description="-1: as the take says")
     add_cube: BoolProperty(name="Test cube", default=True)
     composite: BoolProperty(name="Video behind the render (compositor)", default=True)
+    cycles: BoolProperty(name="Render with Cycles", default=True, description="Cycles, denoised (else the render engine is left as it is)")
+    gpu: BoolProperty(name="Cycles on the GPU", default=True,
+                      description="The GPU Cycles' preferences use, else the first of OptiX, CUDA, HIP, oneAPI, Metal found (set in the preferences)")
+    shadow_catcher: BoolProperty(name="Ground catches shadows", default=True,
+                                 description="The ground a Cycles shadow catcher: CG's shadows on the video (else the ground is only drawn)")
 
     def invoke(self, context, event):
         context.window_manager.fileselect_add(self)
@@ -369,6 +568,9 @@ class IMPORT_SCENE_OT_polaris_cam_motion(bpy.types.Operator):
                 None if self.ground < 0 else self.ground,
                 self.add_cube,
                 self.composite,
+                self.cycles,
+                self.gpu,
+                self.shadow_catcher,
             )
         except (OSError, ValueError, KeyError) as error:
             self.report({"ERROR"}, str(error))
@@ -394,7 +596,14 @@ def unregister():
     bpy.utils.unregister_class(IMPORT_SCENE_OT_polaris_cam_motion)
 
 
-def _command_line(argv):
+def add_scene_arguments(parser):
+    """The options for how the scene is made ready to render (polaris_cam_a350_holdout.py has the same, for --take)."""
+    parser.add_argument("--no-cycles", action="store_true", help="leave the render engine as it is (else Cycles, denoised)")
+    parser.add_argument("--cpu", action="store_true", help="Cycles on the CPU (else the GPU when there is one)")
+    parser.add_argument("--no-shadow-catcher", action="store_true", help="the ground only drawn, not a shadow catcher")
+
+
+def parse_arguments(argv):
     import argparse
 
     parser = argparse.ArgumentParser(prog="polaris_cam_motion_import.py")
@@ -404,9 +613,15 @@ def _command_line(argv):
     parser.add_argument("--ground", type=float, default=None)
     parser.add_argument("--no-cube", action="store_true")
     parser.add_argument("--no-composite", action="store_true")
+    add_scene_arguments(parser)
     parser.add_argument("--save")
-    a = parser.parse_args(argv)
-    result = import_take(bpy.context, a.take, a.fov_axis, a.frame_start, a.ground, not a.no_cube, not a.no_composite)
+    return parser.parse_args(argv)
+
+
+def _command_line(argv):
+    a = parse_arguments(argv)
+    result = import_take(bpy.context, a.take, a.fov_axis, a.frame_start, a.ground, not a.no_cube, not a.no_composite,
+                         not a.no_cycles, not a.cpu, not a.no_shadow_catcher)
     for line in result.warnings:
         print("WARNING:", line)
     for line in result.notes:

@@ -4,17 +4,33 @@
 # A proof of concept, for the iniBuilds A350-1000 in MSFS 2024. The aircraft's
 # own exterior parts (the Community package's glTF, read where they are and
 # never copied) are put together the way MSFS puts them together, the gear
-# standing on the ground as the take found it, and made a holdout under the
+# standing on the ground as the take found it, and made a stand-in under the
 # "Polaris aircraft reference point" polaris_cam_motion_import.py makes: what
 # Blender adds behind the real aircraft in the take's video (a test cube, a
-# CG car) is hidden where the aircraft is in front of it.
+# CG car, a CG singer) is hidden where the aircraft is in front of it.
+#
+# The stand-in's modes (--mode, set_mode()):
+# - shadow-catcher (the default; Cycles, Blender 5.2 tested): a Cycles shadow catcher. It hides
+#   what is behind it as a holdout does, and the CG's shadows fall on it: a singer by the gear
+#   darkens the video where her shadow falls on the tyres, the gear and the fuselage, as she
+#   darkens the ground, which polaris_cam_motion_import.py makes a shadow catcher too. Its
+#   material is a plain grey diffuse (in EEVEE, which has no shadow catcher, a holdout).
+# - holdout: hides what is behind it, nothing more (Cycles and EEVEE).
+# - ghost, wire: seen, to check where it is.
+# In every mode it is seen by the camera only (STAND_IN_RAYS_OFF): it casts no shadow on the
+# CG or the ground (its own is already in the video), bounces no light onto the CG, is not
+# mirrored in it and does not hide the world's light from it.
 #
 # From a command line, after the take is imported:
 #   blender --background --python polaris_cam_motion_import.py -- take.json --save take.blend
 #   blender --background take.blend --python polaris_cam_a350_holdout.py --
 #       [--aircraft <...\SimObjects\Airplanes\A350>] [--preset A350-1000_Default_Cabin] [--lod 0]
-#       [--mode holdout|ghost|wire] [--chocks] [--pose ANIMATION=KEY|N%] [--save out.blend]
-# Or both in one go, with --take take.json (it runs the motion import first).
+#       [--mode shadow-catcher|holdout|ghost|wire] [--chocks] [--pose ANIMATION=KEY|N%] [--save out.blend]
+# Or both in one go, with --take take.json (it runs the motion import first: Cycles on the
+# GPU and the ground a shadow catcher, unless --no-cycles, --cpu or --no-shadow-catcher).
+# To see it work: --test-figure (a person-high column by the left main gear, its arm across the
+# bogie, a tower casting onto the gear above the tyres, a low sun) --check-frames 125
+# --check-samples 128 --check-denoise (render_checks()).
 # In Blender: Scripting > Open this file > Run Script adds the stand-in to the
 # open scene with the defaults below. Run again, it replaces the one it made.
 # Whatever may put the stand-in off the take's aircraft is printed as WARNING:.
@@ -1383,7 +1399,30 @@ def ground_plane_keys(parts, gltfs, place_body, normal, height, mode="ground", c
 
 GLTF_TO_BLENDER = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]  # the importer's X,Y,Z -> X,-Z,Y
 BLENDER_TO_GLTF = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
-COLOURS = {"holdout": (0.1, 0.8, 1.0, 0.25), "ghost": (0.1, 0.8, 1.0, 0.35), "wire": (0.1, 1.0, 0.6, 0.9)}
+# The stand-in's modes (set_mode()), the default first; each one's viewport tint (RGB, alpha).
+MODES = ("shadow-catcher", "holdout", "ghost", "wire")
+COLOURS = {"shadow-catcher": (0.1, 0.8, 1.0, 0.25), "holdout": (0.1, 0.8, 1.0, 0.25), "ghost": (0.1, 0.8, 1.0, 0.35), "wire": (0.1, 1.0, 0.6, 0.9)}
+CATCHER_MATERIAL = "Polaris A350 shadow catcher"
+CATCHER_GREY = 0.5  # as polaris_cam_motion_import.py's ground
+# The rays the stand-in is not seen by, in every mode: it stands in for something already in the
+# video, so it is there for the camera only. Seen by shadow rays it would shade the CG next to it
+# from Blender's lights (Blender 5.2, take-20261219-142307: 40 % of a test figure by the gear 0.1
+# or more darker) and, a holdout, cast a second, made-up shadow on the ground catcher beside the
+# aircraft's own in the video (16 % of that frame; a shadow catcher's shadow on another catcher is
+# none: Cycles leaves out what catchers do to each other). Seen by diffuse or glossy rays it would
+# bounce its grey onto the CG, be mirrored in it and hide the world's light from it.
+STAND_IN_RAYS_OFF = ("visible_shadow", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_volume_scatter")
+
+
+def mode_flags(mode):
+    """The stand-in's object settings in a mode: {property: value} for set_mode() to set.
+    shadow-catcher: a Cycles shadow catcher (hides what is behind it as a holdout does, and the
+    CG's shadows fall on it); holdout: Object > Visibility > Holdout; ghost, wire: neither."""
+    if mode not in MODES:
+        raise ValueError("mode: " + ", ".join(MODES))
+    flags = {"is_holdout": mode == "holdout", "is_shadow_catcher": mode == "shadow-catcher", "visible_camera": True}
+    flags.update((ray, False) for ray in STAND_IN_RAYS_OFF)
+    return flags
 
 
 # What Blender's glTF importer may add to bpy.data, in the order it is taken away again (objects
@@ -1541,27 +1580,56 @@ def collection_meshes(collection):
     return [obj for obj in collection_objects(collection) if obj.type == "MESH"]
 
 
-def set_mode(mode="holdout", alpha=None, collection=None, update_viewport=False):
-    """holdout: invisible in the render but hiding what is behind it (Object > Visibility >
+def _catcher_material(name=CATCHER_MATERIAL, grey=CATCHER_GREY):
+    """The stand-in's material as a shadow catcher (as polaris_cam_motion_import.py's ground's):
+    in Cycles a plain grey diffuse (no gloss: nothing of the CG mirrored onto the video; the grey
+    only tints the light CG bounces onto it), in EEVEE, which has no shadow catcher, a holdout."""
+    material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    material.diffuse_color = (grey, grey, grey, 1.0)
+    tree = _node_tree(material)
+    tree.nodes.clear()
+    diffuse = tree.nodes.new("ShaderNodeBsdfDiffuse")
+    diffuse.inputs["Color"].default_value = (grey, grey, grey, 1.0)
+    for target, shader, y in (("CYCLES", diffuse, 0), ("EEVEE", tree.nodes.new("ShaderNodeHoldout"), -200)):
+        out = tree.nodes.new("ShaderNodeOutputMaterial")
+        out.target = target
+        tree.links.new(shader.outputs[0], out.inputs["Surface"])
+        shader.location, out.location = (0, y), (250, y)
+    return material
+
+
+def set_mode(mode="shadow-catcher", alpha=None, collection=None, update_viewport=False):
+    """shadow-catcher: invisible in the render, hiding what is behind it as a holdout does, and
+    the CG's shadows fall on it, darkening the video there (Object > Visibility > Shadow Catcher:
+    Cycles only; in EEVEE its material is a holdout: hiding, no shadows);
+    holdout: invisible in the render but hiding what is behind it (Object > Visibility >
     Holdout: Cycles and EEVEE alike, the compositor sees alpha 0 there and shows the video);
     ghost: seen in the render as a see-through tint; wire: its triangles' edges.
-    In the viewport all three are see-through with Solid shading's Color: Object (each object's
+    In every mode the stand-in is seen by the camera only (mode_flags(), STAND_IN_RAYS_OFF): no
+    shadow, bounce or reflection of it on the CG or the ground.
+    In the viewport all of them are see-through with Solid shading's Color: Object (each object's
     colour carries the tint). The 3D views' own shading is the user's: it is changed (every 3D
     view's Color set to Object) only when update_viewport is given."""
-    if mode not in COLOURS:
-        raise ValueError("mode: holdout, ghost or wire")
+    flags = mode_flags(mode)
     collection = collection or bpy.data.collections.get(COLLECTION)
     if collection is None:
         return 0
     alpha = COLOURS[mode][3] if alpha is None else alpha
-    material = None if mode == "holdout" else _debug_material(mode, alpha)
+    if mode == "shadow-catcher":
+        material = _catcher_material()
+    elif mode == "holdout":
+        material = None
+    else:
+        material = _debug_material(mode, alpha)
     count = 0
     for obj in collection_meshes(collection):
-        obj.is_holdout = mode == "holdout"
+        for name, value in flags.items():
+            if hasattr(obj, name):
+                setattr(obj, name, value)
         obj.data.materials.clear()
         if material is not None:
             obj.data.materials.append(material)
-        obj.color = COLOURS[mode][:3] + (COLOURS["holdout"][3] if mode == "holdout" else alpha,)
+        obj.color = COLOURS[mode][:3] + (COLOURS[mode][3] if mode in ("holdout", "shadow-catcher") else alpha,)
         obj.display_type = "WIRE" if mode == "wire" else "SOLID"
         obj.show_wire = mode != "wire"
         count += 1
@@ -1656,10 +1724,28 @@ def remove_holdout(collection):
     return _remove_objects(parts + roots), kept
 
 
-def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET, lod=0, mode="holdout", chocks=False,
+def catcher_warnings(scene, mode):
+    """What in the scene keeps the CG's shadows from being caught as the mode means them to be."""
+    if mode != "shadow-catcher":
+        return []
+    out = []
+    if scene.render.engine != "CYCLES":
+        out.append("The render engine is %s: only Cycles catches shadows (Render Properties > Render Engine). In EEVEE the stand-in "
+                   "hides what is behind it as a holdout does, and no shadow falls on it." % scene.render.engine)
+    ground = bpy.data.objects.get(GROUND)
+    if ground is None or not getattr(ground, "is_shadow_catcher", False) or ground.hide_render:
+        out.append("No shadow-catching ground ('%s', a plane polaris_cam_motion_import.py 0.3 makes): the CG's shadows fall on the "
+                   "aircraft only, not on the ground. Import the take again (without --no-shadow-catcher)." % GROUND)
+    if not scene.render.film_transparent:
+        out.append("Film > Transparent is off: the shadows caught are not in the render's alpha, and the stand-in shows the world.")
+    return out
+
+
+def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET, lod=0, mode="shadow-catcher", chocks=False,
                   gear="ground", ground=None, door_key=0.0, steering_key=50.0, check=True, update_viewport=False, poses=None):
     """The stand-in, under the motion import's reference point (or the world's origin without one),
     in place of any an earlier run left in the collection (remove_holdout()).
+    mode: set_mode()'s (shadow-catcher: hiding what is behind it, the CG's shadows falling on it).
     gear: "ground" (tyres on the take's ground), "cfg" (MSFS's formula from flight_model.cfg's contact
     points) or a number (one keyframe for all three, 100 extended .. 200 compressed).
     door_key: the gear doors' keyframe (DOOR_ANIMATIONS; 0 closed). poses: {animation: keyframe}
@@ -1672,6 +1758,7 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
     hangs on not found, a gear not stood on the ground, a primitive read whole, a datum not 0...)."""
     built = Built()
     scene = context.scene
+    mode_flags(mode)  # an unknown mode refused before anything is read
     parts, skipped = resolve_exterior(aircraft_dir, preset, lod)
     gltfs = {part: Gltf(part.gltf) for part in parts}
     try:
@@ -1761,6 +1848,7 @@ def build_holdout(context, aircraft_dir=DEFAULT_AIRCRAFT, preset=DEFAULT_PRESET,
         built.report["skipped_attachments"] = skipped
         built.report["datum_feet"] = datum
         set_mode(mode, collection=collection, update_viewport=update_viewport)
+        built.warnings += catcher_warnings(scene, mode)
     finally:
         for gltf in gltfs.values():
             gltf.close()
@@ -1809,6 +1897,125 @@ def add_test_walls(context, built, gear_part="A35K_Gear_Main_L", height=1.6, thi
         wall.location = (centre[0] + offset[0], centre[1] + offset[1], low)
         walls.append(wall)
     return walls
+
+
+TEST_FIGURE = ("Polaris test figure", "Polaris test figure arm", "Polaris test tower", "Polaris test sun")
+TOWER_TARGET = (2.0, 3.2)  # the gear's height band (m above the ground) the tower's shadow is put on
+
+
+def figure_layout(tyres, gear=None, sun_elevation=25.0, sun_azimuth=60.0):
+    """Where add_test_figure() puts things by a main gear whose tyres' vertices (n x 3, the
+    reference point's axes: right, forward, up) are tyres: the figure, a person's height, 1 m out
+    from the outer tyres and level with the front wheels, so its shadow falls on the ground and on
+    the tyres; its arm, at 0.8 m, from it across the bogie through the front wheels to 1 m past
+    the inner ones, so the tyres hide part of it; the sun, sun_elevation up and sun_azimuth
+    round from the nose towards the gear's own side (the side the figure stands on). A person's
+    shadow cannot climb higher than the person (the A350's belly is 1.9 m up): with the gear's
+    vertices (gear, n x 3), a tower too, standing 2 m or more up-sun of the gear's outer face
+    (TOWER_TARGET m up) and tall enough for its shadow to reach 2.6 m up there, clear of the tyres.
+    Returns {"figure": (x, y, ground z), "arm": ((x, y, z), (x, y, z)), "sun_from": unit vector,
+    "tower": (x, y, ground z, height) or None}."""
+    tyres = np.asarray(tyres, dtype=np.float64)
+    low, top = tyres.min(axis=0), tyres.max(axis=0)
+    out = -1.0 if (low[0] + top[0]) / 2 < 0 else 1.0  # the gear's side: -1 left, +1 right
+    outer, inner = (low[0], top[0]) if out < 0 else (top[0], low[0])
+    x, y, z = outer + out * 1.0, top[1] - 0.4, low[2]
+    arm = ((x, y, z + 0.8), (inner - out * 1.0, y, z + 0.8))
+    el, az = math.radians(sun_elevation), math.radians(sun_azimuth)
+    sun = (out * math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el))
+    tower = None
+    if gear is not None and len(gear):
+        gear = np.asarray(gear, dtype=np.float64)
+        band = gear[(gear[:, 2] > z + TOWER_TARGET[0]) & (gear[:, 2] < z + TOWER_TARGET[1])]
+        if len(band):
+            face = np.percentile(band[:, 0], 10 if out < 0 else 90)  # the gear's outer face there
+            target = np.array([face, np.median(band[:, 1])])
+            away = -np.array(sun[:2]) / math.hypot(sun[0], sun[1])  # where shadows go, along the ground
+            for d in np.arange(2.0, 6.01, 0.5):
+                tx, ty = target - away * d
+                if not (low[0] - 0.5 < tx < top[0] + 0.5 and low[1] - 0.5 < ty < top[1] + 0.5):
+                    break
+            tower = (float(tx), float(ty), z, round(2.6 + d * math.tan(el) + 0.3, 2))
+    return {"figure": (x, y, z), "arm": arm, "sun_from": sun, "tower": tower}
+
+
+def _diffuse_material(name, colour):
+    material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    material.diffuse_color = colour
+    tree = _node_tree(material)
+    tree.nodes.clear()
+    out = tree.nodes.new("ShaderNodeOutputMaterial")
+    diffuse = tree.nodes.new("ShaderNodeBsdfDiffuse")
+    diffuse.inputs["Color"].default_value = colour
+    tree.links.new(diffuse.outputs[0], out.inputs["Surface"])
+    return material
+
+
+def add_test_figure(context, built, gear_part="A35K_Gear_Main_L", height=1.6, radius=0.22, sun_elevation=25.0, sun_azimuth=60.0, sun_strength=4.0):
+    """CG by a main gear, for seeing what the shadow catchers catch (figure_layout()): a
+    figure (a column, a person's height), its arm across the bogie behind the tyres, a tower whose
+    shadow reaches the gear's leg and doors, and a low sun, all hung on the stand-in's root. In
+    place of any an earlier run made. The figure's shadow should fall on the ground and on the
+    tyres, the tower's on the gear above them; the arm vanish where the tyres are in front of it."""
+    tyres = built.tyres.get(gear_part)
+    if tyres is None or not len(tyres):
+        return []
+    gear = next((o for o in built.objects if re.sub(r"\.\d{3,}$", "", o.name) == gear_part), None)
+    points = None
+    if gear is not None:  # its vertices are in the root's axes (_import_baked())
+        points = np.empty(len(gear.data.vertices) * 3, dtype=np.float32)
+        gear.data.vertices.foreach_get("co", points)
+        points = points.reshape(-1, 3)
+    layout = figure_layout(tyres, points, sun_elevation, sun_azimuth)
+    old = [o for o in bpy.data.objects if o.get("polaris_test_figure") or re.sub(r"\.\d{3,}$", "", o.name) in TEST_FIGURE]
+    lights = {o.data for o in old if o.type == "LIGHT"}
+    _remove_objects(old)
+    for light in lights:
+        if light.users == 0:
+            bpy.data.lights.remove(light)
+    made = []
+
+    def hang(obj, location):
+        obj["polaris_test_figure"] = True
+        context.scene.collection.objects.link(obj)
+        obj.parent = built.root
+        obj.location = location
+        made.append(obj)
+
+    # The figure: a column, smooth, 24 sides.
+    sides = 24
+    ring = [(radius * math.cos(2 * math.pi * i / sides), radius * math.sin(2 * math.pi * i / sides)) for i in range(sides)]
+    mesh = bpy.data.meshes.new(TEST_FIGURE[0])
+    mesh.from_pydata([(x, y, 0.0) for x, y in ring] + [(x, y, height) for x, y in ring], [],
+                     [tuple(range(sides - 1, -1, -1)), tuple(range(sides, 2 * sides))] +
+                     [(i, (i + 1) % sides, sides + (i + 1) % sides, sides + i) for i in range(sides)])
+    mesh.polygons.foreach_set("use_smooth", [False, False] + [True] * sides)  # round sides, flat ends
+    mesh.materials.append(_diffuse_material(TEST_FIGURE[0], (0.2, 0.75, 0.8, 1.0)))
+    hang(bpy.data.objects.new(TEST_FIGURE[0], mesh), layout["figure"])
+
+    def box(name, size, location, colour):
+        x, y, z = (s / 2 for s in size)
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata([(-x, -y, -z), (x, -y, -z), (x, y, -z), (-x, y, -z), (-x, -y, z), (x, -y, z), (x, y, z), (-x, y, z)], [],
+                         [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)])
+        mesh.materials.append(_diffuse_material(name, colour))
+        hang(bpy.data.objects.new(name, mesh), location)
+
+    # The arm: a bar 0.12 m square from the figure across the bogie.
+    (x0, y0, z0), (x1, _, _) = layout["arm"]
+    box(TEST_FIGURE[1], (abs(x1 - x0), 0.12, 0.12), ((x0 + x1) / 2, y0, z0), (1.0, 0.35, 0.05, 1.0))
+    # The tower: 0.4 m square.
+    if layout["tower"] is not None:
+        x, y, z, tall = layout["tower"]
+        box(TEST_FIGURE[2], (0.4, 0.4, tall), (x, y, z + tall / 2), (0.9, 0.85, 0.2, 1.0))
+    # The sun, shining from sun_from.
+    light = bpy.data.lights.new(TEST_FIGURE[3], "SUN")
+    light.energy = sun_strength
+    light.angle = math.radians(0.53)  # the sun's own size: soft-edged shadows as a real one's
+    sun = bpy.data.objects.new(TEST_FIGURE[3], light)
+    sun.rotation_euler = Vector(layout["sun_from"]).to_track_quat("Z", "Y").to_euler()  # a sun shines down its -Z
+    hang(sun, Vector(layout["figure"]) + Vector(layout["sun_from"]) * 10.0)
+    return made
 
 
 def _use_gpu(scene):
@@ -1901,12 +2108,43 @@ def outline_overlay(video, mask, tint=(0.1, 0.85, 1.0), tint_alpha=0.28, line=(1
     return out
 
 
-def render_checks(context, built, pictures, prefix, eevee=False, samples=16):
-    """For each video picture N (frame frame_start + N), one PNG, prefix_fNNN.png, two images
+SHADOW_ON_STAND_IN = (1.0, 0.15, 0.1)  # shadow_overlay()'s tints
+SHADOW_ELSEWHERE = (0.1, 0.45, 1.0)
+
+
+def shadow_overlay(video, composite, stand_in, cg, least=0.08, floor=0.01):
+    """Where the render darkened the video (a shadow caught), the CG itself aside: the video in
+    grey, darkened on the stand-in tinted red, elsewhere (the ground) blue, the deeper the
+    stronger; where the CG is, the composite as it is. video, composite: h x w x 3+ (0..1);
+    stand_in, cg: h x w, 0..1 (any part of a pixel covered counts as the CG). A pixel is in shadow
+    darkened by least of its brightness or more, and floor at least (no noise on black tyres).
+    Returns (picture h x w x 3, share of the stand-in's pixels in shadow, share of the others',
+    the deepest darkening, 0..1)."""
+    before = video[..., :3].mean(axis=2)
+    after = composite[..., :3].mean(axis=2)
+    darker = np.clip((before - after) / np.maximum(before, 1e-4), 0.0, 1.0)
+    cg = cg > 0.01
+    on = (stand_in > 0.5) & ~cg
+    off = (stand_in <= 0.5) & ~cg
+    shadow = (darker >= least) & (before - after >= floor) & ~cg
+    out = np.repeat(before[..., None] * 0.8, 3, axis=2)
+    strength = np.where(shadow, 0.35 + 0.65 * darker, 0.0)[..., None]
+    tint = np.where(on[..., None], np.array(SHADOW_ON_STAND_IN), np.array(SHADOW_ELSEWHERE))
+    out = out * (1.0 - strength) + tint * strength
+    out[cg] = composite[..., :3][cg]
+    share = lambda where: float(shadow[where].mean()) if where.any() else 0.0  # noqa: E731
+    return out, share(on), share(off), float(darker[~cg].max()) if (~cg).any() else 0.0
+
+
+def render_checks(context, built, pictures, prefix, eevee=False, samples=16, denoise=False):
+    """For each video picture N (frame frame_start + N), one PNG, prefix_fNNN.png, three images
     stacked: on top the video with the stand-in's silhouette (Workbench) laid over it, a tint and
-    an outline (does it line up?); under it what the compositor makes of the holdout in Cycles
-    (do the test walls, if any, vanish behind the tyres?). eevee: the first picture's composite
-    in EEVEE too (prefix_fNNN_eevee.png). Returns [(path, notes)].
+    an outline (does it line up?); under it what the compositor makes of the stand-in in Cycles
+    (do the test walls or the test figure's arm, if any, vanish behind the tyres?); at the bottom
+    where that darkened the video, the CG aside (shadow_overlay(): red on the stand-in, blue on
+    the ground; nothing coloured where nothing casts a shadow). Cycles renders samples a pixel,
+    denoised or not. eevee: the first picture's composite in EEVEE too (prefix_fNNN_eevee.png).
+    Returns [(path, notes)].
     Everything it changes is put back as it was (a .blend saved after it is as it was before; the
     preferences too, see _use_gpu()): the engine, the film, the compositing, the output path and
     format, the Workbench shading, the frame, each object's render visibility and holdout, and
@@ -1914,6 +2152,7 @@ def render_checks(context, built, pictures, prefix, eevee=False, samples=16):
     scene = context.scene
     collection = bpy.data.collections.get(COLLECTION)
     stand_in = collection_meshes(collection) if collection else []
+    ground = bpy.data.objects.get(GROUND)
     saved = {o: (o.hide_render, getattr(o, "is_holdout", False)) for o in scene.objects}
     render = scene.render
     keep = (render.engine, render.film_transparent, render.use_compositing, render.filepath, scene.frame_current)
@@ -1940,27 +2179,35 @@ def render_checks(context, built, pictures, prefix, eevee=False, samples=16):
             for o in stand_in:
                 o.is_holdout = False
             mask = _render(scene, os.path.join(folder, "mask_%03d.png" % picture))[..., 3]
-            # 2. The video alone: the compositor with nothing in front of it.
+            # 2. The CG: whatever else is rendered, the stand-in and the ground aside.
+            for o, (hidden, _) in saved.items():
+                o.hide_render = hidden or o in stand_in or o == ground
+            cg = _render(scene, os.path.join(folder, "cg_%03d.png" % picture))[..., 3]
+            # 3. The video alone: the compositor with nothing in front of it.
             render.engine = "CYCLES"
             if device is None:
                 device, undo_gpu = _use_gpu(scene)
                 scene.cycles.samples = samples
-                scene.cycles.use_denoising = False
+                scene.cycles.use_denoising = denoise
                 render.use_persistent_data = True
             render.use_compositing = True
             for o in scene.objects:
                 o.hide_render = True
             video = _render(scene, os.path.join(folder, "video_%03d.png" % picture))
-            # 3. The holdout as it will be used: the stand-in hides what is behind it, the video shows.
+            # 4. The stand-in as it will be used: hiding what is behind it, the video showing, the shadows caught.
             for o, (hidden, holdout) in saved.items():
                 o.hide_render = hidden
                 if o in stand_in:
                     o.is_holdout = holdout
             composite = _render(scene, os.path.join(folder, "composite_%03d.png" % picture))
+            shadows, on, off, deepest = shadow_overlay(video, composite, mask, cg)
             path = "%s_f%03d.png" % (prefix, picture)
-            panel = np.concatenate([outline_overlay(video, mask), composite[..., :3]], axis=0)
+            panel = np.concatenate([outline_overlay(video, mask), composite[..., :3], shadows], axis=0)
             _save_png(np.concatenate([panel, np.ones(panel.shape[:2] + (1,), dtype=np.float32)], axis=2), path)
-            notes = "picture %d (frame %d): silhouette %.1f %% of the frame, Cycles %s" % (picture, frame, 100 * float((mask > 0.5).mean()), device)
+            notes = ("picture %d (frame %d): silhouette %.1f %% of the frame, CG %.1f %%; in shadow: %.1f %% of the stand-in, "
+                     "%.1f %% of the rest, deepest %.0f %% darker; Cycles %s, %d samples%s" % (
+                         picture, frame, 100 * float((mask > 0.5).mean()), 100 * float((cg > 0.01).mean()), 100 * on, 100 * off,
+                         100 * deepest, device, samples, ", denoised" if denoise else ""))
             if eevee and picture == pictures[0]:
                 for engine in ("BLENDER_EEVEE", "BLENDER_EEVEE_NEXT"):
                     try:
@@ -2016,15 +2263,21 @@ def describe(built):
     return lines
 
 
-def _command_line(argv):
+def make_parser():
     import argparse
 
     parser = argparse.ArgumentParser(prog="polaris_cam_a350_holdout.py")
     parser.add_argument("--take", help="import this take first (polaris_cam_motion_import.py beside this file)")
+    # As polaris_cam_motion_import.py's own (add_scene_arguments()), for --take.
+    parser.add_argument("--no-cycles", action="store_true", help="with --take: leave the render engine as it is (else Cycles, denoised)")
+    parser.add_argument("--cpu", action="store_true", help="with --take: Cycles on the CPU (else the GPU when there is one)")
+    parser.add_argument("--no-shadow-catcher", action="store_true", help="with --take: the ground only drawn, not a shadow catcher")
     parser.add_argument("--aircraft", default=DEFAULT_AIRCRAFT)
     parser.add_argument("--preset", default=DEFAULT_PRESET)
     parser.add_argument("--lod", type=int, default=0)
-    parser.add_argument("--mode", default="holdout", choices=tuple(COLOURS))
+    parser.add_argument("--mode", default=MODES[0], choices=MODES,
+                        help="shadow-catcher (default, Cycles): hides what is behind it, the CG's shadows fall on it; "
+                             "holdout: hides what is behind it (EEVEE too); ghost, wire: seen, to check where it is")
     parser.add_argument("--chocks", action="store_true", help="keep the wheel chocks (ground equipment) when the take shows them")
     parser.add_argument("--gear", default="ground", help="ground | cfg | a keyframe (100 extended .. 200 compressed)")
     parser.add_argument("--pose", action="append", default=[], metavar="ANIMATION=KEY",
@@ -2034,13 +2287,23 @@ def _command_line(argv):
     parser.add_argument("--viewport", action="store_true",
                         help="every 3D view's Solid shading coloured by object, the stand-in seen through there")
     parser.add_argument("--test-walls", action="store_true", help="two bright walls through the left main gear's bogie")
+    parser.add_argument("--test-figure", action="store_true",
+                        help="a person-high column by the left main gear, its arm across the bogie, a tower whose shadow reaches "
+                             "the gear above the tyres, and a low sun (add_test_figure)")
     parser.add_argument("--report", help="write what was done as JSON here")
     parser.add_argument("--check-frames", help="video pictures to check, e.g. 0,85,125,209 (see render_checks)")
     parser.add_argument("--check-out", default=os.path.join(tempfile.gettempdir(), "a350_holdout"), help="the check PNGs' path prefix")
+    parser.add_argument("--check-samples", type=int, default=16, help="Cycles' samples for the checks (the scene's own are put back)")
+    parser.add_argument("--check-denoise", action="store_true", help="the checks denoised")
     parser.add_argument("--check-eevee", action="store_true", help="the first checked picture in EEVEE too")
     parser.add_argument("--no-importer-check", action="store_true", help="skip comparing Blender's import with this script's reading")
     parser.add_argument("--clean", action="store_true", help="first remove Blender's startup Cube, Light and Camera")
     parser.add_argument("--save")
+    return parser
+
+
+def _command_line(argv):
+    parser = make_parser()
     a = parser.parse_args(argv)
     try:
         poses = parse_poses(a.pose)
@@ -2059,7 +2322,7 @@ def _command_line(argv):
         spec = importlib.util.spec_from_file_location("polaris_cam_motion_import", path)
         importer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(importer)
-        result = importer.import_take(bpy.context, a.take)
+        result = importer.import_take(bpy.context, a.take, cycles=not a.no_cycles, gpu=not a.cpu, shadow_catcher=not a.no_shadow_catcher)
         for line in result.warnings:
             print("WARNING:", line)
         for line in result.notes:
@@ -2074,9 +2337,15 @@ def _command_line(argv):
     if a.test_walls:
         for wall in add_test_walls(bpy.context, built):
             print("test wall:", wall.name, tuple(round(v, 3) for v in wall.location))
+    if a.test_figure:
+        made = add_test_figure(bpy.context, built)
+        if not made:
+            print("WARNING: no left main gear's tyres to stand the test figure by")
+        for obj in made:
+            print("test figure:", obj.name, tuple(round(v, 3) for v in obj.location))
     if a.check_frames:
         pictures = [int(v) for v in a.check_frames.split(",") if v.strip()]
-        built.report["checks"] = render_checks(bpy.context, built, pictures, a.check_out, a.check_eevee)
+        built.report["checks"] = render_checks(bpy.context, built, pictures, a.check_out, a.check_eevee, a.check_samples, a.check_denoise)
         for path, notes in built.report["checks"]:
             print("check:", path, "-", notes)
     if a.report:

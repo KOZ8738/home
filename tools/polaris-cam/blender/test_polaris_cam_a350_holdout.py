@@ -6,6 +6,8 @@
 # Every package file here is made up in a temporary folder: no MSFS model is read.
 
 import base64
+import contextlib
+import io
 import json
 import math
 import os
@@ -782,6 +784,131 @@ class Poses(unittest.TestCase):
         self.assertTrue(all(H.clip_share(k) is not None for k, _ in keys.values()))
         H.given_poses(keys, {"Rudder": 0.0}, names)
         self.assertEqual(keys["rudder"][0], 0.0)
+
+
+class Modes(unittest.TestCase):
+    """set_mode()'s object settings: the stand-in is there for the camera only, in every mode."""
+
+    def test_default_is_the_shadow_catcher(self):
+        self.assertEqual(H.MODES[0], "shadow-catcher")
+        self.assertEqual(H.make_parser().parse_args([]).mode, "shadow-catcher")
+        self.assertEqual(sorted(H.COLOURS), sorted(H.MODES))
+
+    def test_flags(self):
+        catcher = H.mode_flags("shadow-catcher")
+        self.assertTrue(catcher["is_shadow_catcher"])
+        self.assertFalse(catcher["is_holdout"])
+        holdout = H.mode_flags("holdout")
+        self.assertTrue(holdout["is_holdout"])
+        self.assertFalse(holdout["is_shadow_catcher"])
+        for mode in ("ghost", "wire"):
+            self.assertFalse(H.mode_flags(mode)["is_holdout"] or H.mode_flags(mode)["is_shadow_catcher"])
+        for mode in H.MODES:
+            flags = H.mode_flags(mode)
+            self.assertTrue(flags["visible_camera"])
+            # No shadow on the CG or the ground, no bounce, no reflection: in every mode.
+            for ray in ("visible_shadow", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_volume_scatter"):
+                self.assertIs(flags[ray], False, (mode, ray))
+
+    def test_unknown_mode(self):
+        with self.assertRaisesRegex(ValueError, "shadow-catcher, holdout, ghost, wire"):
+            H.mode_flags("catcher")
+
+
+class CommandLine(unittest.TestCase):
+    def test_defaults(self):
+        a = H.make_parser().parse_args([])
+        self.assertFalse(a.no_cycles or a.cpu or a.no_shadow_catcher or a.test_figure or a.check_denoise)
+        self.assertEqual(a.check_samples, 16)
+
+    def test_options(self):
+        a = H.make_parser().parse_args(["--take", "t.json", "--no-cycles", "--cpu", "--no-shadow-catcher", "--mode", "holdout",
+                                        "--test-figure", "--check-frames", "125", "--check-samples", "128", "--check-denoise"])
+        self.assertTrue(a.no_cycles and a.cpu and a.no_shadow_catcher and a.test_figure and a.check_denoise)
+        self.assertEqual((a.mode, a.check_samples, a.check_frames), ("holdout", 128, "125"))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            H.make_parser().parse_args(["--mode", "catcher"])
+
+
+class Figure(unittest.TestCase):
+    """figure_layout(): the test figure, its arm, the tower and the sun by a main gear."""
+
+    def bogie(self, side):
+        # Six wheels' worth of points, as the A350-1000's left main gear: 2.1 m across, 4.3 m long, 1.3 m high.
+        xs = np.array([-6.39, -4.32]) * (1 if side == "left" else -1)
+        return np.array([(x, y, z) for x in xs for y in (-6.52, -2.18) for z in (-4.59, -3.29)])
+
+    def gear(self, side):
+        # The leg and its door: 2 .. 3.2 m up, 0.8 m in from the outer tyres.
+        s = 1 if side == "left" else -1
+        leg = [(s * x, y, z) for x in (-5.6, -4.5) for y in (-4.6, -3.4) for z in (-2.6, -2.0, -1.4)]
+        return np.vstack([self.bogie(side), leg])
+
+    def test_left(self):
+        layout = H.figure_layout(self.bogie("left"), self.gear("left"))
+        x, y, z = layout["figure"]
+        self.assertAlmostEqual(x, -7.39)  # 1 m out from the outer tyres
+        self.assertAlmostEqual(y, -2.58)  # level with the front wheels
+        self.assertAlmostEqual(z, -4.59)  # on the ground
+        (x0, y0, z0), (x1, y1, z1) = layout["arm"]
+        self.assertAlmostEqual(z0 - z, 0.8)
+        self.assertEqual((y0, z0), (y1, z1))
+        self.assertGreater(x1, -4.32)  # past the inner tyres: they hide part of it
+        sun = np.array(layout["sun_from"])
+        self.assertAlmostEqual(float(np.linalg.norm(sun)), 1.0)
+        self.assertLess(sun[0], 0)  # from the gear's own side (the figure's), ahead, above
+        self.assertGreater(sun[1], 0)
+        self.assertAlmostEqual(math.degrees(math.asin(sun[2])), 25.0)
+        tx, ty, tz, tall = layout["tower"]
+        self.assertEqual(tz, z)
+        self.assertFalse(-6.89 < tx < -3.82 and -7.02 < ty < -1.68)  # clear of the tyres
+        # Its top's shadow reaches 2.6 m up the gear's outer face, at least.
+        face = np.percentile(self.gear("left")[(self.gear("left")[:, 2] > z + 2.0) & (self.gear("left")[:, 2] < z + 3.2)][:, 0], 10)
+        along = (face - tx) / -sun[0] * math.hypot(sun[0], sun[1])  # along the ground, to the face
+        self.assertGreaterEqual(tall - along * math.tan(math.radians(25)), 2.6)
+
+    def test_right_is_the_mirror(self):
+        left, right = H.figure_layout(self.bogie("left"), self.gear("left")), H.figure_layout(self.bogie("right"), self.gear("right"))
+        np.testing.assert_allclose(right["figure"], (-left["figure"][0],) + tuple(left["figure"][1:]))
+        np.testing.assert_allclose(right["sun_from"], (-left["sun_from"][0],) + tuple(left["sun_from"][1:]))
+        np.testing.assert_allclose(right["tower"], (-left["tower"][0],) + tuple(left["tower"][1:]))
+
+    def test_no_gear_no_tower(self):
+        self.assertIsNone(H.figure_layout(self.bogie("left"))["tower"])
+
+
+class ShadowOverlay(unittest.TestCase):
+    """shadow_overlay(): what render_checks() shows of the shadows caught."""
+
+    def setUp(self):
+        self.video = np.full((4, 6, 3), 0.5, dtype=np.float32)
+        self.video[3, :] = 0.03  # a black tyre
+        self.stand_in = np.zeros((4, 6), dtype=np.float32)
+        self.stand_in[:, 3:] = 1.0  # the right half is the aircraft
+        self.cg = np.zeros((4, 6), dtype=np.float32)
+        self.cg[0, 0] = 1.0  # one pixel of CG
+
+    def test_unchanged(self):
+        picture, on, off, deepest = H.shadow_overlay(self.video, self.video.copy(), self.stand_in, self.cg)
+        self.assertEqual((on, off, deepest), (0.0, 0.0, 0.0))
+        np.testing.assert_allclose(picture[1, 1], 0.4)  # the video in grey, untinted
+
+    def test_shadows_where_and_how_deep(self):
+        composite = self.video.copy()
+        composite[1, 1] = 0.2  # on the ground: 60 % darker
+        composite[1, 4] = 0.1  # on the aircraft: 80 % darker
+        composite[2, 4] = 0.48  # 4 % darker: noise, not a shadow
+        composite[3, 4] = 0.025  # the black tyre 0.005 darker (17 %): under the floor
+        composite[0, 0] = (1.0, 0.0, 1.0)  # the CG itself
+        picture, on, off, deepest = H.shadow_overlay(self.video, composite, self.stand_in, self.cg)
+        self.assertAlmostEqual(on, 1 / 12)  # one of the aircraft's 12 pixels
+        self.assertAlmostEqual(off, 1 / 11)  # one of the ground's 11 (the CG's left out)
+        self.assertAlmostEqual(deepest, 0.8, places=6)
+        self.assertGreater(picture[1, 4, 0], picture[1, 4, 2])  # red on the aircraft
+        self.assertGreater(picture[1, 1, 2], picture[1, 1, 0])  # blue on the ground
+        np.testing.assert_allclose(picture[0, 0], (1.0, 0.0, 1.0))  # the CG as rendered
+        np.testing.assert_allclose(picture[2, 4], 0.4)  # noise: untinted
+        np.testing.assert_allclose(picture[3, 4], 0.8 * 0.03)
 
 
 if __name__ == "__main__":

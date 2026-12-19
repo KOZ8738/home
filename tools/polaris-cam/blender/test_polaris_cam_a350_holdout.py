@@ -547,6 +547,16 @@ class Prepare(unittest.TestCase):
             if view["buffer"] == 1:
                 self.assertLessEqual(view["byteOffset"] + view["byteLength"], len(extra))
 
+    def test_no_propeller_no_fan_disc(self):
+        # No material is a Propeller one: nothing added, every node and mesh as it was.
+        prepared, report = H.prepare_gltf(self.gltf, {5: {"translation": (0, 3, 0)}})
+        self.assertEqual(H.propeller_materials(self.gltf.json), set())
+        self.assertEqual((report["fan_discs"], report["fan_disc_problems"]), ([], []))
+        self.assertEqual([n.get("name") for n in prepared["nodes"]], [n["name"] for n in self.doc["nodes"]])
+        self.assertEqual(len(prepared["meshes"]), len(self.doc["meshes"]))
+        self.assertFalse(any("children" in n for n in prepared["nodes"]))
+        self.assertFalse([name for _, name, _, _ in H.mesh_points(self.gltf, {}, H.IDENTITY) if "fan disc" in name])
+
 
 class Slices(unittest.TestCase):
     """Two primitives sharing one vertex and one index accessor, each drawing its slice
@@ -640,6 +650,220 @@ class Slices(unittest.TestCase):
             self.assertEqual(out.json["meshes"][0]["primitives"][2]["attributes"]["POSITION"], 0)
         finally:
             out.close()
+
+
+FAN_NODES = ("ENGINE", "SKEL_ROT", "A35K_EXT_ENG_Spinner", "A35K_EXT_ENG_Spinner_LOW", "PROP_BLURRED", "NACELLE")
+
+
+def fan_gltf(folder, name, x=0.0, radius=1.5, code="Propeller", skinned=False):
+    """An engine as the A350's: its fan's blades a mesh whose material's code is code
+    (extras.ASOBO_material_code), with a _LOW twin (another such material, the same blades) and a
+    spinning-blur stand-in (left out by its name); a nacelle ring (a plain material) and a panel
+    coded Windshield (neither a Propeller one). The engine node is at (x, 1, 2); the fan hangs
+    under SKEL_ROT, turned 180 degrees about X as the A350's (its blades' +Z aft). Eight blades,
+    each a quad from 0.4 m to radius out: the root from 0.5 (its leading edge) to 0 (its trailing
+    edge, the rearmost) ahead of the engine node, the tip from 0.45 to 0.25; and the spinner's nose,
+    0.7 ahead, 0.05 round. So the fan's axis is glTF Z through (x, 1), its tips' trailing edge at z 2.25."""
+    b = Blob()
+    blades = []
+    for k in range(8):
+        turn = 2 * math.pi * k / 8 + 0.3
+        c, s = math.cos(turn), math.sin(turn)
+        blades += [(0.4 * c, 0.4 * s, -0.5), (0.4 * c, 0.4 * s, 0.0), (radius * c, radius * s, -0.25), (radius * c, radius * s, -0.45)]
+    nose = [(0.05, 0.0, -0.7), (0.0, 0.05, -0.7), (-0.05, 0.0, -0.7), (0.0, -0.05, -0.7)]
+    pos = b.add("3f", blades + nose, "VEC3", 5126)
+    idx = b.add("H", [(i,) for k in range(9) for i in (4 * k, 4 * k + 1, 4 * k + 2, 4 * k, 4 * k + 2, 4 * k + 3)], "SCALAR", 5123)
+    turn = [2 * math.pi * k / 16 for k in range(16)]
+    ring = b.add("3f", [(2.0 * math.cos(t), 2.0 * math.sin(t), z) for t in turn for z in (-1.0, 1.0)], "VEC3", 5126)
+    ring_idx = b.add("H", [(i % 32,) for k in range(16) for i in (2 * k, 2 * k + 1, 2 * k + 3, 2 * k, 2 * k + 3, 2 * k + 2)], "SCALAR", 5123)
+    nodes = [
+        {"name": FAN_NODES[0], "translation": [x, 1, 2], "children": [1, 5]},
+        {"name": FAN_NODES[1], "rotation": [1, 0, 0, 0], "children": [2, 3, 4]},
+        {"name": FAN_NODES[2], "mesh": 0},
+        {"name": FAN_NODES[3], "mesh": 1},
+        {"name": FAN_NODES[4], "mesh": 0},
+        {"name": FAN_NODES[5], "mesh": 2},
+    ]
+    doc = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": nodes,
+        "meshes": [
+            {"primitives": [{"attributes": {"POSITION": pos}, "indices": idx, "material": 0}]},
+            {"primitives": [{"attributes": {"POSITION": pos}, "indices": idx, "material": 2}]},
+            {"primitives": [{"attributes": {"POSITION": ring}, "indices": ring_idx, "material": 1},
+                            {"attributes": {"POSITION": pos}, "indices": idx, "material": 3}]},
+        ],
+        "materials": [
+            {"name": "A35K_Blades", "extensions": {"ASOBO_material_emissive": {}}, "extras": {"ASOBO_material_code": code}},
+            {"name": "Nacelle_Paint"},
+            {"name": "A35K_Blades_DARK", "extensions": {"ASOBO_material_shadow_options": {"noCastShadow": True}},
+             "extras": {"ASOBO_material_code": code}},
+            {"name": "Glass", "extras": {"ASOBO_material_code": "Windshield"}},
+        ],
+        "bufferViews": b.views, "accessors": b.accessors,
+    }
+    if skinned:
+        nodes[2]["skin"] = 0
+        doc["skins"] = [{"joints": [1]}]
+    return gltf_file(folder, name, doc, bytes(b.data))
+
+
+class FanDiscs(unittest.TestCase):
+    """fan_discs(): a solid disc in each fan whose blades MSFS draws spinning (a Propeller material),
+    nothing anywhere else; prepare_gltf() and mesh_points() give Blender and the importer check the same."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="polaris_a350_fan_")
+        self.gltfs = {side: H.Gltf(fan_gltf(self.folder, "A350_Engine_RR_" + side, x)) for side, x in (("L", 0.02), ("R", -0.02))}
+
+    def tearDown(self):
+        for g in self.gltfs.values():
+            g.close()
+        shutil.rmtree(self.folder)
+
+    def other(self, name, **kwargs):
+        self.gltfs[name] = H.Gltf(fan_gltf(self.folder, name, **kwargs))  # closed in tearDown(), before its folder goes
+        return self.gltfs[name]
+
+    def ring(self, points, centre, axis=(0.0, 0.0, 1.0)):
+        """The rim's distances from centre and along axis from it."""
+        off = np.asarray(points)[1:] - np.asarray(centre)
+        along = off @ np.asarray(axis)
+        return np.linalg.norm(off - np.outer(along, axis), axis=1), along
+
+    def test_propeller_materials(self):
+        self.assertEqual(H.propeller_materials(self.gltfs["L"].json), {0, 2})  # not the nacelle's, not the glass (Windshield)
+        doc = {"materials": [{"extras": {"ASOBO_material_code": " PROPELLER "}}, {"extras": {"ASOBO_material_code": 7}}, {}, {"extras": None}]}
+        self.assertEqual(H.propeller_materials(doc), {0})
+
+    def test_one_disc_in_each_engine(self):
+        for side, x in (("L", 0.02), ("R", -0.02)):
+            g = self.gltfs[side]
+            discs, problems = H.fan_discs(g)
+            self.assertEqual(problems, [])
+            self.assertEqual(len(discs), 1, side)  # the fan and its _LOW twin are one fan; the blur stand-in is left out
+            disc = discs[0]
+            self.assertEqual((disc["node"], disc["name"]), (2, "A35K_EXT_ENG_Spinner"))
+            self.assertEqual(disc["same_fan"], ["A35K_EXT_ENG_Spinner_LOW"])
+            # On the fan's axis, in the plane of its tips' trailing edge (not the roots', 0.25 m further aft,
+            # nor the spinner's nose ahead), towards the nose.
+            np.testing.assert_allclose(disc["centre"], (x, 1.0, 2.25), atol=1e-9)
+            np.testing.assert_allclose(disc["axis"], (0.0, 0.0, 1.0), atol=1e-9)
+            self.assertEqual(disc["radius"], H.FAN_DISC_RADIUS)
+            self.assertAlmostEqual(disc["blades"], 1.5, places=6)
+            # Its centre and FAN_DISC_SEGMENTS rim points at 1.50 m, in that plane, in the model once the node's world is applied.
+            self.assertEqual(np.shape(disc["local"]), (1 + H.FAN_DISC_SEGMENTS, 3))
+            m = np.array(g.rest_world()[2])
+            model = disc["local"] @ m[:3, :3].T + m[:3, 3]
+            np.testing.assert_allclose(model[0], (x, 1.0, 2.25), atol=1e-9)
+            reach, along = self.ring(model, model[0])
+            np.testing.assert_allclose(reach, 1.50, atol=1e-9)
+            np.testing.assert_allclose(along, 0.0, atol=1e-9)
+            # FAN_DISC_SEGMENTS triangles from the centre round the rim, no gap, each facing aft.
+            triangles = np.asarray(disc["triangles"])
+            self.assertEqual(triangles.shape, (H.FAN_DISC_SEGMENTS, 3))
+            self.assertTrue((triangles[:, 0] == 0).all())
+            self.assertEqual(sorted(triangles[:, 2].tolist()), list(range(1, 1 + H.FAN_DISC_SEGMENTS)))
+            normals = np.cross(model[triangles[:, 1]] - model[triangles[:, 0]], model[triangles[:, 2]] - model[triangles[:, 0]])
+            self.assertTrue((normals[:, 2] < 0).all())
+            area = 0.5 * np.linalg.norm(normals, axis=1).sum()
+            self.assertAlmostEqual(area, H.FAN_DISC_SEGMENTS / 2 * 1.5 ** 2 * math.sin(2 * math.pi / H.FAN_DISC_SEGMENTS), places=9)
+            self.assertGreater(area, 0.999 * math.pi * 1.5 ** 2)
+
+    def test_left_and_right_in_the_aircraft(self):
+        # Each engine's model put in the reference point's axes (right, forward, up), as build_holdout() does.
+        for side, x, offset in (("L", 0.02, -10.0), ("R", -0.02, 10.0)):
+            place = H.mat_mul(translation(offset, 3.0, -2.0), H.GLTF_TO_BODY)
+            points = H.mesh_points(self.gltfs[side], {}, place)
+            discs = [(node, p) for node, name, material, p in points if name == "Polaris fan disc (A35K_EXT_ENG_Spinner)"]
+            self.assertEqual(len(discs), 1, side)
+            node, disc = discs[0]
+            self.assertEqual(node, 2)
+            np.testing.assert_allclose(disc[0], (-x + offset, 2.25 + 3.0, 1.0 - 2.0), atol=1e-9)  # glTF (x, y, z) is (-x, z, y)
+            self.assertEqual(disc[0][0] < 0, side == "L")  # the left engine's on the left, the right's on the right
+            reach, along = self.ring(disc, disc[0], (0.0, 1.0, 0.0))
+            np.testing.assert_allclose(reach, 1.50, atol=1e-9)
+            np.testing.assert_allclose(along, 0.0, atol=1e-9)
+            # Nothing else is a disc: the nacelle and the glass are as they were.
+            self.assertEqual(sorted({name for _, name, _, _ in points}), ["A35K_EXT_ENG_Spinner", "A35K_EXT_ENG_Spinner_LOW", "NACELLE",
+                                                                         "Polaris fan disc (A35K_EXT_ENG_Spinner)"])
+
+    def test_prepare_hangs_the_disc_on_the_fan(self):
+        g = self.gltfs["L"]
+        # Posed: the engine 0.5 m up, the fan turned 40 degrees about its axis (as N1 turns it).
+        spun = (math.cos(math.radians(20)), -math.sin(math.radians(20)), 0.0, 0.0)  # 180 about X, then 40 about Z
+        overrides = {0: {"translation": (0.02, 1.5, 2.0)}, 1: {"rotation": spun}}
+        prepared, report = H.prepare_gltf(g, overrides)
+        self.assertEqual(len(prepared["nodes"]), len(FAN_NODES) + 1)  # one disc, the only node added
+        self.assertEqual(len(prepared["meshes"]), 4)
+        disc_node = len(FAN_NODES)
+        self.assertEqual(prepared["nodes"][disc_node]["name"], "Polaris fan disc (A35K_EXT_ENG_Spinner)")
+        self.assertEqual(prepared["nodes"][2]["children"], [disc_node])
+        for i in (0, 1):
+            self.assertNotIn(disc_node, prepared["nodes"][i]["children"])
+        for i in (3, 4, 5):
+            self.assertNotIn("children", prepared["nodes"][i])  # the twin, the blur stand-in, the nacelle: nothing
+        self.assertNotIn("mesh", prepared["nodes"][4])  # the blur stand-in left out as before
+        self.assertEqual(report["fan_discs"], [{"node": "A35K_EXT_ENG_Spinner", "radius": 1.5, "blades": 1.5, "centre": [0.02, 1.0, 2.25],
+                                                "axis": [0.0, 0.0, 1.0], "faces": H.FAN_DISC_SEGMENTS, "same_fan": ["A35K_EXT_ENG_Spinner_LOW"]}])
+        self.assertEqual(report["fan_disc_problems"], [])
+        self.assertEqual(H.prepare_warnings("A350_Engine_RR_L", report), [])
+        # Read back as a glTF reader does: the disc's vertices from the data: buffer, posed with its fan.
+        path = os.path.join(self.folder, "prepared.gltf")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(prepared, f)
+        out = H.Gltf(path)
+        try:
+            primitive = out.json["meshes"][prepared["nodes"][disc_node]["mesh"]]["primitives"][0]
+            local = out.array(primitive["attributes"]["POSITION"])
+            self.assertEqual(len(local), 1 + H.FAN_DISC_SEGMENTS)
+            position = out.json["accessors"][primitive["attributes"]["POSITION"]]
+            np.testing.assert_allclose(position["min"], local.min(axis=0))
+            np.testing.assert_allclose(position["max"], local.max(axis=0))
+            self.assertEqual(len(out.array(primitive["indices"])), 3 * H.FAN_DISC_SEGMENTS)
+            m = np.array(H.world_matrices(out.json)[disc_node])
+            model = local @ m[:3, :3].T + m[:3, 3]
+        finally:
+            out.close()
+        np.testing.assert_allclose(model[0], (0.02, 1.5, 2.25), atol=1e-6)  # up with the engine; the turn about its axis moves it not
+        reach, along = self.ring(model, model[0])
+        np.testing.assert_allclose(reach, 1.50, atol=1e-6)
+        np.testing.assert_allclose(along, 0.0, atol=1e-6)
+        # The script's own reading (the importer check's) is the same disc, point for point.
+        expected = next(p for _, name, _, p in H.mesh_points(g, overrides, H.IDENTITY) if "fan disc" in name)
+        np.testing.assert_allclose(model, expected, atol=1e-5)
+
+    def test_no_propeller_material_no_disc(self):
+        g = self.other("Engine_Windshield", code="Windshield")
+        self.assertEqual(H.fan_discs(g), ([], []))
+        prepared, report = H.prepare_gltf(g)
+        self.assertEqual([n["name"] for n in prepared["nodes"]], list(FAN_NODES))
+        self.assertEqual(len(prepared["meshes"]), 3)
+        self.assertEqual(report["fan_discs"], [])
+
+    def test_skinned_fan_warned(self):
+        # The fan itself skinned: no disc on it (its space a guess), said so; its twin's disc the fan's.
+        g = self.other("Engine_Skinned", skinned=True)
+        discs, problems = H.fan_discs(g)
+        self.assertEqual([(d["node"], d["same_fan"]) for d in discs], [(3, [])])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("A35K_EXT_ENG_Spinner: a skinned mesh with a Propeller material", problems[0])
+        _, report = H.prepare_gltf(g)
+        self.assertEqual(H.prepare_warnings("Engine_Skinned", report), ["Engine_Skinned: " + problems[0]])
+
+    def test_disc_never_past_the_blades(self):
+        # A smaller propeller: its blades' own reach. A larger fan: FAN_DISC_RADIUS, warned of.
+        small = H.fan_discs(self.other("Prop_Small", radius=0.9))
+        self.assertEqual(small[1], [])
+        self.assertAlmostEqual(small[0][0]["radius"], 0.9, places=6)
+        g = self.other("Fan_Large", radius=2.0)
+        discs, problems = H.fan_discs(g)
+        self.assertEqual(discs[0]["radius"], H.FAN_DISC_RADIUS)
+        np.testing.assert_allclose(self.ring(discs[0]["local"], discs[0]["local"][0])[0], 1.5, atol=1e-9)  # the node turns, scales not
+        self.assertEqual(len(problems), 1)
+        self.assertIn("its blades reach 2.000 m from their axis, past the fan disc's 1.50 m", problems[0])
+        _, report = H.prepare_gltf(g)
+        self.assertEqual(len(report["fan_discs"]), 1)
+        self.assertIn("Fan_Large: A35K_EXT_ENG_Spinner: its blades reach", H.prepare_warnings("Fan_Large", report)[0])
 
 
 def gear_gltf(folder, name, animation, tyre=(-3.0, -2.0), tyre_node="TIRE"):

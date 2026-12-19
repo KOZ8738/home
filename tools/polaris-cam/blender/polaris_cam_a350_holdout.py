@@ -55,6 +55,8 @@
 # a temporary folder with only what a holdout needs: the positions, the
 # triangles (each primitive's own slice), the skins, and the nodes posed.
 # prepare_gltf() says what it leaves out; the report at the end prints it.
+# It adds one thing: a solid disc in each fan (fan_discs()), which MSFS draws spinning, its
+# blades blurred into a disc the video shows solid, where the model's still blades leave gaps.
 #
 # Axes. glTF is Y up and right-handed; MSFS's models face +Z, so +X is the
 # aircraft's left. The motion import's reference point has X right, Y forward,
@@ -1028,6 +1030,108 @@ def inverse_binds(gltf, node_index, spaces):
     return [np.array(m, dtype=np.float64).reshape(4, 4).T for m in gltf.accessor(skin["inverseBindMatrices"])]
 
 
+# --- fans: a solid disc where MSFS draws a spinning blade -------------------------------------
+#
+# MSFS draws a mesh whose material's code is Propeller (extras.ASOBO_material_code) as a spinning
+# blade, its blades blurred into a disc that the video shows solid. The A350's fans are such
+# meshes (A35K_EXT_ENG_Spinner_Left with its A359 and _LOW twins, the right engine's alike): their
+# 22 still blades leave gaps a holdout sees through (take-20261219-220522, picture 105: nine slits,
+# about 660 pixels, through the left engine's bypass duct to the night behind). So each fan gets a
+# solid disc on its axis, in the plane of its blade tips' trailing edge (the A350's: 1.331 m ahead
+# of the engine model's origin, 5 cm ahead of the blade roots' rearmost point), where the duct
+# round the fan (1.547 m inside, the cowl 2.106 m outside) surrounds it: hidden in the nacelle,
+# the gaps closed. The disc hangs on the fan's node, posed as it is, and is baked into its part
+# like any of the part's meshes (the same mode, the same rays, taken away with it).
+
+FAN_MATERIAL_CODE = "propeller"  # extras.ASOBO_material_code, in any case
+FAN_DISC_RADIUS = 1.50  # m, at most: the A350's blades reach 1.502 m (a smaller propeller's disc is its blades' own)
+FAN_DISC_SEGMENTS = 128  # the disc's rim's sides: 0.45 mm inside the circle between corners
+FAN_DISC_TIPS = 0.9  # the blade tips: the vertices this share of the blades' reach from the axis, or more
+FAN_DISC_SAME = 0.02  # m: two discs whose centres are this near, on parallel axes, are one fan's
+FAN_DISC_TOLERANCE = 0.05  # m: blades reaching past FAN_DISC_RADIUS by more are warned of
+
+
+def propeller_materials(gltf_json):
+    """The materials MSFS draws as a spinning propeller or fan: extras.ASOBO_material_code Propeller."""
+    out = set()
+    for i, material in enumerate(gltf_json.get("materials", [])):
+        code = (material.get("extras") or {}).get("ASOBO_material_code")
+        if isinstance(code, str) and code.strip().lower() == FAN_MATERIAL_CODE:
+            out.add(i)
+    return out
+
+
+def fan_discs(gltf, chocks=False):
+    """The solid discs a model's fans want (see above): one for each node whose meshes are kept
+    (skipped_nodes()) with a primitive of a Propeller material (propeller_materials(); not one MSFS
+    never draws), unless an earlier node's disc is the same fan's (centres FAN_DISC_SAME apart or
+    less, axes parallel: the A350's A35K, A359 and _LOW blades). Each is read from its blades,
+    unposed, in the model: the axis the one they spread least along (towards the nose, glTF +Z),
+    through their mean; the disc in the plane of the blade tips' (FAN_DISC_TIPS) rearmost point, of
+    radius FAN_DISC_RADIUS (never past the blades' own reach), FAN_DISC_SEGMENTS triangles from its
+    centre, facing aft (Blender draws a face's back as its front: it is seen from both sides).
+    Returns (discs, problems): each disc {"node", "name", "centre", "axis" (the model's, unposed),
+    "radius", "blades" (how far they reach from the axis), "local" ((1 + FAN_DISC_SEGMENTS) x 3: the
+    centre, then the rim, in the node's space), "triangles" (FAN_DISC_SEGMENTS x 3), "same_fan" (the
+    other nodes it is the disc of)}; problems: what may leave a fan's gaps open (prepare_warnings()
+    warns of them). Cached on gltf, as skin_spaces()."""
+    cache = getattr(gltf, "_fan_discs", None)
+    if cache is not None and cache[0] == chocks:
+        return cache[1]
+    source = gltf.json
+    propellers = propeller_materials(source) - _invisible_materials(source)
+    discs, problems = [], []
+    skipped = skipped_nodes(source, chocks)
+    for i, node in enumerate(source.get("nodes", [])):
+        if "mesh" not in node or i in skipped:
+            continue
+        primitives = [p for p in source["meshes"][node["mesh"]]["primitives"] if p.get("material") in propellers]
+        if not primitives:
+            continue
+        name = node.get("name", str(i))
+        if "skin" in node:  # its vertices' space is skin_spaces()' guess, the disc's would be too
+            problems.append("%s: a skinned mesh with a Propeller material: no fan disc, the gaps between its blades left open" % name)
+            continue
+        m = np.array(gltf.rest_world()[i])
+        points = np.vstack([primitive_attribute(gltf, p, "POSITION")[_used_vertices(gltf, p)] for p in primitives])
+        points = points @ m[:3, :3].T + m[:3, 3]
+        if len(points) < 3:
+            continue
+        mean = points.mean(axis=0)
+        axis = np.linalg.eigh(np.cov((points - mean).T))[1][:, 0]  # the least spread: the blades turn across it
+        if axis[2] < 0:
+            axis = -axis
+        along = (points - mean) @ axis
+        reach = np.linalg.norm((points - mean) - np.outer(along, axis), axis=1)
+        blades = float(reach.max())
+        centre = mean + axis * float(along[reach >= FAN_DISC_TIPS * blades].min())
+        same = next((d for d in discs if np.linalg.norm(d["centre"] - centre) <= FAN_DISC_SAME and abs(d["axis"] @ axis) >= 0.999), None)
+        if same is not None:
+            same["same_fan"].append(name)
+            continue
+        if blades > FAN_DISC_RADIUS + FAN_DISC_TOLERANCE:
+            problems.append("%s: its blades reach %.3f m from their axis, past the fan disc's %.2f m (FAN_DISC_RADIUS): "
+                            "the gaps between their tips left open" % (name, blades, FAN_DISC_RADIUS))
+        radius = min(FAN_DISC_RADIUS, blades)
+        u = np.cross(axis, np.eye(3)[int(np.argmin(np.abs(axis)))])
+        u /= np.linalg.norm(u)
+        v = np.cross(axis, u)  # u, v, axis: right-handed
+        turn = 2 * np.pi * np.arange(FAN_DISC_SEGMENTS) / FAN_DISC_SEGMENTS
+        model = np.vstack([centre, centre + radius * (np.outer(np.cos(turn), u) + np.outer(np.sin(turn), v))])
+        inverse = np.linalg.inv(m)
+        k = np.arange(FAN_DISC_SEGMENTS)
+        discs.append({"node": i, "name": name, "centre": centre, "axis": axis, "radius": radius, "blades": blades,
+                      "local": model @ inverse[:3, :3].T + inverse[:3, 3],
+                      "triangles": np.column_stack([np.zeros_like(k), 1 + (k + 1) % FAN_DISC_SEGMENTS, 1 + k]),  # aft
+                      "same_fan": []})
+    gltf._fan_discs = (chocks, (discs, problems))
+    return discs, problems
+
+
+def fan_disc_name(disc):
+    return "Polaris fan disc (%s)" % disc["name"]
+
+
 def prepare_gltf(gltf, overrides=None, chocks=False):
     """A copy of the glTF's JSON that Blender's importer takes cleanly, with only what a holdout
     needs, and what was done to it. The .bin is not copied: the copy's buffer is the original's
@@ -1050,11 +1154,15 @@ def prepare_gltf(gltf, overrides=None, chocks=False):
     - nodes skipped_nodes() names: their meshes left out (the nodes stay, empty);
     - skinned meshes whose vertices are not in their node's space (skin_spaces()): a skin of their
       own, the same joints, inverse bind matrices that read them in the space they are in;
-    - animations: gone, each node posed at overrides instead (animation_pose())."""
+    - animations: gone, each node posed at overrides instead (animation_pose());
+    - each fan (fan_discs()): a solid disc, a node of its own (fan_disc_name()) under the fan's, the
+      only nodes and meshes added (after all the others: every index the file had stays as it was),
+      report["fan_discs"]; nothing added where no material is a Propeller one."""
     source = gltf.json
     out = copy.deepcopy({k: v for k, v in source.items() if k not in ("materials", "textures", "images", "samplers", "animations")})
     report = {"extensions": {}, "attributes_dropped": {}, "weights_widened": 0, "primitive_slices": 0, "slice_fallbacks": [],
-              "invisible_primitives": 0, "skipped_nodes": {}, "posed_nodes": 0, "skin_spaces": {}}
+              "invisible_primitives": 0, "skipped_nodes": {}, "posed_nodes": 0, "skin_spaces": {}, "fan_discs": [],
+              "fan_disc_problems": []}
     _all_extensions(source, report["extensions"])
     report["extensions"] = {name: sorted(where) for name, where in sorted(report["extensions"].items())}
     report["extensions_required"] = list(source.get("extensionsRequired") or [])
@@ -1163,6 +1271,26 @@ def prepare_gltf(gltf, overrides=None, chocks=False):
         out["skins"].append(skin)
         node["skin"] = len(out["skins"]) - 1
         report["skin_spaces"][space["name"]] = {k: v for k, v in space.items() if k not in ("name", "matrix")}
+
+    discs, report["fan_disc_problems"] = fan_discs(gltf, chocks)
+    for disc in discs:  # its vertices and triangles in the data: buffer, a node under the fan's
+        accessors = []
+        for values, kind, component in ((np.asarray(disc["local"], dtype="<f4"), "VEC3", 5126),
+                                        (np.asarray(disc["triangles"], dtype="<u4").ravel(), "SCALAR", 5125)):
+            offset = len(extra)
+            extra += values.tobytes()
+            out["bufferViews"].append({"buffer": extra_buffer, "byteOffset": offset, "byteLength": len(extra) - offset})
+            accessor = {"bufferView": len(out["bufferViews"]) - 1, "componentType": component, "count": len(values), "type": kind}
+            if kind == "VEC3":
+                accessor["min"], accessor["max"] = values.min(axis=0).tolist(), values.max(axis=0).tolist()
+            out["accessors"].append(accessor)
+            accessors.append(len(out["accessors"]) - 1)
+        out["meshes"].append({"name": fan_disc_name(disc), "primitives": [{"attributes": {"POSITION": accessors[0]}, "indices": accessors[1], "mode": 4}]})
+        out["nodes"].append({"name": fan_disc_name(disc), "mesh": len(out["meshes"]) - 1})
+        out["nodes"][disc["node"]].setdefault("children", []).append(len(out["nodes"]) - 1)
+        report["fan_discs"].append({"node": disc["name"], "radius": round(disc["radius"], 4), "blades": round(disc["blades"], 4),
+                                    "centre": np.round(disc["centre"], 4).tolist(), "axis": np.round(disc["axis"], 5).tolist(),
+                                    "faces": len(disc["triangles"]), "same_fan": list(disc["same_fan"])})
     if extra:
         out["buffers"].append({"byteLength": len(extra), "uri": "data:application/octet-stream;base64," + base64.b64encode(bytes(extra)).decode("ascii")})
 
@@ -1187,12 +1315,14 @@ def prepare_gltf(gltf, overrides=None, chocks=False):
 
 def prepare_warnings(name, report):
     """What in prepare_gltf()'s report for part name may put the stand-in wrong: for build_holdout()'s warnings."""
+    out = []
     fallbacks = report.get("slice_fallbacks") or []
-    if not fallbacks:
-        return []
-    return ["%s: %d primitive(s) whose ASOBO_primitive slice does not fit their accessors, read whole as glTF says "
-            "(they may be drawn wrong, as a fuselage's skin is read that way): %s%s" % (
-                name, len(fallbacks), "; ".join(fallbacks[:3]), "; ..." if len(fallbacks) > 3 else "")]
+    if fallbacks:
+        out.append("%s: %d primitive(s) whose ASOBO_primitive slice does not fit their accessors, read whole as glTF says "
+                   "(they may be drawn wrong, as a fuselage's skin is read that way): %s%s" % (
+                       name, len(fallbacks), "; ".join(fallbacks[:3]), "; ..." if len(fallbacks) > 3 else ""))
+    out += ["%s: %s" % (name, problem) for problem in report.get("fan_disc_problems") or []]
+    return out
 
 
 def placements(parts, gltfs, overrides=None):
@@ -1273,11 +1403,13 @@ def mesh_points(gltf, overrides, placement, name_pattern=None, chocks=False):
     """Each kept mesh's vertices, posed (skins evaluated as glTF says, each in its skin_spaces()
     space), in the frame placement maps the part's model into (4x4 rows): [(node, node name,
     material name, numpy n x 3)], only the meshes under a node whose name matches name_pattern
-    when one is given."""
+    when one is given. A fan's disc (fan_discs()) as one more, after its fan's: (the fan's node,
+    fan_disc_name(), "", its vertices), as prepare_gltf() gives it to Blender."""
     source = gltf.json
     world = world_matrices(source, overrides)
     skipped = skipped_nodes(source, chocks)
     spaces = skin_spaces(gltf, chocks)
+    discs = {disc["node"]: disc for disc in fan_discs(gltf, chocks)[0]}
     invisible = _invisible_materials(source)
     materials = source.get("materials", [])
     nodes = source.get("nodes", [])
@@ -1317,6 +1449,9 @@ def mesh_points(gltf, overrides, placement, name_pattern=None, chocks=False):
                 moved = p @ np.array(world[i]).T
             material = materials[primitive["material"]].get("name", "") if "material" in primitive and primitive["material"] < len(materials) else ""
             out.append((i, node.get("name", ""), material, (moved @ place.T)[:, :3]))
+        if i in discs:
+            m = place @ np.array(world[i])
+            out.append((i, fan_disc_name(discs[i]), "", discs[i]["local"] @ m[:3, :3].T + m[:3, 3]))
     return out
 
 
@@ -2393,6 +2528,10 @@ def describe(built):
     for part in built.report.get("parts", []):
         lines.append("%s: %d triangles, hangs on %s, posed %s, %d meshes left out, %d invisible primitives, weights widened %d" % (
             part["name"], part["faces"], part["hangs_on"], part["animations"] or "-", len(part["skipped_nodes"]), part["invisible_primitives"], part["weights_widened"]))
+        for disc in part.get("fan_discs", []):
+            lines.append("%s: a solid fan disc, radius %.2f m (the blades reach %.3f m), %d triangles, at %s (the model's), under %s%s" % (
+                part["name"], disc["radius"], disc["blades"], disc["faces"], ", ".join("%.3f" % v for v in disc["centre"]), disc["node"],
+                " (and %s: the same fan)" % ", ".join(disc["same_fan"]) if disc["same_fan"] else ""))
     extensions = {}
     for part in built.report.get("parts", []):
         for name, where in part["extensions"].items():

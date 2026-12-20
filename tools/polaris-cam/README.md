@@ -92,6 +92,11 @@ camera (the game window's message `WM_APP + 1`, wParam 0 to 2, moves it), for �
 also checks that the take's ends are those views. `--motion-look-refused` is a simulator that tells its camera only to
 who holds it, `--motion-steal N` one where another add-on takes the camera after N poses.
 
+The framing map's and the figures' arithmetic (`motion_overlay.hpp`: the files read, a character's place in the picture
+against Blender's camera's own formula, the angle seen from above, the map's zoom and drag, the path) is in
+`--verify` too (`O1` ... `O10`). The Blender scripts' parts that need no Blender, the outline's and the cast's among
+them, are tested with `python -B -m unittest discover -s blender -v`, with no model and no stage.
+
 What none of them can show is the part inside the simulator: the views at this size, their cost, and how long it runs.
 That is tested by flying.
 
@@ -172,6 +177,45 @@ A feasibility test, for filming the simulator as the background of a scene rende
   While the main window asks or says something in a message box (the checklist, a batch's or Watch's question), the
   panel waits, disabled, so nothing is written that a take read before the question would not see. 記下… in the system
   menu is unchanged.
+- The top-down framing map and the previews' figures (0.3.15, `motion_overlay.hpp`): 取景俯視圖… in the framing panel,
+  or 運動控制：打開取景俯視圖 in the system menu, opens a window of its own (not modal; its close box closes only it):
+  the aircraft seen from above, its reference point at (0, 0), +right to the right and +forward up, in metres, with a
+  grid and a ruler in steps of 1, 2 and 5 and the place under the pointer. The wheel zooms about the pointer, a drag
+  moves the map, 重置視角／自動框選 (or a double click) fits the aircraft, the cast, the cameras and the marks in. On it:
+  the aircraft's outline (`aircraft_outline.json`, below; without one a plain schematic of a fuselage, two wings and a
+  tailplane, said to be one), the cast (`cast.json`) where each stands with its name and the way it faces, every Cam
+  camera's place, the selected one with its heading, its angle across as seen from above (the picture's left and right
+  sides; the fov read as `[framing] fov_axis` says, vertical as every take has measured MSFS's, and widened by the
+  pitch, none when it looks straight down) and the ground it takes in, and `[motion]`'s marks (起點, 終點, the target's
+  place, `key1` ...) with the path a take would move along (a line from the mount or the marks, an orbit's circle, a
+  curve through its keys: `plan_take` and `sample_pose`'s own arithmetic; a path a take would refuse is said in its
+  words). A character the selected camera has in its picture is green, one at its edge orange, and both are listed
+  under the map. The previews draw them too: over each preview cell's copy of its camera's picture (Direct2D on the
+  cell's back buffer), a figure standing at each one's feet (its `height`, 1.6 m when not given; 0.28 of it across the
+  shoulders, turned square to the camera) with its name and distance, projected with the camera's mount and fov as
+  Blender's camera from `polaris_cam_motion_import.py` projects (the self-test holds the two against each other, within
+  1e-15); one behind the camera or out of the picture is not drawn, one across the near plane (0.05 m) is cut there.
+  Nothing is drawn into a camera's texture: the output windows, the back office, the instant replay and a take go on
+  with the picture as it was. 預覽畫面人形框 in the map turns them off and on.
+  `[framing]` in `polaris-cam.ini`: `cast` and `outline` (empty: `cast.json` and `aircraft_outline.json` in
+  `%LOCALAPPDATA%\Polaris Cam`; a relative path is from the ini's folder; quotes and `%VARIABLES%` are taken),
+  `figures` (`1` unless `0`) and `fov_axis` (`vertical`, `horizontal` or `diagonal`). They are only read (never written
+  with their defaults); 選擇角色檔… and 選擇輪廓檔… (a file that cannot be read is said and the one in use kept) and
+  the tick box write their key, and not while a batch runs, when the choice holds until the window closes. 重新載入
+  reads both files again. A missing file, one that is not JSON or not one of these, a wrong field (said with the
+  character's name) or a file over 4 MB is said under the map and in the log, never a crash.
+  `cast.json`: `{"format": "polaris-cam-cast", "format_version": 1, "characters": [{"name", "right", "up", "forward",
+  "facing", "height"}]}`: metres from the aircraft's reference point to the feet, `facing` in degrees seen from above,
+  0 the way the nose points (+forward) and 90 to the right (+right), `height` from the feet to the top of the head;
+  other fields are left as they are. `blender/polaris_cam_cast_export.py` writes it from a stage scene (read only,
+  never saved): `blender --background <stage.blend> --python polaris_cam_cast_export.py --`; the apron stage's
+  performers (`apron_role`) are found by themselves and put under the aircraft by the outline's nose and ground.
+  `aircraft_outline.json` (`"format": "polaris-cam-aircraft-outline"`, polygons of `[right, forward]`, and the nose's
+  and the ground's place): `blender/polaris_cam_topdown_outline.py` (`blender --background --factory-startup --python
+  polaris_cam_topdown_outline.py --`) reads the A350-1000 from the Community package as `polaris_cam_a350_holdout.py`
+  does, read only, and writes its parked outline seen from above. It is drawn from the model and stays on this
+  computer: both scripts refuse to write into a git work tree, and neither the outline nor a stage's places belong in
+  this repository.
 - Other add-ons that take the camera: a take looks for ChasePlane's programs (`ChasePlane for
   MSFS2024.exe`, `CP MSFS Bridge.exe`), the Community package `p42-util-chaseplane` / `ChasePlaneModule.wasm`, and an
   enabled ChasePlane launch in `exe.xml`. An enabled launch whose `<Path>` names a program no longer on disk (the
@@ -476,6 +520,12 @@ four bytes of the old message): the window never reads half of one and half of t
   the pose of every picture in a `.csv` and a Blender import. Nothing of the broadcast or the instant replay is
   changed; the bridge's part runs only while a take does. The shared block is still version 4; motion control has a
   block of its own.
+- 0.3.15: the top-down framing map (取景俯視圖, "Motion control" above): the aircraft from above (its outline from a
+  local `aircraft_outline.json` that `blender/polaris_cam_topdown_outline.py` writes, else a schematic), the cast from
+  `cast.json` (`blender/polaris_cam_cast_export.py`), the cameras with the selected one's angle across, `[motion]`'s
+  marks and the path; and the previews' figures, each character drawn where the camera sees it over the preview only,
+  never into what is sent or recorded. `[framing] cast`, `outline`, `figures` and `fov_axis` in the ini. The bridge,
+  the link (version 4), motion control's block and `motion_take.cpp` are unchanged.
 - 0.3.14f1: two fixes from the runs of 12/19. A batch started from the menu says its end in a notice of its own, not a
   message box: at 12:32:04 a 重錄 from MIRAI found the heartbeat idle and wrote `batch\start.flag`, but the window took
   it only once OK was pressed at 12:32:14. The notice holds nothing and a run that begins closes it; while a message

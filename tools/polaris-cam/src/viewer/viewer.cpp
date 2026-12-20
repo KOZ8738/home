@@ -10,7 +10,10 @@
 // (Window Capture, method "Windows 10 (1903 and up)").
 //
 // Pictures are only ever copied GPU to GPU: opened here with Direct3D 11 and
-// copied into each window's swap chain. Nothing is compiled or drawn here.
+// copied into each window's swap chain. Nothing is compiled here; only a
+// preview cell's own copy has the cast's figures drawn over it (預覽人形框,
+// Direct2D, 0.3.15): the cameras' textures, the output windows OBS captures,
+// the back office's pictures, the replay and a take's recording never are.
 #include <windows.h>
 #include <windowsx.h>
 #include <objidl.h>
@@ -22,9 +25,12 @@ using std::min;
 }  // namespace Gdiplus
 #include <gdiplus.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <d3d11_1.h>
+#include <d2d1_1.h>
+#include <dwrite.h>
 #include <dxgi1_2.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -46,6 +52,7 @@ using std::min;
 #include "camera_addons.hpp"
 #include "motion_batch.hpp"
 #include "motion_framing.hpp"
+#include "motion_overlay.hpp"
 #include "motion_settings.hpp"
 #include "motion_take.hpp"
 #include "motion_words.hpp"
@@ -63,6 +70,7 @@ using std::min;
 
 namespace {
 using namespace polaris_cam;
+namespace overlay = polaris_cam::motion::overlay;
 
 constexpr wchar_t MainClass[] = L"PolarisCamMain";
 constexpr wchar_t CellClass[] = L"PolarisCamCell";
@@ -280,6 +288,7 @@ HMENU motion_curve_look_menu = nullptr;
 constexpr UINT IdMotionBatch = 0x1300;
 constexpr UINT IdMotionWatch = 0x1310;      // 常駐等待批次佇列（Watch）, checked while it runs
 constexpr UINT IdMotionFraming = 0x1320;    // 運動控制：打開取景微調面板 (framing_open)
+constexpr UINT IdMotionMap = 0x1330;        // 運動控制：打開取景俯視圖 (map_open, 0.3.15)
 constexpr UINT MotionMarked = WM_APP + 22;  // the simulator's camera has been read (or could not be)
 constexpr UINT MotionBatchDone = WM_APP + 23;  // a batch has ended: one summary is shown
 void motion_tick(std::uint64_t now);
@@ -288,6 +297,11 @@ void motion_tick(std::uint64_t now);
 void framing_fill();
 void framing_marks_refresh();
 void framing_open();
+// The top-down framing map (取景俯視圖, 0.3.15): opened from the framing panel
+// or the system menu, redrawn when what it shows has changed (map_tick).
+void map_open();
+void map_tick(std::uint64_t now);
+HWND map_window();
 
 template <typename T>
 void drop(T*& object) noexcept {
@@ -639,6 +653,137 @@ bool bridge_present(std::uint64_t now) {
   return link && link->status.pid && fresh_heartbeat(link->status.heartbeat_ms, now, StatusStaleMs);
 }
 
+// --- the cast and the aircraft's outline (0.3.15) -------------------------------------
+// The two files the top-down map (取景俯視圖) and the previews' figures
+// (預覽人形框) are drawn from (motion_overlay.hpp): read when the window
+// starts and again on 重新載入 or a file chosen in the map, and kept here, so
+// that a preview's picture is drawn over without a file being read. The ini's
+// [framing] says where they are (cast=, outline=: empty is cast.json and
+// aircraft_outline.json in %LOCALAPPDATA%\Polaris Cam), whether the previews
+// draw figures (figures=: 1 unless 0) and which angle MSFS's fov is
+// (fov_axis=: vertical, as the takes have measured, unless horizontal or
+// diagonal). They are read with GetPrivateProfileStringW and never written
+// for being read: only a file chosen in the map or its tick box writes its
+// key, and not while a batch runs (polaris-cam.ini is the batch's to read).
+struct Scene {
+  std::wstring cast_path, outline_path;
+  // Chosen while a batch ran: not written, used until the window closes.
+  std::wstring cast_chosen, outline_chosen;
+  bool figures_held = false;
+  overlay::CastRead cast;
+  overlay::OutlineRead outline;  // the file's; when it is not read the map draws the schematic
+  overlay::OutlineRead schematic = overlay::schematic_outline();
+  bool figures = true;
+  unsigned fov_axis = motion::fov_vertical;
+  std::wstring axis_said;  // fov_axis= not understood
+  std::uint64_t generation = 0;  // one more on every load
+} scene;
+std::wstring framing_key(const wchar_t* key) {
+  wchar_t text[1024]{};
+  GetPrivateProfileStringW(L"framing", key, L"", text, 1024, ini_path().c_str());
+  return text;
+}
+// %LOCALAPPDATA%\Polaris Cam (not made: only read from here).
+std::wstring local_folder() {
+  wchar_t folder[MAX_PATH]{};
+  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, folder)))
+    return {};
+  return std::wstring(folder) + L"\\Polaris Cam";
+}
+const overlay::OutlineRead& scene_outline() {
+  return scene.outline.ok ? scene.outline : scene.schematic;
+}
+void scene_load(const wchar_t* why) {
+  const auto ini = ini_path();
+  const auto base = ini.substr(0, ini.find_last_of(L'\\'));
+  const auto folder = local_folder();
+  scene.cast_path = !scene.cast_chosen.empty() ? scene.cast_chosen
+                                               : overlay::resolve_framing_path(framing_key(L"cast"), base, folder + L"\\" + overlay::CastFileName);
+  scene.outline_path = !scene.outline_chosen.empty()
+                           ? scene.outline_chosen
+                           : overlay::resolve_framing_path(framing_key(L"outline"), base, folder + L"\\" + overlay::OutlineFileName);
+  scene.cast = overlay::load_cast(scene.cast_path);
+  scene.outline = overlay::load_outline(scene.outline_path);
+  if (!scene.figures_held) {
+    const auto figures = framing_key(L"figures");
+    scene.figures = !(figures == L"0" || figures == L"off" || figures == L"false" || figures == L"no");
+  }
+  unsigned axis = motion::fov_vertical;
+  const auto axis_text = framing_key(L"fov_axis");
+  scene.axis_said.clear();
+  if (!overlay::parse_fov_axis(axis_text, axis)) {
+    axis = motion::fov_vertical;
+    scene.axis_said = L"[framing] fov_axis=" + axis_text + L" 讀不懂（vertical、horizontal 或 diagonal），用 vertical。";
+  }
+  scene.fov_axis = axis;
+  ++scene.generation;
+  note(L"framing scene (%ls): cast %ls: %ls; outline %ls: %ls; figures %d, fov %hs", why, scene.cast_path.c_str(),
+       scene.cast.ok ? (std::to_wstring(scene.cast.members.size()) + L" characters").c_str() : scene.cast.why.c_str(), scene.outline_path.c_str(),
+       scene.outline.ok ? (std::to_wstring(scene.outline.polygons.size()) + L" polygons").c_str() : scene.outline.why.c_str(),
+       scene.figures ? 1 : 0, motion::fov_axis_name(scene.fov_axis));
+}
+std::wstring scene_cast_words() {
+  const auto file = overlay::file_part(scene.cast_path);
+  if (scene.cast.ok)
+    return L"角色：" + file + L"，" + std::to_wstring(scene.cast.members.size()) + L" 位" +
+           (scene.cast.note.empty() ? L"" : L"（" + scene.cast.note + L"）");
+  if (scene.cast.missing)
+    return L"角色：沒有 " + file + L"（用 polaris_cam_cast_export.py 匯出，或按「選擇角色檔…」）";
+  return L"角色檔 " + file + L" 沒有讀進來：" + scene.cast.why;
+}
+std::wstring scene_outline_words() {
+  const auto file = overlay::file_part(scene.outline_path);
+  if (scene.outline.ok)
+    return L"輪廓：" + file + (scene.outline.name.empty() ? L"" : L"（" + scene.outline.name + L"）");
+  if (scene.outline.missing)
+    return L"輪廓：沒有 " + file + L"，畫通用示意圖";
+  return L"輪廓檔 " + file + L" 沒有讀進來（" + scene.outline.why + L"），畫通用示意圖";
+}
+// The ground under the aircraft, metres up from its reference point: the
+// outline's (flight_model.cfg's static_cg_height), else where the cast stands.
+bool scene_ground(double& up) {
+  if (scene.outline.ok && scene.outline.has_ground) {
+    up = -scene.outline.ground;
+    return true;
+  }
+  if (!scene.cast.ok || scene.cast.members.empty())
+    return false;
+  std::vector<double> feet;
+  for (const auto& member : scene.cast.members)
+    feet.push_back(member.up);
+  std::nth_element(feet.begin(), feet.begin() + static_cast<std::ptrdiff_t>(feet.size() / 2), feet.end());
+  up = feet[feet.size() / 2];
+  return true;
+}
+
+// --- the previews' figures (預覽人形框, 0.3.15) -----------------------------------------------
+// Direct2D on the window's own Direct3D 11 device (made with BGRA support),
+// drawing into a preview cell's back buffer after the picture is copied
+// there: what each Cam camera has of the cast in its picture, as a figure
+// standing at each one's feet, green in the picture, orange at its edge, with
+// its name. Never into a camera's texture: the output windows, the back
+// office, the replay and a take go on with the picture as it was sent.
+struct FigureLayer {
+  ID2D1Factory1* factory = nullptr;
+  IDWriteFactory* write = nullptr;
+  ID2D1Device* device = nullptr;
+  ID2D1DeviceContext* context = nullptr;
+  ID2D1SolidColorBrush* brush = nullptr;
+  IDWriteTextFormat* text = nullptr;
+  float text_size = 0;
+  bool broken = false;  // not made on this device (said once): no figures until the device is opened again
+} figure_layer;
+// What is made on the device goes with it (close_gpu); the factories stay.
+void figure_layer_release() {
+  auto& f = figure_layer;
+  drop(f.text);
+  f.text_size = 0;
+  drop(f.brush);
+  drop(f.context);
+  drop(f.device);
+  f.broken = false;
+}
+
 // --- Direct3D 11 ---------------------------------------------------------
 void close_chain(IDXGISwapChain1*& chain) {
   drop(chain);
@@ -651,6 +796,7 @@ void close_textures(Feed& feed) {
   feed.shown_slot = NoSlot;
 }
 void close_gpu() {
+  figure_layer_release();       // the figures' Direct2D is on this device
   remote_stream.release_gpu();  // its copies are on this device
   for (auto& feed : app.feeds) {
     drop(feed.copied);
@@ -769,6 +915,228 @@ bool present(IDXGISwapChain1* chain, ID3D11Texture2D* picture) {
   app.context->CopyResource(back, picture);
   back->Release();
   const HRESULT status = chain->Present(0, 0);
+  return SUCCEEDED(status) || status == DXGI_STATUS_OCCLUDED;
+}
+// A camera's view as its picture shows it: its mount (no roll), the
+// picture's own width and the rows the view is rendered at (pane_height: the
+// first and last row are repeated), its fov read as [framing] fov_axis says.
+overlay::ViewCamera camera_view(unsigned feed) {
+  const auto& f = app.feeds[feed];
+  const double width = f.generation ? f.width : app.settings.width();
+  const double height = f.generation ? f.height : app.settings.height;
+  double pose[motion::PoseValues];
+  motion::pose_of_mount(app.settings.mounts[feed], pose);
+  return overlay::view_camera(pose, width, height > PaneTrim ? height - PaneTrim : height, scene.fov_axis);
+}
+bool figure_layer_ready() {
+  auto& f = figure_layer;
+  if (f.context)
+    return true;
+  if (f.broken || !app.device)
+    return false;
+  HRESULT status = S_OK;
+  if (!f.factory) {
+    D2D1_FACTORY_OPTIONS options{};
+    status = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &options, reinterpret_cast<void**>(&f.factory));
+  }
+  if (SUCCEEDED(status) && !f.write)
+    status = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&f.write));
+  IDXGIDevice* dxgi = nullptr;
+  if (SUCCEEDED(status))
+    status = app.device->QueryInterface(IID_PPV_ARGS(&dxgi));
+  if (SUCCEEDED(status))
+    status = f.factory->CreateDevice(dxgi, &f.device);
+  drop(dxgi);
+  if (SUCCEEDED(status))
+    status = f.device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &f.context);
+  if (SUCCEEDED(status))
+    status = f.context->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &f.brush);
+  if (FAILED(status)) {
+    note(L"figures: Direct2D was not made on this device (0x%08lx): the previews show no figures", static_cast<unsigned long>(status));
+    figure_layer_release();
+    f.broken = true;
+    return false;
+  }
+  return true;
+}
+// One polygon of the picture's (-1 .. 1, y up) as a figure in a path; false
+// when it is not one (out of all reason far off).
+bool add_shape(ID2D1GeometrySink* sink, const overlay::Polygon& polygon, double width, double top, double rows) {
+  if (polygon.size() < 3)
+    return false;
+  std::vector<D2D1_POINT_2F> points;
+  for (const auto& p : polygon) {
+    if (!(std::abs(p[0]) < 1e5 && std::abs(p[1]) < 1e5))
+      return false;
+    points.push_back(D2D1::Point2F(static_cast<float>((p[0] + 1) / 2 * width), static_cast<float>(top + (1 - p[1]) / 2 * rows)));
+  }
+  sink->BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
+  sink->AddLines(points.data() + 1, static_cast<UINT32>(points.size() - 1));
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+  return true;
+}
+void figures_draw(unsigned index, ID3D11Texture2D* back) {
+  if (!scene.figures || !scene.cast.ok || scene.cast.members.empty())
+    return;
+  auto& feed = app.feeds[index];
+  RECT cell{};
+  if (!GetClientRect(feed.cell, &cell) || cell.right < 8 || !feed.width || !feed.height)
+    return;
+  const auto view = camera_view(index);
+  if (!view.ok)
+    return;
+  struct Shown {
+    overlay::Figure figure;
+    const overlay::CastMember* member;
+    bool drawn = false;
+  };
+  std::vector<Shown> shown;
+  for (const auto& member : scene.cast.members) {
+    auto figure = overlay::figure_of(view, member);
+    if (overlay::in_picture(figure.seen))
+      shown.push_back({std::move(figure), &member, false});
+  }
+  if (shown.empty() || !figure_layer_ready())
+    return;
+  // The farthest first: a nearer one is drawn over it.
+  std::sort(shown.begin(), shown.end(), [](const Shown& a, const Shown& b) { return a.figure.distance > b.figure.distance; });
+  auto& f = figure_layer;
+  static bool target_said = false, draw_said = false;
+  IDXGISurface* surface = nullptr;
+  if (FAILED(back->QueryInterface(IID_PPV_ARGS(&surface))))
+    return;
+  const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                                  D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+  ID2D1Bitmap1* target = nullptr;
+  const HRESULT made = f.context->CreateBitmapFromDxgiSurface(surface, &properties, &target);
+  drop(surface);
+  if (FAILED(made)) {
+    if (!target_said)
+      note(L"figures: a preview's picture cannot be drawn on (0x%08lx): no figures", static_cast<unsigned long>(made));
+    target_said = true;
+    figure_layer_release();
+    f.broken = true;  // not tried again until the device is made again (close_gpu)
+    return;
+  }
+  // The picture is stretched to the cell: what is a pixel there is k of the picture's.
+  const double width = feed.width, height = feed.height;
+  const double rows = height > PaneTrim ? height - PaneTrim : height, top = (height - rows) / 2;
+  const float k = static_cast<float>(width / cell.right);
+  const float size = static_cast<float>(px(12)) * k;
+  if (!f.text || std::abs(size - f.text_size) > 0.25f) {
+    drop(f.text);
+    if (FAILED(f.write->CreateTextFormat(L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                         DWRITE_FONT_STRETCH_NORMAL, size, L"zh-tw", &f.text)))
+      f.text = nullptr;
+    f.text_size = size;
+  }
+  f.context->SetTarget(target);
+  f.context->BeginDraw();
+  f.context->SetTransform(D2D1::Matrix3x2F::Identity());
+  f.context->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  for (auto& s : shown) {
+    const bool whole = s.figure.seen == overlay::seen_inside;
+    const D2D1_COLOR_F colour = whole ? D2D1::ColorF(72 / 255.f, 212 / 255.f, 148 / 255.f) : D2D1::ColorF(1.f, 178 / 255.f, 74 / 255.f);
+    ID2D1PathGeometry* geometry = nullptr;
+    ID2D1GeometrySink* sink = nullptr;
+    bool drawn = false;
+    if (SUCCEEDED(f.factory->CreatePathGeometry(&geometry)) && SUCCEEDED(geometry->Open(&sink))) {
+      sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+      drawn = add_shape(sink, s.figure.body, width, top, rows);
+      drawn = add_shape(sink, s.figure.head, width, top, rows) || drawn;
+      drawn = SUCCEEDED(sink->Close()) && drawn;
+    }
+    drop(sink);
+    if (drawn) {
+      f.brush->SetColor(D2D1::ColorF(0, 0, 0, 0.55f));
+      f.context->DrawGeometry(geometry, f.brush, 3.5f * k);
+      f.brush->SetColor(D2D1::ColorF(colour.r, colour.g, colour.b, 0.24f));
+      f.context->FillGeometry(geometry, f.brush);
+      f.brush->SetColor(D2D1::ColorF(colour.r, colour.g, colour.b, 0.95f));
+      f.context->DrawGeometry(geometry, f.brush, 1.6f * k);
+    }
+    drop(geometry);
+    s.drawn = drawn;
+  }
+  // The names over the heads, on dark plates kept in the picture: the
+  // nearest first where it belongs, each other one moved up (then down) off
+  // the plates placed before it, with a line back to its head.
+  if (f.text) {
+    const float pad_x = 5 * k, pad_y = 2 * k, gap = 2 * k;
+    const float right_end = static_cast<float>(width), bottom_end = static_cast<float>(height);
+    std::vector<D2D1_RECT_F> placed;
+    for (auto s = shown.rbegin(); s != shown.rend(); ++s) {
+      if (!s->drawn)
+        continue;
+      wchar_t distance[32];
+      std::swprintf(distance, 32, L"  %.1f m", s->figure.distance);
+      const std::wstring words = s->member->name + distance;
+      IDWriteTextLayout* layout = nullptr;
+      if (FAILED(f.write->CreateTextLayout(words.c_str(), static_cast<UINT32>(words.size()), f.text, right_end, size * 3, &layout)))
+        continue;
+      DWRITE_TEXT_METRICS metrics{};
+      layout->GetMetrics(&metrics);
+      const float plate_w = metrics.widthIncludingTrailingWhitespace + 2 * pad_x, plate_h = metrics.height + 2 * pad_y;
+      const float x = static_cast<float>((s->figure.label[0] + 1) / 2 * width), y = static_cast<float>(top + (1 - s->figure.label[1]) / 2 * rows);
+      const float left = std::clamp(x - plate_w / 2, 2 * k, std::max(2 * k, right_end - plate_w - 2 * k));
+      const auto plate_at = [&](float wanted) {
+        const float at = std::clamp(wanted, 2 * k, std::max(2 * k, bottom_end - plate_h - 2 * k));
+        return D2D1::RectF(left, at, left + plate_w, at + plate_h);
+      };
+      const float natural = y - plate_h - 4 * k;
+      D2D1_RECT_F box = plate_at(natural);
+      for (int n = 1; n <= 24; ++n) {
+        const bool clear = std::none_of(placed.begin(), placed.end(), [&](const D2D1_RECT_F& o) {
+          return box.left < o.right + gap && o.left < box.right + gap && box.top < o.bottom + gap && o.top < box.bottom + gap;
+        });
+        if (clear)
+          break;
+        // 1, 2, 3 ... plates up, and once the picture's top is reached, down.
+        const float up = natural - n * (plate_h + gap);
+        box = up >= 2 * k ? plate_at(up) : plate_at(natural + (n - static_cast<int>((natural - 2 * k) / (plate_h + gap))) * (plate_h + gap));
+      }
+      placed.push_back(box);
+      const bool whole = s->figure.seen == overlay::seen_inside;
+      const D2D1_COLOR_F colour = whole ? D2D1::ColorF(72 / 255.f, 212 / 255.f, 148 / 255.f) : D2D1::ColorF(1.f, 178 / 255.f, 74 / 255.f);
+      if (box.bottom < y - 6 * k || box.top > y + 2 * k) {
+        // moved off its head: a line from the head to the plate's nearer edge
+        const float to_y = box.bottom < y ? box.bottom : box.top;
+        f.brush->SetColor(D2D1::ColorF(0, 0, 0, 0.5f));
+        f.context->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(std::clamp(x, box.left + 3 * k, box.right - 3 * k), to_y), f.brush, 3 * k);
+        f.brush->SetColor(D2D1::ColorF(colour.r, colour.g, colour.b, 0.8f));
+        f.context->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(std::clamp(x, box.left + 3 * k, box.right - 3 * k), to_y), f.brush, 1.2f * k);
+      }
+      const D2D1_ROUNDED_RECT plate{box, 3 * k, 3 * k};
+      f.brush->SetColor(D2D1::ColorF(0.03f, 0.035f, 0.045f, 0.78f));
+      f.context->FillRoundedRectangle(plate, f.brush);
+      f.brush->SetColor(D2D1::ColorF(colour.r, colour.g, colour.b, 0.9f));
+      f.context->DrawRoundedRectangle(plate, f.brush, 1 * k);
+      f.brush->SetColor(D2D1::ColorF(0.93f, 0.94f, 0.95f, 1));
+      f.context->DrawTextLayout(D2D1::Point2F(box.left + pad_x, box.top + pad_y), layout, f.brush);
+      drop(layout);
+    }
+  }
+  const HRESULT status = f.context->EndDraw();
+  f.context->SetTarget(nullptr);
+  drop(target);
+  if (status == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
+    figure_layer_release();  // made again for the next picture
+  } else if (FAILED(status) && !draw_said) {
+    note(L"figures: drawing over camera %u's preview failed (0x%08lx)", index + 1, static_cast<unsigned long>(status));
+    draw_said = true;
+  }
+}
+// A preview cell's picture: the camera's newest copied into the cell's own
+// back buffer, the figures drawn over that copy, presented.
+bool present_cell(unsigned index, ID3D11Texture2D* picture) {
+  auto& feed = app.feeds[index];
+  ID3D11Texture2D* back = nullptr;
+  if (!feed.cell_chain || FAILED(feed.cell_chain->GetBuffer(0, IID_PPV_ARGS(&back))))
+    return false;
+  app.context->CopyResource(back, picture);
+  figures_draw(index, back);
+  back->Release();
+  const HRESULT status = feed.cell_chain->Present(0, 0);
   return SUCCEEDED(status) || status == DXGI_STATUS_OCCLUDED;
 }
 // After the copies from a camera's texture on show: an event the next slot
@@ -976,7 +1344,7 @@ void show_newest(unsigned index, std::uint64_t now) {
     return;
   if (!feed.cell_chain)
     sync_cell(index);
-  bool ok = !feed.cell_chain || present(feed.cell_chain, feed.textures[slot]);
+  bool ok = !feed.cell_chain || present_cell(index, feed.textures[slot]);
   if (feed.output_chain)
     ok = present(feed.output_chain, feed.textures[slot]) && ok;
   app.context->Flush();
@@ -1265,6 +1633,7 @@ void tick() {
     }
     app.rate_ms = now;
   }
+  map_tick(now);
   if (now - app.labels_ms >= 500) {
     app.labels_ms = now;
     update_status(now);
@@ -1538,6 +1907,8 @@ COLORREF surface_of(HWND window) {
   const HWND parent = GetParent(window);
   const bool framed = parent && parent == framing.window;
   const bool notice = parent && parent == batch_notice.window;
+  if (parent && parent == map_window())
+    return look::Panel;  // the top-down map's buttons: on its row above the map
   MapWindowPoints(nullptr, framed || notice ? parent : app.main, reinterpret_cast<POINT*>(&r), 2);
   const POINT middle{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
   if (notice) {
@@ -2390,7 +2761,7 @@ LRESULT CALLBACK cell_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         // The picture on show again: its texture is still the one named as
         // being read, so the bridge has not written over it; the slot stays
         // named until this copy has finished too.
-        present(feed.cell_chain, feed.textures[feed.shown_slot]);
+        present_cell(index, feed.textures[feed.shown_slot]);
         end_copies(feed);
       } else if (shows_failure(index)) {
         paint_placeholder(window, dc, failure_text(feed.failure), FailureColor);
@@ -4505,12 +4876,13 @@ enum FramingId : int {
   FxTargetApply,
   FxTargetNow,
   FxStatus,
+  FxMap,                // 取景俯視圖… (0.3.15)
   FxField = 200,        // + 0..5, as the main window's
   FxTargetField = 210,  // + 0..2: right, up, forward
   FxNudge = 220,        // + field * 4 + step
   FxPreset = 260,       // + preset
 };
-static_assert(FxStatus < FxField && FxField + 6 <= FxTargetField && FxTargetField + 3 <= FxNudge && FxNudge + 6 * 4 <= FxPreset,
+static_assert(FxMap < FxField && FxField + 6 <= FxTargetField && FxTargetField + 3 <= FxNudge && FxNudge + 6 * 4 <= FxPreset,
               "framing ids overlap");
 constexpr std::array<const wchar_t*, 6> FieldWords{L"左右", L"上下", L"前後", L"俯仰", L"轉向", L"視角"};
 // [motion] as the panel reads it: nothing written for reading it.
@@ -4613,7 +4985,8 @@ void framing_create() {
   button(L"套用為目標點", 348, 436, 144, 28, FxTargetApply);
   label(L"寫入 target=mark 和 target_mark（角度 0, 0, 0），單段和批次都讀得到", 348, 470, 292, 34, -1, app.small, look::Faint);
   label(L"", 348, 506, 292, 64, FxTargetNow, app.small, look::Muted);
-  label(L"", 24, 588, 616, 40, FxStatus, nullptr, look::Muted);
+  label(L"", 24, 588, 492, 40, FxStatus, nullptr, look::Muted);
+  button(L"取景俯視圖…", 528, 592, 112, 30, FxMap);
 }
 // The selected camera's numbers, as the main window shows them.
 void framing_fill() {
@@ -4905,6 +5278,8 @@ void framing_command(int id, int code) {
       framing_target_show(motion::TargetPresets[static_cast<std::size_t>(choice)].place);
   } else if (id == FxTargetApply && code == BN_CLICKED) {
     framing_target_apply();
+  } else if (id == FxMap && code == BN_CLICKED) {
+    map_open();
   }
 }
 // Its surfaces: the panel, its cards and its fields' boxes.
@@ -5037,6 +5412,744 @@ void framing_open() {
   framing_status(L"調整的是主視窗選的鏡頭；預覽上的拖曳、WASD 和這裡的按鈕會互相同步。");
   ShowWindow(window, SW_SHOWNORMAL);
   note(L"framing panel: opened");
+}
+// --- the top-down framing map (取景俯視圖, 0.3.15) ------------------------------------------
+// A window of its own with the panel's look, owned by the main one and not
+// modal (as the framing panel; closing it closes only it): the aircraft seen
+// from above, its reference point at the grid's (0, 0), +right to the right
+// and +forward up, in metres; the cast (cast.json) where they stand and the
+// way they face, green when the selected camera has them in its picture and
+// orange when part of them; the cameras, the selected one with its angle
+// across (the picture's sides seen from above) and what of the ground it
+// takes in; [motion]'s marks and the path a take would move along. The wheel
+// zooms about the pointer, a drag moves the map, a double click or 重置視角
+// fits it all in. It reads [motion] as the framing panel does, and writes
+// only [framing]'s cast=, outline= and figures= when it is told to.
+constexpr wchar_t MapClass[] = L"PolarisCamMap";
+constexpr int MapWidth = 760, MapHeight = 684, MapMinimumWidth = 640, MapMinimumHeight = 480;  // client area at 96 DPI
+constexpr int MapBar = 50, MapFoot = 94;  // the buttons' row above the map, the lines under it
+constexpr double MapReach = 400;          // metres the picture's sides are drawn out to
+enum MapId : int { MxFit = 500, MxCast, MxOutline, MxReload, MxFigures };
+struct MapWindow {
+  HWND window = nullptr;
+  overlay::MapView view;
+  bool fitted = false;
+  bool dragging = false;
+  POINT drag_at{};
+  bool cursor_in = false;
+  overlay::Point2 cursor{};
+  std::wstring said;  // what the last button did
+  bool said_warn = false;
+  // What it was drawn from: map_tick redraws when one of them changes.
+  std::array<Mount, Feeds> mounts{};
+  unsigned selected = Feeds;
+  FILETIME ini_time{};
+  std::uint64_t generation = 0;
+  std::uint64_t checked_ms = 0;
+  std::vector<overlay::MapMark> marks;
+  overlay::PathPreview path;
+} topdown;
+HWND map_window() {
+  return topdown.window;
+}
+RECT map_area() {
+  RECT client{};
+  GetClientRect(topdown.window, &client);
+  return {0, px(MapBar), client.right, std::max<LONG>(px(MapBar), client.bottom - px(MapFoot))};
+}
+// [motion]'s marks and path as they are now, read as the framing panel reads them.
+void map_read() {
+  topdown.marks = overlay::map_marks(framing_value);
+  topdown.path = overlay::path_preview(framing_value, app.settings.mounts.data(), Feeds, app.selected);
+  topdown.mounts = app.settings.mounts;
+  topdown.selected = app.selected;
+}
+void map_fit() {
+  overlay::Bounds b;
+  for (const auto& polygon : scene_outline().polygons)
+    for (const auto& p : polygon)
+      b.add(p[0], p[1]);
+  if (scene.cast.ok)
+    for (const auto& m : scene.cast.members)
+      b.add(m.right, m.forward);
+  for (unsigned i = 0; i < Feeds; ++i)
+    if (i == app.selected || ((app.settings.mask >> i) & 1u))
+      b.add(app.settings.mounts[i][0], app.settings.mounts[i][2]);
+  for (const auto& m : topdown.marks)
+    b.add(m.place[0], m.place[2]);
+  if (topdown.path.ok)
+    for (const auto& pose : topdown.path.poses)
+      b.add(pose[motion::pose_right], pose[motion::pose_forward]);
+  const RECT area = map_area();
+  topdown.view = overlay::fit_view(b, area.right - area.left, area.bottom - area.top, px(40));
+  topdown.fitted = true;
+}
+std::wstring map_number(double value, int digits) {
+  wchar_t text[32];
+  std::swprintf(text, 32, L"%.*f", digits, value + 0.0);
+  return text;
+}
+// The camera's line under the map.
+std::wstring map_camera_words(const overlay::ViewCamera& camera) {
+  const auto& m = app.settings.mounts[app.selected];
+  wchar_t text[400];
+  std::swprintf(text, 400, L"鏡頭 %u：右 %.2f、上 %.2f、前 %.2f m，轉向 %.1f°、俯仰 %.1f°，水平視角 %.1f°（MSFS fov %.1f° 讀作%ls）",
+                app.selected + 1, m[0] + 0.0, m[1] + 0.0, m[2] + 0.0, m[4] + 0.0, m[3] + 0.0,
+                camera.ok ? overlay::horizontal_degrees(camera) : 0.0, m[5] * 180 / Pi, overlay::fov_axis_words(scene.fov_axis));
+  return text;
+}
+// Who the selected camera has in its picture, the line under that.
+std::wstring map_seen_words(const std::vector<unsigned>& seen) {
+  if (!scene.cast.ok || scene.cast.members.empty())
+    return L"沒有角色可以對（角色檔沒有讀進來）";
+  std::wstring inside, partly;
+  for (std::size_t i = 0; i < seen.size() && i < scene.cast.members.size(); ++i) {
+    if (!overlay::in_picture(seen[i]))
+      continue;
+    auto& list = seen[i] == overlay::seen_inside ? inside : partly;
+    list += (list.empty() ? L"" : L"、") + scene.cast.members[i].name;
+  }
+  const auto camera = L"鏡頭 " + std::to_wstring(app.selected + 1);
+  if (inside.empty() && partly.empty())
+    return camera + L" 畫面裡沒有角色";
+  std::wstring words = camera + L" 入鏡（綠）：" + (inside.empty() ? std::wstring(L"無") : inside);
+  if (!partly.empty())
+    words += L"　｜　部分入鏡（橙）：" + partly;
+  return words;
+}
+void map_paint(HDC target) {
+  RECT client{};
+  GetClientRect(topdown.window, &client);
+  if (client.right <= 0 || client.bottom <= 0)
+    return;
+  HDC dc = CreateCompatibleDC(target);
+  HBITMAP bitmap = CreateCompatibleBitmap(target, client.right, client.bottom);
+  const HGDIOBJ was_bitmap = SelectObject(dc, bitmap);
+  const HGDIOBJ was_font = SelectObject(dc, app.small);
+  fill(dc, client, look::Panel);
+  const RECT area = map_area();
+  fill(dc, area, look::Well);
+  const double mw = area.right - area.left, mh = area.bottom - area.top;
+  if (!topdown.fitted && mw > 1 && mh > 1)
+    map_fit();
+  const auto& view = topdown.view;
+  const auto at = [&](double x, double y) {
+    const auto p = overlay::map_to_screen(view, mw, mh, x, y);
+    return Gdiplus::PointF(static_cast<Gdiplus::REAL>(area.left + p[0]), static_cast<Gdiplus::REAL>(area.top + p[1]));
+  };
+  // A direction seen from above (degrees: 0 forward, + right) on the screen.
+  const auto toward = [](const Gdiplus::PointF& from, double degrees, double length) {
+    return Gdiplus::PointF(static_cast<Gdiplus::REAL>(from.X + std::sin(degrees * Pi / 180) * length),
+                           static_cast<Gdiplus::REAL>(from.Y - std::cos(degrees * Pi / 180) * length));
+  };
+  const auto argb = [](COLORREF c, int alpha) {
+    return Gdiplus::Color(static_cast<BYTE>(alpha), GetRValue(c), GetGValue(c), GetBValue(c));
+  };
+  // A word on the map. One with a rank moves off the ones placed before it
+  // (lower ranks first: the cast in the picture, the rest of the cast, the
+  // selected camera ...), up or down a line at a time, with a line back to
+  // what it names (ax, ay); one without stays where it is put.
+  struct Label {
+    float x, y;  // its left end's middle, or (centre) its middle
+    std::wstring text;
+    COLORREF color;
+    HFONT font;
+    bool centre;
+    int rank = 0;
+    float ax = 0, ay = 0;
+    int left = 0, top = 0;  // placed
+    SIZE size{};
+    bool moved = false;
+  };
+  std::vector<Label> labels;
+  const auto camera = camera_view(app.selected);
+  std::vector<unsigned> seen;
+  if (scene.cast.ok)
+    for (const auto& member : scene.cast.members)
+      seen.push_back(overlay::figure_of(camera, member).seen);
+  constexpr COLORREF StartColor = RGB(72, 212, 148), EndColor = RGB(255, 112, 104), TargetColor = RGB(255, 214, 90),
+                     KeyColor = RGB(110, 170, 255), PathColor = RGB(190, 136, 255), Idle = RGB(204, 210, 220);
+  if (shapes_ready() && mw > 1 && mh > 1) {
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetClip(Gdiplus::Rect(area.left, area.top, area.right - area.left, area.bottom - area.top));
+    // The grid, every fifth line stronger, the axes through the reference point, and the ruler.
+    const double step = overlay::grid_step(view.scale, px(44));
+    const auto low = overlay::screen_to_map(view, mw, mh, 0, mh), high = overlay::screen_to_map(view, mw, mh, mw, 0);
+    const int digits = step >= 1 ? 0 : 1;
+    Gdiplus::Pen minor(argb(RGB(28, 32, 39), 255), 1), major(argb(RGB(44, 50, 60), 255), 1), axis(argb(RGB(84, 94, 112), 255), 1.5f);
+    unsigned lines = 0;
+    for (double x = std::floor(low[0] / step) * step; x <= high[0] && lines < 400; x += step, ++lines) {
+      const bool is_axis = std::abs(x) < step / 2, is_major = std::abs(std::remainder(x, step * 5)) < step / 2;
+      const auto a = at(x, low[1]), b = at(x, high[1]);
+      g.DrawLine(is_axis ? &axis : is_major ? &major : &minor, a.X, a.Y, b.X, b.Y);
+      if (is_axis || is_major)
+        labels.push_back({a.X + px(3), static_cast<float>(area.top + px(9)), map_number(x, digits), look::Faint, app.small, false});
+    }
+    lines = 0;
+    for (double y = std::floor(low[1] / step) * step; y <= high[1] && lines < 400; y += step, ++lines) {
+      const bool is_axis = std::abs(y) < step / 2, is_major = std::abs(std::remainder(y, step * 5)) < step / 2;
+      const auto a = at(low[0], y), b = at(high[0], y);
+      g.DrawLine(is_axis ? &axis : is_major ? &major : &minor, a.X, a.Y, b.X, b.Y);
+      if (is_axis || is_major)
+        labels.push_back({static_cast<float>(area.left + px(4)), a.Y - px(8), map_number(y, digits), look::Faint, app.small, false});
+    }
+    // The aircraft: filled, then its edges (dashed for the schematic).
+    const auto& outline = scene_outline();
+    Gdiplus::SolidBrush body(argb(RGB(44, 52, 66), 255));
+    Gdiplus::Pen edge(argb(RGB(110, 122, 144), 255), 1.2f);
+    if (outline.schematic)
+      edge.SetDashStyle(Gdiplus::DashStyleDash);
+    std::vector<std::vector<Gdiplus::PointF>> shapes;
+    for (const auto& polygon : outline.polygons) {
+      std::vector<Gdiplus::PointF> points;
+      for (const auto& p : polygon)
+        points.push_back(at(p[0], p[1]));
+      g.FillPolygon(&body, points.data(), static_cast<INT>(points.size()));
+      shapes.push_back(std::move(points));
+    }
+    for (const auto& points : shapes)
+      g.DrawPolygon(&edge, points.data(), static_cast<INT>(points.size()));
+    if (outline.schematic) {
+      const auto under = at(0, -40);
+      labels.push_back({under.X, under.Y + px(10), L"通用示意（沒有輪廓檔）", look::Faint, app.small, true});
+    }
+    // The reference point.
+    {
+      const auto o = at(0, 0);
+      Gdiplus::Pen cross(argb(look::Muted, 255), 1.2f);
+      const float r = static_cast<float>(px(7));
+      g.DrawLine(&cross, o.X - r, o.Y, o.X + r, o.Y);
+      g.DrawLine(&cross, o.X, o.Y - r, o.X, o.Y + r);
+      g.DrawEllipse(&cross, o.X - r / 2, o.Y - r / 2, r, r);
+      labels.push_back({o.X + r + px(3), o.Y + r, L"參考點", look::Muted, app.small, false, 7, o.X, o.Y});
+    }
+    // What of the ground the selected camera takes in, and its angle across.
+    double ground = 0;
+    if (camera.ok && scene_ground(ground)) {
+      const auto foot = overlay::view_footprint(camera, ground, MapReach, 16);
+      if (!foot.empty()) {
+        std::vector<Gdiplus::PointF> points;
+        for (const auto& p : foot)
+          points.push_back(at(p[0], p[1]));
+        Gdiplus::SolidBrush seen_fill(argb(look::Accent, 34));
+        Gdiplus::Pen seen_edge(argb(look::Accent, 120), 1);
+        seen_edge.SetDashStyle(Gdiplus::DashStyleDash);
+        g.FillPolygon(&seen_fill, points.data(), static_cast<INT>(points.size()));
+        g.DrawPolygon(&seen_edge, points.data(), static_cast<INT>(points.size()));
+      }
+    }
+    const auto sector = overlay::view_sector(camera);
+    const auto here = at(camera.place[0], camera.place[2]);
+    if (sector.ok) {
+      Gdiplus::Pen ray(argb(look::Accent, 170), 1.3f);
+      for (const double side : {sector.left, sector.right})
+        g.DrawLine(&ray, here, toward(here, side, MapReach * view.scale));
+      const float r = static_cast<float>(px(48));
+      Gdiplus::Pen arc(argb(look::AccentHot, 220), 1.6f);
+      g.DrawArc(&arc, here.X - r, here.Y - r, 2 * r, 2 * r, static_cast<Gdiplus::REAL>(sector.left - 90),
+                static_cast<Gdiplus::REAL>(sector.right - sector.left));
+      const auto mark = toward(here, sector.heading, r + px(16));
+      labels.push_back({mark.X, mark.Y, map_number(overlay::horizontal_degrees(camera), 1) + L"°", look::AccentHot, app.small, true, 4, mark.X, mark.Y});
+    }
+    // The path a take would move along, and where it ends.
+    if (topdown.path.ok && topdown.path.poses.size() > 1) {
+      std::vector<Gdiplus::PointF> points;
+      for (const auto& pose : topdown.path.poses)
+        points.push_back(at(pose[motion::pose_right], pose[motion::pose_forward]));
+      Gdiplus::Pen line(argb(PathColor, 230), 2.2f);
+      line.SetLineJoin(Gdiplus::LineJoinRound);
+      g.DrawLines(&line, points.data(), static_cast<INT>(points.size()));
+      for (std::size_t i = points.size() - 1; i > 0; --i)
+        if (std::hypot(points[i].X - points[i - 1].X, points[i].Y - points[i - 1].Y) > 1) {
+          Gdiplus::Pen arrow(argb(PathColor, 255), 2.2f);
+          arrow.SetEndCap(Gdiplus::LineCapArrowAnchor);
+          g.DrawLine(&arrow, points[i - 1], points[i]);
+          break;
+        }
+      Gdiplus::SolidBrush dot(argb(PathColor, 255));
+      const float r = static_cast<float>(px(3));
+      g.FillEllipse(&dot, points.front().X - r, points.front().Y - r, 2 * r, 2 * r);
+    }
+    // [motion]'s marks: where each stands and which way it looks.
+    for (const auto& m : topdown.marks) {
+      const auto p = at(m.place[0], m.place[2]);
+      const COLORREF colour = m.which == motion::mark_start    ? StartColor
+                              : m.which == motion::mark_end    ? EndColor
+                              : m.which == motion::mark_target ? TargetColor
+                                                               : KeyColor;
+      Gdiplus::SolidBrush brush(argb(colour, 255));
+      Gdiplus::Pen rim(argb(look::Well, 255), 1.2f);
+      const float r = static_cast<float>(px(m.which == motion::mark_key ? 4 : 5));
+      if (m.has_look) {
+        Gdiplus::Pen look_line(argb(colour, 220), 1.6f);
+        g.DrawLine(&look_line, p, toward(p, m.yaw, px(16)));
+      }
+      if (m.which == motion::mark_target) {
+        const Gdiplus::PointF diamond[4]{{p.X, p.Y - r - 2}, {p.X + r + 2, p.Y}, {p.X, p.Y + r + 2}, {p.X - r - 2, p.Y}};
+        g.FillPolygon(&brush, diamond, 4);
+        g.DrawPolygon(&rim, diamond, 4);
+      } else if (m.which == motion::mark_key) {
+        g.FillRectangle(&brush, p.X - r, p.Y - r, 2 * r, 2 * r);
+        g.DrawRectangle(&rim, p.X - r, p.Y - r, 2 * r, 2 * r);
+      } else {
+        g.FillEllipse(&brush, p.X - r, p.Y - r, 2 * r, 2 * r);
+        g.DrawEllipse(&rim, p.X - r, p.Y - r, 2 * r, 2 * r);
+      }
+      labels.push_back({p.X + r + px(4), p.Y + px(9), m.label, colour, app.small, false, 5, p.X, p.Y});
+    }
+    // The other cameras ticked, then the selected one with the way it looks.
+    for (unsigned i = 0; i < Feeds; ++i) {
+      if (i == app.selected || !((app.settings.mask >> i) & 1u))
+        continue;
+      const auto& m = app.settings.mounts[i];
+      const auto p = at(m[0], m[2]);
+      Gdiplus::Pen tick(argb(look::Faint, 255), 1.5f);
+      g.DrawLine(&tick, p, toward(p, m[4], px(14)));
+      Gdiplus::SolidBrush brush(argb(look::Faint, 255));
+      const float r = static_cast<float>(px(4));
+      g.FillEllipse(&brush, p.X - r, p.Y - r, 2 * r, 2 * r);
+      labels.push_back({p.X + r + px(3), p.Y - px(8), L"鏡頭 " + std::to_wstring(i + 1), look::Faint, app.small, false, 6, p.X, p.Y});
+    }
+    {
+      const auto& m = app.settings.mounts[app.selected];
+      Gdiplus::Pen arrow(argb(look::AccentHot, 255), 2.2f);
+      arrow.SetEndCap(Gdiplus::LineCapArrowAnchor);
+      g.DrawLine(&arrow, here, toward(here, m[4], px(30)));
+      Gdiplus::SolidBrush brush(argb(look::Accent, 255));
+      Gdiplus::Pen rim(argb(look::White, 255), 1.5f);
+      const float r = static_cast<float>(px(6));
+      g.FillEllipse(&brush, here.X - r, here.Y - r, 2 * r, 2 * r);
+      g.DrawEllipse(&rim, here.X - r, here.Y - r, 2 * r, 2 * r);
+      labels.push_back({here.X + r + px(4), here.Y - px(9), L"鏡頭 " + std::to_wstring(app.selected + 1), look::AccentHot, app.bold, false, 3,
+                        here.X, here.Y});
+    }
+    // The cast: where each stands, the way each faces, who is in the picture.
+    if (scene.cast.ok)
+      for (std::size_t i = 0; i < scene.cast.members.size(); ++i) {
+        const auto& member = scene.cast.members[i];
+        const bool in = overlay::in_picture(seen[i]);
+        const COLORREF colour = seen[i] == overlay::seen_inside ? look::Ok : seen[i] == overlay::seen_partly ? look::Warn : Idle;
+        const auto p = at(member.right, member.forward);
+        const float r = std::max(static_cast<float>(px(4)), static_cast<float>(0.28 * view.scale));
+        if (in) {
+          Gdiplus::SolidBrush glow(argb(colour, 70));
+          const float halo = r + px(5);
+          g.FillEllipse(&glow, p.X - halo, p.Y - halo, 2 * halo, 2 * halo);
+        }
+        if (member.has_facing) {
+          Gdiplus::Pen facing(argb(colour, 255), 2);
+          facing.SetEndCap(Gdiplus::LineCapArrowAnchor);
+          g.DrawLine(&facing, p, toward(p, member.facing, std::max<double>(px(18), 1.0 * view.scale)));
+        }
+        Gdiplus::SolidBrush brush(argb(colour, 255));
+        Gdiplus::Pen rim(argb(look::Well, 255), 1.2f);
+        g.FillEllipse(&brush, p.X - r, p.Y - r, 2 * r, 2 * r);
+        g.DrawEllipse(&rim, p.X - r, p.Y - r, 2 * r, 2 * r);
+        labels.push_back({p.X + r + px(4), p.Y + px(9), member.name, colour, in ? app.bold : app.small, false, in ? 1 : 2, p.X, p.Y});
+      }
+    // The scale: one step of the grid.
+    {
+      const float length = static_cast<float>(step * view.scale);
+      const float x = static_cast<float>(area.left + px(16)), y = static_cast<float>(area.bottom - px(14));
+      Gdiplus::Pen bar(argb(look::Muted, 255), 1.5f);
+      g.DrawLine(&bar, x, y, x + length, y);
+      g.DrawLine(&bar, x, y - px(4), x, y + px(1));
+      g.DrawLine(&bar, x + length, y - px(4), x + length, y + px(1));
+      labels.push_back({x + length + px(6), y - px(1), map_number(step, digits) + L" m", look::Muted, app.small, false});
+    }
+  }
+  // The words on the map: placed (those with a rank off one another), then
+  // each over a dark edge so that it reads on any line.
+  SetBkMode(dc, TRANSPARENT);
+  {
+    std::vector<std::size_t> order(labels.size());
+    for (std::size_t i = 0; i < order.size(); ++i)
+      order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return labels[a].rank < labels[b].rank; });
+    std::vector<RECT> taken;
+    for (const auto i : order) {
+      auto& l = labels[i];
+      SelectObject(dc, l.font);
+      GetTextExtentPoint32W(dc, l.text.c_str(), static_cast<int>(l.text.size()), &l.size);
+      l.left = static_cast<int>(l.centre ? l.x - l.size.cx / 2.f : l.x);
+      l.top = static_cast<int>(l.y - l.size.cy / 2.f);
+      if (!l.rank)
+        continue;
+      const int step = l.size.cy + px(1);
+      for (int n = 0; n <= 16; ++n) {
+        const int dy = (n + 1) / 2 * step * (n % 2 ? 1 : -1);  // 0, +1, -1, +2, -2 ... lines
+        const RECT box{l.left - 2, l.top + dy - 1, l.left + l.size.cx + 2, l.top + dy + l.size.cy + 1};
+        RECT both{};
+        bool clear = true;
+        for (const auto& other : taken)
+          if (IntersectRect(&both, &box, &other)) {
+            clear = false;
+            break;
+          }
+        if (clear || n == 16) {
+          if (clear) {
+            l.top += dy;
+            l.moved = dy != 0;
+          }
+          taken.push_back(clear ? box : RECT{l.left - 2, l.top - 1, l.left + l.size.cx + 2, l.top + l.size.cy + 1});
+          break;
+        }
+      }
+    }
+    // A word moved off its place: a thin line back to what it names.
+    if (shapes_ready()) {
+      Gdiplus::Graphics g(dc);
+      g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+      g.SetClip(Gdiplus::Rect(area.left, area.top, area.right - area.left, area.bottom - area.top));
+      for (const auto& l : labels)
+        if (l.moved) {
+          Gdiplus::Pen lead(Gdiplus::Color(150, GetRValue(l.color), GetGValue(l.color), GetBValue(l.color)), 1);
+          g.DrawLine(&lead, l.ax, l.ay, static_cast<Gdiplus::REAL>(l.centre ? l.left + l.size.cx / 2 : l.left - px(2)),
+                     static_cast<Gdiplus::REAL>(l.top + l.size.cy / 2));
+        }
+    }
+  }
+  IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+  for (const auto& l : labels) {
+    SelectObject(dc, l.font);
+    SetTextColor(dc, look::Well);
+    for (const POINT d : {POINT{-1, 0}, POINT{1, 0}, POINT{0, -1}, POINT{0, 1}})
+      TextOutW(dc, l.left + d.x, l.top + d.y, l.text.c_str(), static_cast<int>(l.text.size()));
+    SetTextColor(dc, l.color);
+    TextOutW(dc, l.left, l.top, l.text.c_str(), static_cast<int>(l.text.size()));
+  }
+  SelectClipRgn(dc, nullptr);
+  // The lines under the map: the files, the selected camera and who it has, the path and the pointer.
+  {
+    const int top = area.bottom + px(6), line = px(20), left = px(14), right = client.right - px(14);
+    const bool files_warn =
+        (!scene.cast.ok && !scene.cast.missing) || (!scene.outline.ok && !scene.outline.missing) || !scene.axis_said.empty();
+    std::wstring files = scene_cast_words() + L"　｜　" + scene_outline_words();
+    if (!scene.axis_said.empty())
+      files += L"　" + scene.axis_said;
+    RECT r{left, top, right, top + line};
+    text_in(dc, files.c_str(), r, app.small, files_warn ? look::Warn : look::Muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    r = {left, top + line, right, top + 2 * line};
+    text_in(dc, map_camera_words(camera).c_str(), r, app.small, look::Text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    r = {left, top + 2 * line, right, top + 3 * line};
+    const bool anyone = std::any_of(seen.begin(), seen.end(), [](unsigned s) { return overlay::in_picture(s); });
+    text_in(dc, map_seen_words(seen).c_str(), r, app.small, anyone ? look::Ok : look::Muted,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    std::wstring third;
+    COLORREF third_color = look::Faint;
+    if (!topdown.said.empty()) {
+      third = topdown.said;
+      third_color = topdown.said_warn ? look::Warn : look::Ok;
+    } else {
+      third = L"路徑：" + (topdown.path.ok ? std::wstring(overlay::path_words(topdown.path.choice)) + L"（紫線）"
+                                           : L"沒有預覽（" + topdown.path.why + L"）");
+      if (topdown.cursor_in) {
+        wchar_t text[96];
+        std::swprintf(text, 96, L"　｜　游標：右 %.2f、前 %.2f m", topdown.cursor[0] + 0.0, topdown.cursor[1] + 0.0);
+        third += text;
+      }
+      third += L"　｜　滾輪縮放、拖曳移動、雙擊框選";
+    }
+    for (auto& c : third)
+      if (c == L'\n')
+        c = L' ';
+    r = {left, top + 3 * line, right, top + 4 * line};
+    text_in(dc, third.c_str(), r, app.small, third_color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  }
+  BitBlt(target, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
+  SelectObject(dc, was_font);
+  SelectObject(dc, was_bitmap);
+  DeleteObject(bitmap);
+  DeleteDC(dc);
+}
+// What the map and the previews draw has changed: both again.
+void map_scene_shown() {
+  for (unsigned index = 0; index < Feeds; ++index)
+    InvalidateRect(app.feeds[index].cell, nullptr, FALSE);
+  if (!topdown.window)
+    return;
+  Button_SetCheck(GetDlgItem(topdown.window, MxFigures), scene.figures ? BST_CHECKED : BST_UNCHECKED);
+  InvalidateRect(topdown.window, nullptr, FALSE);
+}
+void map_say(const std::wstring& text, bool warn) {
+  topdown.said = text;
+  topdown.said_warn = warn;
+  if (topdown.window)
+    InvalidateRect(topdown.window, nullptr, FALSE);
+}
+// [framing]'s key written, unless a batch runs (the ini is then the batch's to read).
+bool map_write(const wchar_t* key, const std::wstring& value) {
+  if (motion_batch.active)
+    return false;
+  WritePrivateProfileStringW(L"framing", key, value.c_str(), ini_path().c_str());
+  return true;
+}
+void map_choose(bool cast) {
+  wchar_t file[MAX_PATH * 2]{};
+  const std::wstring& now = cast ? scene.cast_path : scene.outline_path;
+  const std::wstring folder = now.substr(0, now.find_last_of(L'\\'));
+  OPENFILENAMEW open{};
+  open.lStructSize = sizeof(open);
+  open.hwndOwner = topdown.window;
+  open.lpstrFilter = L"JSON（*.json）\0*.json\0所有檔案（*.*）\0*.*\0";
+  open.lpstrFile = file;
+  open.nMaxFile = static_cast<DWORD>(std::size(file));
+  open.lpstrInitialDir = folder.c_str();
+  open.lpstrTitle = cast ? L"選擇角色檔（cast.json）" : L"選擇飛機輪廓檔（aircraft_outline.json）";
+  open.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_HIDEREADONLY;
+  BOOL chosen = FALSE;
+  {
+    const ModalBox box;  // a batch's start.flag waits while it is open
+    chosen = GetOpenFileNameW(&open);
+  }
+  if (!chosen)
+    return;
+  const std::wstring path = file;
+  // Read first: a file that is not one is said, and the one in use stays.
+  std::wstring why;
+  bool read = false;
+  if (cast) {
+    const auto r = overlay::load_cast(path);
+    read = r.ok;
+    why = r.why;
+  } else {
+    const auto r = overlay::load_outline(path);
+    read = r.ok;
+    why = r.why;
+  }
+  if (!read) {
+    note(L"framing map: %ls not taken: %ls", path.c_str(), why.c_str());
+    map_say(L"沒有換：" + overlay::file_part(path) + L" 讀不了：" + why, true);
+    return;
+  }
+  auto& chosen_path = cast ? scene.cast_chosen : scene.outline_chosen;
+  const bool written = map_write(cast ? L"cast" : L"outline", path);
+  chosen_path = written ? std::wstring() : path;
+  scene_load(cast ? L"a cast chosen" : L"an outline chosen");
+  topdown.fitted = false;
+  map_say(std::wstring(cast ? L"角色檔改用 " : L"輪廓檔改用 ") + path +
+              (written ? L"（已寫入 polaris-cam.ini [framing]）" : L"（批次執行中：沒有寫入 polaris-cam.ini，只用到視窗關閉）"),
+          !written);
+  map_scene_shown();
+}
+void map_command(int id, int code) {
+  if (code != BN_CLICKED)
+    return;
+  if (id == MxFit) {
+    map_read();
+    map_fit();
+    map_say(L"", false);
+  } else if (id == MxCast || id == MxOutline) {
+    map_choose(id == MxCast);
+  } else if (id == MxReload) {
+    scene_load(L"reloaded");
+    map_read();
+    map_say(L"已重新載入：" + scene_cast_words() + L"；" + scene_outline_words(),
+            (!scene.cast.ok && !scene.cast.missing) || (!scene.outline.ok && !scene.outline.missing));
+    map_scene_shown();
+  } else if (id == MxFigures) {
+    scene.figures = Button_GetCheck(GetDlgItem(topdown.window, MxFigures)) == BST_CHECKED;
+    const bool written = map_write(L"figures", scene.figures ? L"1" : L"0");
+    scene.figures_held = !written;
+    map_say(std::wstring(scene.figures ? L"預覽畫面顯示角色人形框" : L"預覽畫面不顯示角色人形框") +
+                (written ? L"。" : L"（批次執行中：沒有寫入 polaris-cam.ini）。") + L"人形框只畫在這個視窗的預覽上，不進錄影、不進輸出視窗。",
+            false);
+    map_scene_shown();
+  }
+}
+// Redrawn when a camera, the selection, polaris-cam.ini (the marks) or the
+// files have changed; looked at a few times a second while it is open.
+void map_tick(std::uint64_t now) {
+  if (!topdown.window || now - topdown.checked_ms < 150)
+    return;
+  topdown.checked_ms = now;
+  FILETIME time{};
+  WIN32_FILE_ATTRIBUTE_DATA ini{};
+  if (GetFileAttributesExW(ini_path().c_str(), GetFileExInfoStandard, &ini))
+    time = ini.ftLastWriteTime;
+  const bool marks = CompareFileTime(&time, &topdown.ini_time) != 0;
+  const bool cameras = topdown.mounts != app.settings.mounts || topdown.selected != app.selected;
+  if (marks || cameras) {
+    topdown.ini_time = time;
+    map_read();
+  }
+  if (marks || cameras || topdown.generation != scene.generation) {
+    topdown.generation = scene.generation;
+    InvalidateRect(topdown.window, nullptr, FALSE);
+  }
+}
+LRESULT CALLBACK map_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+  switch (message) {
+    case WM_COMMAND:
+      map_command(LOWORD(wparam), HIWORD(wparam));
+      return 0;
+    case WM_NOTIFY: {
+      const auto* header = reinterpret_cast<const NMHDR*>(lparam);
+      wchar_t type[16]{};
+      if (header->code == static_cast<UINT>(NM_CUSTOMDRAW) && GetClassNameW(header->hwndFrom, type, 16) &&
+          std::wcscmp(type, L"Button") == 0)
+        return draw_button(*reinterpret_cast<const NMCUSTOMDRAW*>(lparam));
+      return 0;
+    }
+    case WM_ERASEBKGND:
+      return 1;  // all of it in WM_PAINT, through a bitmap
+    case WM_PAINT: {
+      PAINTSTRUCT paint{};
+      HDC dc = BeginPaint(window, &paint);
+      if (topdown.window)
+        map_paint(dc);
+      EndPaint(window, &paint);
+      return 0;
+    }
+    case WM_SIZE:
+      InvalidateRect(window, nullptr, FALSE);
+      return 0;
+    case WM_GETMINMAXINFO: {
+      RECT frame{0, 0, px(MapMinimumWidth), px(MapMinimumHeight)};
+      AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, app.dpi);
+      reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize = {frame.right - frame.left, frame.bottom - frame.top};
+      return 0;
+    }
+    case WM_MOUSEWHEEL: {
+      POINT at{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      ScreenToClient(window, &at);
+      const RECT area = map_area();
+      if (!PtInRect(&area, at))
+        return 0;
+      const double notches = GET_WHEEL_DELTA_WPARAM(wparam) / static_cast<double>(WHEEL_DELTA);
+      topdown.view = overlay::zoom_at(topdown.view, area.right - area.left, area.bottom - area.top, at.x - area.left, at.y - area.top,
+                                      std::pow(1.25, notches));
+      topdown.fitted = true;
+      InvalidateRect(window, nullptr, FALSE);
+      return 0;
+    }
+    case WM_LBUTTONDOWN: {
+      const POINT at{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      const RECT area = map_area();
+      SetFocus(window);
+      if (!PtInRect(&area, at))
+        return 0;
+      topdown.dragging = true;
+      topdown.drag_at = at;
+      SetCapture(window);
+      return 0;
+    }
+    case WM_MOUSEMOVE: {
+      const POINT at{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      const RECT area = map_area();
+      if (topdown.dragging && GetCapture() == window) {
+        topdown.view = overlay::panned(topdown.view, at.x - topdown.drag_at.x, at.y - topdown.drag_at.y);
+        topdown.drag_at = at;
+        topdown.fitted = true;
+      }
+      const bool in = PtInRect(&area, at) != FALSE;
+      if (in && !topdown.cursor_in) {
+        TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+        TrackMouseEvent(&track);
+      }
+      topdown.cursor_in = in;
+      if (in)
+        topdown.cursor =
+            overlay::screen_to_map(topdown.view, area.right - area.left, area.bottom - area.top, at.x - area.left, at.y - area.top);
+      InvalidateRect(window, nullptr, FALSE);
+      return 0;
+    }
+    case WM_MOUSELEAVE:
+      topdown.cursor_in = false;
+      InvalidateRect(window, nullptr, FALSE);
+      return 0;
+    case WM_LBUTTONUP:
+    case WM_CAPTURECHANGED:
+      if (topdown.dragging && GetCapture() == window && message != WM_CAPTURECHANGED)
+        ReleaseCapture();
+      topdown.dragging = false;
+      return 0;
+    case WM_LBUTTONDBLCLK:
+      map_read();
+      map_fit();
+      InvalidateRect(window, nullptr, FALSE);
+      return 0;
+    case WM_SETCURSOR:
+      if (LOWORD(lparam) == HTCLIENT) {
+        POINT at{};
+        GetCursorPos(&at);
+        ScreenToClient(window, &at);
+        const RECT area = map_area();
+        SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(PtInRect(&area, at) ? IDC_SIZEALL : IDC_ARROW)));
+        return TRUE;
+      }
+      return DefWindowProcW(window, message, wparam, lparam);
+    case WM_ACTIVATE:
+      // [motion] may have been changed by hand meanwhile.
+      if (LOWORD(wparam) != WA_INACTIVE && topdown.window) {
+        map_read();
+        InvalidateRect(window, nullptr, FALSE);
+      }
+      return DefWindowProcW(window, message, wparam, lparam);
+    case WM_CLOSE:
+      // Only the map: the main window, its cameras and the framing panel go on.
+      DestroyWindow(window);
+      return 0;
+    case WM_DESTROY:
+      if (topdown.window == window) {
+        topdown.window = nullptr;
+        topdown.dragging = false;
+        topdown.cursor_in = false;
+        topdown.said.clear();
+        note(L"framing map: closed");
+      }
+      return 0;
+    default:
+      return DefWindowProcW(window, message, wparam, lparam);
+  }
+}
+// 取景俯視圖… (the framing panel) and the system menu's 運動控制：打開取景俯視圖:
+// the map, made at the right of the main window the first time (inside its
+// monitor's work area), shown again after.
+void map_open() {
+  if (topdown.window) {
+    ShowWindow(topdown.window, SW_SHOWNORMAL);
+    SetForegroundWindow(topdown.window);
+    return;
+  }
+  const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+  RECT frame{0, 0, px(MapWidth), px(MapHeight)};
+  AdjustWindowRectExForDpi(&frame, style, FALSE, WS_EX_CONTROLPARENT, app.dpi);
+  int width = frame.right - frame.left, height = frame.bottom - frame.top;
+  RECT main{};
+  GetWindowRect(app.main, &main);
+  int x = main.right - width, y = main.top + px(32);
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  if (GetMonitorInfoW(MonitorFromWindow(app.main, MONITOR_DEFAULTTONEAREST), &monitor)) {
+    const RECT& work = monitor.rcWork;
+    width = std::min<int>(width, work.right - work.left);
+    height = std::min<int>(height, work.bottom - work.top);
+    x = std::clamp<int>(x, work.left, std::max<int>(work.left, work.right - width));
+    y = std::clamp<int>(y, work.top, std::max<int>(work.top, work.bottom - height));
+  }
+  HWND window = CreateWindowExW(WS_EX_CONTROLPARENT, MapClass, L"Polaris Cam 取景俯視圖", style, x, y, width, height, app.main, nullptr,
+                                app.instance, nullptr);
+  if (!window)
+    return;
+  topdown.window = window;
+  topdown.fitted = false;
+  topdown.said.clear();
+  dark_frame(window);
+  make_in(window, L"BUTTON", L"重置視角／自動框選", WS_TABSTOP, 12, 10, 150, 30, MxFit);
+  make_in(window, L"BUTTON", L"選擇角色檔…", WS_TABSTOP, 168, 10, 110, 30, MxCast);
+  make_in(window, L"BUTTON", L"選擇輪廓檔…", WS_TABSTOP, 284, 10, 110, 30, MxOutline);
+  make_in(window, L"BUTTON", L"重新載入", WS_TABSTOP, 400, 10, 84, 30, MxReload);
+  make_in(window, L"BUTTON", L"預覽畫面人形框", BS_AUTOCHECKBOX | WS_TABSTOP, 498, 10, 136, 30, MxFigures);
+  Button_SetCheck(GetDlgItem(window, MxFigures), scene.figures ? BST_CHECKED : BST_UNCHECKED);
+  map_read();
+  topdown.generation = scene.generation;
+  WIN32_FILE_ATTRIBUTE_DATA ini{};
+  if (GetFileAttributesExW(ini_path().c_str(), GetFileExInfoStandard, &ini))
+    topdown.ini_time = ini.ftLastWriteTime;
+  ShowWindow(window, SW_SHOWNORMAL);
+  note(L"framing map: opened (%ls; %ls)", scene_cast_words().c_str(), scene_outline_words().c_str());
 }
 // --- a batch's end, said without a message box (0.3.14f1) -----------------------------
 // MotionBatchDone showed a batch's summary in a message box: the window's
@@ -5471,6 +6584,10 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         framing_open();
         return 0;
       }
+      if ((wparam & 0xFFF0) == IdMotionMap) {
+        map_open();
+        return 0;
+      }
       return DefWindowProcW(window, message, wparam, lparam);
     case WM_INITMENUPOPUP:
       if (reinterpret_cast<HMENU>(wparam) == motion_orbit_look_menu)
@@ -5682,6 +6799,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   note(motion_link.open() ? L"motion link: open" : L"motion link: unavailable");
   app.frame_event = CreateEventW(nullptr, FALSE, FALSE, FrameEventName);
   load_settings();
+  scene_load(L"start");  // the cast and the outline: read only (motion_overlay.hpp)
 
   WNDCLASSEXW type{};
   type.cbSize = sizeof(type);
@@ -5708,6 +6826,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   type.lpfnWndProc = notice_proc;
   type.lpszClassName = NoticeClass;
   RegisterClassExW(&type);
+  type.lpfnWndProc = map_proc;
+  type.lpszClassName = MapClass;
+  type.style = CS_DBLCLKS;
+  RegisterClassExW(&type);
+  type.style = 0;
 
   app.main = CreateWindowExW(0, MainClass, AppTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1240, 820, nullptr,
                              nullptr, instance, nullptr);
@@ -5718,6 +6841,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   if (HMENU menu = GetSystemMenu(app.main, FALSE)) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IdMotionFraming, L"運動控制：打開取景微調面板");
+    AppendMenuW(menu, MF_STRING, IdMotionMap, L"運動控制：打開取景俯視圖（角色、鏡頭視角、路徑）");
     AppendMenuW(menu, MF_STRING, IdMotionStart, L"運動控制：記下起點（MSFS 現在的畫面）");
     AppendMenuW(menu, MF_STRING, IdMotionEnd, L"運動控制：記下終點（MSFS 現在的畫面）");
     AppendMenuW(menu, MF_STRING, IdMotionTake, L"運動控制測試（錄一段運鏡）");
@@ -5814,6 +6938,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         continue;
       // The batch's end notice: Enter and Esc close it (and only it).
       if (batch_notice.window && IsDialogMessageW(batch_notice.window, &message))
+        continue;
+      // The top-down map's buttons (Tab between them).
+      if (topdown.window && IsDialogMessageW(topdown.window, &message))
         continue;
       if (IsDialogMessageW(app.main, &message))
         continue;

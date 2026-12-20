@@ -29,6 +29,7 @@
 #include "../src/viewer/motion_analysis.hpp"
 #include "../src/viewer/motion_batch.hpp"
 #include "../src/viewer/motion_framing.hpp"
+#include "../src/viewer/motion_overlay.hpp"
 #include "../src/viewer/motion_plan.hpp"
 #include "../src/viewer/motion_words.hpp"
 // MSVC's rpcndr.h defines `small` as a macro. These tests use it as a name.
@@ -5104,6 +5105,397 @@ void verify_framing() {
   }
 }
 
+// --- the top-down map and the preview's figures (0.3.15) ------------------------------
+// polaris_cam_motion_import.py's camera, written again from the script (not
+// from camera_basis): camera_axes(heading, pitch, bank) in Blender's (x right,
+// y forward, z up), a Blender camera looking down its -Z with +Y up, its
+// sensor fit to the width and the focal length lens_mm gives.
+double blender_horizontal_tan(double fov, unsigned axis, double width, double height) {
+  const double t = std::tan(fov / 2);
+  if (axis == fov_vertical)
+    return t * width / height;
+  if (axis == fov_diagonal)
+    return t * width / std::hypot(width, height);
+  return t;
+}
+// The picture's (x right, y up, -1 .. 1) of the aircraft's point `p`
+// (right, up, forward) seen by a camera posed `pose`; false behind it.
+bool blender_picture(const double* pose, const double* p, double width, double height, unsigned axis, double& x, double& y) {
+  const double h = pose[pose_yaw] * Radians, pt = pose[pose_pitch] * Radians, b = pose[pose_roll] * Radians;
+  const double forward[3]{std::sin(h) * std::cos(pt), std::cos(h) * std::cos(pt), std::sin(pt)};
+  const double up0[3]{-std::sin(h) * std::sin(pt), -std::cos(h) * std::sin(pt), std::cos(pt)};
+  const double right0[3]{std::cos(h), -std::sin(h), 0.0};
+  double up[3], right[3];
+  for (unsigned i = 0; i < 3; ++i) {
+    up[i] = up0[i] * std::cos(b) + right0[i] * std::sin(b);
+    right[i] = right0[i] * std::cos(b) - up0[i] * std::sin(b);
+  }
+  // The aircraft's (right, up, forward) is Blender's (x, z, y).
+  const double d[3]{p[0] - pose[pose_right], p[2] - pose[pose_forward], p[1] - pose[pose_up]};
+  // The camera's matrix has the columns right, up, -forward: its local axes.
+  const auto dot = [&](const double* a) { return a[0] * d[0] + a[1] * d[1] + a[2] * d[2]; };
+  const double local_x = dot(right), local_y = dot(up), local_z = -dot(forward);
+  if (!(-local_z > 0))
+    return false;
+  constexpr double Sensor = 36.0;
+  const double lens = (Sensor / 2) / blender_horizontal_tan(pose[pose_fov], axis, width, height);
+  const double half_width = (Sensor / 2) / lens, half_height = half_width * height / width;  // sensor_fit HORIZONTAL
+  x = (local_x / -local_z) / half_width;
+  y = (local_y / -local_z) / half_height;
+  return true;
+}
+void verify_overlay() {
+  std::printf("-- the top-down map and the preview's figures: cast.json, the outline, what a camera sees\n");
+  namespace ov = polaris_cam::motion::overlay;
+  const auto finite_polygon = [](const ov::Polygon& p) {
+    for (const auto& q : p)
+      if (!std::isfinite(q[0]) || !std::isfinite(q[1]))
+        return false;
+    return true;
+  };
+
+  // O1: a cast file, its names in UTF-8 (as written, and as \u escapes).
+  {
+    const std::string text =
+        "\xEF\xBB\xBF{\"format\": \"polaris-cam-cast\", \"format_version\": 1, \"units\": \"m\", \"characters\": ["
+        "{\"name\": \"星野\", \"right\": 0, \"up\": -4.5, \"forward\": 41.25, \"facing\": 0, \"height\": 1.7, \"id\": \"a1\"},"
+        "{\"name\": \"\\u6674\\u7f8e\", \"right\": -2.5, \"up\": -4.5, \"forward\": 40.5, \"facing\": 372.5},"
+        "{\"name\": \"  月見草\\t\", \"right\": -1.2, \"up\": -4.5, \"forward\": 41.0, \"facing\": null, \"height\": null,"
+        " \"extra\": {\"anything\": [1, 2]}}]}";
+    const auto r = ov::parse_cast(text);
+    bool ok = r.ok && r.why.empty() && r.note.empty() && r.members.size() == 3;
+    if (ok) {
+      const auto& a = r.members[0];
+      const auto& b = r.members[1];
+      const auto& c = r.members[2];
+      ok = a.name == L"星野" && a.right == 0 && !std::signbit(a.right) && a.up == -4.5 && a.forward == 41.25 && a.has_facing &&
+           a.facing == 0 && a.height == 1.7 && b.name == L"晴美" && close_to(b.facing, 12.5, 1e-9) && b.height == ov::DefaultFigureHeight &&
+           c.name == L"月見草" && !c.has_facing && c.height == ov::DefaultFigureHeight;
+    }
+    expect(ok, "O1 a cast file: UTF-8 names (written and \\u escaped), places, facing wrapped, height 1.6 when not given, other fields left");
+    const auto later = ov::parse_cast("{\"format_version\": 2, \"characters\": [], \"new\": true}");
+    expect(later.ok && later.members.empty() && has(later.note, L"format_version 2") && has(later.note, L"沒有角色"),
+           "O1 a later format_version (no format written) is read for what is known, an empty cast is said");
+  }
+  // O2: what refuses a cast file, the character named.
+  {
+    const auto refused = [](const std::string& text, const wchar_t* words) {
+      const auto r = ov::parse_cast(text);
+      return !r.ok && r.members.empty() && has(r.why, words);
+    };
+    const std::string head = "{\"format\": \"polaris-cam-cast\", \"format_version\": 1, \"characters\": [";
+    const std::string one = "{\"name\": \"星野\", \"right\": 0, \"up\": 0, \"forward\": 1";
+    bool ok = refused("", L"JSON") && refused("{\"format_version\": 1, \"characters\": [}", L"JSON") && refused("[1, 2]", L"物件") &&
+              refused("{\"format\": \"polaris-cam-aircraft-outline\", \"format_version\": 1, \"polygons\": []}", L"選錯檔案") &&
+              refused("{\"format\": \"polaris-cam-cast\", \"characters\": []}", L"format_version") &&
+              refused("{\"format\": \"polaris-cam-cast\", \"format_version\": 0, \"characters\": []}", L"format_version") &&
+              refused("{\"format\": \"polaris-cam-cast\", \"format_version\": \"1\", \"characters\": []}", L"format_version") &&
+              refused("{\"format\": \"polaris-cam-cast\", \"format_version\": 1.5, \"characters\": []}", L"format_version") &&
+              refused("{\"format\": \"polaris-cam-cast\", \"format_version\": 1.0, \"characters\": []}", L"format_version") &&
+              refused("{\"format\": \"polaris-cam-cast\", \"format_version\": true, \"characters\": []}", L"format_version") &&
+              refused("{\"format\": \"polaris-cam-cast\", \"format_version\": 1, \"characters\": {}}", L"characters") &&
+              refused(head + "1]}", L"第 1 位角色") && refused(head + "{\"right\": 0, \"up\": 0, \"forward\": 0}]}", L"沒有名字") &&
+              refused(head + "{\"name\": \" \\u3000 \", \"right\": 0, \"up\": 0, \"forward\": 0}]}", L"沒有名字") &&
+              refused(head + "{\"name\": \"星野\", \"right\": \"0\", \"up\": 0, \"forward\": 0}]}", L"（星野）的 right") &&
+              refused(head + "{\"name\": \"星野\", \"right\": 0, \"forward\": 0}]}", L"（星野）的 up") &&
+              refused(head + "{\"name\": \"星野\", \"right\": 0, \"up\": 0, \"forward\": 1e6}]}", L"forward") &&
+              refused(head + one + ", \"facing\": \"north\"}]}", L"facing") && refused(head + one + ", \"height\": 0}]}", L"height") &&
+              refused(head + one + ", \"height\": 10.5}]}", L"height") && refused(head + one + ", \"height\": \"1.7\"}]}", L"height") &&
+              refused(head + one + ", \"name\": \"x\"}]}", L"JSON") &&                    // a key twice
+              refused(head + "{\"name\": \"\xE6\xB4\", \"right\": 0, \"up\": 0, \"forward\": 0}]}", L"JSON");  // not UTF-8
+    std::string many = head;
+    for (unsigned i = 0; i <= ov::MaximumCast; ++i)
+      many += (i ? "," : "") + one + "}";
+    ok = ok && refused(many + "]}", L"太多");
+    expect(ok, "O2 a cast file that is not one, or with a wrong field, is refused with words naming the character");
+    std::wstring long_name(60, L'星');
+    const auto shown = ov::shown_name(L"\x3000 a\nb\x7F " + long_name);
+    expect(shown.size() == ov::MaximumNameLength && shown.compare(0, 4, L"a b ") == 0 && shown.back() == L'…' &&
+               ov::shown_name(L"\t \x3000").empty(),
+           "O2 a name is shown on one line, trimmed, at most 40 characters");
+  }
+  // O3: the files themselves: missing, a folder, too big, a UTF-8 path.
+  {
+    wchar_t temp[MAX_PATH + 1]{};
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring folder = std::wstring(temp) + L"polaris-cam-overlay-" + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const std::wstring cast_path = folder + L"\\角色 cast.json", outline_path = folder + L"\\輪廓.json";
+    const bool written =
+        write_bytes(cast_path, "{\"format\": \"polaris-cam-cast\", \"format_version\": 1, \"characters\": ["
+                               "{\"name\": \"小夏\", \"right\": 1.2, \"up\": -4.5, \"forward\": 39.75, \"facing\": -6.5}]}") &&
+        write_bytes(outline_path, "{\"format\": \"polaris-cam-aircraft-outline\", \"format_version\": 1, \"name\": \"test\","
+                                  " \"polygons\": [[[0, 1], [-1, -1], [1, -1]]], \"nose_forward_m\": 1, \"ground_m\": 4.5}");
+    const auto cast = ov::load_cast(cast_path);
+    const auto outline = ov::load_outline(outline_path);
+    const auto missing = ov::load_cast(folder + L"\\nothing.json");
+    const auto in_folder = ov::load_cast(folder);
+    std::string bytes;
+    const auto big = ov::read_small_file(cast_path, bytes, 16);
+    const auto none = ov::load_outline(L"");
+    expect(written && cast.ok && cast.members.size() == 1 && cast.members[0].name == L"小夏" && outline.ok && outline.polygons.size() == 1 &&
+               outline.name == L"test" && outline.has_nose && outline.nose_forward == 1 && outline.has_ground && outline.ground == 4.5 &&
+               !missing.ok && missing.missing && has(missing.why, L"找不到") && !in_folder.ok && !in_folder.missing &&
+               has(in_folder.why, L"讀不了") && big == ov::FileRead::too_big && bytes.empty() && !none.ok && none.missing,
+           "O3 the files: read from a UTF-8 path; missing, a folder and too big said, never a crash");
+    DeleteFileW(cast_path.c_str());
+    DeleteFileW(outline_path.c_str());
+    RemoveDirectoryW(folder.c_str());
+  }
+  // O4: the outline file, and the schematic drawn without one.
+  {
+    const auto refused = [](const std::string& text, const wchar_t* words) {
+      const auto r = ov::parse_outline(text);
+      return !r.ok && r.polygons.empty() && has(r.why, words);
+    };
+    const std::string head = "{\"format\": \"polaris-cam-aircraft-outline\", \"format_version\": 1, \"polygons\": ";
+    const auto good = ov::parse_outline(head + "[[[0, 30], [-3, -30], [3, -30]], [[-30, 0], [-30, -5], [30, -5], [30, 0]]]}");
+    bool ok = good.ok && good.polygons.size() == 2 && good.polygons[1][2][0] == 30 && !good.has_nose && !good.has_ground &&
+              refused(head + "[]}", L"polygons") && refused(head + "[[[0, 1], [1, 1]]]}", L"至少 3 個點") &&
+              refused(head + "[[[0, 1], [1, 1], [1, 2, 3]]]}", L"第 3 個點") &&
+              refused(head + "[[[0, 1], [1, 1], [1, 2000]]]}", L"第 3 個點") &&
+              refused("{\"format\": \"polaris-cam-cast\", \"format_version\": 1, \"characters\": []}", L"選錯檔案") &&
+              refused("not json", L"JSON");
+    expect(ok, "O4 an outline file is read (polygons of [right, forward] points) and a wrong one refused");
+    const auto schematic = ov::schematic_outline();
+    ov::Bounds b;
+    bool ccw = schematic.ok && schematic.schematic && schematic.polygons.size() == 3;
+    for (const auto& polygon : schematic.polygons) {
+      ccw = ccw && polygon.size() >= 3 && ov::twice_area(polygon) > 0;
+      for (const auto& p : polygon)
+        b.add(p[0], p[1]);
+    }
+    expect(ccw && b.any && b.left == -b.right && b.right == 32 && b.front == 34 && b.back == -38.5 && has(schematic.name, L"示意"),
+           "O4 without an outline: a schematic, three counter-clockwise polygons, symmetric, said to be one");
+  }
+  // O5: the picture of a point is Blender's (polaris_cam_motion_import.py), rolled or not, for each reading of fov.
+  {
+    const double poses[][PoseValues]{{1.5, -2, 30, -12, 25, 0, 0.9},
+                                     {-3, 1, 10, 5, -140, 7, 0.6},
+                                     {0, 3, -20, 60, 170, -30, 1.2},
+                                     {4, -3, 41, 0, 0, 0, 0.35},
+                                     {-8, 2.5, 55, -35, 155, 12, 1.0}};
+    const double points[][3]{{0, -4.5, 41.25}, {2.5, -3.2, 40.5}, {-4, -4.5, 37.5}, {12, 4, -15}, {-20, 0, 60}, {1, 1, 1}};
+    double worst = 0;
+    unsigned compared = 0, agreed_behind = 0;
+    bool ok = true;
+    for (const unsigned axis : {fov_vertical, fov_horizontal, fov_diagonal})
+      for (const auto& pose : poses) {
+        const auto v = ov::view_camera(pose, 1920, 1078, axis);
+        ok = ok && v.ok;
+        for (const auto& p : points) {
+          ov::Point2 ours{};
+          double x = 0, y = 0;
+          const bool front = ov::project(v, p, ours);
+          const bool blender = blender_picture(pose, p, 1920, 1078, axis, x, y);
+          if (front && blender) {
+            worst = std::max({worst, std::abs(ours[0] - x), std::abs(ours[1] - y)});
+            ++compared;
+          } else if (!front && !blender) {
+            ++agreed_behind;
+          } else {
+            const auto seen = ov::in_camera(v, p);
+            ok = ok && seen.z < ov::NearPlane && seen.z > 0;  // only nearer than the near plane may differ
+          }
+        }
+      }
+    std::printf("      %u points compared, %u behind both, worst %.3g\n", compared, agreed_behind, worst);
+    expect(ok && compared >= 30 && agreed_behind >= 3 && worst < 1e-9,
+           "O5 a point's place in the picture is Blender's camera's (heading, pitch, bank, vertical/horizontal/diagonal fov)");
+    // The picture's edges: fov vertical spans its height, horizontal its width.
+    const double level[PoseValues]{0, 0, 0, 0, 0, 0, 0.9};
+    const auto vertical = ov::view_camera(level, 1920, 1078, fov_vertical);
+    const auto horizontal = ov::view_camera(level, 1920, 1078, fov_horizontal);
+    const auto diagonal = ov::view_camera(level, 1920, 1078, fov_diagonal);
+    const double t = std::tan(0.45);
+    const double top_edge[3]{0, t * 10, 10}, side_edge[3]{t * 10, 0, 10};
+    ov::Point2 a{}, b{};
+    ok = ov::project(vertical, top_edge, a) && close_to(a[1], 1, 1e-12) && close_to(vertical.tan_h, t * 1920 / 1078, 1e-15) &&
+         ov::project(horizontal, side_edge, b) && close_to(b[0], 1, 1e-12) && close_to(horizontal.tan_v, t * 1078 / 1920, 1e-15) &&
+         close_to(std::hypot(diagonal.tan_h, diagonal.tan_v), t, 1e-15) && close_to(ov::horizontal_degrees(horizontal), 0.9 / Radians, 1e-9);
+    // A camera looking right (yaw 90) sees the aircraft's right ahead; pitched up, what is above it.
+    const double right_pose[PoseValues]{0, 0, 0, 0, 90, 0, 0.9}, up_pose[PoseValues]{0, 0, 0, 30, 0, 0, 0.9};
+    const double to_right[3]{10, 0, 0}, above[3]{0, 10 * std::tan(30 * Radians), 10};
+    ok = ok && ov::project(ov::view_camera(right_pose, 1920, 1078), to_right, a) && close_to(a[0], 0, 1e-12) && close_to(a[1], 0, 1e-12) &&
+         ov::project(ov::view_camera(up_pose, 1920, 1078), above, b) && close_to(b[0], 0, 1e-12) && close_to(b[1], 0, 1e-12);
+    // Rolled 90 (its up turned to its right): what is to the aircraft's right is at the picture's top.
+    const double rolled[PoseValues]{0, 0, 0, 0, 0, 90, 0.9}, right_ahead[3]{1, 0, 10};
+    ok = ok && ov::project(ov::view_camera(rolled, 1920, 1078), right_ahead, a) && close_to(a[0], 0, 1e-12) && a[1] > 0;
+    ok = ok && !ov::view_camera(level, 0, 1078).ok && ov::view_camera(right_pose, 1920, 1078, 7).ok;  // an unknown axis reads as vertical
+    expect(ok, "O5 fov read as vertical, horizontal or diagonal spans that side; yaw right, pitch up and roll as a take poses them");
+  }
+  // O6: a character in the picture: in it, partly, out of it, behind the camera, around it.
+  {
+    const double pose[PoseValues]{0, -3.2, 30, 0, 0, 0, 0.9};
+    const auto v = ov::view_camera(pose, 1920, 1078);
+    ov::CastMember star{L"星野", 0, -4.5, 41.25, true, 0, 1.7};
+    const auto f = ov::figure_of(v, star);
+    double low = 1e9, high = -1e9;
+    for (const auto& p : f.body) {
+      low = std::min(low, p[0]);
+      high = std::max(high, p[0]);
+    }
+    const double z = 41.25 - 30;
+    ov::Point2 crown{}, feet{};
+    const double crown_at[3]{0, -4.5 + 1.7, 41.25}, feet_at[3]{0, -4.5, 41.25};
+    bool ok = f.seen == ov::seen_inside && f.body.size() == std::size(ov::FigureBody) && f.head.size() == ov::HeadPoints &&
+              close_to(high - low, 0.28 * 1.7 / (z * v.tan_h), 1e-12) && ov::project(v, crown_at, crown) && ov::project(v, feet_at, feet) &&
+              close_to(f.top, crown[1], 1e-12) && close_to(f.bottom, feet[1], 1e-12) && close_to(f.label[0], crown[0], 1e-12) &&
+              close_to(f.label[1], crown[1], 1e-12) && close_to(f.distance, std::hypot(1.3, z), 1e-12);
+    ov::CastMember edge = star, away = star, behind = star;
+    edge.right = z * v.tan_h;  // its middle on the picture's right side
+    away.right = 30;
+    behind.forward = 20;
+    const auto fe = ov::figure_of(v, edge), fa = ov::figure_of(v, away), fb = ov::figure_of(v, behind);
+    ok = ok && fe.seen == ov::seen_partly && fe.left < 1 && fe.right > 1 && fa.seen == ov::seen_outside && fb.seen == ov::seen_behind &&
+         fb.body.empty() && fb.head.empty() && ov::in_picture(fe.seen) && !ov::in_picture(fa.seen) && !ov::in_picture(fb.seen);
+    // A camera 0.3 m behind her at her chest, looking to the right: her outline passes through the
+    // camera's own plane. Cut at the near plane: what is drawn is finite and never "inside".
+    const double among[PoseValues]{0, -3.5, 40.95, 0, 90, 0, 0.9};
+    const auto va = ov::view_camera(among, 1920, 1078);
+    const auto fc = ov::figure_of(va, star);
+    ok = ok && fc.seen != ov::seen_behind && fc.seen != ov::seen_inside && !fc.body.empty() && finite_polygon(fc.body) &&
+         finite_polygon(fc.head) && std::isfinite(fc.left) && std::isfinite(fc.top);
+    // Straight above her, looking down: her across is the camera's right, nothing is NaN.
+    const double above[PoseValues]{0, 20, 41.25, -89, 0, 0, 0.9};
+    const auto fd = ov::figure_of(ov::view_camera(above, 1920, 1078), star);
+    ok = ok && fd.seen == ov::seen_inside && finite_polygon(fd.body) && finite_polygon(fd.head);
+    expect(ok, "O6 a character: inside, partly, outside, behind; 0.28 of its height across the shoulders; cut at the near plane");
+  }
+  // O7: the camera seen from above: its angle across, and what of the ground it takes in.
+  {
+    const double level[PoseValues]{0, 2, 0, 0, 30, 0, 0.9};
+    const auto v = ov::view_camera(level, 1920, 1078);
+    const auto s = ov::view_sector(v);
+    const double half = std::atan(v.tan_h) / Radians;
+    bool ok = s.ok && close_to(s.heading, 30, 1e-9) && close_to(s.left, 30 - half, 1e-9) && close_to(s.right, 30 + half, 1e-9) &&
+              close_to(s.right - s.left, ov::horizontal_degrees(v), 1e-9);
+    const double pitched[PoseValues]{0, 2, 0, -20, 0, 0, 0.9};
+    const auto vp = ov::view_camera(pitched, 1920, 1078);
+    const auto sp = ov::view_sector(vp);
+    const double wider = std::atan2(vp.tan_h, std::cos(-20 * Radians) + vp.tan_v * std::sin(-20 * Radians)) / Radians;
+    ok = ok && sp.ok && close_to(sp.heading, 0, 1e-9) && close_to(sp.right, wider, 1e-9) && close_to(sp.left, -wider, 1e-9) && wider > half;
+    const double down[PoseValues]{0, 20, 0, -85, 0, 0, 0.9};
+    ok = ok && !ov::view_sector(ov::view_camera(down, 1920, 1078)).ok;
+    // A level camera 2 m above the ground: the picture's bottom middle meets it 2 / tan_v ahead; its
+    // top middle is reach away; under the ground there is none.
+    const double low[PoseValues]{0, -2.5, 10, 0, 0, 0, 0.9};
+    const auto vl = ov::view_camera(low, 1920, 1078);
+    const auto ground = ov::view_footprint(vl, -4.5, 100, 12);
+    ok = ok && ground.size() == 48 && close_to(ground[30][0], 0, 1e-9) && close_to(ground[30][1], 10 + 2 / vl.tan_v, 1e-9) &&
+         close_to(ground[6][0], 0, 1e-9) && close_to(ground[6][1], 110, 1e-9) && ov::view_footprint(vl, -1, 100).empty() &&
+         ov::view_footprint(ov::view_camera(down, 1920, 1078), -4.5, 100).size() == 48;
+    expect(ok, "O7 seen from above: the horizontal angle level, wider pitched, none looking down; the ground it takes in");
+  }
+  // O8: the map's view: to the screen and back, zoomed about the pointer, dragged, fitted, its grid.
+  {
+    ov::MapView m{10, 20, 4};
+    const auto middle = ov::map_to_screen(m, 800, 600, 10, 20);
+    const auto back = ov::screen_to_map(m, 800, 600, 123, 456);
+    const auto again = ov::map_to_screen(m, 800, 600, back[0], back[1]);
+    const auto zoomed = ov::zoom_at(m, 800, 600, 100, 50, 2);
+    const auto held = ov::screen_to_map(zoomed, 800, 600, 100, 50), was = ov::screen_to_map(m, 800, 600, 100, 50);
+    const auto moved = ov::map_to_screen(ov::panned(m, 40, -20), 800, 600, 10, 20);
+    bool ok = close_to(middle[0], 400) && close_to(middle[1], 300) && close_to(again[0], 123, 1e-9) && close_to(again[1], 456, 1e-9) &&
+              zoomed.scale == 8 && close_to(held[0], was[0], 1e-9) && close_to(held[1], was[1], 1e-9) && close_to(moved[0], 440, 1e-9) &&
+              close_to(moved[1], 280, 1e-9) && ov::zoom_at(m, 800, 600, 0, 0, 1e9).scale == ov::MaximumScale &&
+              ov::zoom_at(m, 800, 600, 0, 0, 1e-9).scale == ov::MinimumScale;
+    // +forward is up the screen, +right to the right.
+    const auto ahead = ov::map_to_screen(m, 800, 600, 10, 21), right = ov::map_to_screen(m, 800, 600, 11, 20);
+    ok = ok && ahead[1] < middle[1] && right[0] > middle[0];
+    ov::Bounds b;
+    b.add(-32, -41);
+    b.add(32, 41);
+    b.add(std::nan(""), 0);
+    const auto fit = ov::fit_view(b, 800, 600, 20);
+    for (const auto& corner : {ov::Point2{-32, -41}, ov::Point2{32, 41}}) {
+      const auto at = ov::map_to_screen(fit, 800, 600, corner[0], corner[1]);
+      ok = ok && at[0] >= 20 - 1e-9 && at[0] <= 780 + 1e-9 && at[1] >= 20 - 1e-9 && at[1] <= 580 + 1e-9;
+    }
+    ok = ok && close_to(fit.scale, 560.0 / 82, 1e-12) && ov::grid_step(5) == 10 && ov::grid_step(50) == 1 && ov::grid_step(20) == 5 &&
+         ov::grid_step(10) == 5 && ov::grid_step(2) == 50 && ov::grid_step(400) == 0.2;
+    expect(ok, "O8 the map: to the screen and back, zoomed about the pointer, dragged with it, fitted, grid steps 1-2-5");
+  }
+  // O9: [framing]'s keys: the files' paths and fov_axis.
+  {
+    SetEnvironmentVariableW(L"POLARIS_CAM_OVERLAY_TEST", L"D:\\shows");
+    unsigned axis = 99;
+    bool ok = ov::resolve_framing_path(L"  ", L"C:\\Base", L"C:\\Default\\cast.json") == L"C:\\Default\\cast.json" &&
+              ov::resolve_framing_path(L" \"D:\\x y\\cast.json\" ", L"C:\\Base", L"f") == L"D:\\x y\\cast.json" &&
+              ov::resolve_framing_path(L"sub/cast.json", L"C:\\Base", L"f") == L"C:\\Base\\sub\\cast.json" &&
+              ov::resolve_framing_path(L"%POLARIS_CAM_OVERLAY_TEST%\\星野.json", L"C:\\Base", L"f") == L"D:\\shows\\星野.json" &&
+              ov::resolve_framing_path(L"\\\\server\\share\\c.json", L"C:\\Base", L"f") == L"\\\\server\\share\\c.json" &&
+              ov::file_part(L"C:\\a\\b\\cast.json") == L"cast.json";
+    ok = ok && ov::parse_fov_axis(L"", axis) && axis == fov_vertical && ov::parse_fov_axis(L" Horizontal ", axis) && axis == fov_horizontal &&
+         ov::parse_fov_axis(L"diagonal", axis) && axis == fov_diagonal && !ov::parse_fov_axis(L"sideways", axis) && axis == fov_diagonal;
+    SetEnvironmentVariableW(L"POLARIS_CAM_OVERLAY_TEST", nullptr);
+    expect(ok, "O9 [framing] cast=, outline= (default, quoted, relative, %VARIABLES%, UNC) and fov_axis=");
+  }
+  // O10: the marks and the path, as [motion] says them and a take would move.
+  {
+    using Ini = std::map<std::wstring, std::wstring>;
+    const auto reader = [](const Ini& ini) {
+      return [&ini](const wchar_t* key) -> std::wstring {
+        if (const auto at = ini.find(key); at != ini.end())
+          return at->second;
+        for (const auto& entry : MotionKeyDefaults)
+          if (std::wcscmp(entry.key, key) == 0)
+            return entry.value;
+        return {};
+      };
+    };
+    const std::array<double, 6> mounts[2]{{1, 2, -20, 0, 10, 0.9}, {-5, 3, 0, -10, -30, 0.7}};
+    const auto mark = [](double r, double u, double f, double pitch, double yaw) {
+      const double pose[PoseValues]{r, u, f, pitch, yaw, 0, 0.8};
+      return mark_ini_text(mark_of_pose(pose));
+    };
+    Ini line;
+    const auto from_mount = ov::path_preview(reader(line), mounts, 2, 1);
+    bool ok = from_mount.ok && from_mount.kind == path_line && from_mount.choice == path_choice_mount && from_mount.poses.size() == 121 &&
+              from_mount.poses.front()[pose_right] == -5 && from_mount.poses.front()[pose_forward] == 0 &&
+              close_to(from_mount.poses.back()[pose_forward], 3, 1e-12) && close_to(from_mount.poses[60][pose_forward], 1.5, 1e-12);
+    if (!from_mount.ok)
+      std::printf("      mount: %ls\n", from_mount.why.c_str());
+    Ini orbit{{L"path", L"orbit"}, {L"orbit_from", L"mount"}, {L"target", L"1,2,-10"}, {L"camera", L"1"}};
+    const auto around = ov::path_preview(reader(orbit), mounts, 2, 1);
+    ok = ok && around.ok && around.kind == path_orbit && around.choice == path_choice_orbit;
+    for (const auto& pose : around.poses)
+      ok = ok && close_to(std::hypot(pose[pose_right] - 1, pose[pose_forward] + 10), 10, 1e-9) && close_to(pose[pose_up], 2, 1e-9);
+    ok = ok && !around.poses.empty() && close_to(around.poses.back()[pose_right], -9, 1e-9) &&
+         close_to(around.poses.back()[pose_forward], -10, 1e-9);
+    if (!around.ok)
+      std::printf("      orbit: %ls\n", around.why.c_str());
+    Ini curve{{L"path", L"curve"},
+              {L"key1", mark(0, 1, -10, 0, 0)},
+              {L"key2", mark(6, 1.5, 0, -5, -30)},
+              {L"key3", mark(0, 2, 12, -10, 30)}};
+    const auto through = ov::path_preview(reader(curve), mounts, 2, 0);
+    ok = ok && through.ok && through.kind == path_curve && close_to(through.poses.front()[pose_right], 0, 1e-6) &&
+         close_to(through.poses.front()[pose_forward], -10, 1e-6) && close_to(through.poses.back()[pose_forward], 12, 1e-6) &&
+         close_to(through.poses.back()[pose_up], 2, 1e-6);
+    if (!through.ok)
+      std::printf("      curve: %ls\n", through.why.c_str());
+    // As a take would refuse it.
+    Ini short_curve = curve;
+    short_curve.erase(L"key3");
+    const auto refused = ov::path_preview(reader(short_curve), mounts, 2, 0);
+    Ini unknown{{L"path", L"spiral"}};
+    const auto unknown_path = ov::path_preview(reader(unknown), mounts, 2, 0);
+    ok = ok && !refused.ok && refused.poses.empty() && has(refused.why, L"至少 3 個") && !unknown_path.ok && has(unknown_path.why, L"spiral");
+    expect(ok, "O10 the path previewed as a take moves: a line from the mount, an orbit's circle, a curve through its keys; refused as a take");
+    Ini marked{{L"start", mark(1, 2, 3, 4, 5)}, {L"end", mark(-1, 2, -3, 0, -90)}, {L"target", L"0,1.5,16"},
+               {L"key1", mark(0, 1, -10, 0, 0)}, {L"key2", mark(6, 1.5, 0, -5, -30)}, {L"key4", mark(9, 9, 9, 0, 0)}};
+    const auto marks = ov::map_marks(reader(marked));
+    ok = marks.size() == 5 && marks[0].label == L"起點" && marks[0].which == mark_start && close_to(marks[0].place[0], 1, 1e-9) &&
+         close_to(marks[0].yaw, 5, 1e-6) && marks[1].label == L"終點" && close_to(marks[1].yaw, -90, 1e-6) && marks[2].label == L"目標點" &&
+         !marks[2].has_look && marks[2].place[2] == 16 && marks[3].label == L"key1" && marks[4].label == L"key2" &&
+         close_to(marks[4].place[0], 6, 1e-9);
+    Ini ahead{{L"target", L"ahead:20"}};
+    ok = ok && ov::map_marks(reader(ahead)).empty();
+    expect(ok, "O10 the marks on the map: start, end, the target's place, key1 on up to the first missing (none for target=ahead)");
+  }
+}
+
 int verify() {
   failures = 0;
   verify_path();
@@ -5118,6 +5510,7 @@ int verify() {
   verify_level2();
   verify_level2_round2();
   verify_framing();
+  verify_overlay();
   return failures;
 }
 

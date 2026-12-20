@@ -262,6 +262,44 @@ polaris-cam.exe 右上角是它的版本；MSFS 裡的版本不同時，狀態�
   單段錄影和 analysis\smoke_batch.py 的 5 段批次都讀得到。
 - 原本「運動控制：記下…（MSFS 現在的畫面）」的用法完全不變，兩邊可以混用。
 
+取景俯視圖與預覽人形框（看角色站哪、鏡頭拍到誰，0.3.15 起）：
+- 打開：取景微調面板的「取景俯視圖…」，或標題列圖示選「運動控制：打開取景俯視圖（角色、鏡頭視角、路徑）」。
+  俯視圖是另一個視窗，不擋主視窗、不影響錄影；按右上角關閉只關俯視圖。
+- 座標：以飛機基準點為原點，從上往下看，右邊是 +右、上面是 +前，單位公尺；有格線、比例尺，
+  滑鼠所在位置的座標顯示在下方。滾輪以滑鼠位置為中心縮放，左鍵拖曳平移，
+  「重置視角／自動框選」（或雙擊）把飛機、角色、鏡頭和標記全部框進來。
+- 圖上有：飛機輪廓（見下）、角色（站位、名字、朝向箭頭）、每顆 Cam 鏡頭的位置；
+  主視窗選的鏡頭另外畫出朝向、水平視角扇形（畫面左右兩邊，俯仰越大越寬，正朝下時不畫）和拍到的地面範圍；
+  還有 [motion] 的起點、終點、目標點、key1～key16，以及錄影會走的路徑預覽（直線／繞圈／曲線，
+  和真正錄影用同一套算法；錄影會拒絕的路徑會寫出原因）。
+- 選中鏡頭畫面裡的角色是綠色（整個人在畫面內）或橘色（只拍到一部分），下方也會列出名字。
+- 預覽人形框：主視窗每格預覽上，依那顆鏡頭的位置和 FOV，把每位角色畫成半透明的人形（身高預設 1.6 m、
+  肩寬約身高的 0.28）加名字和距離；在鏡頭後面或畫面外的不畫，太靠近的會切掉。
+  角色站得很近時名字牌會上下錯開，用細線指回各自的頭頂（俯視圖上的名字也一樣）。
+  人形框只畫在預覽上：不會進錄影、不會進 OBS 輸出視窗、後台監看和落地重播。
+  俯視圖的「預覽畫面人形框」可以關掉。
+- 角色檔 cast.json（預設 %LOCALAPPDATA%\Polaris Cam\cast.json）：
+    {"format": "polaris-cam-cast", "format_version": 1,
+     "characters": [{"name": "角色甲", "right": 2.5, "up": -4.5, "forward": 30, "facing": 90, "height": 1.6}]}
+  right／up／forward 是從飛機基準點到角色腳底的公尺數；facing 是從上往下看的角度：
+  0 = 機頭方向（+前），90 = 往右（+右）；height 是腳底到頭頂（不寫就是 1.6）。
+  用 Blender 匯出：開舞台檔，Scripting 開 tools/polaris-cam/blender/polaris_cam_cast_export.py → Run Script，
+  或命令列 blender --background 舞台.blend --python polaris_cam_cast_export.py --
+  （舞台檔只讀、不存檔；apron stage 的角色會自動找到，並依飛機輪廓檔的機頭與地面位置換算到飛機基準點。）
+- 飛機輪廓檔 aircraft_outline.json（預設 %LOCALAPPDATA%\Polaris Cam\aircraft_outline.json）：
+  命令列 blender --background --factory-startup --python polaris_cam_topdown_outline.py --
+  從 Community 的 A350（只讀）算出停機時從上往下看的外形。沒有這個檔時畫通用示意圖（機身、主翼、水平尾翼），
+  圖上會註明不是這架飛機的實際外形。
+  這個檔是從模型算出來的，只留在這台電腦：不要放進任何 git 儲存庫（兩支腳本都會拒絕寫進 git 資料夾）。
+- 檔案位置在 polaris-cam.ini 的 [framing]（不寫就是預設，不會自動寫入預設值）：
+    cast=       角色檔（空白＝預設位置；相對路徑從 ini 的資料夾算；可用 %LOCALAPPDATA% 這類變數）
+    outline=    飛機輪廓檔（同上）
+    figures=1   預覽人形框（0＝關）
+    fov_axis=vertical   MSFS 的 FOV 是哪個角（vertical／horizontal／diagonal；量過的都是 vertical）
+  俯視圖的「選擇角色檔…」「選擇輪廓檔…」會先讀讀看，讀不了就說原因、繼續用原本的檔；
+  「重新載入」重讀兩個檔。檔案不存在、不是 JSON、欄位錯（會說是哪位角色）都只會在俯視圖下方和記錄檔說明，不會當掉。
+  批次執行中不會寫 polaris-cam.ini：這時選的檔只用到視窗關閉。
+
 這次錄的是什麼（0.3.12 起會明確顯示）：
 - 錄前檢查清單、錄完的結果（失敗也一樣）第一段會寫：本次路徑（直線 mount／直線 marks／繞圈 orbit／
   曲線 curve(catmull)／曲線 curve(bezier)）、鏡頭方向（繞圈 frame／center／fixed；曲線 keys／target／tangent），

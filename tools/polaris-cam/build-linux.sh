@@ -99,8 +99,8 @@ if wants viewer; then
   "$CXX" "${COMMON[@]}" -municode -mwindows "$ROOT/src/viewer/viewer.cpp" "$ROOT/src/viewer/remote_stream.cpp" "$ROOT/src/viewer/motion_take.cpp" \
     "$ROOT/src/viewer/window_capture.cpp" \
     "$ROOT/src/viewer/h264_encoder.cpp" "${REPLAY[@]/#/$ROOT/}" "$OUT/obj/viewer.res.o" -ld3d11 -ldxgi -ldxguid -lcomctl32 -lshell32 \
-    -lole32 -loleaut32 -lgdi32 -lwinhttp -lwindowscodecs -lcrypt32 -ldwmapi -luxtheme -lgdiplus "${MEDIA[@]}" -lws2_32 -lbcrypt \
-    -lwinmm -lruntimeobject "${LINK[@]}" -o "$OUT/polaris-cam.exe"
+    -lole32 -loleaut32 -lgdi32 -lwinhttp -lwindowscodecs -lcrypt32 -ldwmapi -luxtheme -lgdiplus -ld2d1 -ldwrite -lcomdlg32 "${MEDIA[@]}" \
+    -lws2_32 -lbcrypt -lwinmm -lruntimeobject "${LINK[@]}" -o "$OUT/polaris-cam.exe"
   echo "built polaris-cam.exe"
 fi
 if wants selftest; then

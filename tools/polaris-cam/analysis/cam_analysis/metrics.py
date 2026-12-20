@@ -203,6 +203,20 @@ def json_number(info: dict, *keys, default=None):
     return cur
 
 
+def path_kind(info: dict) -> str:
+    """The take's path as its .json says it (path.kind: line, orbit, curve or,
+    from Viewer 0.3.15, fixed); line when it does not say (before 0.3.12)."""
+    kind = json_number(info, "path", "kind")
+    return kind if isinstance(kind, str) and kind else "line"
+
+
+def is_fixed(info: dict) -> bool:
+    """定點錄影 (path=fixed): the camera held at the marked start the whole
+    take. Its pictures do not move by design, so optical flow, duplicate
+    pictures and a stuck start say nothing about whether it followed."""
+    return path_kind(info) == "fixed"
+
+
 def _world_off(info: dict, key: str) -> float | None:
     value = json_number(info, "marks", key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):

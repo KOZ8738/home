@@ -87,7 +87,8 @@ pose the other way round); the real window's 運動控制測試 records it, and 
 decodes the `.mp4` and checks that picture N shows the camera of line N (a number the stand-in draws into each picture)
 and that the line is where the stand-in's camera really was. `test/verify_motion_import.py`, in Blender, imports such a
 take and compares where Blender's camera puts three discs on the stand-in's wall with where they are in the video
-(pictures from `--dump-picture`): within a pixel. The stand-in's user has a view of their own while nobody holds the
+(pictures from `--dump-picture`): within a pixel. 定點錄影 (`path=fixed`: reading, planning, the words, the panel's
+seconds, the map) is in `--verify` as `F1` ... `F7`, a line's poses still C1-1's bit for bit. The stand-in's user has a view of their own while nobody holds the
 camera (the game window's message `WM_APP + 1`, wParam 0 to 2, moves it), for 記下起點 and 記下終點; `--check-take` then
 also checks that the take's ends are those views. `--motion-look-refused` is a simulator that tells its camera only to
 who holds it, `--motion-steal N` one where another add-on takes the camera after N poses.
@@ -96,6 +97,10 @@ The framing map's and the figures' arithmetic (`motion_overlay.hpp`: the files r
 against Blender's camera's own formula, the angle seen from above, the map's zoom and drag, the path) is in
 `--verify` too (`O1` ... `O10`). The Blender scripts' parts that need no Blender, the outline's and the cast's among
 them, are tested with `python -B -m unittest discover -s blender -v`, with no model and no stage.
+
+The windows can be tried at another scale on any screen: `POLARIS_CAM_DPI` (96 to 288; 120 is 125%) lays the main
+window, the framing panel and the map out and makes their fonts as at that scale, with `POLARIS_CAM_SETTINGS` pointing
+at a folder of its own and `[general] enabled=0`, so nothing is asked of MSFS.
 
 What none of them can show is the part inside the simulator: the views at this size, their cost, and how long it runs.
 That is tested by flying.
@@ -156,7 +161,29 @@ A feasibility test, for filming the simulator as the background of a scene rende
   at `target`, at least 0.25 m from it horizontally) or `tangent` (looking the way it goes). Keys less than 1 cm
   apart are refused, and so is a picture beyond the limits, a key's fov beyond 2.9°–88.8° or a turn of more than 45°
   between pictures; the keys and a marked target are named again whenever the take finds the convention out.
-  `path` values other than `mount`, `marks`, `orbit` and `curve` are refused.
+  `path` values other than `mount`, `marks`, `orbit`, `curve` and `fixed` are refused.
+- Standing still (0.3.15, `path=fixed`, 定點錄影): the marked start held for the whole take, `seconds` at `fps` (at
+  least 2 pictures, at most 1800: 60 s at 30 fps), with no lead or tail. Only `start` (and `start_world`) is read and
+  checked as any mark is; an end, a target, `orbit_*`, `curve*` or keys left in the ini are neither read nor checked,
+  and a take with no start is refused in words that say to mark one. The first picture is taken as every path's is
+  (the pose given, its read-back waited for, the settle); the pose is not given again after it. Each later picture is
+  the first the game window composes at or after its time (one every 1/fps from the first, a quarter early is on
+  time), so the `.mp4` plays the scene at the speed it went; with `confirm` on, every read-back since the picture
+  before has to be the pose given and at least one has to come within `confirm_wait`. When one is not (the camera was
+  moved) or none comes, the pose is given again and that picture is taken as the first was, the pace counting from it
+  (`recorded.held_again`, said in the result). A cancel, the lock screen and a minimized window stop or pause it as any
+  take; the `.csv` and `failed-*.json` are as before, and the `.json` has `path.kind` `fixed` with `path.fixed`
+  (`from`, `seconds`, `pictures`, `pace`) and `recorded.held_pictures`, `held_again` and `window_seconds`, written only
+  for a fixed take (a line's, an orbit's and a curve's `.json` are as they were). The system menu's 運動控制：路徑
+  switches `path` among the five (radio items; a path a take would refuse now is written and said), and
+  運動控制：記下定點（MSFS 現在的畫面，定點錄影） marks the start from MSFS's view and switches to `fixed`. The framing
+  panel's 路徑 card has the same list, 錄影秒數 (`[motion] seconds`, the one every path and the menu read; written by
+  套用秒數, Enter or leaving the field, 秒 and `s` taken off, refused over 1800 pictures at the ini's `fps`; a batch's
+  job sets its own and never writes the ini), 記為定點（目前 Cam 鏡頭） (the selected camera's place written as
+  `start`, as 寫入為起點 writes it) and 記為定點（MSFS 現在的畫面）. The checklist, the title bar, the result and a
+  failure say 定點 and the seconds (`定點(10 秒)`), never an old target or a curve's missing keys. The map draws the
+  fixed point in purple with its angle across and its seconds, no line to the end and no orbit's circle; the marks a
+  fixed take does not use are faint, 「（未用）」.
 - The framing panel (0.3.13, `motion_framing.hpp`): 取景… beside the selected camera's place, or 運動控制：打開取景微調面板
   in the system menu, opens a window of its own beside the main one for the selected camera, kept in step with it both
   ways (a drag, WASD or a typed number in either). It moves the camera by steps (±0.1 and ±1 m along each axis, ±1° and
@@ -259,7 +286,7 @@ plane and a test cube.
 mount; 0 the selected one), `seconds`, `move` (right, up, forward in metres), `turn` (pitch, yaw, roll in degrees),
 `zoom`, `ease`, `lead`, `tail`, `fps`, `height`, `slate`, `slate_pitch` (the turns measured with; 0 none), `settle`
 (pictures waited after each pose; 0 as measured), `ground`, `confirm` (the checklist before a take), `usercfg`, `path`
-(`mount`, `marks`, `orbit` or `curve`), `start`, `end` (a marked view: SimConnect's position, Pbh and fov on the aircraft),
+(`mount`, `marks`, `orbit`, `curve` or `fixed`), `start`, `end` (a marked view: SimConnect's position, Pbh and fov on the aircraft),
 `start_world`, `end_world` (latitude, longitude, altitude the simulator gave with it), `confirm_pos` (metres, default
 0.01), `confirm_deg` (degrees, default 0.05), `confirm_fov` (radians, default 0.0005), `confirm_wait` (milliseconds
 to wait for a read-back, default 3000) and `confirm_tries` (sends before the take stops, default 8); for an orbit
@@ -274,7 +301,7 @@ default is, and the log says why. `POLARIS_CAM_SETTINGS` still comes first. A ba
 The system menu's 運動控制：執行批次佇列（batch） runs every `batch\queue\<job_id>.ini` under the motion folder
 (`%LOCALAPPDATA%\Polaris Cam\motion`, or `motion` beside `POLARIS_CAM_SETTINGS`), in filename order, with about a
 second between takes and no dialog in between. A job's `[motion]` replaces only the keys it names; the viewer's copy
-of `polaris-cam.ini` is not rewritten. A job can name every key above, `path=orbit` and `path=curve` with theirs, and
+of `polaris-cam.ini` is not rewritten. A job can name every key above, `path=orbit`, `path=curve` and `path=fixed` with theirs, and
 its take is read as 運動控制測試 reads the ini (`src/viewer/motion_settings.hpp`): an unknown `path` is refused, and an
 orbit's or a curve's words, marks and keys are checked the same way. A mark and its `_world` (`start`, `end`,
 `target_mark`) go together: a job that names one does not keep the ini's other. A job that names any of `key1` ...
@@ -413,7 +440,7 @@ verdict, whether the marked view was reproduced, why, and its files (`analysis/R
 `analysis/ONE_CLICK_BATCH_GUIDE.txt`).
 
 Before, during and after a take the window says what it is: the checklist and the result (a failure's too) begin with
-the path (`mount` or `marks` line, `orbit`, `curve(catmull)` or `curve(bezier)`), which way the camera looks (the
+the path (`mount` or `marks` line, `orbit`, `curve(catmull)`, `curve(bezier)` or `fixed`), which way the camera looks (the
 orbit's `frame` / `center` / `fixed`, the curve's `keys` / `target` / `tangent`, both kept from the ini until they are
 changed) and, when the take goes to `target=mark`, that it is the target marked earlier and not one made afresh. The
 title bar says it short while recording (`運動控制 繞圈(frame·舊目標點)：錄影中 120 / 210`; a batch's
@@ -524,8 +551,11 @@ four bytes of the old message): the window never reads half of one and half of t
   local `aircraft_outline.json` that `blender/polaris_cam_topdown_outline.py` writes, else a schematic), the cast from
   `cast.json` (`blender/polaris_cam_cast_export.py`), the cameras with the selected one's angle across, `[motion]`'s
   marks and the path; and the previews' figures, each character drawn where the camera sees it over the preview only,
-  never into what is sent or recorded. `[framing] cast`, `outline`, `figures` and `fov_axis` in the ini. The bridge,
-  the link (version 4), motion control's block and `motion_take.cpp` are unchanged.
+  never into what is sent or recorded. `[framing] cast`, `outline`, `figures` and `fov_axis` in the ini. 定點錄影
+  (`path=fixed`): the marked start held for `seconds`, its first picture settled and the rest taken at the scene's
+  own pace with the camera's read-back checked; 運動控制：路徑 in the system menu, and in the framing panel the path's
+  list, 錄影秒數 and 記為定點. The bridge, the link (version 4) and motion control's block are unchanged; a line's,
+  an orbit's and a curve's takes are as they were.
 - 0.3.14f1: two fixes from the runs of 12/19. A batch started from the menu says its end in a notice of its own, not a
   message box: at 12:32:04 a 重錄 from MIRAI found the heartbeat idle and wrote `batch\start.flag`, but the window took
   it only once OK was pressed at 12:32:14. The notice holds nothing and a run that begins closes it; while a message

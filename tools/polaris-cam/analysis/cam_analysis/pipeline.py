@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .config import load_thresholds
-from .metrics import command_steps, json_number, latency_pictures, pearson, picture_refs, pose_errors, world_offsets
+from .metrics import command_steps, json_number, latency_pictures, path_kind, pearson, picture_refs, pose_errors, world_offsets
 from .report import write_json, write_markdown
 from .take_io import IncompleteTake, TakeError, file_sizes, load_csv, load_json, output_paths, resolve_take
 from .verdict import judge
@@ -96,6 +96,7 @@ def analyze_take(
         "contact_bytes": contact_bytes,
         "polaris_cam": info.get("polaris_cam"),
         "fps": info.get("fps"),
+        "path_kind": path_kind(info),
         **world_offsets(info),
     }
     judged = judge(metrics, thresholds)

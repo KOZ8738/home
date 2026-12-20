@@ -219,7 +219,8 @@ inline bool valid_pose(const double* p) noexcept {
 // pictures, held at its last for tail pictures. A line (kind path_line) goes
 // from `from` to `to`; an orbit (path_orbit) around `orbit`'s target, a curve
 // (path_curve) along `curve`; `from` and `to` then their first and last poses
-// (for the .json).
+// (for the .json). A fixed path (path_fixed) is `from` in every picture
+// (`to` the same), its steps the take's whole length.
 struct Path {
   std::uint32_t lead = 0, steps = 0, tail = 0;
   std::uint32_t ease = ease_in_out;
@@ -235,6 +236,10 @@ inline std::uint32_t path_pictures(const Path& p) noexcept {
 // before the ease, which is applied here). The fov as worked out, not yet the
 // float pose_at gives.
 inline void sample_pose(const Path& p, double progress, double* out) noexcept {
+  if (p.kind == path_fixed) {
+    std::memcpy(out, p.from, sizeof(p.from));
+    return;
+  }
   const double t = ease(progress, p.ease);
   if (p.kind == path_orbit) {
     orbit_pose(p.orbit, t, out);

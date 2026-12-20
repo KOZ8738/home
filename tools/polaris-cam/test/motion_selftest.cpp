@@ -5496,6 +5496,190 @@ void verify_overlay() {
   }
 }
 
+// --- 定點錄影 (path=fixed, 0.3.15): the start held for [motion] seconds -------------------------
+void verify_fixed() {
+  std::printf("-- 定點錄影 (path=fixed)\n");
+  namespace ov = polaris_cam::motion::overlay;
+  using Ini = std::map<std::wstring, std::wstring>;
+  const auto reader = [](const Ini& ini) {
+    return [&ini](const wchar_t* key) -> std::wstring {
+      if (const auto at = ini.find(key); at != ini.end())
+        return at->second;
+      for (const auto& entry : MotionKeyDefaults)
+        if (std::wcscmp(entry.key, key) == 0)
+          return entry.value;
+      return {};
+    };
+  };
+  const auto mark = [](double r, double u, double f, double pitch, double yaw, double fov = 0.8) {
+    const double pose[PoseValues]{r, u, f, pitch, yaw, 0, fov};
+    return mark_ini_text(mark_of_pose(pose));
+  };
+  const std::array<double, 6> mounts[2]{{1, 2, -20, 0, 10, 0.9}, {-5, 3, 0, -10, -30, 0.7}};
+  {
+    std::uint32_t choice = 99;
+    expect(parse_path_choice(L"fixed", choice) && choice == path_choice_fixed && parse_path_choice(L" Fixed ", choice) &&
+               choice == path_choice_fixed && !parse_path_choice(L"fix", choice) && !parse_path_choice(L"fixed-point", choice) &&
+               std::wcscmp(path_choice_word(path_choice_fixed), L"fixed") == 0 && std::strcmp(path_kind_name(path_fixed), "fixed") == 0,
+           "F1 path=fixed is read (case and spaces aside), a typo is not; written back as fixed");
+  }
+  // F2: as polaris-cam.ini or a batch job says it: the start alone.
+  Ini only{{L"path", L"fixed"}, {L"start", mark(3, 2, -12, -4, 25)}, {L"seconds", L"10"}, {L"fps", L"30"}};
+  TakeSettings take;
+  TakeRead read;
+  std::wstring why;
+  bool got = read_take(reader(only), mounts, 2, 0, ReadWords{L"", L""}, take, read, why);
+  say_why(got, why);
+  expect(got && take.kind == path_fixed && read.choice == path_choice_fixed && !take.marks && take.seconds == 10 && take.fps == 30 &&
+             close_to(take.from_data.position[2], -12, 1e-12),
+         "F2 path=fixed needs only the start (no end, target or keys), with seconds and fps");
+  // An end, a target=mark with no target_mark, an orbit's bad numbers and two
+  // curve keys with a hole: none of them is read for a fixed take.
+  Ini left = only;
+  left[L"end"] = mark(-1, 2, 5, 0, -90);
+  left[L"target"] = L"mark";
+  left[L"orbit_sweep"] = L"lots";
+  left[L"curve_look"] = L"target";
+  left[L"key1"] = mark(0, 1, -10, 0, 0);
+  left[L"key3"] = L"garbage";
+  TakeSettings with_left;
+  got = read_take(reader(left), mounts, 2, 0, ReadWords{L"", L""}, with_left, read, why);
+  say_why(got, why);
+  expect(got && with_left.kind == path_fixed && !with_left.marks && with_left.keys_data.empty() && with_left.target_from != target_mark,
+         "F2 an end, target=mark without its mark, a bad orbit_sweep and broken keys left in the ini are not read");
+  Ini no_start{{L"path", L"fixed"}, {L"end", mark(-1, 2, 5, 0, -90)}};
+  got = read_take(reader(no_start), mounts, 2, 0, ReadWords{L"", L""}, with_left, read, why);
+  expect(!got && has(why, L"path=fixed（定點錄影）") && has(why, L"定點（起點 start）還沒有記下") && !has(why, L"終點") &&
+             !has(why, L"目標點") && !has(why, L"曲線"),
+         "F2 no start: refused as 定點錄影's, never as a line's, an orbit's or a curve's");
+  Ini bad_start = only;
+  bad_start[L"start"] = L"1,2,3";
+  got = read_take(reader(bad_start), mounts, 2, 0, ReadWords{L"", L""}, with_left, read, why);
+  expect(!got && has(why, L"定點"), "F2 a start not read (three numbers) is refused the same way");
+  // F3: planned. Every picture the start; no lead, no tail; seconds x fps pictures.
+  {
+    only[L"lead"] = L"2";
+    only[L"tail"] = L"3";
+    got = read_take(reader(only), mounts, 2, 0, ReadWords{L"", L""}, take, read, why);
+    Path path;
+    const bool planned = got && plan_take(take, path, why);
+    say_why(planned, why);
+    bool same = planned && path.kind == path_fixed && path.lead == 0 && path.tail == 0 && path.steps == 300 && path_pictures(path) == 300;
+    double start[PoseValues];
+    pose_of(take.from_data, Convention{}, start);
+    double sampled[PoseValues];
+    sample_pose(path, 0.37, sampled);
+    same = same && std::memcmp(sampled, start, sizeof(sampled)) == 0 && std::memcmp(path.from, start, sizeof(start)) == 0 &&
+           std::memcmp(path.from, path.to, sizeof(path.from)) == 0;
+    start[pose_fov] = static_cast<double>(static_cast<float>(start[pose_fov]));  // as every picture's
+    for (std::uint32_t n = 0; same && n < path_pictures(path); ++n) {
+      double pose[PoseValues];
+      std::uint32_t phase = phase_tail;
+      pose_at(path, n, pose, phase);
+      same = std::memcmp(pose, start, sizeof(pose)) == 0 && phase == phase_move;
+    }
+    expect(same, "F3 10 s at 30 fps: 300 pictures, lead and tail left out, every one the start bit for bit");
+    TakeSettings odd = take;
+    odd.seconds = 0.01;
+    expect(plan_take(odd, path, why) && path.steps == 2 && path.lead == 0 && path.tail == 0, "F3 a very short take is still 2 pictures");
+    odd.seconds = 60;
+    odd.fps = 30;
+    expect(plan_take(odd, path, why) && path_pictures(path) == 1800, "F3 60 s at 30 fps (1800 pictures) is the longest there is");
+    odd.seconds = 60.1;
+    expect(!plan_take(odd, path, why) && has(why, L"定點錄影太長") && has(why, L"60.1 秒"), "F3 longer is refused, in 定點's words");
+    odd = take;
+    const double steep[PoseValues]{3, 2, -12, 95, 25, 0, 0.8};
+    odd.from_data = mark_of(steep, Convention{});
+    expect(!plan_take(odd, path, why) && has(why, L"定點："), "F3 a start beyond what a camera can be (95° down) is refused, said as 定點's");
+    // F4: the .json.
+    plan_take(take, path, why);
+    const std::string json = path_json(path, take);
+    expect(json.find("\"kind\": \"fixed\"") != std::string::npos &&
+               json.find("\"lead\": 0, \"steps\": 300, \"tail\": 0") != std::string::npos &&
+               json.find("\"fixed\": {\"from\": \"start\", \"seconds\": 10.000000, \"pictures\": 300, \"pace\": \"real-time\"}") !=
+                   std::string::npos &&
+               json.find("\"orbit\"") == std::string::npos && json.find("\"curve\"") == std::string::npos,
+           "F4 the .json's path: kind fixed, where it holds, how long, and no orbit or curve");
+  }
+  // F5: the words.
+  {
+    TakeSettings fixed = take;
+    fixed.target_from = target_mark;  // left in the ini by an orbit: not this take's
+    const std::wstring words = take_words(fixed, 2);
+    expect(take_tag(fixed) == L"定點(10 秒)" && !uses_marked_target(fixed) && has(words, L"本次路徑：定點 fixed") && has(words, L"錄 10 秒") &&
+               has(words, L"共 300 張") && !has(words, L"目標點：") && !has(words, L"舊目標點") && !has(words, L"使用已記下的目標點") &&
+               !has(words, L"注意：只記了") && !has(words, L"曲線關鍵點"),
+           "F5 the title says 定點(10 秒); the checklist, result and failure: 定點 and its seconds, never the old target or the curve's keys");
+    fixed.seconds = 2.5;
+    expect(take_tag(fixed) == L"定點(2.5 秒)", "F5 2.5 seconds as 定點(2.5 秒)");
+  }
+  // F6: the framing panel: switching to it, marking it, and its seconds.
+  {
+    const auto a = fixed_switch(L"orbit", true), b = fixed_switch(L"fixed", false), c = fixed_switch(L"nonsense", false);
+    const auto d = mark_switch(mark_start, 0, L"fixed", L"keys", true), e = mark_switch(mark_end, 0, L"fixed", L"keys", true),
+               f = mark_switch(mark_end, 0, L"fixed", L"keys", false), g = mark_switch(mark_target, 0, L"fixed", L"keys", false);
+    expect(a.path == L"fixed" && a.now_fixed && !a.was_fixed && b.path.empty() && b.now_fixed && b.was_fixed && c.path == L"fixed" &&
+               d.path.empty() && d.now_fixed && !d.target_mark && e.path == L"marks" && !e.now_fixed && f.path.empty() && f.now_fixed &&
+               g.path == L"orbit" && g.target_mark && !g.now_fixed,
+           "F6 記為定點 makes the path fixed; a start under path=fixed keeps it; an end with a start, or a target, leaves it as before");
+    MarkReport r;
+    r.which = mark_start;
+    r.from_cam = true;
+    r.cam = 2;
+    const double pose[PoseValues]{3, 2, -12, -4, 25, 0, 0.8};
+    r.data = mark_of_pose(pose);
+    r.to = fixed_switch(L"mount", false);
+    r.seconds = L"10 秒";
+    const std::wstring said = mark_words(r);
+    MarkReport msfs = r;
+    msfs.from_cam = false;
+    msfs.cam = 0;
+    const std::wstring read_from_msfs = mark_words(msfs);
+    expect(has(said, L"已寫入定點（Cam 鏡頭 2 現在的畫面）") && has(said, L"path=fixed") && has(said, L"錄 10 秒") &&
+               has(said, L"這次不會用到") && !has(said, L"終點：") && has(read_from_msfs, L"已記下定點（MSFS 現在的畫面）") &&
+               has(read_from_msfs, L"記完定點後不要再動 MSFS 的鏡頭"),
+           "F6 what is said once it is marked: 定點, its seconds, and that the end, target and keys are not used");
+    double seconds = 0;
+    std::wstring ini, said_why;
+    bool ok = parse_seconds_field(L"10", 30, seconds, ini, said_why) && seconds == 10 && ini == L"10" &&
+              parse_seconds_field(L" 2.5 秒 ", 30, seconds, ini, said_why) && seconds == 2.5 && ini == L"2.5" &&
+              parse_seconds_field(L"7s", 30, seconds, ini, said_why) && ini == L"7" &&
+              parse_seconds_field(L"60", 30, seconds, ini, said_why);
+    ok = ok && !parse_seconds_field(L"0", 30, seconds, ini, said_why) && has(said_why, L"大於 0") &&
+         !parse_seconds_field(L"-3", 30, seconds, ini, said_why) && !parse_seconds_field(L"ten", 30, seconds, ini, said_why) &&
+         !parse_seconds_field(L"", 30, seconds, ini, said_why) && !parse_seconds_field(L"61", 30, seconds, ini, said_why) &&
+         has(said_why, L"最多 60 秒") && parse_seconds_field(L"90", 20, seconds, ini, said_why) &&
+         !parse_seconds_field(L"31", 60, seconds, ini, said_why);
+    expect(ok, "F6 錄影秒數: a number more than 0 (秒 or s after it let be), no more than 1800 pictures at the ini's fps");
+    Ini panel{{L"path", L"fixed"}, {L"start", mark(3, 2, -12, -4, 25)}, {L"seconds", L"12.5"}};
+    const std::wstring summary = marks_summary(reader(panel));
+    Ini unreadable = panel;
+    unreadable[L"seconds"] = L"soon";
+    expect(has(summary, L"定點錄影：停在起點 12.5 秒（path=fixed）") && has(marks_summary(reader(unreadable)), L"seconds 讀不懂"),
+           "F6 the panel's summary: 定點錄影, where it stays and how long");
+  }
+  // F7: the top-down map: the fixed point, nothing to the old end, the old target faint.
+  {
+    Ini map{{L"path", L"fixed"}, {L"start", mark(3, 2, -12, -4, 25)}, {L"end", mark(-1, 2, 5, 0, -90)}, {L"target", L"0,1.5,16"},
+            {L"seconds", L"8"}};
+    const auto preview = ov::path_preview(reader(map), mounts, 2, 0);
+    bool ok = preview.ok && preview.kind == path_fixed && preview.choice == path_choice_fixed && preview.seconds == 8 &&
+              preview.pictures == 240 && !preview.poses.empty() && ov::fixed_words(preview) == L"定點 8 秒";
+    for (const auto& pose : preview.poses)
+      ok = ok && pose == preview.poses.front();
+    ok = ok && close_to(preview.poses.front()[pose_right], 3, 1e-9) && close_to(preview.poses.front()[pose_forward], -12, 1e-9);
+    ok = ok && ov::mark_in_path(path_choice_fixed, mark_start) && !ov::mark_in_path(path_choice_fixed, mark_end) &&
+         !ov::mark_in_path(path_choice_fixed, mark_target) && !ov::mark_in_path(path_choice_fixed, mark_key) &&
+         ov::mark_in_path(path_choice_marks, mark_end) && ov::mark_in_path(path_choice_orbit, mark_target) &&
+         std::wstring(ov::path_words(path_choice_fixed)) == L"定點（fixed）";
+    Ini unmarked = map;
+    unmarked.erase(L"start");
+    const auto waiting = ov::path_preview(reader(unmarked), mounts, 2, 0);
+    ok = ok && !waiting.ok && waiting.choice == path_choice_fixed && has(waiting.why, L"定點");
+    expect(ok, "F7 the map: one place held 8 s (240 pictures), the end and the target not the path's; no start yet: still fixed, said why");
+  }
+}
+
 int verify() {
   failures = 0;
   verify_path();
@@ -5511,6 +5695,7 @@ int verify() {
   verify_level2_round2();
   verify_framing();
   verify_overlay();
+  verify_fixed();
   return failures;
 }
 

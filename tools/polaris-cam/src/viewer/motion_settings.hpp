@@ -25,7 +25,8 @@ namespace polaris_cam::motion {
 // game window has); which path (mount: from a camera's mount by move, turn and
 // zoom; marks: between start and end, the simulator's own camera as it was
 // read when 記下起點 and 記下終點 were chosen, SimConnect's numbers, with where
-// it said they were in the world; orbit; curve); the turns the take measures
+// it said they were in the world; orbit; curve; fixed: the start held for
+// `seconds`, without lead or tail); the turns the take measures
 // with before it records (degrees; 0: not that one); the pictures waited after
 // each pose (0: as measured); the ground's distance below the aircraft's
 // reference point when known (for Blender); whether the checklist is shown
@@ -214,12 +215,13 @@ struct TakeRead {
   unsigned feed = 0;                         // the camera whose mount a line or an orbit from the mount starts on
   std::uint32_t choice = path_choice_mount;  // path=
   std::wstring path;                         // path= as written
-  bool unknown_path = false;                 // refused: path= is none of mount, marks, orbit, curve
+  bool unknown_path = false;                 // refused: path= is none of mount, marks, orbit, curve, fixed
 };
 
 // [motion] into a take's settings, as 運動控制測試 has read it since 0.3.12:
 // the numbers, the line from the mount (move, turn, zoom), and the path,
-// mount, marks, orbit or curve, with the marks each needs. value(key) gives a
+// mount, marks, orbit, curve or fixed (0.3.15: the start alone, held for
+// `seconds`), with the marks each needs. value(key) gives a
 // key's text (its default when the key is not there; empty for a curve's key
 // that is not there). mounts: the window's cameras' mounts (right, up,
 // forward, pitch, yaw, fov), `feeds` of them; `selected`: the camera picked in
@@ -310,7 +312,7 @@ bool read_take(const Value& value, const std::array<double, 6>* mounts, unsigned
   read.path = value(L"path");
   if (!parse_path_choice(read.path, read.choice)) {
     read.unknown_path = true;
-    return unread(L"path=" + read.path + L"（可以用 mount、marks、orbit、curve）");
+    return unread(L"path=" + read.path + L"（可以用 mount、marks、orbit、curve、fixed）");
   }
   take.zoom = zoom;
   if (read.choice == path_choice_orbit) {
@@ -389,6 +391,16 @@ bool read_take(const Value& value, const std::array<double, 6>* mounts, unsigned
       why =
           L"[motion] curve_look=target、target=mark，但目標點還沒有記下（或讀不懂）。\n"
           L"在 MSFS 把鏡頭移到要盯住的地方，選「運動控制：記下目標點」；或把 target 改成三個數字、ahead:公尺。";
+      return false;
+    }
+  } else if (read.choice == path_choice_fixed) {
+    // 定點錄影: the start alone. An end, a target or curve keys the ini still
+    // has are neither read nor needed (nor said: they are not this take's).
+    take.kind = path_fixed;
+    if (!read_mark(value, L"start", take.from_data, take.from_world, take.from_world_ok)) {
+      why =
+          L"[motion] path=fixed（定點錄影），但定點（起點 start）還沒有記下（或讀不懂）。\n"
+          L"在 MSFS 把鏡頭擺好，選「運動控制：記下定點（MSFS 現在的畫面）」；或在取景微調面板按「記為定點」。";
       return false;
     }
   } else if (read.choice == path_choice_marks) {

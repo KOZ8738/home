@@ -81,6 +81,7 @@ output_dir=E:\PolarisCamMotion
 - `metrics.flow_command_correlation`：光流中位大小與指令步進的 Pearson 相關係數
 - `metrics.start_occluded`：起點是否被遮擋
 - `metrics.start_occlusion`：前段單色比例、亮度標準差、卡住張數、原因；`occluded_frames` 是從第 1 張算起仍像卡住的張數；`first_clear_picture` 是第一張已脫離的張號（1 起）。`stuck_after_move` 是只看畫面的「卡住」訊號；`readback_follows` 是 CSV 讀回能否證實鏡頭在卡住段照指令移動（沒有卡住段時為 `null`），`readback_check` 是其數字（`commanded_m`、`readback_m`、`max_position_m`、`max_angle_deg`）；`break_out` 與 `break_out_gain_ratio` 是畫面是否在移動中突然脫出、每單位指令光流變成幾倍；`low_texture` 為 `true` 表示卡住由讀回解釋為低紋理畫面、不算遮擋（這時 `stuck_run`、`first_clear_*` 只是光流訊號的原始值）
+- `metrics.path_kind`：take JSON 的 `path.kind`（`line`、`orbit`、`curve`，0.3.15 起還有定點錄影的 `fixed`；沒寫時當 `line`）。`metrics.start_occlusion.fixed` 是同一件事
 - `metrics.start_world_off_m`、`metrics.end_world_off_m`、`metrics.max_world_off_m`：take JSON `marks.start_world_off_m`／`end_world_off_m`（錄影時 MSFS 回報的鏡頭世界位置與記下取景時相差幾公尺）與兩者較大者；take 沒有記下的取景或 Viewer 量不到時為 `null`
 - `contact`、`report_json`、`report_md`：輸出路徑
 
@@ -100,6 +101,8 @@ output_dir=E:\PolarisCamMotion
 - 飛機機位與取景偏移（`[motion] world_off_warn_m`／`world_off_fail_m`）：超過 2 m → WARN；超過 20 m → FAIL（「飛機機位與當初取景偏移 X.X 公尺，可能在不同停機坪或航向，不要拿這段合成」）。門檻設 0 或負數關掉該級；欄位是 `null` 時不判
 
 起點在艙內、前段只是 lead 靜止時，畫面應有紋理，不會單靠「不動」判遮擋。
+
+定點錄影（`path=fixed`，Viewer 0.3.15）的鏡頭本來就不動，所以：不判重複畫格（照樣算出 `duplicate_frame_count`）、不判光流與指令相關（不會因「算不出來」WARN；報告寫「不適用（定點錄影）」）、不會有「開始移動後卡住」；整段大片單色最多 WARN（「定點畫面大片單色……請看縮圖確認不是卡在機身或牆裡」），不會判成起點遮擋 FAIL。位置、角度、讀回、延遲、畫格數、全黑／全白、編碼、畫格生成照常判。
 
 ## MIRAI 怎麼讀
 

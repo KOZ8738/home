@@ -34,6 +34,11 @@
 //
 // The simulator's time runs on while a pose settles: what moves by itself in
 // the scene (clouds, traffic, people) moves faster in the .mp4 than it did.
+// Not in a fixed take's (path=fixed, 定點錄影, 0.3.15): its camera never moves,
+// so only its first picture is given and settled; the rest are taken with
+// the camera held there, one at each 1 / fps of the game window's own time,
+// each checked against a read-back of the camera (Work::hold), and the .mp4
+// plays the scene at the speed it went.
 #pragma once
 #include <windows.h>
 #include <atomic>

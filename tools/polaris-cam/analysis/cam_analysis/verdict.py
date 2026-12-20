@@ -16,6 +16,9 @@ def judge(metrics: dict, thresholds: dict) -> dict:
 
     level = "PASS"
     reasons = []
+    # 定點錄影 (path=fixed): the camera does not move by design. Pictures alike
+    # one after another and no optical flow are what it should give.
+    fixed = metrics.get("path_kind") == "fixed"
 
     def add(new_level: str | None, text: str):
         nonlocal level
@@ -77,22 +80,28 @@ def judge(metrics: dict, thresholds: dict) -> dict:
             "畫格生成為開（%s）" % (fg.get("setting") or "on"))
 
     dups = metrics.get("duplicate_frame_count") or 0
-    add(grade_high(dups, frames["duplicate_warn"], frames["duplicate_fail"]),
-        "重複畫格 %s 張" % dups)
+    if not fixed:
+        add(grade_high(dups, frames["duplicate_warn"], frames["duplicate_fail"]),
+            "重複畫格 %s 張" % dups)
 
     bw = (metrics.get("black_frame_count") or 0) + (metrics.get("white_frame_count") or 0)
     if bw >= frames["black_white_fail"]:
         add("FAIL", "全黑／全白畫格 %s 張" % bw)
 
     corr = metrics.get("flow_command_correlation")
-    if corr is None:
+    if fixed:
+        pass  # nothing commanded to move: no correlation to have
+    elif corr is None:
         add("WARN", "光流與指令相關係數算不出來")
     else:
         add(grade_low(corr, flow["corr_warn"], flow["corr_fail"]),
             "光流與指令相關係數 %.3f" % corr)
 
     occ = metrics.get("start_occlusion") or {}
-    if occ.get("occluded"):
+    if occ.get("occluded") and (fixed or occ.get("fixed")):
+        # A flat fixed view may be the shot itself: a look at the contact sheet, never a FAIL.
+        add("WARN", occ.get("reason") or "定點畫面大片單色，請看縮圖確認")
+    elif occ.get("occluded"):
         frac = 0.0
         total = mp4_n or json_n or 0
         if total:

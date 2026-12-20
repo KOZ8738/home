@@ -829,31 +829,53 @@ std::vector<MapMark> map_marks(const Value& value) {
 // The path [motion] says, as a take would move along it: read_take and
 // plan_take, then sample_pose at `samples` + 1 even steps of its progress.
 // Not `ok` when a take would refuse it (`why` says why, in the take's words).
+// A fixed path (定點錄影) has every pose its start's: the map draws the point
+// and the view it holds, not a line, and says how long it is held.
 struct PathPreview {
   bool ok = false;
   std::uint32_t kind = path_line;
   std::uint32_t choice = path_choice_mount;
   std::vector<std::array<double, PoseValues>> poses;
   std::wstring why;
+  double seconds = 0;       // [motion] seconds
+  std::uint32_t pictures = 0;  // the take's, lead and tail with them
 };
 inline const wchar_t* path_words(std::uint32_t choice) noexcept {
   return choice == path_choice_orbit   ? L"繞圈（orbit）"
          : choice == path_choice_curve ? L"曲線（curve）"
          : choice == path_choice_marks ? L"直線：起點→終點（marks）"
+         : choice == path_choice_fixed ? L"定點（fixed）"
                                        : L"直線：從 Cam 鏡頭（mount）";
+}
+// Whether the path [motion] says uses a mark: a fixed path only its start
+// (an end, a target or curve keys left in the ini are drawn faint, as not
+// this take's). Every other path: all of them, drawn as they are.
+inline bool mark_in_path(std::uint32_t choice, unsigned which) noexcept {
+  return choice != path_choice_fixed || which == mark_start;
+}
+// A fixed path's label on the map: 定點 10 秒.
+inline std::wstring fixed_words(const PathPreview& p) {
+  wchar_t text[64];
+  std::swprintf(text, 64, L"定點 %g 秒", p.seconds);
+  return text;
 }
 template <typename Value>
 PathPreview path_preview(const Value& value, const std::array<double, 6>* mounts, unsigned feeds, unsigned selected, unsigned samples = 120) {
   PathPreview preview;
   TakeSettings take;
   TakeRead read;
+  // The path= chosen, even when no take can be made of it yet (a fixed one
+  // without its start: the end and the target are still not its).
+  parse_path_choice(value(L"path"), preview.choice);
   if (!read_take(value, mounts, feeds, selected, ReadWords{L"[motion] 讀不懂 ", L""}, take, read, preview.why))
     return preview;
   preview.choice = read.choice;
+  preview.seconds = take.seconds;
   Path path;
   if (!plan_take(take, path, preview.why))
     return preview;
   preview.kind = path.kind;
+  preview.pictures = path_pictures(path);
   samples = std::max(1u, samples);
   for (unsigned i = 0; i <= samples; ++i) {
     std::array<double, PoseValues> pose{};

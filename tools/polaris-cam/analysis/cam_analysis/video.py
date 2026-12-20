@@ -160,13 +160,21 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
       jumping ``break_out_gain_ratio`` times or more as the camera leaves a
       wall. Without such a readback (none, stuck, or off the command) the
       stuck start counts, as before.
+
+    A fixed take (定點錄影, path=fixed) never moves: there is no stuck start
+    to see, and a flat picture may be the whole take (sky, a hangar wall
+    the shot is meant to hold). It is said as the fixed view's (``fixed``:
+    True), for the verdict to grade as a warning to look at the contact
+    sheet, never as a start that failed to clear.
     """
-    from .metrics import first_move_frame, latency_pictures, readback_follows
+    from .metrics import first_move_frame, is_fixed, latency_pictures, readback_follows
 
     cfg = thresholds["start"]
+    fixed = is_fixed(info)
     window = min(int(cfg["window_frames"]), len(video["luma_std"]))
     empty = {
         "occluded": False,
+        "fixed": fixed,
         "reason": "沒有畫面可看起點",
         "window_frames": 0,
         "mono_fraction": None,
@@ -264,7 +272,7 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
         )
         broke_out = gain_ratio is not None and gain_ratio >= float(cfg.get("break_out_gain_ratio", 5.0))
         low_texture = bool(check["follows"]) and not broke_out
-    stuck_counts = stuck_start and not low_texture
+    stuck_counts = stuck_start and not low_texture and not fixed
 
     opening = 0
     for i in range(len(video["luma_std"])):
@@ -283,7 +291,12 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
 
     occluded = bool(flat or stuck_counts)
     reasons = []
-    if flat:
+    if flat and fixed:
+        reasons.append(
+            "定點畫面大片單色（中位單色比例 %.2f，亮度標準差 %.1f）；定點錄影的鏡頭本來就不動，"
+            "請看縮圖確認不是卡在機身或牆裡" % (mono, std)
+        )
+    elif flat:
         reasons.append(
             "前段大片單色（中位單色比例 %.2f，亮度標準差 %.1f）" % (mono, std)
         )
@@ -295,7 +308,7 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
             )
         else:
             reasons.append("鏡頭開始移動後畫面幾乎不動（連續 %d 張）" % start_run)
-    if occluded and opening:
+    if occluded and opening and not fixed:
         reasons.append("約前 %d 張仍像卡在起點" % opening)
     if low_texture:
         reasons.append(
@@ -306,7 +319,8 @@ def start_occlusion(video: dict, rows: list[dict], info: dict, thresholds: dict)
     first_clear_picture = None if first_clear is None else first_clear + 1
     return {
         "occluded": occluded,
-        "reason": "；".join(reasons) if reasons else "起點畫面有內容且有移動",
+        "fixed": fixed,
+        "reason": "；".join(reasons) if reasons else ("定點畫面有內容" if fixed else "起點畫面有內容且有移動"),
         "window_frames": window,
         "mono_fraction": mono,
         "luma_std": std,

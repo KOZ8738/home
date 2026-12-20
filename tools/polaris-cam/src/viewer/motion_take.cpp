@@ -105,6 +105,10 @@ struct Row {
   double still = -1;             // this picture's difference from the one before it
   std::int64_t set_us = 0, picture_us = 0;
   bool confirmed = false;  // the simulator's camera, read back, had the pose
+  // A fixed take's picture after the first, taken with the camera held where
+  // it was given (MotionTake::Work::hold): `waited` then counts the pictures
+  // since the one before, and `still` is the scene's own change between them.
+  bool held = false;
   bool aircraft_ok = false, world_ok = false;
   Aircraft aircraft{};
   CameraData world{};
@@ -182,6 +186,17 @@ struct MotionTake::Work {
   CameraData view_read{};
 
   std::vector<Row> rows;
+  // A fixed take (path_fixed): the pictures after the first, held. `held_from`
+  // is the picture the pace counts from (the first, or one taken again after
+  // the camera was moved) and when it was composed; `held_last` the picture
+  // before, its look and the read-backs counted when it was taken.
+  struct Held {
+    std::uint32_t from_n = 0;
+    std::int64_t from_us = 0, last_us = 0;
+    std::uint64_t reads = 0;
+    Look last;
+    unsigned again = 0;  // pictures taken again (sent and settled) after the camera was found moved
+  } held;
   struct Encoded {
     std::vector<unsigned char> data;
     bool key = false;
@@ -956,6 +971,74 @@ struct MotionTake::Work {
     grab_retries = 0;
   }
 
+  // A fixed take's picture `n` after the first. The camera is not given its
+  // pose again: it has not moved, and a pose given again would cost settle
+  // pictures each, while the scene's own time (clouds, lights, people) ran on
+  // and came out many times too fast in the .mp4. So the picture is the
+  // first the game window composed at or after n / fps from held.from_us (a
+  // quarter of a picture early is on time: the window's pictures come with
+  // some jitter): the .mp4 then plays the scene at the speed it went, as long
+  // as the window draws at least fps pictures a second. follow() looks at
+  // the session for it, as for every picture (a cancel, the bridge gone, the
+  // camera lost to a menu or an add-on, the window hidden). With confirm on,
+  // every read-back of the camera since the picture before still has to say
+  // the pose given, and one of them has to have come (within confirm_wait
+  // of the picture). False: the camera was moved by something else, or was
+  // not read back; the picture is then taken again as the first was (given,
+  // settled, still), and the pace counts from it.
+  bool hold(std::uint32_t n, Row& row, Look& look, std::vector<unsigned char>& pixels, unsigned& count) {
+    if (!(held.from_us > 0) || n <= held.from_n)
+      return false;
+    const double period_us = 1e6 / settings.fps;
+    const std::int64_t due = held.from_us + static_cast<std::int64_t>(std::llround((n - held.from_n - 0.25) * period_us));
+    const std::int64_t wait_us = static_cast<std::int64_t>(settings.confirm_wait_ms) * 1000;
+    const std::uint32_t at = step;
+    std::uint64_t checked = held.reads;
+    bool read_since = false, have = false;
+    std::int64_t taken_us = 0;
+    count = 0;
+    for (;;) {
+      follow();
+      if (step != at)
+        return false;
+      // Every read-back since the picture before: the pose given, or the camera was moved.
+      const Readback& r = status.on_aircraft;
+      if (r.count > checked) {
+        checked = r.count;
+        if (r.step == step) {
+          if (!same_camera(sent, r.data, convention, settings.confirm_match))
+            return false;
+          read_since = true;
+        }
+      }
+      if (!have) {
+        CapturedPicture p;
+        if (!picture(p)) {
+          nap();
+          continue;
+        }
+        ++count;
+        if (p.time_us < due)
+          continue;
+        see(p, look, &pixels);
+        row.picture_us = p.time_us;
+        have = true;
+        taken_us = qpc_us();
+      } else {
+        // Waiting for the read-back, the picture already copied: the next ones
+        // stay in the capture's pool (five) for the pictures after this one.
+        nap();
+      }
+      if (have && (read_since || !confirm)) {
+        row.confirmed = read_since;
+        row.still = difference(look, held.last);
+        return true;
+      }
+      if (have && qpc_us() - taken_us > wait_us)
+        return false;
+    }
+  }
+
   void collect_encoded(std::vector<remote::EncodedFrame>& out) {
     for (auto& frame : out) {
       const auto found = by_time.find(frame.time_ms);
@@ -977,6 +1060,9 @@ struct MotionTake::Work {
     record_total = pictures;
     stage = L"record";
     refuse_if_addons();
+    // A fixed take: its first picture as every take's, the rest held (hold()).
+    const bool fixed = path.kind == path_fixed;
+    held = {};
     for (std::uint32_t n = 0; n < pictures; ++n) {
       record_n = n + 1;
       stage = wformat(L"record %u/%u", n + 1, pictures);
@@ -990,6 +1076,13 @@ struct MotionTake::Work {
       Look look;
       unsigned count = 0;
       bool accepted = false;
+      if (fixed && n > 0) {
+        accepted = row.held = hold(n, row, look, pixels, count);
+        if (!accepted) {
+          ++held.again;
+          take.say(wformat(L"運動控制：第 %u 張前 MSFS 的鏡頭被動過（或沒有讀回），送回定點重新等靜止", n + 1));
+        }
+      }
       for (; !accepted; ++grab) {
         if (grab > GrabRetries)
           throw Stop{wformat(
@@ -1057,11 +1150,22 @@ struct MotionTake::Work {
         first_look = look;
       if (n + 1 == pictures)
         last_look = look;
+      if (fixed) {
+        // The pace counts from a picture taken as the first was.
+        if (!row.held) {
+          held.from_n = n;
+          held.from_us = row.picture_us;
+        }
+        held.last_us = row.picture_us;
+        held.last = look;
+        held.reads = status.on_aircraft.count;
+      }
       row.step = step;
       row.retries = grab_retries;
       row.waited = count;
       row.set_us = given.set_us;
-      row.confirmed = given.confirmed;
+      if (!row.held)
+        row.confirmed = given.confirmed;
       row.sim_frames = status.frames > given.set_frames ? status.frames - given.set_frames : 0;
       row.aircraft = status.aircraft;
       row.aircraft_ok = status.aircraft_samples != 0 && plausible(status.aircraft);
@@ -1360,7 +1464,7 @@ std::wstring MotionTake::Work::write_files() {
       "deg,"
       "rb_fov_rad\n";
   std::vector<double> stills;
-  unsigned unconfirmed = 0, retried = 0, waited_most = 0;
+  unsigned unconfirmed = 0, retried = 0, waited_most = 0, held_n = 0;
   for (std::size_t n = 0; n < count; ++n) {
     const Row& row = rows[encoded[n].row];
     const LevelCamera& c = lines[n].given;
@@ -1378,13 +1482,23 @@ std::wstring MotionTake::Work::write_files() {
     } else {
       csv += ",,,,,,,\n";
     }
-    if (row.still >= 0)
+    // A held picture's still is the scene's own change since the picture
+    // before, not how still a pose had become: not counted with them.
+    if (row.still >= 0 && !row.held)
       stills.push_back(row.still);
     unconfirmed += row.confirmed ? 0 : 1;
     retried += row.retries ? 1 : 0;
-    waited_most = std::max(waited_most, row.waited);
+    if (!row.held)
+      waited_most = std::max(waited_most, row.waited);
+    held_n += row.held ? 1 : 0;
   }
   const double still_median = median(stills), still_most_seen = stills.empty() ? 0 : *std::max_element(stills.begin(), stills.end());
+  // A fixed take: how long its pictures took in the game window's own time,
+  // first to last and one more picture (the .mp4's length when it plays at
+  // the speed the scene went).
+  const bool fixed = path.kind == path_fixed;
+  const double window_seconds =
+      fixed && count > 1 ? (rows[encoded[count - 1].row].picture_us - rows[encoded[0].row].picture_us) / 1e6 + 1.0 / settings.fps : 0;
 
   // The take, for Blender and for a report.
   const double ratio = frames_counted && simulator_fps > 1 ? captured_fps / simulator_fps : 0;
@@ -1435,8 +1549,10 @@ std::wstring MotionTake::Work::write_files() {
   json += format(
       "  \"recorded\": {\"still_median\": %.4f, \"still_most\": %.4f, \"waited_pictures_most\": %u, \"unconfirmed\": %u, \"given_again\": "
       "%u, "
-      "\"encoder_failures\": %llu},\n",
-      still_median, still_most_seen, waited_most, unconfirmed, retried, static_cast<unsigned long long>(encode_failures));
+      "\"encoder_failures\": %llu%s},\n",
+      still_median, still_most_seen, waited_most, unconfirmed, retried, static_cast<unsigned long long>(encode_failures),
+      fixed ? format(", \"held_pictures\": %u, \"held_again\": %u, \"window_seconds\": %.4f", held_n, held.again, window_seconds).c_str()
+            : "");
   json += format(
       "  \"fov\": {\"axis\": \"%s\", \"note\": \"the angle MSFS's fov (radians, per line) spans across view; unknown: not measured\"},\n",
       fov_axis_name(fov_axis));
@@ -1460,13 +1576,13 @@ std::wstring MotionTake::Work::write_files() {
   // orbit's start and target.
   const bool orbit_marked = settings.kind == path_orbit && (settings.orbit_from_mark || settings.target_from == target_mark);
   const bool curve_marked = settings.kind == path_curve && !settings.keys_data.empty();
-  if (settings.marks || orbit_marked || curve_marked) {
+  if (settings.marks || orbit_marked || curve_marked || fixed) {
     const auto reproduced_json = [](const Reproduced& r) {
       return r.tried ? format("{\"measured\": %s, \"same\": %s, \"difference\": %.3f, \"shift_px\": [%.2f, %.2f], \"match\": [%.3f, %.3f]}",
                               truth(r.measured), truth(r.ok), r.difference, r.dx, r.dy, r.qx, r.qy)
                      : std::string("null");
     };
-    const bool from_marked = settings.marks || (settings.kind == path_orbit && settings.orbit_from_mark);
+    const bool from_marked = settings.marks || (settings.kind == path_orbit && settings.orbit_from_mark) || fixed;
     const CameraData& from_camera = curve_marked ? settings.keys_data.front() : settings.from_data;
     const CameraData& to_camera = curve_marked ? settings.keys_data.back() : settings.to_data;
     json += format(
@@ -1625,6 +1741,30 @@ std::wstring MotionTake::Work::write_files() {
                   ? L"取景重現：這段繞圈的第一張不是記下的取景（盯住方式 center 會先把目標轉到正中央），不比對。\n"
                   : L"取景重現：這段繞圈從 Cam 鏡頭的位置出發，沒有記下的取景可比，不比對。\n";
     }
+  } else if (fixed) {
+    // 定點錄影: every picture is the marked start, held against the view the
+    // user had before the take as an orbit's start is.
+    text += wformat(L"路徑：定點（記下的定點，path=fixed），鏡頭停著不動，錄 %zu 張（%.2f 秒）。\n", count,
+                    count / static_cast<double>(settings.fps));
+    const Reproduced& r = same_start;
+    const bool at_start = view_before == view_at_start;
+    if (at_start && r.tried && r.ok)
+      text += wformat(L"取景重現：錄影前 MSFS 的畫面還停在定點的取景上，Cam 錄的第一張和它一致（差 %.1f、%.1f px）。\n", r.dx, r.dy);
+    else if (at_start && r.tried)
+      text += wformat(
+          L"注意：錄影前 MSFS 的畫面還停在定點的取景上，但 Cam 錄的第一張和它不一樣（%ls）。取景沒有重現，這份先不要拿去合成，把 .json "
+          L"傳回來看。\n",
+          r.measured ? wformat(L"差 %.1f、%.1f px，相似度 %.2f、%.2f", r.dx, r.dy, r.qx, r.qy).c_str() : L"兩張對不起來");
+    else if (r.tried && r.ok)
+      text += wformat(L"取景重現：錄影前 MSFS 的畫面和 Cam 錄的第一張一致（差 %.1f、%.1f px）；讀不到錄影前的鏡頭位置，只比了畫面。\n", r.dx,
+                      r.dy);
+    else
+      text += view_before == view_elsewhere
+                  ? L"取景重現：沒有驗（錄影前 MSFS 的畫面不在定點的取景上）。記下定點後不要動鏡頭、直接開始錄，Cam 就會比對。\n"
+                  : L"取景重現：沒有驗到（讀不到錄影前的鏡頭位置，畫面也對不上定點）。記下定點後不要動鏡頭、直接開始錄，再看一次。\n";
+    if (world_start >= 0)
+      text += wformat(L"MSFS 回報的鏡頭位置（世界座標）和記下時比：定點差 %.1f cm%ls。\n", world_start * 100,
+                      world_start > 0.05 ? L"。注意：差超過 5 cm，飛機在記下之後動過，或取景沒有重現" : L"");
   } else if (path.kind == path_curve) {
     // A curve that looks at the target or along its way: its first and last
     // pictures are not the keys' views.
@@ -1645,12 +1785,34 @@ std::wstring MotionTake::Work::write_files() {
       text += wformat(L"畫面到第 %u 張之後才完全不再變（DLSS／TAA 的累積）。", still_most);
     else
       text += L"畫面一直在變，量不出什麼時候靜止（雲、動畫，或底片顆粒）。";
-    text += wformat(
-        L"\n每個位置至少等 %u 張，並確認連續幾張畫面已靜止才擷取%ls；不靜止會延長或重抓，始終不靜止則中止。影片第 N 張和記錄檔第 N "
-        L"行是同一個位置。\n",
-        settle, settings.settle ? L"（[motion] settle 指定下限）" : L"");
+    if (!fixed)
+      text += wformat(
+          L"\n每個位置至少等 %u 張，並確認連續幾張畫面已靜止才擷取%ls；不靜止會延長或重抓，始終不靜止則中止。影片第 N 張和記錄檔第 N "
+          L"行是同一個位置。\n",
+          settle, settings.settle ? L"（[motion] settle 指定下限）" : L"");
+    else
+      text += L"\n";
+  } else if (fixed) {
+    text += L"延遲：沒有量（拍板都關了）。\n";
   } else {
     text += wformat(L"延遲：沒有量（拍板都關了）。每個位置至少等 %u 張，並確認畫面靜止才擷取。\n", settle);
+  }
+  if (fixed) {
+    // The first picture as every take's; the rest in the game window's own time.
+    text += wformat(
+        L"定點：第 1 張至少等 %u 張並確認畫面靜止才擷取%ls；之後鏡頭不動、不再送位置，照每秒 %u 張的時間直接取 MSFS 畫的下一張"
+        L"（雲、燈光照實際速度動），每一張都確認讀回的鏡頭還在定點。影片第 N 張和記錄檔第 N 行是同一個位置。\n",
+        settle, settings.settle ? L"（[motion] settle 指定下限）" : L"", settings.fps);
+    const double video_seconds = count / static_cast<double>(settings.fps);
+    if (window_seconds > 0) {
+      const double speed = window_seconds / video_seconds;
+      text += wformat(L"定點的節奏：%zu 張是 MSFS 畫面上的 %.2f 秒，影片 %.2f 秒，%ls。\n", count, window_seconds, video_seconds,
+                      speed <= 1.1 ? L"和實際時間一樣快"
+                                   : wformat(L"播放時是實際的 %.2f 倍速（MSFS 每秒畫不到 %u 張，或擷取跟不上）", speed, settings.fps).c_str());
+    }
+    if (held.again)
+      text += wformat(
+          L"注意：錄影中有 %u 次發現 MSFS 的鏡頭被動過（或讀回中斷），已送回定點、等靜止後再錄；那幾處的時間會跳一下。\n", held.again);
   }
   if (confirm)
     text += unconfirmed || retried ? wformat(L"讀回確認：%u 張沒有確認到位、%u 張重送過。\n", unconfirmed, retried)

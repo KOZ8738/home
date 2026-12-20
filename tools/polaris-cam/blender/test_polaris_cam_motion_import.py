@@ -262,6 +262,58 @@ class Ground(unittest.TestCase):
         self.assertGreaterEqual(M.GROUND_SIZE / 2, 100.0)
 
 
+class FixedTake(unittest.TestCase):
+    """定點錄影 (path=fixed, Polaris Cam 0.3.15): the .json says path.kind "fixed" and
+    every .csv line is the one pose. The importer keys every line as it is and reads
+    nothing of the path, so the camera stands still for the take's length."""
+
+    ROW = "%d,move,1.25,-18,2.5,-15,-3,0,0.85\n"
+
+    def _write(self, folder, frames=24, fps=12):
+        import json
+
+        info = {
+            "format": "polaris-cam-motion",
+            "csv": "take-fixed.csv",
+            "mp4": "take-fixed.mp4",
+            "fps": fps,
+            "width": 1920,
+            "height": 1080,
+            "view": {"width": 2560, "height": 1440, "crop": [320, 180, 1920, 1080]},
+            "fov": {"axis": "vertical"},
+            "path": {"lead": 0, "steps": frames, "tail": 0, "kind": "fixed",
+                     "fixed": {"from": "start", "seconds": frames / fps, "pictures": frames, "pace": "real-time"}},
+        }
+        with open(os.path.join(folder, "take-fixed.json"), "w", encoding="utf-8") as f:
+            json.dump(info, f)
+        with open(os.path.join(folder, "take-fixed.csv"), "w", encoding="utf-8", newline="") as f:
+            f.write("frame,phase,x_m,y_m,z_m,heading_deg,pitch_deg,bank_deg,fov_rad\n")
+            for n in range(frames):
+                f.write(self.ROW % n)
+        return os.path.join(folder, "take-fixed.json")
+
+    def test_read_as_any_take(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            take = M.Take(self._write(folder))
+        self.assertEqual((take.fps, take.width, take.height, len(take.rows)), (12, 1920, 1080, 24))
+        self.assertEqual([int(r["frame"]) for r in take.rows], list(range(24)))
+        poses = {tuple(r[k] for k in ("x_m", "y_m", "z_m", "heading_deg", "pitch_deg", "bank_deg", "fov_rad")) for r in take.rows}
+        self.assertEqual(len(poses), 1)  # one place, one look, one lens: keyed alike on every frame
+        self.assertEqual({r["phase"] for r in take.rows}, {"move"})  # one marker on the timeline
+        # One fov, so one lens for the whole take (not keyed): the .mp4's width at 0.85 rad up and down.
+        lens = M.lens_mm(0.85, "vertical", take)
+        self.assertAlmostEqual(lens, 18.0 / (M.math.tan(0.425) * 2560 / 1440 * 1920 / 2560), places=9)
+
+    def test_the_path_is_not_read(self):
+        import inspect
+
+        # Whatever kind the take's path is, the camera is its lines: no branch on it.
+        self.assertNotIn('"path"', inspect.getsource(M.import_take))
+        self.assertNotIn('"kind"', inspect.getsource(M.import_take))
+
+
 class CommandLine(unittest.TestCase):
     def test_defaults(self):
         a = M.parse_arguments(["take.json"])

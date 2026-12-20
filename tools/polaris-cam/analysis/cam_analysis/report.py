@@ -24,6 +24,7 @@ def write_markdown(path: Path, payload: dict) -> None:
     occ = m.get("start_occlusion") or {}
     fg = m.get("frame_generation") or {}
     counts = m.get("frame_count") or {}
+    fixed = m.get("path_kind") == "fixed"
     lines = [
         "# %s 分析報告" % payload["take"],
         "",
@@ -50,7 +51,8 @@ def write_markdown(path: Path, payload: dict) -> None:
         "- 重複畫格數：%s" % m.get("duplicate_frame_count"),
         "- 全黑畫格數：%s" % m.get("black_frame_count"),
         "- 全白畫格數：%s" % m.get("white_frame_count"),
-        "- 畫面移動與指令一致性（相關係數）：%s" % _fmt(m.get("flow_command_correlation"), 3),
+        "- 畫面移動與指令一致性（相關係數）：%s"
+        % ("不適用（定點錄影）" if fixed else _fmt(m.get("flow_command_correlation"), 3)),
         "- 起點是否被遮擋：%s%s" % (
             "是" if occ.get("occluded") else "否",
             "（%s）" % occ.get("reason") if occ.get("reason") else "",
@@ -64,4 +66,7 @@ def write_markdown(path: Path, payload: dict) -> None:
         payload["summary"],
         "",
     ]
+    if fixed:
+        # 定點錄影: said first, with why two of the lines below are not graded.
+        lines.insert(2, "- 路徑：定點錄影（fixed，鏡頭停在定點不動；重複畫格與光流不判）")
     path.write_text("\n".join(lines), encoding="utf-8")

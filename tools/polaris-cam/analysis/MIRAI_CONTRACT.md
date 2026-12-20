@@ -75,12 +75,14 @@ move=0,0,3
 
 Polaris Cam 0.3.12 起另可寫繞圈（`path=orbit`）與曲線（`path=curve`）的鍵，Viewer 讀法與單次錄影相同：
 
-- `path`：`mount`、`marks`、`orbit`、`curve`（小寫；其他值直接拒絕，不會當成 `mount`）。
+- `path`：`mount`、`marks`、`orbit`、`curve`、`fixed`（小寫；其他值直接拒絕，不會當成 `mount`；`fixed` 是 0.3.15 起）。
 - 繞圈：`target`（`r,u,f` 三個數字、各在 ±200 公尺內；`mark`；或 `ahead:<大於 0 的公尺>`）、`target_mark`、`target_mark_world`、`orbit_from`（`start`／`mount`）、`orbit_sweep`（-360～360、不可為 0）、`orbit_rise`（±400）、`orbit_widen`（±600）、`orbit_look`（`frame`／`center`／`fixed`）、`orbit_roll`（`keep` 或 -180～180）。
 - 曲線：`curve`（`catmull`／`bezier`）、`curve_look`（`keys`／`target`／`tangent`）、`key1`～`key16`、`key1_world`～`key16_world`。
 - 記下的點（`start`、`end`、`target_mark`、`key1`～`key16`）是 7 個 ASCII 數字（位置 3、Pbh 3、fov 1），`*_world` 是 3 個（緯度、經度、高度）。`start`、`end`、`target_mark` 和它們的 `_world` 可留空；`keyN`／`keyN_world` 不可留空（`submit` 與 `decide --override` 都會拒絕）——不想改曲線就整個不寫。`*_world` 要和它的點一起寫。Viewer 端一個點和它的 `_world` 是一組：只寫其中一個，另一個不沿用 `polaris-cam.ini` 的。
 - 曲線關鍵點要從 `key1` 連續寫、3～16 個（`curve=bezier` 時 4、7、10、13 或 16 個）；中間跳號、某個點讀不懂、或 `keyN_world` 沒有 `keyN`，Viewer 都會拒絕整個 job，不會只錄前面幾個點。工作檔只要寫了任何一個 `keyN`／`keyN_world`，Viewer 就只用工作檔的整條曲線，不會混進 `polaris-cam.ini` 記的其他點；一個都沒寫時用視窗裡記下的。
 - 所有數值只收 ASCII 有限數字（不收 `nan`、`inf`、全形數字），值不可含換行、`[`、`]`。
+- 定點錄影（`path=fixed`，Polaris Cam 0.3.15 起）：鏡頭停在記下的起點（`start`，可以只寫在 `polaris-cam.ini`）不動，錄 `seconds` 秒、每秒 `fps` 張，一共 `seconds × fps` 張（四捨五入、至少 2 張；`lead`、`tail` 不用）。只需要 `start` 和合法的 `seconds`／`fps`；`end`、`target`、`target_mark`、`orbit_*`、`curve*`、`keyN` 都不讀、也不要求——工作檔或 ini 裡留著的舊值不會讓它被拒絕（例如只有 2 個 `keyN` 不會被當成「曲線點未滿 3 個」）。一段最多 1800 張（`fps=30` 時 60 秒）：工作檔同時寫了 `seconds` 和 `fps` 時 `submit`／`decide --override` 就會拒絕超過的；只寫其中一個時由 Viewer 依 ini 的另一個判斷。沒有 `start` 時 Viewer 以 `bad_job` 拒絕這段，原因寫「定點（起點 start）還沒有記下」。
+- 定點錄影的 take：`.json` 的 `path.kind` 是 `"fixed"`，`path.lead`、`path.tail` 是 0，另有 `path.fixed`（`from` `"start"`、`seconds`、`pictures`、`pace` `"real-time"`）與 `recorded.held_pictures`、`recorded.held_again`、`recorded.window_seconds`；`.csv` 欄位與其他路徑相同，每一列都是定點（`phase` 全是 `move`）。第一張和其他路徑一樣送出姿勢、等畫面靜止；之後每張不再送姿勢，只等 MSFS 的下一張新畫面（照實際時間的節奏），每張之間 MSFS 讀回的鏡頭都要還在定點；被動過（或讀不回）就送回定點、重新等靜止（`held_again` 加 1）。取消、MSFS 拿回鏡頭、視窗縮小或 Windows 鎖定的處理和其他路徑相同。
 
 重錄產生的 job 會多一行 `parent_job_id=<舊 job_id>`。Viewer 可忽略不認識的 `[job]` 鍵。
 

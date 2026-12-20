@@ -289,6 +289,11 @@ constexpr UINT IdMotionBatch = 0x1300;
 constexpr UINT IdMotionWatch = 0x1310;      // 常駐等待批次佇列（Watch）, checked while it runs
 constexpr UINT IdMotionFraming = 0x1320;    // 運動控制：打開取景微調面板 (framing_open)
 constexpr UINT IdMotionMap = 0x1330;        // 運動控制：打開取景俯視圖 (map_open, 0.3.15)
+// 定點錄影 (path=fixed, 0.3.15): the start read from MSFS's view with the path made fixed, and the
+// submenu of [motion] path= (運動控制：路徑, ticked as the ini says each time it opens).
+constexpr UINT IdMotionFixed = 0x1340, IdMotionPathMount = 0x1350, IdMotionPathMarks = 0x1360, IdMotionPathOrbit = 0x1370,
+               IdMotionPathCurve = 0x1380, IdMotionPathFixed = 0x1390;
+HMENU motion_path_menu = nullptr;
 constexpr UINT MotionMarked = WM_APP + 22;  // the simulator's camera has been read (or could not be)
 constexpr UINT MotionBatchDone = WM_APP + 23;  // a batch has ended: one summary is shown
 void motion_tick(std::uint64_t now);
@@ -1862,13 +1867,18 @@ std::size_t input_count = 0;
 // panel's look, owned by the main one. Its client area at 96 DPI, its cards
 // (two columns), and its text fields' boxes, as the main window's.
 // The two lower cards leave room for a point's or the target's longest words
-// (5 and 4 lines of the small font): 664x640 is 830x800 at 125%.
-constexpr int FramingWidth = 664, FramingHeight = 640;
-constexpr std::array<RECT, 5> FramingCards{
-    {{12, 12, 324, 300}, {12, 308, 324, 414}, {12, 422, 324, 576}, {336, 12, 652, 300}, {336, 308, 652, 576}}};
+// (5 and 4 lines of the small font); the card across the bottom is the path
+// and 定點錄影's (0.3.15): 664x728 is 830x910 at 125%, inside 1080p's work area.
+constexpr int FramingWidth = 664, FramingHeight = 728;
+constexpr std::array<RECT, 6> FramingCards{{{12, 12, 324, 300},
+                                            {12, 308, 324, 414},
+                                            {12, 422, 324, 576},
+                                            {336, 12, 652, 300},
+                                            {336, 308, 652, 576},
+                                            {12, 584, 652, 668}}};
 struct FramingPanel {
   HWND window = nullptr;
-  std::array<InputBox, 9> boxes{};
+  std::array<InputBox, 10> boxes{};
   std::size_t box_count = 0;
   bool filling = false;  // its controls are being set from code
   std::vector<motion::MarkedPoint> points;  // 載入已記的點's list, as it shows them
@@ -3043,8 +3053,10 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
   // The path, the camera's look and the target first: the ini keeps the last
   // ones (a marked target, orbit_look, curve_look) until they are changed.
   std::wstring text = L"Polaris Cam 會接管 MSFS 主畫面的鏡頭，錄完還回去。\n\n" + words;
+  const bool fixed = take.kind == motion::path_fixed;
   if (motion::start_mark(take))
-    text += take.kind == motion::path_orbit   ? L"記完起點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
+    text += fixed                             ? L"記完定點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
+            : take.kind == motion::path_orbit ? L"記完起點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
             : take.kind == motion::path_curve ? L"記完最後一個關鍵點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n"
                                               : L"記完終點後不要再動 MSFS 的鏡頭，Cam 會比對畫面有沒有重現。\n";
   text += L"\n開始前請確認：\n\n";
@@ -3060,7 +3072,8 @@ bool motion_checklist(const motion::SimulatorSettings& simulator, const std::wst
   text += L"4. 遊戲介面要藏起來：上方工具列收起、名牌／機場標記／提示文字關掉，滑鼠不要放在 MSFS 視窗上。\n";
   text += L"5. 頭部追蹤（TrackIR／Tobii／VR）關掉；飛機停好不動；MSFS 在駕駛艙或機外視角，不在選單、暫停或下機走動。\n";
   text += L"6. MSFS 視窗不要最小化，錄影中不要改它的大小。輸出 1080p 需要視窗裡至少有 1920×1080 的畫面。\n\n";
-  text += L"錄影前鏡頭會先左右、上下各擺一下（量延遲和方向），再走路徑。\n";
+  text += fixed ? L"錄影前鏡頭會先左右、上下各擺一下（量延遲和方向），再回到定點停著錄 " + motion::seconds_words(take.seconds) + L"。\n"
+                : std::wstring(L"錄影前鏡頭會先左右、上下各擺一下（量延遲和方向），再走路徑。\n");
   if (!path.empty())
     text += L"\n設定檔：" + path + L"（MSFS 存設定時才更新）\n";
   text += hdr ? L"\n還有沒關的項目。仍然要開始嗎？" : L"\n要開始嗎？";
@@ -3773,7 +3786,7 @@ void batch_claim(const motion::batch::QueueItem& item, std::size_t left) {
   batch_beat(motion::batch::ViewerState::recording);
   note(L"motion batch: job %u (%u known) %ls started, path=%hs", motion_batch.taken_n,
        motion_batch.taken_n + static_cast<unsigned>(motion_batch.known_left), job.id.c_str(),
-       take.kind == motion::path_orbit ? "orbit" : take.kind == motion::path_curve ? "curve" : take.marks ? "marks" : "mount");
+       take.kind != motion::path_line ? motion::path_kind_name(take.kind) : take.marks ? "marks" : "mount");
 }
 // MSFS as a take needs it: Polaris Cam's bridge (bridge_present) and its
 // motion control (the motion block's heartbeat, of this version), as
@@ -4512,6 +4525,7 @@ void batch_trigger_tick(std::uint64_t now) {
 // asked for, read and given back at once.
 struct MotionMark {
   unsigned which = 0;  // 1: the start, 2: the end, 3: the target, 4: a curve's next key; 0: nothing is being read
+  bool fixed = false;  // the start as 定點錄影's fixed point (記下定點): path=fixed with it
   unsigned stage = 0;  // 1: looking; 2: with the camera asked for
   std::uint32_t session = 0;
   std::uint64_t began_ms = 0, beat_ms = 0, acquired_at = 0;
@@ -4568,7 +4582,7 @@ unsigned motion_key_count() {
   }
   return count;
 }
-void motion_mark_command(unsigned which) {
+void motion_mark_command(unsigned which, bool fixed = false) {
   auto& m = motion_mark;
   if (motion_batch.active) {
     motion_message(L"批次佇列（或常駐 Watch）還在跑，先等它結束或再點一次批次／Watch 選單停掉。");
@@ -4597,9 +4611,14 @@ void motion_mark_command(unsigned which) {
   }
   m = {};
   m.which = which;
+  m.fixed = fixed && which == 1;
   motion_mark_stage(1, now);
   note(L"motion: reading the simulator's camera for the path's %ls",
-       which == 1 ? L"start" : which == 2 ? L"end" : which == 3 ? L"target" : L"next key");
+       m.fixed       ? L"start (the fixed point, path=fixed)"
+       : which == 1 ? L"start"
+       : which == 2 ? L"end"
+       : which == 3 ? L"target"
+                    : L"next key");
 }
 // Each pass while a camera is being read.
 void motion_mark_tick(std::uint64_t now) {
@@ -4672,6 +4691,7 @@ struct MarkFrom {
   bool cam = false;        // the framing panel
   unsigned feed = Feeds;   // its Cam camera; Feeds: 目標點設定's place
   bool taken = false;      // MSFS's camera was asked for, to be read
+  bool fixed = false;      // the start as 定點錄影's fixed point: path=fixed with it (fixed_switch)
   HWND owner = nullptr;    // whose the message is (motion_message)
 };
 // A mark written to [motion], read from MSFS or written from the panel, the
@@ -4692,7 +4712,8 @@ motion::MarkSwitch motion_mark_store(unsigned which, unsigned key_number, unsign
   double other_world[3]{};
   bool other_world_ok = false;
   const bool other_end = (which == 1 || which == 2) && motion_marked(which == 1 ? L"end" : L"start", other, other_world, other_world_ok);
-  const auto to = motion::mark_switch(which, keys_now, path_now, curve_look, other_end);
+  const auto to = from.fixed && which == motion::mark_start ? motion::fixed_switch(path_now, other_end)
+                                                             : motion::mark_switch(which, keys_now, path_now, curve_look, other_end);
   for (const auto& change : motion::switch_changes(to))
     WritePrivateProfileStringW(L"motion", change.key.c_str(), change.text.c_str(), path.c_str());
   if (from.cam)
@@ -4716,6 +4737,8 @@ motion::MarkSwitch motion_mark_store(unsigned which, unsigned key_number, unsign
   report.taken = from.taken;
   report.data = d;
   report.to = to;
+  if (to.now_fixed)
+    report.seconds = motion::fixed_seconds_words(motion_peek);
   if (which != 4 && !to.still_curve && to.now_orbit) {
     motion_numbers(L"orbit_sweep", &report.sweep, 1);
     motion::parse_orbit_from(motion_value(L"orbit_from"), report.from_mark);
@@ -4734,7 +4757,8 @@ void motion_mark_report() {
   const unsigned which = m.which;
   // A curve's key goes after the ones there are.
   const unsigned key_number = which == 4 ? motion_key_count() + 1 : 0;
-  const std::wstring key = motion::mark_key_name(which, key_number), name = motion::mark_name(which, key_number);
+  const std::wstring key = motion::mark_key_name(which, key_number),
+                     name = m.fixed ? std::wstring(L"定點") : motion::mark_name(which, key_number);
   const MotionMark got = m;
   m = {};
   std::wstring why = got.why;
@@ -4753,6 +4777,7 @@ void motion_mark_report() {
   }
   MarkFrom from;
   from.taken = got.taken;
+  from.fixed = got.fixed;
   motion_mark_store(which, key_number, key_number, curve_kind, got.data, got.world_ok ? &got.world : nullptr, from);
 }
 // The orbit_look submenu: the ini's value ticked, each time it opens.
@@ -4798,6 +4823,57 @@ void motion_curve_look_command(UINT id) {
   WritePrivateProfileStringW(L"motion", L"curve_look", value, ini_path().c_str());
   note(L"motion: curve_look=%ls", value);
   motion_curve_look_refresh();
+}
+// 運動控制：路徑 (0.3.15): [motion] path= chosen from a list, the system
+// menu's submenu or the framing panel's, ticked as the ini says. The marks
+// stay as they are; a path that cannot be taken yet with them (no start for
+// 定點, no target for 繞圈, ...) is said at once, in read_take's words.
+constexpr std::array<UINT, 5> MotionPathIds{IdMotionPathMount, IdMotionPathMarks, IdMotionPathOrbit, IdMotionPathCurve, IdMotionPathFixed};
+constexpr std::array<std::uint32_t, 5> MotionPathChoices{motion::path_choice_mount, motion::path_choice_marks, motion::path_choice_orbit,
+                                                         motion::path_choice_curve, motion::path_choice_fixed};
+void motion_path_refresh() {
+  if (!motion_path_menu)
+    return;
+  std::uint32_t choice = motion::path_choice_mount;
+  const bool known = motion::parse_path_choice(motion_peek(L"path"), choice);
+  for (UINT id : MotionPathIds)
+    CheckMenuItem(motion_path_menu, id, MF_BYCOMMAND | MF_UNCHECKED);
+  for (std::size_t i = 0; known && i < MotionPathChoices.size(); ++i)
+    if (MotionPathChoices[i] == choice)
+      CheckMenuRadioItem(motion_path_menu, MotionPathIds.front(), MotionPathIds.back(), MotionPathIds[i], MF_BYCOMMAND);
+}
+// path= written as `choice`. False when it was not (a batch, a take or a mark
+// being read); `owner`: whose the messages are (the framing panel's). With
+// `not_yet`, why it cannot be taken yet is put there (empty: it can), not said.
+bool motion_path_choose(std::uint32_t choice, HWND owner = nullptr, std::wstring* not_yet = nullptr) {
+  if (motion_batch.active) {
+    motion_message(L"批次佇列（或常駐 Watch）還在跑，先等它結束或再點一次批次／Watch 選單停掉。", MB_ICONWARNING, owner);
+    return false;
+  }
+  if (motion_take.active() || motion_mark_busy()) {
+    motion_message(L"正在錄影或讀鏡頭，結束後再換路徑。", MB_ICONWARNING, owner);
+    return false;
+  }
+  const wchar_t* word = motion::path_choice_word(choice);
+  WritePrivateProfileStringW(L"motion", L"path", word, ini_path().c_str());
+  note(L"motion: path=%ls", word);
+  motion_path_refresh();
+  // What a take would say of it now: a path its marks cannot make yet.
+  motion::TakeSettings take;
+  motion::TakeRead read;
+  std::wstring why;
+  const bool can = motion::read_take([](const wchar_t* key) { return motion_peek(key); }, app.settings.mounts.data(), Feeds,
+                                     app.selected, motion::ReadWords{L"[motion] 讀不懂 ", L""}, take, read, why);
+  if (not_yet)
+    *not_yet = can ? std::wstring() : why;
+  else if (!can)
+    motion_message(std::wstring(L"路徑改成「") + overlay::path_words(choice) + L"」了，但現在還不能錄：\n\n" + why, MB_ICONINFORMATION, owner);
+  return true;
+}
+void motion_path_command(UINT id) {
+  for (std::size_t i = 0; i < MotionPathIds.size(); ++i)
+    if (MotionPathIds[i] == id)
+      motion_path_choose(MotionPathChoices[i]);
 }
 // 清除曲線關鍵點: every key gone; a curve goes back to the line, or the mount.
 // From the system menu, or the framing panel (`owner`, whose the messages are).
@@ -4877,12 +4953,17 @@ enum FramingId : int {
   FxTargetNow,
   FxStatus,
   FxMap,                // 取景俯視圖… (0.3.15)
+  FxPathChoice,         // 路徑 ([motion] path=, 0.3.15)
+  FxSeconds,            // 錄影秒數 ([motion] seconds)
+  FxSecondsApply,       // 套用秒數
+  FxFixed,              // 記為定點（目前 Cam 鏡頭）: start written, path=fixed
+  FxFixedMsfs,          // 記為定點（MSFS 現在的畫面）: as the system menu's 記下定點
   FxField = 200,        // + 0..5, as the main window's
   FxTargetField = 210,  // + 0..2: right, up, forward
   FxNudge = 220,        // + field * 4 + step
   FxPreset = 260,       // + preset
 };
-static_assert(FxMap < FxField && FxField + 6 <= FxTargetField && FxTargetField + 3 <= FxNudge && FxNudge + 6 * 4 <= FxPreset,
+static_assert(FxFixedMsfs < FxField && FxField + 6 <= FxTargetField && FxTargetField + 3 <= FxNudge && FxNudge + 6 * 4 <= FxPreset,
               "framing ids overlap");
 constexpr std::array<const wchar_t*, 6> FieldWords{L"左右", L"上下", L"前後", L"俯仰", L"轉向", L"視角"};
 // [motion] as the panel reads it: nothing written for reading it.
@@ -4985,8 +5066,22 @@ void framing_create() {
   button(L"套用為目標點", 348, 436, 144, 28, FxTargetApply);
   label(L"寫入 target=mark 和 target_mark（角度 0, 0, 0），單段和批次都讀得到", 348, 470, 292, 34, -1, app.small, look::Faint);
   label(L"", 348, 506, 292, 64, FxTargetNow, app.small, look::Muted);
-  label(L"", 24, 588, 492, 40, FxStatus, nullptr, look::Muted);
-  button(L"取景俯視圖…", 528, 592, 112, 30, FxMap);
+  // The path, and 定點錄影 (0.3.15): one click from the list, the seconds a
+  // take records, and the camera's place written as the fixed point.
+  label(L"路徑", 24, 598, 36, 20, -1, app.bold, look::Text);
+  HWND paths = combo(62, 594, 196, FxPathChoice);
+  for (const auto choice : MotionPathChoices)
+    SendMessageW(paths, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(overlay::path_words(choice)));
+  label(L"錄影秒數", 272, 598, 60, 20);
+  input(334, 594, 60, 26, FxSeconds);
+  label(L"秒", 398, 598, 18, 20);
+  button(L"套用秒數", 420, 594, 96, 28, FxSecondsApply);
+  label(L"各路徑共用\n[motion] seconds", 524, 592, 116, 34, -1, app.small, look::Faint);
+  button(L"記為定點（目前 Cam 鏡頭）", 24, 630, 200, 28, FxFixed);
+  button(L"記為定點（MSFS 現在的畫面）", 228, 630, 200, 28, FxFixedMsfs);
+  label(L"寫入 start，切到定點錄影；\n再選「運動控制測試」開始錄", 436, 628, 204, 34, -1, app.small, look::Faint);
+  label(L"", 24, 680, 492, 40, FxStatus, nullptr, look::Muted);
+  button(L"取景俯視圖…", 528, 684, 112, 30, FxMap);
 }
 // The selected camera's numbers, as the main window shows them.
 void framing_fill() {
@@ -5053,6 +5148,17 @@ void framing_marks_refresh() {
   SetDlgItemTextW(framing.window, FxMarks, motion::marks_summary(framing_value).c_str());
   SetDlgItemTextW(framing.window, FxTargetNow, (L"目前 " + motion::point_words(framing_value, L"target")).c_str());
   framing_point_words();
+  // The path as [motion] says it (none chosen when the ini's is not known), and
+  // its seconds, unless they are being typed.
+  std::uint32_t choice = motion::path_choice_mount;
+  LRESULT shown = -1;
+  if (motion::parse_path_choice(framing_value(L"path"), choice))
+    for (std::size_t i = 0; i < MotionPathChoices.size(); ++i)
+      if (MotionPathChoices[i] == choice)
+        shown = static_cast<LRESULT>(i);
+  SendMessageW(framing_control(FxPathChoice), CB_SETCURSEL, static_cast<WPARAM>(shown), 0);
+  if (GetFocus() != framing_control(FxSeconds))
+    SetDlgItemTextW(framing.window, FxSeconds, framing_value(L"seconds").c_str());
   framing.filling = false;
 }
 // 目標點設定's place: its three fields, and its preset when they are one.
@@ -5185,12 +5291,14 @@ bool framing_can_write() {
 }
 // A mark written from the panel: checked as one read from MSFS would be,
 // then written the same way (motion_mark_store). `feed`: the Cam camera it
-// is from; Feeds: 目標點設定's place.
-void framing_store(unsigned which, unsigned key_number, unsigned keys_now, const motion::CameraData& d, unsigned feed) {
+// is from; Feeds: 目標點設定's place. `fixed`: the start as 定點錄影's point
+// (path=fixed after it).
+void framing_store(unsigned which, unsigned key_number, unsigned keys_now, const motion::CameraData& d, unsigned feed, bool fixed = false) {
   std::uint32_t curve_kind = motion::curve_catmull_rom;
   motion::parse_curve_kind(motion_value(L"curve"), curve_kind);
   const bool place_only = which == motion::mark_target || (which == motion::mark_key && curve_kind == motion::curve_bezier);
-  const std::wstring name = motion::mark_name(which, key_number);
+  fixed = fixed && which == motion::mark_start;
+  const std::wstring name = fixed ? std::wstring(L"定點") : motion::mark_name(which, key_number);
   std::wstring why;
   if (!motion::cam_mark_usable(d, place_only, which == motion::mark_target, why)) {
     note(L"motion: %ls not written from the framing panel: %ls", motion::mark_key_name(which, key_number).c_str(), why.c_str());
@@ -5201,6 +5309,7 @@ void framing_store(unsigned which, unsigned key_number, unsigned keys_now, const
   from.cam = true;
   from.feed = feed;
   from.owner = framing.window;
+  from.fixed = fixed;
   framing_status(L"已寫入" + name + L"…");
   const auto to = motion_mark_store(which, key_number, keys_now, curve_kind, d, nullptr, from);
   framing_marks_refresh();
@@ -5240,6 +5349,74 @@ void framing_target_apply() {
     }
   framing_store(motion::mark_target, 0, 0, motion::target_mark_of(place), Feeds);
 }
+// 路徑 chosen from the panel's list: path= written (as the system menu's
+// 運動控制：路徑), and in the line what a take would need first.
+void framing_path_pick() {
+  const auto picked = SendMessageW(framing_control(FxPathChoice), CB_GETCURSEL, 0, 0);
+  if (picked < 0 || static_cast<std::size_t>(picked) >= MotionPathChoices.size())
+    return;
+  const auto choice = MotionPathChoices[static_cast<std::size_t>(picked)];
+  std::uint32_t was = motion::path_choice_mount;
+  if (motion::parse_path_choice(framing_value(L"path"), was) && was == choice)
+    return;
+  std::wstring not_yet;
+  if (!framing_can_write() || !motion_path_choose(choice, framing.window, &not_yet)) {
+    framing_marks_refresh();  // the list back to the ini's
+    return;
+  }
+  framing_marks_refresh();
+  const std::wstring said = std::wstring(L"路徑改成「") + overlay::path_words(choice) + L"」（path=" + motion::path_choice_word(choice) + L"）";
+  if (not_yet.empty())
+    framing_status(said + L"。");
+  else
+    framing_status(said + L"，但還不能錄：" + not_yet, true);
+}
+// 錄影秒數 typed in: [motion] seconds written when it is a number a take can
+// record. `loud` (套用秒數, Enter): a refusal in a message too; leaving the
+// field only says it in the line, and an unchanged field writes nothing.
+void framing_seconds_apply(bool loud) {
+  wchar_t typed[64]{};
+  GetDlgItemTextW(framing.window, FxSeconds, typed, 64);
+  const std::wstring now = framing_value(L"seconds");
+  if (!loud && now == typed)
+    return;
+  const auto refuse = [&](const std::wstring& text) {
+    if (loud)
+      framing_refuse(text);
+    else
+      framing_status(text, true);
+  };
+  if (motion_batch.active || motion_take.active() || motion_mark_busy()) {
+    refuse(L"正在跑批次、錄影或讀 MSFS 的鏡頭，錄影秒數沒有改（還是 " + now + L" 秒）。");
+    SetDlgItemTextW(framing.window, FxSeconds, now.c_str());
+    return;
+  }
+  double fps = 30;
+  if (!motion::ini_numbers(framing_value(L"fps"), &fps, 1) || !(fps > 0))
+    fps = 30;
+  double seconds = 0;
+  std::wstring ini, why;
+  if (!motion::parse_seconds_field(typed, static_cast<unsigned>(std::lround(std::clamp(fps, 1.0, 1000.0))), seconds, ini, why)) {
+    refuse(L"錄影秒數沒有改：" + why);
+    return;
+  }
+  SetDlgItemTextW(framing.window, FxSeconds, ini.c_str());
+  if (ini == now) {
+    framing_status(L"錄影秒數是 " + ini + L" 秒（[motion] seconds）。");
+    return;
+  }
+  WritePrivateProfileStringW(L"motion", L"seconds", ini.c_str(), ini_path().c_str());
+  note(L"motion: seconds=%ls (the framing panel)", ini.c_str());
+  framing_marks_refresh();
+  framing_status(L"錄影秒數改成 " + ini + L" 秒（[motion] seconds，單段錄影和選單都讀它；批次的工作檔可以自己再設）。");
+}
+// 記為定點（目前 Cam 鏡頭）: the selected camera's place written as the start,
+// and the path made fixed.
+void framing_fixed() {
+  if (!framing_can_write())
+    return;
+  framing_store(motion::mark_start, 0, 0, motion::mark_of_mount(app.settings.mounts[app.selected]), app.selected, true);
+}
 void framing_command(int id, int code) {
   if (framing.filling)
     return;
@@ -5247,9 +5424,24 @@ void framing_command(int id, int code) {
     framing_read_fields();
   } else if (id >= FxTargetField && id < FxTargetField + 3 && code == EN_KILLFOCUS) {
     framing_target_typed();
+  } else if (id == FxSeconds && code == EN_KILLFOCUS) {
+    framing_seconds_apply(false);
   } else if (id == IDOK) {  // Enter in a field
+    if (GetFocus() == framing_control(FxSeconds)) {
+      framing_seconds_apply(true);
+      return;
+    }
     framing_read_fields();
     framing_target_typed();
+  } else if (id == FxSecondsApply && code == BN_CLICKED) {
+    framing_seconds_apply(true);
+  } else if (id == FxPathChoice && code == CBN_SELCHANGE) {
+    framing_path_pick();
+  } else if (id == FxFixed && code == BN_CLICKED) {
+    framing_fixed();
+  } else if (id == FxFixedMsfs && code == BN_CLICKED) {
+    motion_mark_command(1, true);
+    framing_marks_refresh();
   } else if (id >= FxNudge && id < FxNudge + 6 * 4 && code == BN_CLICKED) {
     framing_nudge(static_cast<unsigned>(id - FxNudge) / 4, static_cast<unsigned>(id - FxNudge) % 4);
   } else if (id == FxCamera && code == CBN_SELCHANGE) {
@@ -5652,8 +5844,33 @@ void map_paint(HDC target) {
       const auto mark = toward(here, sector.heading, r + px(16));
       labels.push_back({mark.X, mark.Y, map_number(overlay::horizontal_degrees(camera), 1) + L"°", look::AccentHot, app.small, true, 4, mark.X, mark.Y});
     }
-    // The path a take would move along, and where it ends.
-    if (topdown.path.ok && topdown.path.poses.size() > 1) {
+    // The path a take would move along, and where it ends. A fixed one has no
+    // line: its point, ringed, and the picture it holds, as the camera's above.
+    const bool fixed = topdown.path.choice == motion::path_choice_fixed;
+    if (fixed && topdown.path.ok && !topdown.path.poses.empty()) {
+      const auto& pose = topdown.path.poses.front();
+      const auto held = overlay::view_camera(pose.data(), 16, 9, scene.fov_axis);
+      const auto spot = at(pose[motion::pose_right], pose[motion::pose_forward]);
+      const auto wedge = overlay::view_sector(held);
+      if (wedge.ok) {
+        Gdiplus::Pen ray(argb(PathColor, 200), 1.6f);
+        ray.SetDashStyle(Gdiplus::DashStyleDash);
+        for (const double side : {wedge.left, wedge.right})
+          g.DrawLine(&ray, spot, toward(spot, side, MapReach * view.scale));
+        const float r = static_cast<float>(px(40));
+        Gdiplus::Pen arc(argb(PathColor, 235), 2.2f);
+        g.DrawArc(&arc, spot.X - r, spot.Y - r, 2 * r, 2 * r, static_cast<Gdiplus::REAL>(wedge.left - 90),
+                  static_cast<Gdiplus::REAL>(wedge.right - wedge.left));
+        const auto mark = toward(spot, wedge.heading, r + px(14));
+        labels.push_back({mark.X, mark.Y, map_number(overlay::horizontal_degrees(held), 1) + L"°", PathColor, app.small, true, 4, mark.X,
+                          mark.Y});
+      }
+      Gdiplus::Pen ring(argb(PathColor, 255), 2.2f);
+      const float r = static_cast<float>(px(10));
+      g.DrawEllipse(&ring, spot.X - r, spot.Y - r, 2 * r, 2 * r);
+      labels.push_back(
+          {spot.X + r + px(4), spot.Y - px(9), overlay::fixed_words(topdown.path), PathColor, app.bold, false, 3, spot.X, spot.Y});
+    } else if (topdown.path.ok && topdown.path.poses.size() > 1) {
       std::vector<Gdiplus::PointF> points;
       for (const auto& pose : topdown.path.poses)
         points.push_back(at(pose[motion::pose_right], pose[motion::pose_forward]));
@@ -5671,17 +5888,20 @@ void map_paint(HDC target) {
       const float r = static_cast<float>(px(3));
       g.FillEllipse(&dot, points.front().X - r, points.front().Y - r, 2 * r, 2 * r);
     }
-    // [motion]'s marks: where each stands and which way it looks.
+    // [motion]'s marks: where each stands and which way it looks; those the
+    // path does not use (a fixed one's end, target and keys) faint.
     for (const auto& m : topdown.marks) {
       const auto p = at(m.place[0], m.place[2]);
-      const COLORREF colour = m.which == motion::mark_start    ? StartColor
+      const bool used = overlay::mark_in_path(topdown.path.choice, m.which);
+      const COLORREF colour = !used                            ? look::Faint
+                              : m.which == motion::mark_start  ? StartColor
                               : m.which == motion::mark_end    ? EndColor
                               : m.which == motion::mark_target ? TargetColor
                                                                : KeyColor;
-      Gdiplus::SolidBrush brush(argb(colour, 255));
+      Gdiplus::SolidBrush brush(argb(colour, used ? 255 : 120));
       Gdiplus::Pen rim(argb(look::Well, 255), 1.2f);
       const float r = static_cast<float>(px(m.which == motion::mark_key ? 4 : 5));
-      if (m.has_look) {
+      if (m.has_look && used) {
         Gdiplus::Pen look_line(argb(colour, 220), 1.6f);
         g.DrawLine(&look_line, p, toward(p, m.yaw, px(16)));
       }
@@ -5696,7 +5916,8 @@ void map_paint(HDC target) {
         g.FillEllipse(&brush, p.X - r, p.Y - r, 2 * r, 2 * r);
         g.DrawEllipse(&rim, p.X - r, p.Y - r, 2 * r, 2 * r);
       }
-      labels.push_back({p.X + r + px(4), p.Y + px(9), m.label, colour, app.small, false, 5, p.X, p.Y});
+      labels.push_back(
+          {p.X + r + px(4), p.Y + px(9), used ? m.label : m.label + L"（未用）", colour, app.small, false, used ? 5 : 8, p.X, p.Y});
     }
     // The other cameras ticked, then the selected one with the way it looks.
     for (unsigned i = 0; i < Feeds; ++i) {
@@ -5842,8 +6063,11 @@ void map_paint(HDC target) {
       third = topdown.said;
       third_color = topdown.said_warn ? look::Warn : look::Ok;
     } else {
-      third = L"路徑：" + (topdown.path.ok ? std::wstring(overlay::path_words(topdown.path.choice)) + L"（紫線）"
-                                           : L"沒有預覽（" + topdown.path.why + L"）");
+      third = L"路徑：" + (!topdown.path.ok ? L"沒有預覽（" + topdown.path.why + L"）"
+                           : topdown.path.choice == motion::path_choice_fixed
+                               ? std::wstring(overlay::path_words(topdown.path.choice)) + L"（紫圈：" + overlay::fixed_words(topdown.path) +
+                                     L"，鏡頭不動）"
+                               : std::wstring(overlay::path_words(topdown.path.choice)) + L"（紫線）");
       if (topdown.cursor_in) {
         wchar_t text[96];
         std::swprintf(text, 96, L"　｜　游標：右 %.2f、前 %.2f m", topdown.cursor[0] + 0.0, topdown.cursor[1] + 0.0);
@@ -6376,6 +6600,12 @@ void motion_command() {
          take.orbit_widen, motion::orbit_look_name(take.orbit_look), take.zoom, seconds, take.fps);
     return;
   }
+  if (take.kind == motion::path_fixed) {
+    note(L"motion: fixed take at the marked start (the simulator's own camera), %.2f s at %u fps, height %u, "
+         L"slates %.1f/%.1f/%.1f deg, settle %u",
+         seconds, take.fps, take.height, slate, slate_pitch, slate_roll, take.settle);
+    return;
+  }
   if (take.marks) {
     note(
         L"motion: take between the marked start and end (the simulator's own camera), %.2f s at %u fps, height %u, slates %.1f/%.1f/%.1f "
@@ -6588,9 +6818,20 @@ LRESULT CALLBACK main_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         map_open();
         return 0;
       }
+      if ((wparam & 0xFFF0) == IdMotionFixed) {
+        motion_mark_command(1, true);
+        return 0;
+      }
+      if (std::find(MotionPathIds.begin(), MotionPathIds.end(), static_cast<UINT>(wparam & 0xFFF0)) != MotionPathIds.end()) {
+        motion_path_command(static_cast<UINT>(wparam & 0xFFF0));
+        framing_marks_refresh();
+        return 0;
+      }
       return DefWindowProcW(window, message, wparam, lparam);
     case WM_INITMENUPOPUP:
-      if (reinterpret_cast<HMENU>(wparam) == motion_orbit_look_menu)
+      if (reinterpret_cast<HMENU>(wparam) == motion_path_menu)
+        motion_path_refresh();
+      else if (reinterpret_cast<HMENU>(wparam) == motion_orbit_look_menu)
         motion_orbit_look_refresh();
       else if (reinterpret_cast<HMENU>(wparam) == motion_curve_look_menu)
         motion_curve_look_refresh();
@@ -6846,6 +7087,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     AppendMenuW(menu, MF_STRING, IdMotionEnd, L"運動控制：記下終點（MSFS 現在的畫面）");
     AppendMenuW(menu, MF_STRING, IdMotionTake, L"運動控制測試（錄一段運鏡）");
     AppendMenuW(menu, MF_STRING, IdMotionMount, L"運動控制：改回從 Cam 鏡頭出發");
+    AppendMenuW(menu, MF_STRING, IdMotionFixed, L"運動控制：記下定點（MSFS 現在的畫面，定點錄影）");
+    if ((motion_path_menu = CreatePopupMenu()) != nullptr) {
+      AppendMenuW(motion_path_menu, MF_STRING, IdMotionPathMount, L"直線：從 Cam 鏡頭出發（mount）");
+      AppendMenuW(motion_path_menu, MF_STRING, IdMotionPathMarks, L"直線：起點→終點（marks）");
+      AppendMenuW(motion_path_menu, MF_STRING, IdMotionPathOrbit, L"繞圈（orbit）");
+      AppendMenuW(motion_path_menu, MF_STRING, IdMotionPathCurve, L"曲線（curve）");
+      AppendMenuW(motion_path_menu, MF_STRING, IdMotionPathFixed, L"定點：停在起點不動（fixed）");
+      if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(motion_path_menu), L"運動控制：路徑")) {
+        DestroyMenu(motion_path_menu);
+        motion_path_menu = nullptr;
+      }
+    }
     AppendMenuW(menu, MF_STRING, IdMotionTarget, L"運動控制：記下目標點（繞圈中心＝MSFS 現在鏡頭的位置）");
     if ((motion_orbit_look_menu = CreatePopupMenu()) != nullptr) {
       AppendMenuW(motion_orbit_look_menu, MF_STRING, IdMotionOrbitFrame, L"保持起點構圖（frame）");
@@ -6877,6 +7130,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   app.dpi = GetDpiForWindow(app.main);
   if (!app.dpi)
     app.dpi = 96;
+  // A window test's (0.3.15): POLARIS_CAM_DPI (96 to 288) lays the windows out and
+  // makes their fonts as at that scale on any screen, e.g. 120 for 125% on a 100% one.
+  if (wchar_t forced[8]{}; GetEnvironmentVariableW(L"POLARIS_CAM_DPI", forced, 8) > 0 && _wtoi(forced) >= 96 && _wtoi(forced) <= 288)
+    app.dpi = static_cast<UINT>(_wtoi(forced));
   NONCLIENTMETRICSW metrics{};
   metrics.cbSize = sizeof(metrics);
   LOGFONTW face{};

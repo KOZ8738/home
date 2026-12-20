@@ -32,9 +32,10 @@ inline double wrap180(double degrees) noexcept {
 }
 
 // What a take's path is: a straight line between two poses (path=mount and
-// path=marks, as before), around a target (path=orbit), or a smooth curve
-// through marked views (path=curve).
-enum PathKind : std::uint32_t { path_line = 0, path_orbit = 1, path_curve = 2 };
+// path=marks, as before), around a target (path=orbit), a smooth curve
+// through marked views (path=curve), or one marked view held (path=fixed,
+// 0.3.15: 定點錄影, every picture the start's pose).
+enum PathKind : std::uint32_t { path_line = 0, path_orbit = 1, path_curve = 2, path_fixed = 3 };
 // Where an orbit's camera looks: keeps the start's framing of the target
 // (frame), the target in the middle (center), or does not turn (fixed).
 enum OrbitLook : std::uint32_t { orbit_frame = 0, orbit_center = 1, orbit_fixed = 2 };

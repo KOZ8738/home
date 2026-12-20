@@ -112,8 +112,9 @@ inline bool parse_numbers(const std::wstring& text, double* out, unsigned count)
 }
 // [motion] path: mount (a line from a camera's mount, by move, turn and zoom),
 // marks (a line between the marked start and end), orbit (around a target),
-// curve (through the marked keys).
-enum PathChoice : std::uint32_t { path_choice_mount, path_choice_marks, path_choice_orbit, path_choice_curve };
+// curve (through the marked keys), fixed (定點錄影, 0.3.15: the marked start
+// held for `seconds`).
+enum PathChoice : std::uint32_t { path_choice_mount, path_choice_marks, path_choice_orbit, path_choice_curve, path_choice_fixed };
 inline bool parse_path_choice(const std::wstring& text, std::uint32_t& choice) {
   const auto word = ini_word(text);
   if (word == L"mount")
@@ -124,9 +125,19 @@ inline bool parse_path_choice(const std::wstring& text, std::uint32_t& choice) {
     choice = path_choice_orbit;
   else if (word == L"curve")
     choice = path_choice_curve;
+  else if (word == L"fixed")
+    choice = path_choice_fixed;
   else
     return false;
   return true;
+}
+// path= as the ini writes it.
+inline const wchar_t* path_choice_word(std::uint32_t choice) noexcept {
+  return choice == path_choice_marks   ? L"marks"
+         : choice == path_choice_orbit ? L"orbit"
+         : choice == path_choice_curve ? L"curve"
+         : choice == path_choice_fixed ? L"fixed"
+                                       : L"mount";
 }
 // [motion] curve: catmull (through every key) or bezier (anchors and handles).
 inline bool parse_curve_kind(const std::wstring& text, std::uint32_t& kind) {
@@ -226,7 +237,8 @@ struct TakeSettings {
   // The path's ends read from the simulator's own camera, where the user had
   // put the view (the window's 記下起點 and 記下終點), as SimConnect told them
   // on the aircraft. from and to are then not used: the ends are these
-  // cameras, given back as they were read.
+  // cameras, given back as they were read. A fixed path (kind path_fixed)
+  // has only the start (from_data, from_world), and `marks` stays false.
   bool marks = false;
   CameraData from_data{}, to_data{};
   // Where the simulator said those cameras were in the world (latitude and
@@ -272,11 +284,13 @@ struct TakeSettings {
 };
 // The views a take's pictures can be held against: the marked camera its
 // first picture is (a line between marks; an orbit from the marked start
-// that keeps the start's framing), and the one its last is (a line between
-// marks). Null: none.
+// that keeps the start's framing; a fixed path's start), and the one its
+// last is (a line between marks). Null: none.
 inline const CameraData* start_mark(const TakeSettings& s) noexcept {
   if (s.kind == path_line)
     return s.marks ? &s.from_data : nullptr;
+  if (s.kind == path_fixed)
+    return &s.from_data;
   if (s.kind == path_curve)
     return s.curve_look == curve_keys && !s.keys_data.empty() ? &s.keys_data.front() : nullptr;
   return s.kind == path_orbit && s.orbit_from_mark && s.orbit_look != orbit_center ? &s.from_data : nullptr;
@@ -727,13 +741,34 @@ inline bool build_curve(const TakeSettings& s, const Convention& c, Path& path, 
   path = std::move(built);
   return true;
 }
+// A fixed path (定點錄影): the marked start, named with the convention as
+// known now, in every picture. Only the start is read: an end, a target or
+// curve keys the ini may still have are not this path's.
+inline bool build_fixed(const TakeSettings& s, const Convention& c, Path& path, std::wstring& why) {
+  if (!mark_usable(s.from_data, why)) {
+    why = L"定點：" + why;
+    return false;
+  }
+  double pose[PoseValues];
+  pose_of(s.from_data, c, pose);
+  if (!valid_pose(pose)) {
+    why = L"定點照這個 MSFS 的方向慣例算出來超出範圍（" + pose_problem(pose) + L"）。換一個取景再記一次。";
+    return false;
+  }
+  path.kind = path_fixed;
+  std::copy(pose, pose + PoseValues, path.from);
+  std::copy(pose, pose + PoseValues, path.to);
+  return true;
+}
 inline bool build_path(const TakeSettings& s, const Convention& c, Path& path, std::wstring& why) {
   if (s.kind == path_orbit)
     return build_orbit(s, c, path, why);
   if (s.kind == path_curve)
     return build_curve(s, c, path, why);
+  if (s.kind == path_fixed)
+    return build_fixed(s, c, path, why);
   if (s.kind != path_line) {
-    why = L"[motion] path 要是 mount、marks、orbit 或 curve。";
+    why = L"[motion] path 要是 mount、marks、orbit、curve 或 fixed。";
     return false;
   }
   // A line: its ends named again when they were read from the simulator.
@@ -762,8 +797,8 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
     why = L"[motion] 的秒數不對。";
     return false;
   }
-  if (s.kind != path_line && s.kind != path_orbit && s.kind != path_curve) {
-    why = L"[motion] path 要是 mount、marks、orbit 或 curve。";
+  if (s.kind != path_line && s.kind != path_orbit && s.kind != path_curve && s.kind != path_fixed) {
+    why = L"[motion] path 要是 mount、marks、orbit、curve 或 fixed。";
     return false;
   }
   const bool line = s.kind == path_line;
@@ -784,8 +819,8 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
     pose_of(s.from_data, Convention{}, from);
     pose_of(s.to_data, Convention{}, to);
   }
-  // An orbit or a curve does not use the line's end made from move, turn and zoom:
-  // build_path checks its start and every picture instead.
+  // An orbit, a curve or a fixed path does not use the line's end made from move,
+  // turn and zoom: build_path checks its start and every picture instead.
   if (line && (!valid_pose(from) || !valid_pose(to))) {
     why = L"起點或終點超出範圍（位置 ±200 m、俯仰 ±89°、航向 ±180°、側傾 ±180°、FOV 2.9°–88.8°）。";
     return false;
@@ -813,15 +848,22 @@ inline bool plan_take(const TakeSettings& s, Path& path, std::wstring& why) {
     return false;
   }
   const auto pictures = [&](double seconds) { return static_cast<std::uint32_t>(std::llround(seconds * s.fps)); };
+  // A fixed take is `seconds` long and no more: every picture is the start, so
+  // there is no lead or tail to hold beside it.
+  const bool fixed = s.kind == path_fixed;
   path.steps = std::max<std::uint32_t>(2, pictures(s.seconds));
-  path.lead = pictures(s.lead_seconds);
-  path.tail = pictures(s.tail_seconds);
+  path.lead = fixed ? 0 : pictures(s.lead_seconds);
+  path.tail = fixed ? 0 : pictures(s.tail_seconds);
   path.ease = s.ease;
   std::copy(std::begin(from), std::end(from), path.from);
   std::copy(std::begin(to), std::end(to), path.to);
   if (path_pictures(path) > MaximumTakePictures) {
-    wchar_t text[96];
-    std::swprintf(text, 96, L"太長：一次最多 %u 張（現在 %u 張）。", MaximumTakePictures, path_pictures(path));
+    wchar_t text[160];
+    if (fixed)
+      std::swprintf(text, 160, L"定點錄影太長：一次最多 %u 張（%u fps 時 %.0f 秒），現在 %g 秒是 %u 張。", MaximumTakePictures, s.fps,
+                    static_cast<double>(MaximumTakePictures) / s.fps, s.seconds, path_pictures(path));
+    else
+      std::swprintf(text, 160, L"太長：一次最多 %u 張（現在 %u 張）。", MaximumTakePictures, path_pictures(path));
     why = text;
     return false;
   }
@@ -846,13 +888,21 @@ inline std::string json_pose(const double* pose) {
 inline std::string json_number(double value, int digits) {
   return std::isfinite(value) ? json_text("%.*f", digits, value) : std::string("null");
 }
+inline const char* path_kind_name(std::uint32_t kind) noexcept {
+  return kind == path_orbit ? "orbit" : kind == path_curve ? "curve" : kind == path_fixed ? "fixed" : "line";
+}
 // "path": the move's first and last poses, its kind, and an orbit's or a
-// curve's shape; the line "  \"path\": {...},\n" of a take's .json.
+// curve's shape (a fixed path: where it holds, how long, and that its
+// pictures after the first are taken as the game window draws them); the
+// line "  \"path\": {...},\n" of a take's .json.
 inline std::string path_json(const Path& path, const TakeSettings& s) {
   std::string json = json_text("  \"path\": {\"lead\": %u, \"steps\": %u, \"tail\": %u, \"ease\": \"%s\", \"from\": %s, \"to\": %s", path.lead,
                  path.steps, path.tail, path.ease == ease_in_out ? "in-out" : "linear", json_pose(path.from).c_str(),
                  json_pose(path.to).c_str());
-  json += json_text(", \"kind\": \"%s\"", path.kind == path_orbit ? "orbit" : path.kind == path_curve ? "curve" : "line");
+  json += json_text(", \"kind\": \"%s\"", path_kind_name(path.kind));
+  if (path.kind == path_fixed)
+    json += json_text(",\n    \"fixed\": {\"from\": \"start\", \"seconds\": %.6f, \"pictures\": %u, \"pace\": \"real-time\"}",
+                      s.fps ? static_cast<double>(path.steps) / s.fps : 0.0, path.steps);
   if (path.kind == path_orbit) {
     const OrbitPath& o = path.orbit;
     json += json_text(

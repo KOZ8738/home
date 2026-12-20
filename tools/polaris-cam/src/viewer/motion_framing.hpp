@@ -338,6 +338,44 @@ std::wstring point_words(const Value& value, const std::wstring& key, const Conv
                 std::abs(pose[pose_roll]) > RollSaid ? L"（有側傾）" : L"");
   return text;
 }
+// --- 定點錄影 (path=fixed, 0.3.15) ---------------------------------------------------------------
+// A take's length in words: 10 秒, 2.5 秒.
+inline std::wstring seconds_text(double seconds) {
+  wchar_t text[48];
+  std::swprintf(text, 48, L"%.6g", seconds);
+  return text;
+}
+// [motion] seconds as the panel shows it, or why it cannot.
+template <typename Value>
+std::wstring fixed_seconds_words(const Value& value) {
+  double seconds = 0;
+  if (!ini_numbers(value(L"seconds"), &seconds, 1) || !(seconds > 0))
+    return L"（[motion] seconds 讀不懂）";
+  return seconds_text(seconds) + L" 秒";
+}
+// The panel's 秒數 typed in, for [motion] seconds: a number more than 0 (a
+// 秒 after it is let be), and no more pictures than a take can have at `fps`
+// (the ini's; plan_take refuses more). `ini` is what is written.
+inline bool parse_seconds_field(const std::wstring& typed, unsigned fps, double& seconds, std::wstring& ini, std::wstring& why) {
+  std::wstring text = typed;
+  for (const wchar_t* unit : {L"秒", L"s", L"S"})
+    if (const auto at = text.rfind(unit); at != std::wstring::npos && text.find_first_not_of(L" \t", at + 1) == std::wstring::npos)
+      text = text.substr(0, at);
+  wchar_t words[200];
+  if (!ini_numbers(text, &seconds, 1) || !(seconds > 0)) {
+    why = L"秒數要是大於 0 的數字（例如 10 或 2.5）。";
+    return false;
+  }
+  fps = std::clamp(fps, 10u, 60u);
+  if (std::llround(seconds * fps) > static_cast<long long>(MaximumTakePictures)) {
+    std::swprintf(words, 200, L"秒數太長：每秒 %u 張時一次最多 %.0f 秒（%u 張）。", fps, static_cast<double>(MaximumTakePictures) / fps,
+                  MaximumTakePictures);
+    why = words;
+    return false;
+  }
+  ini = seconds_text(seconds);
+  return true;
+}
 // What [motion] has marked, in four lines, for the panel.
 template <typename Value>
 std::wstring marks_summary(const Value& value) {
@@ -371,6 +409,7 @@ std::wstring marks_summary(const Value& value) {
           : choice == path_choice_marks ? std::wstring(L"起點到終點的直線（path=marks）")
           : choice == path_choice_orbit ? std::wstring(L"繞目標點（path=orbit）")
           : choice == path_choice_curve ? std::wstring(L"曲線（path=curve）")
+          : choice == path_choice_fixed ? L"定點錄影：停在起點 " + fixed_seconds_words(value) + L"（path=fixed）"
                                         : std::wstring(L"從 Cam 鏡頭出發（path=mount）");
   return text;
 }
@@ -516,15 +555,18 @@ inline bool cam_mark_usable(const CameraData& d, bool place_only, bool target, s
 // a target makes an orbit around it, or stays a curve's that looks at it; an
 // end, with a start, the line between them; a start, with an end, the line
 // too, unless the path is an orbit (whose start it then is) or a curve; a
-// curve's key, the curve once there are MinimumKeys. `keys_now`: the keys
-// there are once it is written; `other_end`: the start's or the end's other
-// end is marked.
+// curve's key, the curve once there are MinimumKeys. A start while the path
+// is fixed (0.3.15) is the fixed point: the path stays fixed (an end, with a
+// start, makes the line as before). `keys_now`: the keys there are once it
+// is written; `other_end`: the start's or the end's other end is marked.
 struct MarkSwitch {
   std::wstring path;         // path= written; empty: left as it is
   bool target_mark = false;  // target=mark written
   bool both = false;         // a start or an end, and the other end there
   bool now_orbit = false;    // the take is an orbit around the target
   bool still_curve = false;  // the path stays a curve
+  bool now_fixed = false;    // the take is 定點錄影 from the start (path=fixed)
+  bool was_fixed = false;    // path=fixed before this mark
   std::wstring switched;     // for the log
 };
 inline MarkSwitch mark_switch(unsigned which, unsigned keys_now, const std::wstring& path, const std::wstring& curve_look, bool other_end) {
@@ -532,6 +574,12 @@ inline MarkSwitch mark_switch(unsigned which, unsigned keys_now, const std::wstr
   std::uint32_t choice = path_choice_mount;
   const bool known = parse_path_choice(path, choice);
   const bool orbit = known && choice == path_choice_orbit, curve = known && choice == path_choice_curve;
+  s.was_fixed = known && choice == path_choice_fixed;
+  if (s.was_fixed && which == mark_start) {
+    s.both = other_end;
+    s.now_fixed = true;
+    return s;
+  }
   std::uint32_t look = curve_keys;
   const bool looks_at_target = parse_curve_look(curve_look, look) && look == curve_target;
   if (which == mark_key) {
@@ -556,6 +604,21 @@ inline MarkSwitch mark_switch(unsigned which, unsigned keys_now, const std::wstr
   }
   s.now_orbit = (which == mark_target && !(curve && looks_at_target)) || (which == mark_start && orbit);
   s.still_curve = curve && ((which == mark_target && looks_at_target) || which == mark_start || (which == mark_end && !s.both));
+  s.now_fixed = s.was_fixed && s.path.empty();
+  return s;
+}
+// 記為定點 / 記下定點（定點錄影）: the mark is the start, and the path fixed,
+// whatever it was.
+inline MarkSwitch fixed_switch(const std::wstring& path, bool other_end) {
+  MarkSwitch s;
+  std::uint32_t choice = path_choice_mount;
+  s.was_fixed = parse_path_choice(path, choice) && choice == path_choice_fixed;
+  s.both = other_end;
+  s.now_fixed = true;
+  if (!s.was_fixed) {
+    s.path = L"fixed";
+    s.switched = L"; path=fixed";
+  }
   return s;
 }
 // One key of [motion] to write, or to take out (erase).
@@ -600,12 +663,16 @@ struct MarkReport {
   // goes from the marked start, and whether there is a start.
   double sweep = 90;
   bool from_mark = true, has_start = false;
+  // A fixed take's (to.now_fixed): [motion] seconds as the take will read it.
+  std::wstring seconds;
 };
 inline std::wstring mark_words(const MarkReport& r) {
   const unsigned which = r.which;
   const bool cam = r.from_cam;
   const auto& d = r.data;
-  const std::wstring name = mark_name(which, r.key_number);
+  // A start that is a fixed take's is its fixed point (定點).
+  const bool fixed_point = r.to.now_fixed && which == mark_start;
+  const std::wstring name = fixed_point ? std::wstring(L"定點") : mark_name(which, r.key_number);
   wchar_t text[512];
   std::wstring say;
   if (!cam) {
@@ -663,7 +730,16 @@ inline std::wstring mark_words(const MarkReport& r) {
     say +=
         L"注意：這個 MSFS 要先接管鏡頭才讀得到位置，剛才接管了一下又還回去。如果畫面跳了一下，讀到的可能不是你取的景；"
         L"錄完看結果裡「取景重現」那一行。\n\n";
-  if (r.to.still_curve) {
+  if (fixed_point) {
+    say += L"路徑是定點錄影（path=fixed）：選「運動控制測試（錄一段運鏡）」就會停在這個取景，錄 " +
+           (r.seconds.empty() ? std::wstring(L"[motion] seconds 的秒數") : r.seconds) +
+           L"。\n秒數在取景微調面板的「錄影秒數」或 [motion] seconds 改；終點、目標點和曲線關鍵點留在 ini 裡，這次不會用到。";
+    if (!cam)
+      say += L"\n記完定點後不要再動 MSFS 的鏡頭，直接開始錄，Cam 會比對畫面有沒有重現。";
+  } else if (r.to.now_fixed && which == mark_end) {
+    say += cam ? L"已寫入終點，但目前路徑是定點錄影（path=fixed），還沒有定點（起點）。\n要錄兩點直線：先寫入起點，再寫入一次終點。"
+               : L"已記下終點，但目前路徑是定點錄影（path=fixed），還沒有定點（起點）。\n要錄兩點直線：先記起點，再記一次終點。";
+  } else if (r.to.still_curve) {
     if (which == mark_target)
       say += cam ? L"目標點已設為 target=mark；路徑仍是曲線（path=curve），曲線盯住目標點（curve_look=target）時會盯這裡。\n"
                    L"若要改錄繞圈，先按「清除曲線關鍵點」，或把 [motion] path 改成 orbit。"

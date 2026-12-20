@@ -29,9 +29,18 @@ inline const wchar_t* curve_look_word(std::uint32_t look) noexcept {
 inline const wchar_t* curve_kind_word(std::uint32_t kind) noexcept {
   return kind == curve_bezier ? L"bezier" : L"catmull";
 }
+// A fixed take's length as it is said: 10 秒, 2.5 秒.
+inline std::wstring seconds_words(double seconds) {
+  wchar_t text[48];
+  std::swprintf(text, 48, L"%g 秒", seconds);
+  return text;
+}
 // For the title bar: 直線(mount), 直線(marks), 繞圈(frame), 繞圈(center·舊目標點),
-// 曲線(catmull·keys), 曲線(bezier·target·舊目標點).
+// 曲線(catmull·keys), 曲線(bezier·target·舊目標點), 定點(10 秒). A fixed take
+// says no target: it has none.
 inline std::wstring take_tag(const TakeSettings& s) {
+  if (s.kind == path_fixed)
+    return L"定點(" + seconds_words(s.seconds) + L")";
   std::wstring tag;
   if (s.kind == path_orbit)
     tag = std::wstring(L"繞圈(") + orbit_look_word(s.orbit_look);
@@ -50,6 +59,14 @@ inline std::wstring take_words(const TakeSettings& s, unsigned marked_keys = 0) 
   wchar_t line[400];
   std::wstring text;
   const wchar_t* path_name = L"直線 mount";
+  if (s.kind == path_fixed) {
+    // The start alone: no end, no target, no curve, nothing to warn about them.
+    std::swprintf(line, 400, L"本次路徑：定點 fixed（鏡頭停在記下的定點不動，錄 %ls，每秒 %u 張，共 %u 張）\n",
+                  seconds_words(s.seconds).c_str(), s.fps, std::max(2u, static_cast<unsigned>(std::llround(s.seconds * s.fps))));
+    text += line;
+    text += L"鏡頭方向：照定點記下的取景（不轉、不盯目標點）。\n";
+    return text;
+  }
   if (s.kind == path_orbit) {
     path_name = L"繞圈 orbit";
     std::swprintf(line, 400, L"本次路徑：繞圈 orbit（從%ls出發，繞目標點%ls %g°）\n",

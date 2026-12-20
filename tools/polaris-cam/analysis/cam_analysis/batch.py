@@ -97,7 +97,7 @@ EMPTY_OK = {"ground", "usercfg"} | ((MARK_KEYS | WORLD_KEYS) - set(CURVE_KEYS) -
 # The words the Viewer's [motion] knows (motion_plan.hpp). Anything else is
 # refused there too, never taken for a default.
 WORD_VALUES = {
-    "path": ("mount", "marks", "orbit", "curve"),
+    "path": ("mount", "marks", "orbit", "curve", "fixed"),
     "orbit_from": ("start", "mount"),
     "orbit_look": ("frame", "center", "fixed"),
     "curve": ("catmull", "bezier"),
@@ -110,6 +110,9 @@ MAX_SWEEP_DEG = 360.0
 MAX_ORBIT_RISE_M = 2 * MAX_OFFSET_M
 MAX_ORBIT_WIDEN_M = 3 * MAX_OFFSET_M
 MAX_ROLL_DEG = 180.0
+# The most pictures one take has (motion_plan.hpp MaximumTakePictures): a
+# fixed take (path=fixed, 0.3.15) is seconds x fps of them, with no lead or tail.
+MAX_TAKE_PICTURES = 1800
 
 TERMINAL_JOB = {"done_analyzed", "failed", "passed", "rerecord_requested"}
 RESULT_JOB = {"done_analyzed", "failed", "passed", "rerecord_requested"}
@@ -315,6 +318,9 @@ def _validate_motion_together(motion: dict[str, str]) -> None:
     for key in sorted(MARK_KEYS):
         if _named(motion, "%s_world" % key) and not _named(motion, key):
             raise BatchError("motion.%s_world 要和 motion.%s 一起寫" % (key, key))
+    if motion.get("path") == "fixed":
+        _validate_fixed(motion)
+        return
     numbers = [n for n, key in enumerate(CURVE_KEYS, start=1) if _named(motion, key)]
     if not numbers:
         return
@@ -324,6 +330,22 @@ def _validate_motion_together(motion: dict[str, str]) -> None:
         raise BatchError("motion 的曲線關鍵點至少要 %d 個（key1..key%d）" % (CURVE_MIN_KEYS, CURVE_MIN_KEYS))
     if motion.get("curve") == "bezier" and len(numbers) % 3 != 1:
         raise BatchError("curve=bezier 的關鍵點要 4、7、10、13 或 16 個（錨點、控制桿、控制桿、錨點……）")
+
+
+def _validate_fixed(motion: dict[str, str]) -> None:
+    """定點錄影 (path=fixed, Viewer 0.3.15): the marked start held for
+    ``seconds``. Only the start, the seconds and the fps are its; an end, a
+    target or curve keys left in the job are not read (so not checked
+    together: two keys are no "curve with too few keys" here). With both the
+    seconds and the fps in the job, no more pictures than one take can have."""
+    seconds, fps = motion.get("seconds"), motion.get("fps")
+    if seconds and fps:
+        pictures = math.floor(float(seconds) * int(fps) + 0.5)  # llround, as plan_take
+        if pictures > MAX_TAKE_PICTURES:
+            raise BatchError(
+                "定點錄影太長：motion.seconds=%s、motion.fps=%s 是 %d 張，一次最多 %d 張（%s fps 時 %g 秒）"
+                % (seconds, fps, pictures, MAX_TAKE_PICTURES, fps, MAX_TAKE_PICTURES / int(fps))
+            )
 
 
 def merge_motion(motion: dict[str, str] | None, overrides: dict[str, str] | None) -> dict[str, str]:

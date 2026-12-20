@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import math
 import tempfile
 import time
 from pathlib import Path
@@ -391,11 +392,23 @@ def _one_line(text, limit: int = 160) -> str:
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
+def _fixed_mode(seconds) -> str:
+    """定點 10 秒, or 定點（照 ini） when the seconds are not known here."""
+    try:
+        number = float(seconds)
+    except (TypeError, ValueError):
+        return "定點（照 ini）"
+    return "定點 %g 秒" % number if math.isfinite(number) and number > 0 else "定點（照 ini）"
+
+
 def path_mode(motion: dict, take: dict | None) -> str:
-    """直線 marks／繞圈 frame／曲線 catmull·keys: what the take recorded when its
-    .json says, else what the job asked for."""
+    """直線 marks／繞圈 frame／曲線 catmull·keys／定點 10 秒: what the take
+    recorded when its .json says, else what the job asked for."""
     path = (take or {}).get("path") if isinstance((take or {}).get("path"), dict) else None
     kind = (path or {}).get("kind")
+    if kind == "fixed":
+        held = path.get("fixed") if isinstance(path.get("fixed"), dict) else {}
+        return _fixed_mode(held.get("seconds", motion.get("seconds")))
     if kind == "orbit":
         look = ((path.get("orbit") or {}).get("look")) or motion.get("orbit_look") or "?"
         return "繞圈 %s" % look
@@ -407,6 +420,8 @@ def path_mode(motion: dict, take: dict | None) -> str:
         marks = take.get("marks") if isinstance(take.get("marks"), dict) else None
         return "直線 marks" if (marks and marks.get("from")) or motion.get("path") == "marks" else "直線 mount"
     word = motion.get("path") or "mount"
+    if word == "fixed":
+        return _fixed_mode(motion.get("seconds"))
     if word == "orbit":
         return "繞圈 %s" % (motion.get("orbit_look") or "（照 ini）")
     if word == "curve":
@@ -418,21 +433,22 @@ def reproduction_from_take(take: dict) -> str:
     """取景重現, as the Viewer's result says it, from the take's .json: 一致,
     不一致, 不適用 (no marked view its pictures are: a line from the mount, an
     orbit with center or from the mount, a curve looking at a target or along
-    its way) or 未驗證 (the view was moved before the take)."""
+    its way) or 未驗證 (the view was moved before the take). A fixed take
+    (定點) is its start's, as an orbit from the start is."""
     marks = take.get("marks")
     if not isinstance(marks, dict):
         return "不適用"
     start_ok = bool(marks.get("start_comparable"))
     end_ok = bool(marks.get("end_comparable"))
     kind = ((take.get("path") or {}) if isinstance(take.get("path"), dict) else {}).get("kind")
-    if kind == "orbit":
+    if kind in ("orbit", "fixed"):
         end_ok = False
     if not start_ok and not end_ok:
         return "不適用"
     view = marks.get("view_before")
     start = marks.get("start_picture") if isinstance(marks.get("start_picture"), dict) else None
     end = marks.get("end_picture") if isinstance(marks.get("end_picture"), dict) else None
-    if kind == "orbit":
+    if kind in ("orbit", "fixed"):
         at = view == "start"
         picture = start
     else:

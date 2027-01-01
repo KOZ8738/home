@@ -341,6 +341,25 @@
     113.841133,
     "Xinzheng"
    ]
+  },
+  {
+   "gen": 1798806288,
+   "callsign": "OVO664",
+   "from": "ZGHA",
+   "to": "ZSAM",
+   "type": "A320",
+   "reg": "B-26AH",
+   "out": 1798806600,
+   "fromPos": [
+    28.19,
+    113.218333,
+    "Huanghua"
+   ],
+   "toPos": [
+    24.545,
+    118.126667,
+    "Gaoqi"
+   ]
   }
  ]
 }

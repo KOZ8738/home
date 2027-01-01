@@ -645,6 +645,20 @@ function efbPage() {
   const code = ['function m5(', 'const M5_OFF=', 'const m5Off=', 'const vaName=', 'const authB64=', 'function authParse(', 'const lockDefault=', 'const AUTH_PATHS=', 'const AUTH_M5_PATHS=', 'const authPathOk=', 'const asHas=', 'function m5OfpIs('].map(grab).join('\n');
   return { sb, f: vm.runInContext(code + '\n({ m5, m5Off, vaName, coName, authParse, lockDefault, authPathOk, asHas, m5OfpIs })', sb) };
 }
+await test('the EFB: sign-out clears roster and check-in, even when the previous load finishes later', async () => {
+  const { sb } = efbPage(), saved = {}, old = { id: 'previous' };
+  let finish;
+  const reply = new Promise((resolve) => { finish = resolve; });
+  Object.assign(sb, { vam: { url: 'https://fixture.test' }, vamData: {}, MAIL: {}, authOn: () => true,
+    RS: { list: [old], ci: old, roster: old, at: 100 }, store: { set: (k, v) => { saved[k] = v; }, get: () => ({}) },
+    mapPlanReset() {}, authEnd() {}, vamGet: () => reply });
+  vm.runInContext(grab('function rsLoad(') + grab('function authForget(') + 'rsLoad(true);authForget()', sb);
+  finish({ bookings: [old], roster: old, checkin: old });
+  await new Promise((resolve) => setImmediate(resolve));
+  for (const k of ['ci', 'list', 'roster']) assert.equal(sb.RS[k], null);
+  assert.equal(saved.checkin, null); assert.equal(sb.RS.at, 0); assert.equal(sb.RS.loading, false);
+});
+
 await test('the EFB: the token says MEDIUM5 (src m5) or not; the passcode is the digits after M5-; the words follow the sign-in', () => {
   const { sb, f } = efbPage();
   const p5 = f.authParse(mint('M5-7001', 's1', { src: 'm5' })), pp = f.authParse(mint('PAW0006', 's1')), forged = f.authParse(mint('PAW0006', 's1', { src: 'x' }));
@@ -675,6 +689,9 @@ await test('the EFB: the plan on the device against the OFP OneAOC has for the f
   sb.ofp.params = { request_id: '123456', time_generated: '1700000001' }; assert.equal(f.m5OfpIs(b), true);
   sb.ofp.params = { request_id: '1700000001_FXOFP' }; assert.equal(f.m5OfpIs(b), true);
   sb.ofp.params = { request_id: '999', time_generated: '1699990000' }; assert.equal(f.m5OfpIs(b), false);
+  for (const simbriefOfpId of ['fb0f21a5-1144-4abc-8def-000000000000', '123', 'unknown', '1700000001_?']) {
+    assert.equal(f.m5OfpIs({ simbriefOfpId }), null);
+  }
   sb.ofp.params = {}; assert.equal(f.m5OfpIs(b), null, 'a plan with no ids');
   assert.equal(f.m5OfpIs({ simbriefOfpId: null }), null, 'no OFP in OneAOC');
   sb.ofp = { _sample: true, params: {} }; assert.equal(f.m5OfpIs(b), null, 'no plan loaded');

@@ -87,7 +87,7 @@ repo 裡另外有一個 GitHub Actions 的部署流程（`.github/workflows/depl
 
 | 綁定 | 類型 | 存什麼 |
 |---|---|---|
-| `STORE` | Workers KV | 航圖清單、機場滑行道圖、Polaris Mail 和附件、Polaris 公司文件、AOC 訊息、共享的航圖對位、FIR 邊界快取；飛行員的登入紀錄（Polaris `auth:p:<帳號>`，MEDIUM5 `auth:m5:<號碼>`，加密的 OneAOC 金鑰 `auth:m5k:<號碼>`） |
+| `STORE` | Workers KV | 航圖清單、機場滑行道圖、Polaris Mail 和附件、Polaris 公司文件、AOC 訊息、共享的航圖對位、FIR 邊界快取；飛行員的登入紀錄（Polaris `auth:p:<帳號>`，MEDIUM5 `auth:m5:<號碼>`，內含加密的 OneAOC 金鑰） |
 | `PM` | Durable Object（`Mailbox`，`src/pm.js`） | 飛行員寫給部門的訊息，以及工作人員的回覆 |
 | `CREW` | Durable Object（`Crew`，`src/crew.js`） | 推播訂閱和 VAPID 金鑰、報到、提示通知、飛行中的航跡 |
 | `KB` | Durable Object（`Kneeboard`，`src/kb.js`） | 每個飛行員的 Kneeboard 頁面，在他自己的裝置之間同步；只有飛行員本人讀得到 |
@@ -122,12 +122,13 @@ repo 裡另外有一個 GitHub Actions 的部署流程（`.github/workflows/depl
 
 2027 年 1 月第一階段。MEDIUM5 的飛行員在 EFB 登入畫面選 **MEDIUM5**，到 OneAOC 的「API 密钥 › EFB 一次性授权码」產生一組 `oaoc_e_…`（5 分鐘內有效、只能用一次），貼進 EFB。
 
-- Worker 收到後（`POST /auth/m5/exchange`）：先檢查格式和 `ONEAOC_SEAL_KEY`，再向 OneAOC `POST /api/v1/integrations/auth/exchange` 換成飛行員自己的金鑰，用它讀 `auth/me`（帳號要是 active），把金鑰加密存進 KV `auth:m5k:<號碼>`，發給 EFB 和 vAMSYS 登入一樣的 30 天 token（多一個 `src: 'm5'`）。裝置上只存這個 token，不存 OneAOC 的金鑰。
-- 帳號是 `M5-<Dimensionet 號碼>`，紀錄放在 `auth:m5:<號碼>`：不是 `auth:p:`，所以後台 Pilots 不會列出 MEDIUM5 飛行員。
-- OneAOC 換碼的回應格式沒有文件、也還沒看過真的，由 `exchangeKey`（`src/oneaoc.js`）照常見的欄位名稱去找；看到真的回應後只要改這一個函式（測試在 `test/oneaoc.test.mjs`）。找不到金鑰時回 502，log 只記欄位名稱和型別，不記值。
-- 對 OneAOC 只用 GET（唯一的 POST 是換碼），用飛行員自己的金鑰。EFB 讀的 `/api/efb/pilot`、`bookings`、`pirep`、`live`、`fleet`、`cal` 在 MEDIUM5 登入時改從 OneAOC 來，轉成 EFB 原本讀 vAMSYS 的格式；OneAOC 的 id 一律加 `m5:`，不會和 vAMSYS 的數字 id 混在一起。Live 地圖只有 MEDIUM5 的航班，所有 MEDIUM5 飛行員共用一份，最多每 30 秒（或 OneAOC 的 `min_poll_seconds`）問一次。行事曆只有 OneAOC 的 events（唯讀，沒有 Polaris 行程和 vAMSYS events）。
-- OneAOC 連不上：10 分鐘內有上一份就回上一份（加 `stale: true`，Live 地圖 2 分鐘），沒有就回 503 `{ source: 'oneaoc' }`，EFB 保留已經載入的資料。OneAOC 回 `API_KEY_INVALID`（飛行員在 OneAOC「有效授权」移除了授權）時，這位飛行員所有的 MEDIUM5 登入都結束，金鑰刪掉。最後一台裝置登出時金鑰也刪掉。
-- 只給 Polaris 的功能，MEDIUM5 的 token 一律回 403 `{ error: 'Polaris only' }`（`POLARIS_ONLY`，在 `src/index.js`）：報到和簽派放行、Clock 鬧鐘同步、推播、Polaris Mail、給部門的訊息、AOC 訊息（Hoppie 照常）、Polaris 文件、Photos、Polaris Navdata 配對和 Polaris Cam。SimBrief 同步、Kneeboard、Backup PFD、Share my flight、天氣設定、航圖和地圖筆記、航圖對位（ovgeo，也可以寫）、中國和日本 AIP 照常可用。
+- Worker 收到後（`POST /auth/m5/exchange`）：先檢查格式和 `ONEAOC_SEAL_KEY`，再向 OneAOC `POST /api/v1/integrations/auth/exchange` 換成飛行員自己的金鑰，用它讀 `auth/me`（帳號要通過 `m5Active` 檢查），用帳號和 OneAOC 飛行員 ID（`pid`）作為 AES-GCM 附加驗證資料，把加密金鑰存進登入紀錄的 `ck` 欄位，發給 EFB 和 vAMSYS 登入一樣的 30 天 token（多一個 `src: 'm5'`）。裝置上只存這個 token，不存 OneAOC 的金鑰。
+- 帳號是 `M5-<Dimensionet 號碼>`，紀錄放在 `auth:m5:<號碼>`：不是 `auth:p:`，所以後台 Pilots 不會列出 MEDIUM5 飛行員。每次驗證登入也核對 `pid`。同一號碼換人時會重建紀錄並關閉前一人的 PFD，個人快取、同步、筆記和分享都按帳號及 `pid` 隔離。
+- 登入紀錄在最後一個登入結束後 30 天到期。若讓登入自然過期，加密金鑰隨紀錄到期刪除。每次換碼都會新增一筆 OneAOC 授權，伺服器只保留最新一把金鑰。EFB 登出不會撤銷 OneAOC 授權，要收回存取權，請到 OneAOC › API 密钥 › 有效授权 刪除所有 Polaris EFB 項目。
+- OneAOC 換碼的回應格式沒有文件、也還沒看過真的，由 `exchangeKey`（`src/oneaoc.js`）先找符合 OneAOC 格式的值並排除授權碼，再找常見欄位名稱，成功時只記欄位名稱；看到真的回應後只要改這一個函式（測試在 `test/oneaoc.test.mjs`）。找不到金鑰時回 502，log 只記欄位名稱和型別，不記值。
+- 對 OneAOC 只用 GET（唯一的 POST 是換碼），用飛行員自己的金鑰。EFB 讀的 `/api/efb/pilot`、`bookings`、`pirep`、`live`、`fleet`、`cal` 在 MEDIUM5 登入時改從 OneAOC 來，轉成 EFB 原本讀 vAMSYS 的格式；OneAOC 的 id 一律加 `m5:`，不會和 vAMSYS 的數字 id 混在一起。Live 地圖只有 MEDIUM5 的航班，每個 Cloudflare 機房共用一份（at most once per 30 s per Cloudflare location），若 `min_poll_seconds` 較長就採用它。同一個 isolate 會合併同時發出的請求。行事曆只有 OneAOC 的 events（唯讀，合併 upcoming 和 past，若不支援 past 就只顯示 upcoming）。報告最多取 5 頁，還有下一頁時總數和時數標示 ≥。最新 30 筆缺少航線時，最多補查 10 班，按飛行員快取。
+- OneAOC 連不上：10 分鐘內有上一份就回上一份（加 `stale: true`，Live 地圖 2 分鐘），沒有就回 503 `{ source: 'oneaoc' }`，EFB 保留已經載入的資料。KV 暫時讀不到紀錄或憑證時回 503。憑證無法解密、OneAOC 明確拒絕金鑰（`API_KEY_INVALID`、`API_KEY_REVOKED`、`API_KEY_EXPIRED`）或帶金鑰的請求收到 401 `UNAUTHORIZED` 時，這位飛行員所有的 MEDIUM5 登入都結束，金鑰刪掉。最後一台裝置登出時金鑰也刪掉。
+- 只給 Polaris 的功能，MEDIUM5 的 token 一律回 403 `{ error: 'Polaris only' }`（`POLARIS_ONLY`，在 `src/index.js`）：報到和簽派放行、Clock 鬧鐘同步、推播、Polaris Mail、給部門的訊息、AOC 訊息（Hoppie 照常）、Polaris 文件、Photos、Polaris Navdata 配對和 Polaris Cam。SimBrief 同步、Kneeboard、Backup PFD、Share my flight、天氣設定、航圖和地圖筆記、航圖對位（ovgeo，也可以寫，跨航空公司只顯示航空公司名稱和 pilot）、中國和日本 AIP 照常可用。
 - 後台讀的東西都碰不到 OneAOC：OneAOC 的資料只放在 Worker 記憶體（和 Live 地圖在 Cloudflare 各地的快取），不寫進 ops 快取、報到、AOC、訊息、Mail、Photos、Nav Data，cron 也不呼叫 OneAOC（`test/oneaoc.test.mjs` 有檢查）。
 
 本機測試（不連真的 OneAOC）：

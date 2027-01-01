@@ -6,7 +6,7 @@
    server, and has none of Polaris's own features: check-in and the dispatch release, Polaris Mail and messages to
    departments, AOC messages (Hoppie stays), Polaris documents, Photos, Polaris Navdata pairing, push notifications,
    Clock alarms on the server, Operations. The EFB server refuses those to a MEDIUM5 sign-in too (403 "Polaris only").
-   A Polaris pilot's EFB is as before: none of this changes anything without a MEDIUM5 sign-in. */
+   A change of pilot clears the roster and check-in, including any loads still in flight. */
 function m5(){try{return !!(AUTH.tok&&AUTH.tok.src==="m5")}catch(e){return false}}
 const M5_OFF=["mail","photos","admin"];
 const m5Off=id=>m5()&&M5_OFF.includes(id);
@@ -844,7 +844,7 @@ function ovUi(){if(typeof asUi==="function")asUi();const pn=$("#ovPanel"),bar=$(
   /* control bar */
   if(!OV.sel){bar.hidden=true;bar.innerHTML="";bar.dataset.sig="";return}
   const shI=OV.shInfo||{},sig=[OV.sel.pdf,OV.sel.name,OV.page,OV.pages,OV.loading,OV.err||"",OV.edit,OV.blend,!!OV.img,OV.src,OV.cropOn,!!OV.crop,shI.by||"",shI.undo||0,vamOn()].join("|");if(!bar.hidden&&bar.dataset.sig===sig)return;bar.dataset.sig=sig;bar.hidden=false;
-  const head=`<div class="ov-top"><div><span class="eyebrow">${esc(OV.sel.icao)} · ${esc(OV.sel.group||"Chart")}</span><b>${esc(OV.sel.name)}</b>${OV.img?`<small class="ov-src">${OV.src==="shared"?(shI.by?"Lined up by "+esc(shI.by):"Lined up by a Polaris pilot"):OV.src==="auto"?(OV.autoKind==="rwy"?"Lined up with the runways":OV.autoKind==="pdf"?"Positioned from the chart’s own coordinates":agLabel(OV.autoKind)):OV.src==="saved"?(OV.autoKind==="pdf"?"Your saved alignment":OV.shared?"Your alignment · shared with Polaris pilots":"Your saved alignment"):"Not lined up yet: Adjust, then Two fixes or drag it into place"}</small>`:""}</div><div class="ov-topb"><button class="btn sm" data-ov="full" aria-label="Open the chart full screen">Full chart</button><button class="btn sm" data-ov="close" aria-label="Remove chart overlay">Remove</button></div></div>`;
+  const head=`<div class="ov-top"><div><span class="eyebrow">${esc(OV.sel.icao)} · ${esc(OV.sel.group||"Chart")}</span><b>${esc(OV.sel.name)}</b>${OV.img?`<small class="ov-src">${OV.src==="shared"?(shI.by?"Lined up by "+(/^(Polaris|MEDIUM5) pilot$/.test(shI.by)?"a ":"")+esc(shI.by):"Lined up by a Polaris pilot"):OV.src==="auto"?(OV.autoKind==="rwy"?"Lined up with the runways":OV.autoKind==="pdf"?"Positioned from the chart’s own coordinates":agLabel(OV.autoKind)):OV.src==="saved"?(OV.autoKind==="pdf"?"Your saved alignment":OV.shared?"Your alignment · shared with Polaris pilots":"Your saved alignment"):"Not lined up yet: Adjust, then Two fixes or drag it into place"}</small>`:""}</div><div class="ov-topb"><button class="btn sm" data-ov="full" aria-label="Open the chart full screen">Full chart</button><button class="btn sm" data-ov="close" aria-label="Remove chart overlay">Remove</button></div></div>`;
   if(OV.loading)bar.innerHTML=head+`<p class="note">Opening chart…</p>`;
   else if(OV.err)bar.innerHTML=head+`<p class="note">${esc(OV.err)}</p><div class="ov-row"><button class="btn sm" data-ov="retry">Try again</button></div>`;
   else if(OV.edit)bar.innerHTML=head+`<p class="note">Drag the chart to move it, pinch to resize and turn it. The map stays still.${OV.autoKind!=="pdf"&&!vamOn()?" Your alignment stays on this device; connect vAMSYS in Settings to share it with Polaris pilots.":""}</p><div class="ov-row"><button class="btn sm" data-ov="rot">Rotate 90°</button><button class="btn sm" data-ov="reset">Reset</button>${vamOn()&&shI.undo>0?`<button class="btn sm" data-ov="undo" title="Go back to the shared alignment before the last change">Undo shared change</button>`:""}<button class="btn sm primary" data-ov="edit" aria-pressed="true">Done</button></div>`;
@@ -3861,7 +3861,8 @@ function vamLogHtml(){
   const P=j.pilot||{},T=j.stats||{};const hrs=T.flightTime||(T.flightSeconds!=null?Math.floor(T.flightSeconds/3600)+":"+pad(Math.floor(T.flightSeconds%3600/60)):"—");const pr=j.pireps||[];
   const rows=pr.map(r=>{const lr=r.landingRate!=null?Math.abs(r.landingRate):null;const c=lr==null?"":lr<=200?"c-green":lr<=400?"c-amber":"c-red";const sc=/accept/i.test(r.status)?"c-green":/reject|invalid|return/i.test(r.status)?"c-red":"c-amber";
     return lgRow(String(r.date||"").slice(0,10),r.flight,r.from,r.to,esc(r.type)+" "+esc(r.registration)+(r.fuelUsed!=null?" · fuel "+fmt(r.fuelUsed):"")+(r.points!=null?" · "+fmt(r.points)+" pts":""),[["Block",r.blockMinutes!=null?hm(r.blockMinutes):"—"],["Landing",lr!=null?"−"+lr:"—",c],["G",r.landingG!=null?(+r.landingG).toFixed(2):"—"]],`<span class="pill ${sc}">${esc(String(r.status||""))}</span>`)}).join("");
-  return `<section class="card feat">${cardH(vaName()+" · "+esc(P.rank||vam.user),esc(P.name||P.username||vam.user),tools)}<dl class="stats big"><div><dt>PIREPs</dt><dd>${T.pireps??"—"}</dd></div><div><dt>Hours</dt><dd>${esc(hrs)}</dd></div><div><dt>Avg landing</dt><dd>${T.avgLandingRate!=null?"−"+Math.abs(Math.round(T.avgLandingRate)):"—"}</dd></div><div><dt>Points</dt><dd>${T.points!=null?fmt(T.points):"—"}</dd></div></dl></section>
+  return `<section class="card feat">${cardH(vaName()+" · "+esc(P.rank||vam.user),esc(P.name||P.username||vam.user),tools)}<dl class="stats big"><div><dt>PIREPs</dt><dd>${T.atLeast?"≥":""}${T.pireps??"—"}</dd></div><div><dt>Hours</dt><dd>${T.atLeast&&hrs!=="—"?"≥":""}${esc(hrs)}</dd></div><div><dt>Avg landing</dt><dd>${T.avgLandingRate!=null?"−"+Math.abs(Math.round(T.avgLandingRate)):"—"}</dd></div><div><dt>Points</dt><dd>${T.points!=null?fmt(T.points):"—"}</dd></div></dl></section>
+   ${T.atLeast?'<p class="note">Totals are at least the amounts shown. Average landing rate covers only the reports loaded.</p>':""}
    ${s.err?`<div class="notice"><b>${(typeof m5==="function"&&m5())&&/MEDIUM5/.test(s.err)?"MEDIUM5 unavailable":"Offline"}</b><span>Showing the last data loaded. ${esc(s.err)}</span></div>`:j.stale?`<div class="notice"><b>MEDIUM5 unavailable</b><span>Showing what was loaded${j.staleSince?" at "+esc(isoZ(j.staleSince)):""}. It updates by itself when OneAOC answers again.</span></div>`:""}
    ${pr.length>1?`<section class="card">${cardH("Landing rate","Recent PIREPs",'<span class="pill c-green"><i></i>≤200</span><span class="pill c-amber"><i></i>≤400</span>')}<div class="card-b">${lrChart(pr.slice().reverse().map(r=>r.landingRate))}</div></section>`:""}
    <section class="card">${cardH((typeof m5==="function"&&m5())?"Reports":"PIREPs","Latest flights")}${rows||`<div class="empty">${(typeof m5==="function"&&m5())?"No flight reports on OneAOC yet.":"No PIREPs on vAMSYS yet."}</div>`}</section>`}
@@ -4004,7 +4005,7 @@ document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest
   if(cur!=="simbrief")return;
   if(d.dl3ci){rsCheckin(d.dl3ci);return}
   if(d.dl3msg!=null){if(typeof MSG!=="undefined"){MSG.dl=true;MSG.setup=false;MSG.sel="";MSG.det=true}goApp("messages");return}
-  if(d.dl3co!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;pmPost("/api/efb/crew/checkout",{}).then(()=>{RS.ciAt=Date.now();RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}});
+  if(d.dl3co!=null){if(!confirm("Cancel the check-in? The briefing notifications for this flight stop."))return;const epoch=RS.epoch;pmPost("/api/efb/crew/checkout",{}).then(()=>{if(epoch!==RS.epoch)return;RS.ciAt=Date.now();RS.ci=null;store.set("checkin",null);toast("Check-in cancelled");render()}).catch(er=>toast(er.message))}});
 /* a phone: the sections as a row of buttons under the tabs */
 function dl3Chips(){return `<div class="dl3-chips" role="tablist" aria-label="Flight plan">${dl3Secs().map(([k,,t])=>`<button type="button" role="tab" data-dl3="plan" data-tab="${k}" aria-selected="${ofpTab===k}">${esc(t)}</button>`).join("")}</div>`}
 /* nothing loaded yet */
@@ -4030,7 +4031,7 @@ function dl3Book(b){const dt=b.departureTime?Date.parse(b.departureTime):0,url=r
    it (its simbrief_ofp_id against the plan's own ids: null when that cannot be told); and the pilot's current roster,
    each leg flown or not, under the flights */
 const M5_ST={SCHEDULED:"Scheduled",DISPATCHED:"Dispatched",IN_FLIGHT:"In flight",COMPLETED:"Completed",CANCELLED:"Cancelled"};
-function m5OfpIs(b){const id=String(b&&b.simbriefOfpId||"").trim();if(!id||ofp._sample)return null;const p=ofp.params||{};
+function m5OfpIs(b){const id=String(b&&b.simbriefOfpId||"").trim();if(!/^\d{6,}(_[A-Za-z0-9]+)?$/.test(id)||ofp._sample)return null;const p=ofp.params||{};
   const ids=[p.request_id,p.static_id,p.sequence_id,p.time_generated].map(v=>String(v==null?"":v).trim()).filter(Boolean);if(!ids.length)return null;
   return ids.some(v=>v===id||id.split("_")[0]===v)||String(p.xml_file||"").includes(id)}
 function m5BkHtml(b){const st=String(b.status||""),ok=m5OfpIs(b);
@@ -7915,7 +7916,7 @@ const DEFAULT_SRV="https://efb-api.koz8738.com";
 function authTokSrv(){if(!AUTH.tok)return "";if(!AUTH.tok.srv){AUTH.tok={...AUTH.tok,srv:authSrv()||DEFAULT_SRV};try{store.set("auth",AUTH.tok)}catch(e){}}return AUTH.tok.srv}
 const authBound=()=>authOn()&&!!authSrv()&&authTokSrv()===authSrv();
 const authB64=s=>{s=String(s).replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";return decodeURIComponent(escape(atob(s)))};
-function authParse(t){try{const p=JSON.parse(authB64(String(t).split(".")[1]));return p&&p.u&&p.exp?{t,u:p.u,n:p.n||"",r:p.r||"",c:p.c||"",exp:p.exp,...(p.src==="m5"?{src:"m5"}:{})}:null}catch(e){return null}}
+function authParse(t){try{const p=JSON.parse(authB64(String(t).split(".")[1]));return p&&p.u&&p.exp?{t,u:p.u,n:p.n||"",r:p.r||"",c:p.c||"",exp:p.exp,...(p.src==="m5"?{src:"m5",pid:p.pid}:{})}:null}catch(e){return null}}
 function authApply(){if(!authOn())return;authTokSrv();vam.user=AUTH.tok.u;if(!vam.url&&EFB_HOST_SERVER)vam.url=EFB_HOST_SERVER;store.set("vam",vam);
   if(AUTH.tok.c&&!String(store.get("vatsimCid","")).trim())store.set("vatsimCid",AUTH.tok.c)}
 
@@ -7963,7 +7964,7 @@ function authAccept(p){{const L=store.get("lock",{})||{};
     /* a passcode set by another pilot (Dec 2026: each passcode carries its pilot, u) is never this pilot's lock;
        one from before that, with no pilot on it, is kept only when the same pilot signs in again */
     if(L.h){const mine=L.u?L.u===p.u:!!(AUTH.tok&&AUTH.tok.u===p.u);store.set("lock",mine?{...L,u:p.u}:{...L,h:"",len:0,u:""})}}
-  if(AUTH.tok&&AUTH.tok.u&&AUTH.tok.u!==p.u){
+  if(AUTH.tok&&AUTH.tok.u&&(AUTH.tok.u!==p.u||(p.src==="m5"&&AUTH.tok.pid!==p.pid))){
     if(typeof SYN!=="undefined"){clearTimeout(SYN.t);SYN.want={}}authForget()}
   AUTH.tok={...p,srv:String(p.srv||authSrv()||DEFAULT_SRV).replace(/\/+$/,"")};store.set("auth",AUTH.tok);AUTH.fresh=true;authApply();authShow();setTimeout(()=>{try{mailLoad(true)}catch(e){}},300);
   /* Dec 2026 (P2): a pilot ID with fewer than 4 digits is no passcode: the pilot chooses one now (lockNow) */
@@ -8000,6 +8001,8 @@ function authCheck(msg){if(!AUTH.tok||authCheck.busy)return;const srv=authTokSrv
    and "require after" stay, they are the device's), the VATSIM CID, the Hoppie logon and callsign and the Hoppie
    messages; and the sign-in's own links (Backup PFD relay, push subscription, the server's sign-in: authEnd) */
 function authForget(){const was=AUTH.tok;AUTH.tok=null;store.set("auth",null);vam.user="";store.set("vam",vam);mapPlanReset(true);
+  store.set("checkin",null);
+  if(typeof RS!=="undefined"){RS.list=RS.roster=RS.ci=RS.err=null;RS.at=RS.ciAt=0;RS.busy="";RS.loading=false;RS.epoch=(RS.epoch||0)+1}
   for(const k of Object.keys(vamData))delete vamData[k];MAIL.list=null;MAIL.sel=null;try{store.set("mailSeen",null)}catch(e){}
   try{const L=store.get("lock",{})||{};if(L.h||L.len||L.u)store.set("lock",{...L,h:"",len:0,u:""})}catch(e){}
   for(const k of ["vatsimCid","hopLogon","hopCs"])try{store.set(k,"")}catch(e){}
@@ -8243,7 +8246,7 @@ function authSettingsHtml(H){const p=AUTH.tok,L=lockGet();
     if(AUTH.chg)lockRows.push(inp("lkNew","New passcode","4 to 8 digits"),inp("lkNew2","Again","Repeat it"),H.act('data-auth2="lksave"',"Save passcode"),H.act('data-auth2="lkcancel"',"Cancel"));
     else{lockRows.push(H.act('data-auth2="lkchg"',L.h||lockDefault().length>=4?"Change passcode":"Choose a passcode"));if(L.h&&lockDefault().length>=4)lockRows.push(H.act('data-auth2="lkreset"',"Use my pilot ID digits again"))}}
   return H.grp(coName()+" pilot",[H.r("Pilot ID","",H.val(`<b class="mono">${esc(p.u)}</b>`)),H.r("Name","",H.val(esc(p.n||"—"))),H.r("Rank","",H.val(esc(p.r||"—"))),H.r("VATSIM CID","",H.val(esc(p.c||"Not on your "+vaName()+" account")))],
-      (typeof m5==="function"&&m5())?`Signed in with OneAOC until ${esc(until)}. The EFB keeps no password; your OneAOC key stays encrypted on the EFB server, never on this device. To take the EFB’s access back, remove it in OneAOC under API 密钥 › 有效授权, or sign out here.`:`Signed in with vAMSYS until ${esc(until)}. The EFB keeps no password; your account is protected by vAMSYS.`)
+      (typeof m5==="function"&&m5())?`Signed in with OneAOC until ${esc(until)}. Each sign-in creates a OneAOC authorisation. Signing out on your last device deletes the server’s encrypted key but leaves OneAOC authorisations active. To withdraw access, delete all Polaris EFB entries in OneAOC › API 密钥 › 有效授权. Your record expires 30 days after your last session ends. Cloudflare briefly caches the shared MEDIUM5 map.`:`Signed in with vAMSYS until ${esc(until)}. The EFB keeps no password; your account is protected by vAMSYS.`)
     +H.grp("Lock screen",lockRows,L.on?(L.h?"Your own passcode is set on this device.":lockDefault().length<4?"Your pilot ID is too short to be a passcode: choose one, or the lock screen asks you for one the next time the EFB opens.":`The passcode is the digits of your pilot ID (${esc(lockDefault())}). Change it to something only you know.`):"Anyone with this device can open the EFB.")
     +H.grp("EFB server",[`<label class="st-r st-in"><span class="st-l">Address</span><input type="text" inputmode="url" id="vamUrl" value="${esc(vam.url)}" autocomplete="off" spellcheck="false"></label>`,H.act('data-auth2="srv"',"Save address")],"The Polaris EFB server. It also serves charts, airport layouts and weather.")
     +H.grp("",[H.act('data-auth2="out"',"Sign out",true)],"Signing out ends this device’s sign-in. Your flight plan and logbook on this device stay.")}
@@ -8488,12 +8491,13 @@ const rsZ=t=>t?new Date(t).toISOString().slice(11,16).replace(":","")+"Z":"—";
 const rsDay=t=>t?new Date(t).toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",timeZone:"UTC"}):"Unscheduled";
 const rsDur=ms=>{if(ms==null)return "—";const m=Math.round(ms/60e3);return Math.floor(m/60)+":"+String(m%60).padStart(2,"0")};
 const rsT=v=>Date.parse(v||"")||0;
-function rsLoad(force){if(!vam.url||!authOn()||RS.loading)return;if(!force&&Date.now()-RS.at<60000)return;RS.loading=true;const t0=Date.now();
+function rsLoad(force){if(!vam.url||!authOn()||RS.loading)return;if(!force&&Date.now()-RS.at<60000)return;RS.loading=true;const t0=Date.now(),epoch=RS.epoch;
   /* a MEDIUM5 pilot has no check-in (Jan 2027): their flights and roster only */
   const w5=(typeof m5==="function"&&m5());Promise.allSettled([vamGet("/api/efb/bookings",15000),w5?Promise.resolve({checkin:null}):vamGet("/api/efb/crew",15000)]).then(([b,c])=>{
+    if(epoch!==RS.epoch)return;
     if(b.status==="fulfilled"){RS.list=(b.value&&b.value.bookings)||[];RS.roster=(b.value&&b.value.roster)||null;RS.err=null}else RS.err=b.reason&&b.reason.message||"Couldn’t load your bookings";
     if(c.status==="fulfilled"&&!(RS.ciAt>=t0)){RS.ci=c.value&&c.value.checkin||null;store.set("checkin",RS.ci)}})
-    .finally(()=>{RS.loading=false;RS.at=Date.now();if(cur==="simbrief")render();else renderHome()})}
+    .finally(()=>{if(epoch!==RS.epoch)return;RS.loading=false;RS.at=Date.now();if(cur==="simbrief")render();else renderHome()})}
 setTimeout(()=>rsLoad(true),2500);
 /* home screen calendar widget: the checked-in flight (until 2 h after its arrival), else, with no SimBrief plan
    loaded, the next booking within 36 hours. A loaded plan without a check-in keeps the widget as it was. */
@@ -8540,16 +8544,16 @@ function rsWxHtml(icao,label){const w=RS.wx[icao]||{},a=RS.atis[icao]||{};rsWx(i
   return `<div class="rs-wx"><div class="rs-wxh"><span class="eyebrow">${label}</span><b>${esc(icao)}</b>${w.metar&&w.metar.cat?`<span class="pill ${RS_CAT[w.metar.cat]||""}">${esc(w.metar.cat)}</span>`:""}</div>
     ${w.metar?`<p class="rs-raw">${esc(w.metar.raw)}</p>`:`<p class="note">${w.loading||!w.at?"Loading weather…":esc(w.err||"No current METAR.")}</p>`}
     ${w.taf&&w.taf.raw?`<details class="rs-taf"><summary>TAF</summary><p class="rs-raw">${esc(w.taf.raw)}</p></details>`:""}${atis}</div>`}
-async function rsCheckin(id){if(RS.busy||(typeof m5==="function"&&m5()))return;RS.busy=id;render();
+async function rsCheckin(id){if(RS.busy||(typeof m5==="function"&&m5()))return;const epoch=RS.epoch;RS.busy=id;render();
   try{/* the plan's alternate goes along when the loaded plan is this flight, so the server can watch its weather too */
     const bk=(RS.list||[]).find(x=>String(x.id)===String(id)),px=O(),altn=bk&&!ofp._sample&&S(px.d.icao_code)===bk.to&&S(px.o.icao_code)===bk.from?S(px.a.icao_code):"";
-    const j=await pmPost("/api/efb/crew/checkin",{bookingId:id,altn});RS.ciAt=Date.now();RS.ci=j.checkin;store.set("checkin",RS.ci);setTimeout(()=>ciOfpSync(true),400);
+    const j=await pmPost("/api/efb/crew/checkin",{bookingId:id,altn});if(epoch!==RS.epoch)return;RS.ciAt=Date.now();RS.ci=j.checkin;store.set("checkin",RS.ci);setTimeout(()=>ciOfpSync(true),400);
     const fl=RS.ci.callsign||RS.ci.flight;if(window.islAlert&&window.__islOn&&window.__islOn())islAlert({app:"Flight",short:"Checked in",icon:`<span class="rs-ic" style="background:${APPS.flight.bg}"><svg viewBox="0 0 24 24">${APPS.flight.g}</svg></span>`,title:"Checked in · "+fl,sub:RS.ci.from+" → "+RS.ci.to+(RS.ci.std?" · STD "+rsZ(RS.ci.std):""),ms:5000});else toast("Checked in · "+fl);
     /* the plan for this flight: fetch it if SimBrief has a newer one */
     const x=O();if(store.get("sbUser","")&&(ofp._sample||S(x.o.icao_code)!==RS.ci.from||S(x.d.icao_code)!==RS.ci.to))sbFetchQuiet(false);
     rsLoad(true)}
   catch(e){toast(/fetch|network/i.test(e.message)?"Can’t reach the EFB server":e.message)}
-  finally{RS.busy="";render()}}
+  finally{if(epoch===RS.epoch){RS.busy="";render()}}}
 document.head.insertAdjacentHTML("beforeend",`<style>
 .rs-tl{list-style:none;margin:0;padding:16px 20px 10px;display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
 .rs-tl li{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;font-size:12px}
@@ -19081,7 +19085,7 @@ function cxCands(icao){const out=new Map(),add=(n,la,lo,k)=>{if(!n||la==null||lo
 const CX_KIND={fix:"Procedure fix",rwy:"Runway threshold",route:"Route point",apt:"Airport reference point",mine:"On this chart’s procedure"};
 /* the line-up bar, the picker and the viewer's notes */
 function cxViewUi(){const el=document.getElementById("cvWrap");if(!el||!CV.open)return;
-  const n=el.querySelector("#cxGeoNote");if(n){const s=CX.geoSrc;n.textContent=!CV.pg?"":s==="pdf"?"Positioned from the chart’s own coordinates":s==="shared"?(CX.geoBy?"Lined up by "+CX.geoBy:"Lined up by a Polaris pilot"):s==="saved"?"Your alignment":s==="rwy"?"Lined up with the runways":/^ag-/.test(s)?agLabel(s.slice(3)):"Not lined up · Line up shows your aircraft on it";n.dataset.s=s||"none"}
+  const n=el.querySelector("#cxGeoNote");if(n){const s=CX.geoSrc;n.textContent=!CV.pg?"":s==="pdf"?"Positioned from the chart’s own coordinates":s==="shared"?(CX.geoBy?"Lined up by "+(/^(Polaris|MEDIUM5) pilot$/.test(CX.geoBy)?"a ":"")+CX.geoBy:"Lined up by a Polaris pilot"):s==="saved"?"Your alignment":s==="rwy"?"Lined up with the runways":/^ag-/.test(s)?agLabel(s.slice(3)):"Not lined up · Line up shows your aircraft on it";n.dataset.s=s||"none"}
   const tb=el.querySelector('[data-cx="tf"]');if(tb){tb.hidden=!CV.pg||CX.geoSrc==="pdf";tb.setAttribute("aria-pressed",String(!!CX.tf))}
   const pb=el.querySelector('[data-cx="pen"]');if(pb)pb.setAttribute("aria-pressed",String(CX.pen));
   const sb=el.querySelector('[data-cx="split"]');if(sb){sb.hidden=!cxSplitOk();sb.setAttribute("aria-pressed",String(cxSplitOn()))}

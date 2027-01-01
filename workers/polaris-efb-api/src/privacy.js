@@ -52,9 +52,9 @@ table{width:100%;border-collapse:collapse;font-size:14.5px;margin:10px 0}th,td{t
   <li>Your flights, your current roster, your flight reports with their tracks and review status, and your points</li>
   <li>What MEDIUM5 shares with all its pilots: the live map of MEDIUM5 flights, the fleet and the events</li>
  </ul>
- <p><b>What is kept.</b> A record like a Polaris pilot's: your EFB pilot ID (M5 and your Dimensionet number), OneAOC pilot ID, display name, rank, base, VATSIM CID, when you first and last signed in, and your active EFB sign-ins. Your OneAOC access key is kept on the EFB server <b>encrypted</b> (AES-256-GCM), never on your device, never in logs and never in any answer the server sends. What the EFB reads from OneAOC (flights, reports, the live map) is held only for a few minutes in the server's memory to answer your EFB; it is not stored.</p>
- <p><b>How long.</b> The encrypted key is kept no longer than 30 days after your latest sign-in (less if OneAOC gives the key a shorter life). It is deleted at once when you sign out of the EFB on your last device, or when OneAOC says the authorization was removed; then every EFB sign-in of yours ends too. Your record is kept as a Polaris pilot's is (see <a href="#retention">How long we keep it</a>).</p>
- <p><b>Taking the access back.</b> Remove the EFB's authorization in OneAOC under <b>API 密钥 › 有效授权</b>: the EFB can no longer read your OneAOC data and signs you out. Signing out of the EFB (Settings) on your last device deletes the key from the EFB server.</p>
+ <p><b>What is kept.</b> A record like a Polaris pilot's: your EFB pilot ID (M5 and your Dimensionet number), OneAOC pilot ID, display name, rank, base, VATSIM CID, when you first and last signed in, and your active EFB sign-ins. Your OneAOC access key is kept on the EFB server <b>encrypted</b> (AES-256-GCM), never on your device, never in logs and never in any answer the server sends. The server temporarily caches flight and report data in memory. Cloudflare also briefly caches the MEDIUM5 live map shared by pilots.</p>
+ <p><b>How long.</b> Each EFB session lasts up to 30 days. The sign-in record expires 30 days after your last session ends. If you let the sessions expire, the encrypted key remains in that record until it expires. The server deletes its copy of the key sooner when you sign out on the last device, or when it learns the key is invalid or cannot decrypt it. An invalid or unreadable key ends all your EFB sessions.</p>
+ <p><b>Withdrawing access.</b> Each EFB sign-in creates a separate authorisation in OneAOC. The server keeps only the latest key for your devices. Signing out of the EFB leaves those authorisations active in OneAOC. To withdraw access, delete <b>all Polaris EFB entries</b> in OneAOC › <b>API 密钥 › 有效授权</b>, including any left by earlier sign-ins.</p>
  <p>For MEDIUM5 pilots the EFB offers no check-in, dispatch release, Polaris Mail, messages to Polaris departments, AOC messages, Polaris documents, Photos, Polaris Navdata or Polaris Cam, and no push notifications, so nothing of yours is kept for those. MEDIUM5 records are not shown to Polaris staff in the Polaris admin. Features you use in the EFB itself (SimBrief sync, Kneeboard, the backup PFD, Share my flight, Weather settings, chart and map notes, shared chart alignments) keep what the sections below describe, under your EFB pilot ID.</p>
 </section>
 <section id="keep"><h2>What we keep</h2>
@@ -140,12 +140,13 @@ table{width:100%;border-collapse:collapse;font-size:14.5px;margin:10px 0}th,td{t
  </ul>
 </section>
 <section id="retention"><h2>How long we keep it</h2>
- <p>A sign-in lasts 30 days and is deleted when it expires or when you sign out. Your pilot record is kept while you fly for Polaris Airways and is deleted within 30 days after you leave, or sooner if you ask. Messages you write or receive are kept while you fly for Polaris Airways; ask Polaris staff to delete them, together with your record, when you leave.</p>
+ <p>For MEDIUM5 sign-in records, see <a href="#medium5">MEDIUM5 pilots</a>.</p>
+ <p>For Polaris pilots, a sign-in lasts 30 days and is deleted when it expires or when you sign out. Your pilot record is kept while you fly for Polaris Airways and is deleted within 30 days after you leave, or sooner if you ask. Messages you write or receive are kept while you fly for Polaris Airways; ask Polaris staff to delete them, together with your record, when you leave.</p>
 </section>
 <section id="choices"><h2>Your choices</h2>
  <ul>
   <li>Sign out in the EFB under <b>Settings</b> at any time.</li>
-  <li>MEDIUM5 pilots: remove the EFB's authorization in OneAOC under <b>API 密钥 › 有效授权</b> (see <a href="#medium5">MEDIUM5 pilots</a>).</li>
+  <li>MEDIUM5 pilots: delete all Polaris EFB entries in OneAOC under <b>API 密钥 › 有效授权</b> (see <a href="#medium5">MEDIUM5 pilots</a>).</li>
   <li>Remove the Polaris EFB's access in your vAMSYS account settings. The EFB then cannot read your vAMSYS data again until you sign in and allow it.</li>
   <li>Ask Polaris staff to show you or delete the record we keep about you.</li>
   <li>Clear the EFB's data in your browser settings to remove everything stored on your device.</li>

@@ -88,7 +88,7 @@
 import { liveFlights, PAW_APTS } from './live.js';
 import { siteRoute, siteLive, siteEvents } from './site.js';
 import { PRIVACY_HTML } from './privacy.js';
-import { authRoute, sessionOf, privateSession, bearerInfo, linkSig, signedInPilots, signOutPilot, RecUnavailable } from './auth.js';
+import { authRoute, sessionOf, privateSession, isM5, bearerInfo, linkSig, signedInPilots, signOutPilot, RecUnavailable } from './auth.js';
 import { m5Exchange, m5Answer, m5Pilot, m5Bookings, m5Pirep, m5Live, m5Fleet, m5Cal } from './oneaoc.js';
 import { mailPublic, mailAttachment, mailAdmin, taskStaff, staffOfPilot } from './mail.js';
 import { board as taskBoard } from './tasks.js';
@@ -1784,7 +1784,8 @@ async function ovgeoRoute(req, url, env, h) {
     const icao = String(url.searchParams.get('icao') || '').toUpperCase(), name = url.searchParams.get('name') || '', page = +url.searchParams.get('page') || 1;
     if (!/^[A-Z0-9]{3,4}$/.test(icao) || !name) throw new HttpError(400, 'icao and name are required');
     const v = await kv.get(keyOf(icao, name, page), 'json').catch(() => null);
-    return json({ geo: ovgeoPub(v) }, 200, h);
+    const viewer = await sessionOf(req, env);
+    return json({ geo: ovgeoPub(v, viewer) }, 200, { ...h, Vary: 'Origin, Authorization' });
   }
   const origin = req.headers.get('Origin') || '', allowed = String(env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim());
   if (!allowed.includes(origin)) throw new HttpError(403, 'Not allowed');
@@ -1806,25 +1807,30 @@ async function ovgeoRoute(req, url, env, h) {
     const [back, ...rest] = old.prev;
     const v = { ...back, t: Date.now(), n: (old.n || 0) + 1, undoneBy: user, prev: rest };
     await kv.put(k, JSON.stringify(v));
-    return json({ ok: true, geo: ovgeoPub(v) }, 200, h);
+    return json({ ok: true, geo: ovgeoPub(v, sess) }, 200, h);
   }
   const num = (v) => typeof v === 'number' && isFinite(v);
   /* a line-up shared before prints were kept gets one, from a pilot who has the same chart open: nothing else changes */
   if (b.stamp) {
     if (old && !old.fp && fp && cy && num(g.lat) && num(g.lon) && Math.abs(old.lat - g.lat) < 1e-6 && Math.abs(old.lon - g.lon) < 1e-6) { old.fp = fp; old.cy = cy; await kv.put(k, JSON.stringify(old)); }
-    return json({ ok: true, geo: ovgeoPub(old) }, 200, h);
+    return json({ ok: true, geo: ovgeoPub(old, sess) }, 200, h);
   }
   if (!num(g.lat) || !num(g.lon) || !num(g.h) || !num(g.rot) || Math.abs(g.lat) > 85 || Math.abs(g.lon) > 180 || g.h < 300 || g.h > 800000) throw new HttpError(400, 'Alignment out of range');
   /* must be near the airport (a chart centre can sit off the field, but not far) */
   try { const a = await airportRoute(icao); const ap = a && a.airport; if (ap && isFinite(ap.lat)) { const d = Math.hypot(g.lat - ap.lat, (g.lon - ap.lon) * Math.cos(ap.lat * Math.PI / 180)) * 60; if (d > Math.max(60, g.h / 1852 * 1.5)) throw new HttpError(400, 'Alignment is too far from the airport'); } } catch (e) { if (e instanceof HttpError) throw e; }
-  if (old && Date.now() - (old.t || 0) < 5000 && old.by === user) return json({ ok: true, geo: ovgeoPub(old) }, 200, h);
+  if (old && Date.now() - (old.t || 0) < 5000 && old.by === user) return json({ ok: true, geo: ovgeoPub(old, sess) }, 200, h);
   const prev = old ? [snap(old), ...(Array.isArray(old.prev) ? old.prev : [])].slice(0, 5) : [];
   const v = { lat: +g.lat.toFixed(7), lon: +g.lon.toFixed(7), h: Math.round(g.h * 10) / 10, rot: Math.round((((g.rot % 360) + 360) % 360) * 100) / 100, t: Date.now(), n: ((old && old.n) || 0) + 1, by: user, prev, ...(cy ? { cy } : {}), ...(fp ? { fp } : {}) };
   await kv.put(k, JSON.stringify(v));
-  return json({ ok: true, geo: ovgeoPub(v) }, 200, h);
+  return json({ ok: true, geo: ovgeoPub(v, sess) }, 200, h);
 }
-/* what the EFB sees of a stored alignment: no history, just how many steps can be undone */
-function ovgeoPub(v) { return v ? { lat: v.lat, lon: v.lon, h: v.h, rot: v.rot, t: v.t || 0, n: v.n || 0, by: v.by || '', undo: Array.isArray(v.prev) ? v.prev.length : 0, cy: v.cy || '', fp: v.fp || null } : null; }
+/* what the EFB sees of a stored alignment: only the editor's airline across airlines, no history beyond the undo count */
+function ovgeoPub(v, viewer) {
+  if (!v) return null;
+  const m5 = isM5(v.by);
+  const by = !v.by ? '' : viewer && m5 === (viewer.src === 'm5') ? v.by : m5 ? 'MEDIUM5 pilot' : 'Polaris pilot';
+  return { lat: v.lat, lon: v.lon, h: v.h, rot: v.rot, t: v.t || 0, n: v.n || 0, by, undo: Array.isArray(v.prev) ? v.prev.length : 0, cy: v.cy || '', fp: v.fp || null };
+}
 /* a page print as the EFB sends it, checked and trimmed: page size, up to 80 symbols [x, y], 30 strips [x, y, length]
    and 80 words [text, x, y], in points */
 function ovFp(fp) {

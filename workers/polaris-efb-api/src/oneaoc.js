@@ -7,7 +7,7 @@
    This file only asks OneAOC (GET, with the pilot's own key; the one POST is the code's exchange) and turns its
    answers into what the EFB already reads for vAMSYS, so most of the EFB stays as it is. Nothing from OneAOC is
    written anywhere /admin reads: the answers are kept in this Worker's memory only (m5: keys), the live map shared by
-   every MEDIUM5 pilot (one copy, at most every 30 s or OneAOC's min_poll_seconds), the rest per pilot.
+   every MEDIUM5 pilot (one copy per Cloudflare location, at most every 30 s or OneAOC's min_poll_seconds), the rest per pilot.
 
      POST /auth/m5/exchange {code}   -> { token, source: 'oneaoc' } (400 not a code or one OneAOC refused, 403 not an
                                         active MEDIUM5 pilot, 503 OneAOC away or ONEAOC_SEAL_KEY not set)
@@ -19,7 +19,7 @@
      GET /api/efb/live       -> map/live: MEDIUM5 flights only; the pilot's own carries their username, others only
                                 their callsign
      GET /api/efb/fleet      -> aircraft and brands, grouped by brand and type
-     GET /api/efb/cal        -> the calendar from OneAOC's events, read only (no Polaris entries, no vAMSYS events)
+     GET /api/efb/cal        -> upcoming and past events (where supported), read only (no Polaris entries, no vAMSYS events)
    OneAOC away: the last answer (up to 10 minutes old) with stale: true, else 503 { error, source: 'oneaoc' }, so the
    EFB keeps what it has. OneAOC saying the key is no longer good (API_KEY_INVALID: the pilot removed the authorization
    in OneAOC) ends every MEDIUM5 sign-in of that pilot (auth.js m5EndAll) and is answered 401.
@@ -79,13 +79,14 @@ async function oaFetch(env, path, { key, method = 'GET', body, params } = {}) {
   return j;
 }
 /* every item of a list OneAOC pages with limit / offset / next_offset (a bare array is the whole list) */
-async function oaAll(env, key, path, params, maxPages = 5) {
+async function oaAll(env, key, path, params, maxPages = 5, pageInfo) {
   const out = []; let offset = 0;
   for (let i = 0; i < maxPages; i++) {
     const j = await oaFetch(env, path, { key, params: { ...(params || {}), limit: 200, offset: offset || undefined } });
     const items = listOf(j); out.push(...items);
     const next = j && !Array.isArray(j) ? j.next_offset : null;
     if (next == null || !items.length || +next <= offset) break;
+    if (pageInfo && i + 1 === maxPages) pageInfo.cut = true;
     offset = +next;
   }
   return out;
@@ -111,16 +112,16 @@ async function kept(key, ttl, fn, keepMs = KEEP_MS) {
 }
 /* the shared live map is also kept in this Cloudflare location's cache (caches.default, under a name no request can
    have), so every copy of the Worker there shares one answer: OneAOC is asked at most once per ttl per location */
-async function edgeKept(name, ttl, fn) {
+async function edgeKept(name, fn) {
   const C = typeof caches !== 'undefined' && caches && caches.default; if (!C) return fn();
   const k = new Request('https://m5-cache.invalid/' + name);
   try { const r = await C.match(k); if (r) return await r.json(); } catch (e) { /* asked afresh */ }
   const v = await fn();
-  try { await C.put(k, new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=' + Math.max(30, Math.ceil(ttl / 1000)) } })); } catch (e) { /* memory still has it */ }
+  try { await C.put(k, new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=' + v.poll } })); } catch (e) { /* memory still has it */ }
   return v;
 }
 /** for tests: forget every kept answer */
-export function m5Forget() { mem.clear(); liveAt.t = 0; }
+export function m5Forget() { mem.clear(); pending.clear(); }
 
 /* ---- the sealed key ---- */
 const te = new TextEncoder(), td = new TextDecoder();
@@ -271,10 +272,11 @@ export function m5Review(s) {
   return k.charAt(0) + k.slice(1).toLowerCase().replace(/_/g, ' ');
 }
 
+const recentReports = (reports) => (reports || []).slice().sort((a, b) => (Date.parse(str(b.in_utc || b.on_utc || b.created_at)) || 0) - (Date.parse(str(a.in_utc || a.on_utc || a.created_at)) || 0));
 /** /api/efb/pilot from auth/me, me/wallet, the reports (newest first) and the flights they were */
 export function adaptPilot(me, wallet, reports, flights, u) {
   me = me || {}; const rank = me.rank && typeof me.rank === 'object' ? me.rank : {}, fl = new Map((flights || []).map((f) => [str(f.id), f]));
-  const R = (reports || []).slice().sort((a, b) => (Date.parse(str(b.in_utc || b.on_utc || b.created_at)) || 0) - (Date.parse(str(a.in_utc || a.on_utc || a.created_at)) || 0));
+  const R = recentReports(reports);
   const lr = R.map((r) => num(r.landing_rate_fpm)).filter((v) => v != null), secs = R.reduce((s, r) => s + (num(r.airborne_seconds) || 0), 0);
   const w = wallet || {}, pts = num(w.points_num) ?? num(w.balance_points_num) ?? num(w.points);
   return {
@@ -371,15 +373,41 @@ export function adaptEvents(j) {
 }
 
 /* ---- the routes (index.js calls these for a MEDIUM5 sign-in: me.src === 'm5') ---- */
-const liveAt = { t: 0 };
+/* Only share a successful result. Another pilot's 401 must never revoke the waiting pilot's key. */
+const pending = new Map();
+async function shared(name, me, load) {
+  const hit = pending.get(name);
+  if (hit) {
+    try { return await hit.promise; }
+    catch (e) {
+      if (!e.keyGone || hit.owner === m5Cred(me).v) throw e;
+      return shared(name, me, load);
+    }
+  }
+  const promise = load();
+  pending.set(name, { promise, owner: m5Cred(me).v });
+  try { return await promise; } finally { pending.delete(name); }
+}
 const pilotKey = (me, k) => 'm5:' + k + ':' + String(me.u).toUpperCase() + ':' + me.pid;
 /** the pilot's profile, stats and latest reports */
 export async function m5Pilot(env, me) {
   const key = await credOf(env, me);
   return kept(pilotKey(me, 'pilot'), TTL.pilot, async () => {
+    const page = {};
     const [who, wallet, reports, flights] = await Promise.all([oaFetch(env, '/auth/me', { key }), oaFetch(env, '/me/wallet', { key }).catch((e) => { if (e.keyGone) throw e; return null; }),
-      oaAll(env, key, '/reports', {}, 5), oaAll(env, key, '/flights', {}, 3).catch((e) => { if (e.keyGone) throw e; return []; })]);
-    return adaptPilot(who, wallet, reports, flights, me.u);
+      oaAll(env, key, '/reports', {}, 5, page), oaAll(env, key, '/flights', {}, 3).catch((e) => { if (e.keyGone) throw e; return []; })]);
+    const indexed = new Map(flights.map((f) => [str(f.id), f]));
+    const missing = recentReports(reports).slice(0, 30).map((r) => str(r.flight_id)).filter((id) => {
+      const f = indexed.get(id);
+      return /^[A-Za-z0-9_-]{1,64}$/.test(id) && (!icao(f?.dep_icao) || !(icao(f?.actual_arr_icao) || icao(f?.arr_icao)));
+    });
+    await Promise.all([...new Set(missing)].slice(0, 10).map(async (id) => {
+      const f = await flightOf(env, me, key, id);
+      if (f) flights.push({ ...indexed.get(id), ...f });
+    }));
+    const result = adaptPilot(who, wallet, reports, flights, me.u);
+    if (page.cut) result.stats.atLeast = true;
+    return result;
   });
 }
 export async function m5Bookings(env, me) {
@@ -389,6 +417,18 @@ export async function m5Bookings(env, me) {
     return adaptBookings(flights, roster, me.pid);
   });
 }
+/* The report list and individual report share each pilot's flight lookups. */
+async function flightOf(env, me, key, id) {
+  try {
+    return await kept(pilotKey(me, 'flight:' + id), TTL.lookup, async () => {
+      const f = await oaFetch(env, '/flights/' + encodeURIComponent(id), { key }).catch((e) => {
+        if (e.status === 404) return null;
+        throw e;
+      });
+      return f && str(f.id) === id && (!f.pilot_id || str(f.pilot_id) === str(me.pid)) ? f : null;
+    });
+  } catch (e) { if (e.keyGone) throw e; return null; }
+}
 export async function m5Pirep(env, me, idRaw) {
   const id = m5Of(idRaw); if (!id) throw new OneAocError(404, 'That is not one of your MEDIUM5 reports');
   const key = await credOf(env, me);
@@ -396,19 +436,19 @@ export async function m5Pirep(env, me, idRaw) {
     const r = await oaFetch(env, '/reports/' + encodeURIComponent(id), { key });
     if (me.pid && r && r.pilot_id && str(r.pilot_id) !== str(me.pid)) throw new OneAocError(404, 'That is not one of your MEDIUM5 reports');
     const [trk, f] = await Promise.all([oaFetch(env, '/reports/' + encodeURIComponent(id) + '/track', { key }).catch((e) => { if (e.keyGone) throw e; return null; }),
-      r && r.flight_id ? oaFetch(env, '/flights/' + encodeURIComponent(str(r.flight_id)), { key }).catch((e) => { if (e.keyGone) throw e; return null; }) : null]);
+      r && r.flight_id ? flightOf(env, me, key, str(r.flight_id)) : null]);
     return adaptPirep(r, trk, f);
   });
 }
 /* the live map: one copy for every MEDIUM5 pilot, asked for at most every 30 s (or OneAOC's min_poll_seconds) */
 export async function m5Live(env, me) {
-  const key = await credOf(env, me), ttl = Math.max(TTL.live, liveAt.t), edge = typeof caches !== 'undefined' && caches && caches.default;
-  /* (with the location's cache in front, memory keeps it 10 s, so a copy of the Worker is never more than that behind it) */
-  const j = await kept('m5:live', edge ? 10_000 : ttl, () => edgeKept('map-live', ttl, async () => {
+  const key = await credOf(env, me);
+  const hit = mem.get('m5:live'), ttl = hit ? hit.v.until - hit.at : TTL.live;
+  const j = await shared('live', me, () => kept('m5:live', ttl, () => edgeKept('map-live', async () => {
     const v = await oaFetch(env, '/map/live', { key });
-    const mp = num(v && v.min_poll_seconds); if (mp && mp > 30) liveAt.t = Math.min(300, mp) * 1000;
-    return { flights: listOf(v && v.flights ? v.flights : []), at: str(v && v.server_time) };
-  }), 120_000);
+    const poll = Math.max(TTL.live / 1000, Math.ceil(num(v.min_poll_seconds) || 0));
+    return { flights: listOf(v.flights), at: str(v.server_time), poll, until: Date.now() + poll * 1000 };
+  }), 120_000));
   return { ...adaptLive(j, me), ...(j.stale ? { stale: true, staleSince: j.staleSince } : {}) };
 }
 export async function m5Fleet(env, me) {
@@ -420,7 +460,16 @@ export async function m5Fleet(env, me) {
 }
 export async function m5Cal(env, me) {
   const key = await credOf(env, me);
-  const j = await kept('m5:events', TTL.events, async () => ({ items: adaptEvents(await oaFetch(env, '/events', { key, params: { limit: 100 } })) }));
+  const j = await shared('events', me, () => kept('m5:events', TTL.events, async () => {
+    const events = (scope) => oaFetch(env, '/events', { key, params: { scope, limit: 200 } }).then(adaptEvents);
+    const upcoming = await events('upcoming');
+    const past = await events('past').catch((e) => {
+      if (!e.keyGone && e.upstream >= 400 && e.upstream < 500) return [];
+      throw e;
+    });
+    const unique = new Map([...past, ...upcoming].map((item) => [item.id, item]));
+    return { items: [...unique.values()].sort((a, b) => a.s - b.s) };
+  }));
   return { items: j.items, vamsys: [], source: 'oneaoc', at: new Date().toISOString(), ...(j.stale ? { stale: true } : {}) };
 }
 /** index.js: one of the routes above for a MEDIUM5 sign-in, answered as JSON. The key no longer good: every sign-in

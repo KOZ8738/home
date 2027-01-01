@@ -80,7 +80,7 @@ const S = { keys: new Set(), used: new Set(), down: false, calls: [] };
 /** a new code in OneAOC's format (43 characters after oaoc_e_) */
 export const fxCode = () => 'oaoc_e_' + randomBytes(32).toString('base64url').slice(0, 43);
 export const fxState = S;
-export function fxReset() { S.keys.clear(); S.used.clear(); S.down = false; S.error = null; S.calls.length = 0; }
+export function fxReset() { S.keys.clear(); S.used.clear(); S.down = false; S.error = null; S.noPast = false; S.calls.length = 0; }
 /** a key as the fixture's exchange would issue it (for tests that skip the exchange) */
 export function fxKey() { const k = 'oaoc_p_fx_' + randomBytes(18).toString('base64url'); S.keys.add(k); return k; }
 
@@ -121,7 +121,10 @@ export async function fxFetch(input, init) {
     case '/airports': return J(FX.airports);
     case '/brands': return J(FX.brands);
     case '/me/wallet': case '/points/me': return J(FX.wallet);
-    case '/events': return J(FX.events);
+    case '/events':
+      if (u.searchParams.get('scope') !== 'past') return J(FX.events);
+      if (S.noPast) return J({ error: { code: 'INVALID_SCOPE', message: 'Unknown scope' } }, 400);
+      return J({ items: [{ id: 'past', title: 'Previous flight', start_utc: iso(day0 - 86400_000) }, FX.events.items[0]] });
     case '/company/branding': return J(FX.branding);
     case '/schedules': return J([]);
   }

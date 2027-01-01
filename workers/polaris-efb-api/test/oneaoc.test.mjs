@@ -324,10 +324,74 @@ await test('MEDIUM5: pilot, bookings, PIREP, fleet and calendar come from OneAOC
   assert.equal((await wfetch(env, '/api/efb/pirep?id=5123', bearer(t))).status, 404, 'a vAMSYS id is never one of theirs');
   const f = await (await wfetch(env, '/api/efb/fleet', bearer(t))).json(); assert.equal(f.fleet.length, 3);
   const c = await wfetch(env, '/api/efb/cal', bearer(t)); assert.equal(c.status, 200);
-  const cj = await c.json(); assert.equal(cj.items.length, 2); assert.deepEqual(cj.vamsys, [], 'no vAMSYS events'); assert.equal(cj.source, 'oneaoc');
+  const cj = await c.json(); assert.equal(cj.items.length, 3); assert.equal(cj.items[0].id, 'm5:past'); assert.deepEqual(cj.vamsys, [], 'no vAMSYS events'); assert.equal(cj.source, 'oneaoc');
   assert.ok(cj.items.every((x) => x.src === 'oneaoc' && x.remind === 0 && x.to === null), 'read only');
   assert.deepEqual(VAM.calls, [], 'vAMSYS not asked');
   assert.ok(!env.STORE.m.has('cal:v1:index') && ![...env.STORE.m.keys()].some((k) => k.startsWith('cal:')), 'the Polaris calendar not read into or written');
+});
+
+await test('calendar probes past once per cache period and keeps upcoming on an unsupported scope', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env);
+  const load = async () => (await (await wfetch(env, '/api/efb/cal', bearer(t))).json()).items;
+  fxState.noPast = true;
+  assert.equal((await load()).length, 2); await load();
+  assert.deepEqual(fxState.calls.filter((c) => c.p === '/events').map((c) => c.q), ['?scope=upcoming&limit=200', '?scope=past&limit=200']);
+  later(301_000); fxState.noPast = false;
+  assert.equal((await load()).length, 3); assert.equal(oaCalls('/events'), 4);
+});
+
+await test('the first live miss is shared and the edge uses the new polling interval', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env), prior = globalThis.caches, poll = FX.live.min_poll_seconds;
+  const ages = [];
+  globalThis.caches = { default: { match: async () => new Promise((resolve) => setTimeout(resolve, 20)),
+    put: async (k, v) => ages.push(v.headers.get('Cache-Control')) } };
+  try {
+    FX.live.min_poll_seconds = 90;
+    const results = await Promise.all(Array.from({ length: 5 }, () => wfetch(env, '/api/efb/live', bearer(t))));
+    assert.ok(results.every((r) => r.status === 200)); assert.equal(oaCalls('/map/live'), 1);
+    assert.deepEqual(ages, ['max-age=90']);
+    later(91_000); FX.live.min_poll_seconds = 10;
+    await wfetch(env, '/api/efb/live', bearer(t));
+    assert.equal(ages[1], 'max-age=30');
+  } finally { globalThis.caches = prior; FX.live.min_poll_seconds = poll; }
+});
+
+await test('a capped logbook marks totals and looks up at most ten recent missing routes, cached per pilot', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env), saved = globalThis.fetch;
+  let lookups = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input), path = url.pathname.split('/integrations')[1];
+    if (path === '/reports') {
+      const start = Number(url.searchParams.get('offset'));
+      return Response.json({ items: Array.from({ length: 10 }, (_, i) => ({ id: start + i, flight_id: 'missing-' + (start + i),
+        in_utc: new Date(Date.now() + (start + i) * 60000).toISOString() })), next_offset: start + 10 });
+    }
+    if (path?.startsWith('/flights/')) {
+      lookups++;
+      return Response.json({ id: path.split('/').at(-1), dep_icao: 'VHHH', arr_icao: 'RCTP' });
+    }
+    return saved(input, init);
+  };
+  try {
+    const load = async () => (await (await wfetch(env, '/api/efb/pilot', bearer(t))).json());
+    const j = await load();
+    assert.ok(j.stats.atLeast); assert.equal(j.stats.pireps, 50); assert.equal(j.pireps.length, 30);
+    assert.equal(j.pireps[0].id, 'm5:49'); assert.equal(j.pireps[0].from, 'VHHH'); assert.equal(j.pireps[9].to, 'RCTP');
+    assert.equal(j.pireps[10].from, ''); assert.equal(lookups, 10);
+    later(61_000); await load(); assert.equal(lookups, 10);
+  } finally { globalThis.fetch = saved; }
+});
+
+await test('shared chart alignment names the editor only within their airline, including undo', async () => {
+  fresh(); const env = mkEnv(), m = await m5In(env), p = mint('PAW0006', 's1'); recPut(env, 'PAW0006', ['s1']);
+  const path = '/api/efb/ovgeo', body = { icao: 'RCTP', name: 'ILS', geo: { lat: 25.08, lon: 121.23, h: 5000, rot: 0 } };
+  const by = async (t) => (await (await wfetch(env, path + '?icao=RCTP&name=ILS', bearer(t))).json()).geo.by;
+  await wfetch(env, path, postJson(body, p));
+  assert.equal(await by(p), 'PAW0006'); assert.equal(await by(m), 'Polaris pilot');
+  await wfetch(env, path, postJson(body, m));
+  assert.equal(await by(p), 'MEDIUM5 pilot'); assert.equal(await by(m), 'M5-7001');
+  const undo = await wfetch(env, path, postJson({ ...body, revert: true }, m));
+  assert.equal((await undo.json()).geo.by, 'Polaris pilot');
 });
 
 await test('MEDIUM5 live map: MEDIUM5 flights only, one copy for every MEDIUM5 pilot, OneAOC asked at most every 30 s (or its min_poll_seconds)', async () => {

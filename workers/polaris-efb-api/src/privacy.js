@@ -1,5 +1,7 @@
 /* The Polaris EFB privacy policy, served on /privacy. vAMSYS shows this link on its "Login with vAMSYS" consent
-   screen, so it must stay public and must describe what the EFB receives through the Pilot API and keeps. */
+   screen, so it must stay public and must describe what the EFB receives through the Pilot API and keeps. MEDIUM5
+   pilots sign in with OneAOC (Jan 2027, see oneaoc.js): #medium5 says what the EFB receives from OneAOC, keeps (the
+   record and the sealed OneAOC credential), for how long, and how to take the access back. */
 export const PRIVACY_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Polaris EFB · Privacy Policy</title>
@@ -26,11 +28,11 @@ table{width:100%;border-collapse:collapse;font-size:14.5px;margin:10px 0}th,td{t
 <div class="head">
  <div class="eyebrow">Legal</div>
  <h1>Polaris EFB Privacy Policy</h1>
- <p class="date">Effective 8 December 2026</p>
- <p class="lede">The Polaris EFB is the electronic flight bag for pilots of Polaris Airways, a virtual airline for flight simulation. Pilots sign in with their vAMSYS account. This page explains what the EFB receives when you sign in, what it keeps, and what you can do about it.</p>
+ <p class="date">Effective 1 January 2027</p>
+ <p class="lede">The Polaris EFB is the electronic flight bag for pilots of Polaris Airways, a virtual airline for flight simulation. Pilots sign in with their vAMSYS account; pilots of MEDIUM5 sign in with OneAOC (see <a href="#medium5">MEDIUM5 pilots</a>). This page explains what the EFB receives when you sign in, what it keeps, and what you can do about it.</p>
 </div>
 <nav class="toc" aria-label="On this page"><b>On this page</b>
- <a href="#signin">Signing in with vAMSYS</a><a href="#keep">What we keep</a><a href="#use">How we use it</a><a href="#mail">Polaris Mail</a><a href="#push">Push notifications</a><a href="#checkin">Check-in and flown tracks</a><a href="#photos">Photos</a><a href="#device">Stored on your device</a><a href="#live">Live flight data</a><a href="#third">Third-party services</a><a href="#retention">How long we keep it</a><a href="#choices">Your choices</a><a href="#changes">Changes</a><a href="#contact">Contact</a>
+ <a href="#signin">Signing in with vAMSYS</a><a href="#medium5">MEDIUM5 pilots (OneAOC)</a><a href="#keep">What we keep</a><a href="#use">How we use it</a><a href="#mail">Polaris Mail</a><a href="#push">Push notifications</a><a href="#checkin">Check-in and flown tracks</a><a href="#photos">Photos</a><a href="#device">Stored on your device</a><a href="#live">Live flight data</a><a href="#third">Third-party services</a><a href="#retention">How long we keep it</a><a href="#choices">Your choices</a><a href="#changes">Changes</a><a href="#contact">Contact</a>
 </nav>
 <article>
 <section id="signin"><h2>Signing in with vAMSYS</h2>
@@ -42,6 +44,18 @@ table{width:100%;border-collapse:collapse;font-size:14.5px;margin:10px 0}th,td{t
   <tr><td><code>flights:read</code></td><td>Your bookings, PIREPs and logbook at Polaris</td></tr>
  </tbody></table></div>
  <p>The EFB uses the access token vAMSYS issues only at sign-in, to read the information above, and then discards it. It does not keep vAMSYS tokens.</p>
+</section>
+<section id="medium5"><h2>MEDIUM5 pilots (OneAOC)</h2>
+ <p>Pilots of MEDIUM5 choose <b>MEDIUM5</b> on the sign-in screen and paste an <b>EFB one-time code</b> from OneAOC (API 密钥 › EFB 一次性授权码). The EFB never sees your OneAOC password. The EFB server exchanges the code with OneAOC for an access key of your own, then reads from OneAOC, with that key only:</p>
+ <ul>
+  <li>Your pilot profile: OneAOC pilot ID, Dimensionet number, display name, rank, base, whether your account is active, and your VATSIM CID</li>
+  <li>Your flights, your current roster, your flight reports with their tracks and review status, and your points</li>
+  <li>What MEDIUM5 shares with all its pilots: the live map of MEDIUM5 flights, the fleet and the events</li>
+ </ul>
+ <p><b>What is kept.</b> A record like a Polaris pilot's: your EFB pilot ID (M5 and your Dimensionet number), OneAOC pilot ID, display name, rank, base, VATSIM CID, when you first and last signed in, and your active EFB sign-ins. Your OneAOC access key is kept on the EFB server <b>encrypted</b> (AES-256-GCM), never on your device, never in logs and never in any answer the server sends. What the EFB reads from OneAOC (flights, reports, the live map) is held only for a few minutes in the server's memory to answer your EFB; it is not stored.</p>
+ <p><b>How long.</b> The encrypted key is kept no longer than 30 days after your latest sign-in (less if OneAOC gives the key a shorter life). It is deleted at once when you sign out of the EFB on your last device, or when OneAOC says the authorization was removed; then every EFB sign-in of yours ends too. Your record is kept as a Polaris pilot's is (see <a href="#retention">How long we keep it</a>).</p>
+ <p><b>Taking the access back.</b> Remove the EFB's authorization in OneAOC under <b>API 密钥 › 有效授权</b>: the EFB can no longer read your OneAOC data and signs you out. Signing out of the EFB (Settings) on your last device deletes the key from the EFB server.</p>
+ <p>For MEDIUM5 pilots the EFB offers no check-in, dispatch release, Polaris Mail, messages to Polaris departments, AOC messages, Polaris documents, Photos, Polaris Navdata or Polaris Cam, and no push notifications, so nothing of yours is kept for those. MEDIUM5 records are not shown to Polaris staff in the Polaris admin. Features you use in the EFB itself (SimBrief sync, Kneeboard, the backup PFD, Share my flight, Weather settings, chart and map notes, shared chart alignments) keep what the sections below describe, under your EFB pilot ID.</p>
 </section>
 <section id="keep"><h2>What we keep</h2>
  <p>The EFB server (a Cloudflare Worker with Cloudflare's key-value storage) keeps a small record for each pilot who signs in:</p>
@@ -111,12 +125,13 @@ table{width:100%;border-collapse:collapse;font-size:14.5px;margin:10px 0}th,td{t
  </tbody></table></div>
 </section>
 <section id="live"><h2>Live flight data</h2>
- <p>While you fly a Polaris flight tracked by vAMSYS, or connected to VATSIM with a Polaris callsign, your flight's position, altitude, speed, route and phase are shown on the Polaris website's Network page, in the EFB map and to Polaris staff. This information comes from vAMSYS and from VATSIM's public data feed.</p>
+ <p>While you fly a Polaris flight tracked by vAMSYS, or connected to VATSIM with a Polaris callsign, your flight's position, altitude, speed, route and phase are shown on the Polaris website's Network page, in the EFB map and to Polaris staff. This information comes from vAMSYS and from VATSIM's public data feed. MEDIUM5 pilots see MEDIUM5 flights on the EFB map instead, from OneAOC's live map; there other MEDIUM5 pilots' flights show only their callsign.</p>
 </section>
 <section id="third"><h2>Third-party services</h2>
  <p>The EFB connects to outside services to work. Each receives the technical details any web request involves, such as your IP address, and handles them under its own privacy policy.</p>
  <ul>
   <li><b>vAMSYS</b>: sign-in, pilot data and flight tracking</li>
+  <li><b>OneAOC</b> (MEDIUM5 pilots only): sign-in with the EFB one-time code, pilot data, flights, reports and the MEDIUM5 live map</li>
   <li><b>Cloudflare</b>: hosts the EFB server, which may keep standard request logs</li>
   <li><b>SimBrief</b>: your flight plan, loaded with the SimBrief username you enter</li>
   <li><b>VATSIM</b>: public network data for traffic and ATIS</li>
@@ -130,6 +145,7 @@ table{width:100%;border-collapse:collapse;font-size:14.5px;margin:10px 0}th,td{t
 <section id="choices"><h2>Your choices</h2>
  <ul>
   <li>Sign out in the EFB under <b>Settings</b> at any time.</li>
+  <li>MEDIUM5 pilots: remove the EFB's authorization in OneAOC under <b>API 密钥 › 有效授权</b> (see <a href="#medium5">MEDIUM5 pilots</a>).</li>
   <li>Remove the Polaris EFB's access in your vAMSYS account settings. The EFB then cannot read your vAMSYS data again until you sign in and allow it.</li>
   <li>Ask Polaris staff to show you or delete the record we keep about you.</li>
   <li>Clear the EFB's data in your browser settings to remove everything stored on your device.</li>

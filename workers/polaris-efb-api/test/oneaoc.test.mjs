@@ -410,6 +410,21 @@ await test('signing out: one device of two keeps the key; the last one deletes i
   assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t2))).status, 401);
 });
 
+await test('Share my flight for a MEDIUM5 pilot: the page says MEDIUM5 and is never matched to a Polaris flight by its callsign', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env);
+  const r = await wfetch(env, '/api/efb/share', postJson({ cs: 'PAW77', dep: 'RCTP', arr: 'RJAA', route: [[25, 121], [35, 140]] }, t));
+  assert.equal(r.status, 200); const j = await r.json();
+  assert.equal(JSON.parse(env.STORE.m.get('sh:' + j.t)).va, 'm5');
+  const d = await (await wfetch(env, '/s/' + j.t + '/data')).json();
+  assert.equal(d.va, 'MEDIUM5'); assert.equal(d.pos, null, 'PAW77 is on the Polaris map, yet not taken for this pilot');
+  assert.ok(!VAM.calls.some((c) => c.includes('flight-map')), 'the Polaris map not even asked');
+  /* a Polaris pilot's share: as before */
+  recPut(env, 'PAW0006', ['s1']);
+  const r2 = await (await wfetch(env, '/api/efb/share', postJson({ cs: 'PAW77', dep: 'RCTP', arr: 'RJAA', route: [] }, mint('PAW0006', 's1')))).json();
+  const d2 = await (await wfetch(env, '/s/' + r2.t + '/data')).json();
+  assert.equal(d2.va, undefined); assert.equal(JSON.parse(env.STORE.m.get('sh:' + r2.t)).va, undefined);
+});
+
 /* ================= Polaris only ================= */
 const POLARIS_ONLY = [['GET', '/api/efb/crew'], ['POST', '/api/efb/crew/checkin', { bookingId: 'm5:' + FX.flights[0].id }], ['POST', '/api/efb/crew/checkout', {}], ['POST', '/api/efb/crew/ofp', { bookingId: 'x' }],
   ['POST', '/api/efb/crew/release', { bookingId: 'x', reason: 'x' }], ['GET', '/api/efb/crew/alarms'], ['POST', '/api/efb/crew/alarms', { list: [] }],

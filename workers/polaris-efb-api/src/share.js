@@ -9,7 +9,8 @@
      GET    /s/<t>/data      what the page shows, JSON (no sign-in)
    Where the aircraft is: the pilot's simulator through the Backup PFD relay (src/pfd.js), which keeps the last reading
    and, only while a share is on, a point every 30 s for the track; else the Polaris flight with that callsign on
-   vAMSYS / VATSIM. Records: KV "sh:<t>" (the share) and "shu:<pilot>" (the pilot's one share), both gone when it ends. */
+   vAMSYS / VATSIM (not for a MEDIUM5 pilot's share, va: 'm5': the simulator only; its page says MEDIUM5). Records: KV
+   "sh:<t>" (the share) and "shu:<pilot>" (the pilot's one share), both gone when it ends. */
 import { sessionOf } from './auth.js';
 
 const tokOk = (t) => typeof t === 'string' && /^[A-Za-z0-9_-]{20,40}$/.test(t);
@@ -45,7 +46,7 @@ export async function shareRoute(req, url, env, h, deps) {
     const route = (Array.isArray(b.route) ? b.route.slice(0, 400) : []).filter((p) => Array.isArray(p) && p.length >= 2).map((p) => [Math.round(+p[0] * 1e4) / 1e4, Math.round(+p[1] * 1e4) / 1e4]).filter((p) => Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 540);
     const ete = Math.max(0, Math.min(20 * 3600, +b.ete || 0)), now = Date.now();
     const exp = now + Math.max(2 * 3600e3, Math.min(24 * 3600e3, (ete ? ete * 1000 : 4 * 3600e3) + 3 * 3600e3));
-    const s = { u: me.u, cs: clean(b.cs, 10).toUpperCase(), dep: icao(b.dep), arr: icao(b.arr), depN: clean(b.depN, 60), arrN: clean(b.arrN, 60), route, t0: now, exp };
+    const s = { u: me.u, cs: clean(b.cs, 10).toUpperCase(), dep: icao(b.dep), arr: icao(b.arr), depN: clean(b.depN, 60), arrN: clean(b.arrN, 60), route, t0: now, exp, ...(me.src === 'm5' ? { va: 'm5' } : {}) };
     if (cur) await env.STORE.delete('sh:' + cur);
     const t = newTok(), ttl = Math.ceil((exp - now) / 1000) + 60;
     await env.STORE.put('sh:' + t, JSON.stringify(s), { expirationTtl: ttl });
@@ -72,13 +73,14 @@ export async function shareRoute(req, url, env, h, deps) {
       }
     } catch (e) {}
   }
-  if (!pos && s.cs && deps && deps.pawLive) {
+  /* a MEDIUM5 pilot's share (va 'm5', Jan 2027) is never matched to a Polaris flight by its callsign: the simulator only */
+  if (!pos && s.cs && s.va !== 'm5' && deps && deps.pawLive) {
     try {
       const live = await deps.pawLive(), f = (live.flights || []).find((x) => x.cs === s.cs);
       if (f && isFinite(f.lat)) { pos = { la: f.lat, lo: f.lon, alt: Math.round(f.alt || 0), gs: Math.round(f.gs || 0), hdg: Math.round(f.hdg || 0), vs: 0, g: f.gs < 50 ? 1 : 0, at: f.pt || Date.now() }; src = f.ps || 'network'; if (!trk.length && Array.isArray(f.trail)) trk = f.trail.slice(-600); }
     } catch (e) {}
   }
-  return json({ cs: s.cs, dep: s.dep, arr: s.arr, depN: s.depN, arrN: s.arrN, route: s.route, exp: s.exp, pos, trk, src }, 200, pub);
+  return json({ cs: s.cs, dep: s.dep, arr: s.arr, depN: s.depN, arrN: s.arrN, route: s.route, exp: s.exp, pos, trk, src, ...(s.va === 'm5' ? { va: 'MEDIUM5' } : {}) }, 200, pub);
 }
 
 /* the page: a map with the route, the track and the aircraft, and the numbers; asks for new data every 5 s */
@@ -112,7 +114,7 @@ function lay(){if(!map||laid||!map.isStyleLoaded())return;laid=true;const E={typ
   const c=document.createElement("canvas");c.width=c.height=72;const g=c.getContext("2d");g.translate(36,36);g.scale(3,3);const P=new Path2D("M0-10L1.7-3.5L9 1V3.2L1.7 1.6L1.3 6.4L3.8 8.4V10L0 9L-3.8 10V8.4L-1.3 6.4L-1.7 1.6L-9 3.2V1L-1.7-3.5Z");
   g.lineJoin="round";g.strokeStyle="#fff";g.lineWidth=1.6;g.stroke(P);g.fillStyle="#1A6772";g.fill(P);map.addImage("ac",g.getImageData(0,0,72,72),{pixelRatio:2});
   map.addLayer({id:"ac",type:"symbol",source:"ac",layout:{"icon-image":"ac","icon-rotate":["get","h"],"icon-rotation-alignment":"map","icon-allow-overlap":true,"icon-ignore-placement":true}});draw()}
-function draw(){if(!D)return;$("#cs").textContent=D.cs||"Polaris flight";$("#od").textContent=[D.depN||D.dep,D.arrN||D.arr].filter(Boolean).join(" → ");
+function draw(){if(!D)return;$("#cs").textContent=D.cs||(D.va?D.va+" flight":"Polaris flight");if(D.va){const v=document.querySelector(".fl small");if(v)v.textContent=D.va}$("#od").textContent=[D.depN||D.dep,D.arrN||D.arr].filter(Boolean).join(" → ");
   const p=D.pos,st=$("#st");st.className="card st"+(p?"":" off");st.innerHTML="<i></i>"+(p?(p.g?"On the ground":"In flight")+" · "+new Date(p.at).toISOString().slice(11,16)+"Z":"Waiting for the aircraft");
   $("#bot").innerHTML=p?'<div class="c"><small>Altitude</small><b>'+k(p.alt)+'<i>ft</i></b></div><div class="c"><small>Ground speed</small><b>'+k(p.gs)+'<i>kt</i></b></div><div class="c"><small>Speed</small><b>'+k(p.gs*1.852)+'<i>km/h</i></b></div><div class="c"><small>Heading</small><b>'+String(p.hdg).padStart(3,"0")+'<i>°</i></b></div>':'<div class="c"><small>Status</small><b style="font-size:16px">The aircraft shows here once it is online</b></div>';
   if(!map||!laid)return;const R=unwrap(D.route||[]);map.getSource("route").setData({type:"Feature",geometry:{type:"LineString",coordinates:R.length>1?R:[[0,0],[0,0]]}});

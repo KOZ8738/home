@@ -120,6 +120,31 @@ await test('exchangeKey: nothing that is not a key (the code sent back, an id, s
   assert.ok(exchangeKey({ access_token: 'opaque'.repeat(4) }).key === 'opaque'.repeat(4));
 });
 
+await test('exchange chooses a full key over a prefix, then length and familiar field names', () => {
+  const prefix = 'oaoc_p_' + 'a'.repeat(12), value = prefix + 'b'.repeat(13), longer = value + 'c';
+  assert.ok(exchangeKey({ prefix, value }).key === value);
+  assert.ok(exchangeKey({ token: prefix }) === null);
+  assert.ok(exchangeKey({ value, nested: [{ other: longer }] }).key === longer);
+  const preferred = prefix + 'd'.repeat(13);
+  assert.ok(exchangeKey({ unknown: value, data: { key: preferred } }).key === preferred);
+});
+
+await test('a 401 on the first auth/me names the failing field privately and asks for a new code', async () => {
+  for (const code of ['API_KEY_INVALID', 'UNAUTHORIZED', 'OTHER']) {
+    fresh(); const env = mkEnv(), logs = [], warn = console.warn;
+    fxState.error = { status: 401, code };
+    console.warn = (...args) => logs.push(args.join(' '));
+    try {
+      const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() }));
+      const j = await r.json();
+      assert.equal(r.status, 400);
+      assert.ok(/key OneAOC issued.*new EFB code.*Polaris/.test(j.error) && !/removed|oaoc_/.test(j.error));
+      assert.ok(logs.length === 1 && logs[0] === '[m5 exchange] auth/me refused credential field api_key');
+      assert.ok(!env.STORE.m.has('auth:m5:7001'));
+    } finally { console.warn = warn; }
+  }
+});
+
 await test('oaCode: OneAOC\'s error code wherever the answer puts it', () => {
   assert.equal(oaCode({ detail: { code: 'API_KEY_INVALID', message: 'x' } }), 'API_KEY_INVALID');
   assert.equal(oaCode({ detail: 'API_KEY_INVALID' }), 'API_KEY_INVALID');
@@ -337,7 +362,34 @@ await test('calendar probes past once per cache period and keeps upcoming on an 
   assert.equal((await load()).length, 2); await load();
   assert.deepEqual(fxState.calls.filter((c) => c.p === '/events').map((c) => c.q), ['?scope=upcoming&limit=200', '?scope=past&limit=200']);
   later(301_000); fxState.noPast = false;
-  assert.equal((await load()).length, 3); assert.equal(oaCalls('/events'), 4);
+  assert.equal((await load()).length, 2); assert.equal(oaCalls('/events'), 3);
+  later(3300_000);
+  assert.equal((await load()).length, 3); assert.equal(oaCalls('/events'), 5);
+});
+
+for (const failure of ['500', 'timeout', 'invalid']) await test('optional past events: ' + failure, async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env), original = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = async (input, init) => {
+    if (new URL(input).searchParams.get('scope') !== 'past') return original(input, init);
+    attempts++;
+    if (failure === 'timeout') throw new DOMException('Timed out', 'AbortError');
+    if (failure === 'invalid') return Response.json({ error: { code: 'API_KEY_INVALID' } }, { status: 401 });
+    return Response.json({}, { status: 500 });
+  };
+  const load = () => wfetch(env, '/api/efb/cal', bearer(t));
+  try {
+    const first = await load();
+    if (failure === 'invalid') {
+      assert.equal(first.status, 401); assert.equal(JSON.parse(env.STORE.m.get('auth:m5:7001')).s.length, 0);
+      return;
+    }
+    assert.equal(first.status, 200); assert.equal((await first.json()).items.length, 2);
+    await load(); assert.equal(oaCalls('/events'), 1, 'upcoming cached');
+    later(301_000); assert.equal((await (await load()).json()).items.length, 2);
+    assert.equal(attempts, 1); assert.equal(oaCalls('/events'), 2);
+    later(3300_000); await load(); assert.equal(attempts, 2);
+  } finally { globalThis.fetch = original; }
 });
 
 await test('the first live miss is shared and the edge uses the new polling interval', async () => {
@@ -353,6 +405,9 @@ await test('the first live miss is shared and the edge uses the new polling inte
     later(91_000); FX.live.min_poll_seconds = 10;
     await wfetch(env, '/api/efb/live', bearer(t));
     assert.equal(ages[1], 'max-age=30');
+    later(31_000); FX.live.min_poll_seconds = 99999;
+    await wfetch(env, '/api/efb/live', bearer(t));
+    assert.equal(ages[2], 'max-age=300');
   } finally { globalThis.caches = prior; FX.live.min_poll_seconds = poll; }
 });
 
@@ -387,6 +442,15 @@ await test('shared chart alignment names the editor only within their airline, i
   const path = '/api/efb/ovgeo', body = { icao: 'RCTP', name: 'ILS', geo: { lat: 25.08, lon: 121.23, h: 5000, rot: 0 } };
   const by = async (t) => (await (await wfetch(env, path + '?icao=RCTP&name=ILS', bearer(t))).json()).geo.by;
   await wfetch(env, path, postJson(body, p));
+  const read = (init) => wfetch(env, path + '?icao=RCTP&name=ILS', init);
+  assert.equal((await (await read()).json()).geo.by, 'Polaris pilot');
+  const get = env.STORE.get;
+  env.STORE.get = async (k, ...args) => {
+    if (k.startsWith('auth:m5:')) throw new Error('KV unavailable');
+    return get(k, ...args);
+  };
+  try { assert.equal((await (await read(bearer(m))).json()).geo.by, 'Polaris pilot'); }
+  finally { env.STORE.get = get; }
   assert.equal(await by(p), 'PAW0006'); assert.equal(await by(m), 'Polaris pilot');
   await wfetch(env, path, postJson(body, m));
   assert.equal(await by(p), 'MEDIUM5 pilot'); assert.equal(await by(m), 'M5-7001');
@@ -462,6 +526,16 @@ await test('a reused number never grants either pilot the other’s sign-in, cac
     rec.s.push(old.s[0]); env.STORE.m.set(k, JSON.stringify(rec));
     assert.equal((await wfetch(env, '/auth/me', bearer(a))).status, 401, 'even with a matching sid');
   } finally { Object.assign(FX.me, original); }
+});
+
+await test('a missing MEDIUM5 record retries only for the first five minutes', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env);
+  env.STORE.m.delete('auth:m5:7001');
+  later(299_000);
+  assert.equal((await wfetch(env, '/auth/me', bearer(t))).status, 503);
+  later(1000);
+  assert.equal((await wfetch(env, '/auth/me', bearer(t))).status, 401);
+  assert.equal((await wfetch(env, '/api/efb/pilot', bearer(t))).status, 401);
 });
 
 await test('a record or credential miss retries, a damaged seal ends all sign-ins', async () => {

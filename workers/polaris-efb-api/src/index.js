@@ -1784,7 +1784,9 @@ async function ovgeoRoute(req, url, env, h) {
     const icao = String(url.searchParams.get('icao') || '').toUpperCase(), name = url.searchParams.get('name') || '', page = +url.searchParams.get('page') || 1;
     if (!/^[A-Z0-9]{3,4}$/.test(icao) || !name) throw new HttpError(400, 'icao and name are required');
     const v = await kv.get(keyOf(icao, name, page), 'json').catch(() => null);
-    const viewer = await sessionOf(req, env);
+    /* The session only decides how to credit the editor. A public chart still loads during a KV outage. */
+    let viewer = null;
+    try { viewer = await sessionOf(req, env); } catch (e) { if (!(e instanceof RecUnavailable)) throw e; }
     return json({ geo: ovgeoPub(v, viewer) }, 200, { ...h, Vary: 'Origin, Authorization' });
   }
   const origin = req.headers.get('Origin') || '', allowed = String(env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim());

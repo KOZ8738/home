@@ -121,7 +121,7 @@ async function edgeKept(name, fn) {
   return v;
 }
 /** for tests: forget every kept answer */
-export function m5Forget() { mem.clear(); pending.clear(); }
+export function m5Forget() { mem.clear(); pending.clear(); pastRetryAt = 0; }
 
 /* ---- the sealed key ---- */
 const te = new TextEncoder(), td = new TextDecoder();
@@ -164,7 +164,7 @@ async function credOf(env, me) {
 
 /* ---- the code's exchange ---- */
 /** The pilot's OneAOC credential out of the answer of POST auth/exchange. OneAOC documents that answer only as "an
-   object". Prefer a OneAOC-shaped key anywhere in it, then the usual fields. Never take back the submitted code.
+   object". Prefer the longest complete OneAOC key, breaking ties by field name, then try opaque keys. Never take back the submitted code.
    Returns { key, exp } (exp ms, 0 when not said), or null. */
 const KEY_NAMES = ['api_key', 'apiKey', 'key', 'token', 'access_token', 'accessToken', 'secret', 'value'];
 const EXP_NAMES = ['expires_at', 'expiresAt', 'expires', 'expiry', 'valid_until', 'expires_in'];
@@ -182,17 +182,23 @@ export function exchangeKey(j, submitted, used) {
   };
   const found = (key, exp, name) => { if (used) used(fieldName(name)); return { key, exp }; };
   const queue = [[{ response: j }, 0]];
-  let fallback;
+  let best, fallback;
   for (const [o, parentExp] of queue) {
     const exp = expOf(o) || parentExp;
     for (const [n, v] of Object.entries(o)) {
       if (v && typeof v === 'object') queue.push([v, exp]);
-      else if (typeof v === 'string' && v !== submitted && !/^oaoc_e_/.test(v) && /^oaoc_[a-z]_[A-Za-z0-9_-]+$/.test(v)) return found(v, exp, n);
+      else if (typeof v === 'string' && v !== submitted && v.length >= 32 && !/^oaoc_e_/.test(v) && /^oaoc_[a-z]_[A-Za-z0-9_-]+$/.test(v)) {
+        if (!best || v.length > best.key.length ||
+            (v.length === best.key.length && KEY_NAMES.includes(n) && !KEY_NAMES.includes(best.name))) {
+          best = { key: v, exp, name: n };
+        }
+      }
     }
     if (!fallback) for (const n of KEY_NAMES) {
-      if (okKey(o[n]) && o[n] !== submitted) { fallback = [o[n], exp, n]; break; }
+      if (okKey(o[n]) && o[n] !== submitted && !/^oaoc_[a-z]_/.test(o[n])) { fallback = [o[n], exp, n]; break; }
     }
   }
+  if (best) return found(best.key, best.exp, best.name);
   return fallback ? found(...fallback) : null;
 }
 /** the names (not the values) at the top of an answer, for the log when the key is not found in it */
@@ -232,9 +238,17 @@ export async function m5Exchange(req, env, deps) {
       if (e instanceof OneAocError && e.status !== 503) return out({ error: 'That code didn’t work: it may have been used already or run out (a code lasts 5 minutes). Make a new one in OneAOC and paste it here.' }, 400);
       throw e;
     }
-    const got = exchangeKey(x, code, (name) => console.log('[m5 exchange] credential field', name));
+    let field;
+    const got = exchangeKey(x, code, (name) => { field = name; });
     if (!got) { console.warn('[m5 exchange] no key in the answer:', shapeOf(x)); return out({ error: 'MEDIUM5 answered in a way the EFB server does not understand yet. Please tell Polaris staff.' }, 502); }
-    const me = await oaFetch(env, '/auth/me', { key: got.key });
+    let me;
+    try { me = await oaFetch(env, '/auth/me', { key: got.key }); }
+    catch (e) {
+      if (e.upstream !== 401) throw e;
+      console.warn('[m5 exchange] auth/me refused credential field', field);
+      return out({ error: 'The key OneAOC issued could not be used. Make a new EFB code and tell Polaris staff.' }, 400);
+    }
+    console.log('[m5 exchange] credential field', field);
     const u = m5User(me);
     if (!u || !me.id || !/^[A-Za-z0-9_-]{1,64}$/.test(String(me.id))) return out({ error: 'OneAOC did not say which pilot this is. Please try again.' }, 502);
     if (!m5Active(me.status)) return out({ error: 'Your MEDIUM5 pilot account is not active, so it cannot use the EFB. Contact MEDIUM5 staff if you think this is a mistake.' }, 403);
@@ -446,7 +460,7 @@ export async function m5Live(env, me) {
   const hit = mem.get('m5:live'), ttl = hit ? hit.v.until - hit.at : TTL.live;
   const j = await shared('live', me, () => kept('m5:live', ttl, () => edgeKept('map-live', async () => {
     const v = await oaFetch(env, '/map/live', { key });
-    const poll = Math.max(TTL.live / 1000, Math.ceil(num(v.min_poll_seconds) || 0));
+    const poll = Math.min(300, Math.max(TTL.live / 1000, Math.ceil(num(v.min_poll_seconds) || 0)));
     return { flights: listOf(v.flights), at: str(v.server_time), poll, until: Date.now() + poll * 1000 };
   }), 120_000));
   return { ...adaptLive(j, me), ...(j.stale ? { stale: true, staleSince: j.staleSince } : {}) };
@@ -458,14 +472,17 @@ export async function m5Fleet(env, me) {
     return adaptFleet(ac, br);
   });
 }
+/* Past events are optional. Do not keep asking for an unsupported scope on every calendar refresh. */
+let pastRetryAt = 0;
 export async function m5Cal(env, me) {
   const key = await credOf(env, me);
   const j = await shared('events', me, () => kept('m5:events', TTL.events, async () => {
     const events = (scope) => oaFetch(env, '/events', { key, params: { scope, limit: 200 } }).then(adaptEvents);
     const upcoming = await events('upcoming');
-    const past = await events('past').catch((e) => {
-      if (!e.keyGone && e.upstream >= 400 && e.upstream < 500) return [];
-      throw e;
+    const past = Date.now() < pastRetryAt ? [] : await events('past').catch((e) => {
+      if (e.keyGone) throw e;
+      if (e.upstream >= 400 || e.status === 503) pastRetryAt = Date.now() + 3600_000;
+      return [];
     });
     const unique = new Map([...past, ...upcoming].map((item) => [item.id, item]));
     return { items: [...unique.values()].sort((a, b) => a.s - b.s) };

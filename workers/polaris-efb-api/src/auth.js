@@ -258,7 +258,8 @@ export async function sessionOf(req, env, fresh) {
   /* MEDIUM5 (Jan 2027): src 'm5' and an M5- username go together, or it is no sign-in */
   if ((t.src === 'm5') !== isM5(t.u)) return null;
   const rec = await loadRec(env, t.u, fresh || t.src === 'm5');
-  if (!rec && t.src === 'm5') throw new RecUnavailable();
+  /* Allow a new record to reach this location. An older sign-in with no record has ended. */
+  if (!rec && t.src === 'm5' && Date.now() - t.iat < 5 * 60_000) throw new RecUnavailable();
   if (!rec || !(rec.s || []).some((x) => x.sid === t.sid && x.exp > Date.now())) return null;
   /* and a MEDIUM5 sign-in is the OneAOC pilot's the record is now (their pid), never another's */
   if (t.src === 'm5' && (!t.pid || String(rec.pid || '') !== String(t.pid))) return null;

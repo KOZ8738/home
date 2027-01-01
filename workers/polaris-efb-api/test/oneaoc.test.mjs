@@ -1,0 +1,493 @@
+/* MEDIUM5 pilots with OneAOC (src/oneaoc.js, Jan 2027): the code's format and its exchange, the sealed key, the
+   adapters to what the EFB reads, API_KEY_INVALID ending the sign-ins, 503 with the last answer kept, m5: ids never
+   meeting vAMSYS ids, the Polaris-only routes refused, the calendar from OneAOC's events, and nothing of OneAOC's
+   reaching what /admin reads. Polaris pilots and tokens from before (no src) are checked to work as before.
+   Plain Node 22, no npm packages:
+     node workers/polaris-efb-api/test/oneaoc.test.mjs
+   OneAOC is the synthetic stand-in in test/oneaoc-fx.mjs (made-up data in OneAOC's shapes); vAMSYS, KV and the
+   Durable Objects are stood in for. Nothing here talks to the real OneAOC. */
+process.env.TZ = 'UTC';
+process.removeAllListeners('warning');
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { FX, fxFetch, fxCode, fxReset, fxState } from './oneaoc-fx.mjs';
+import { sessionOf, signedInPilots, isM5, m5CredKey, RecUnavailable } from '../src/auth.js';
+import { m5CodeOk, exchangeKey, oaCode, m5Seal, m5Unseal, m5User, m5Active, m5Review, m5Id, m5Of, m5Forget, OneAocError,
+  adaptPilot, adaptBookings, adaptPirep, adaptLive, adaptFleet, adaptEvents } from '../src/oneaoc.js';
+
+let passed = 0, failed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; console.log('ok   ' + name); }
+  catch (e) { failed++; console.log('FAIL ' + name + '\n     ' + String((e && e.stack) || e).split('\n').slice(0, 8).join('\n     ')); process.exitCode = 1; }
+}
+const realNow = Date.now; let SHIFT = 0;
+Date.now = () => realNow() + SHIFT;
+const later = (ms) => { SHIFT += ms; };
+
+/* ---- stand-ins ---- */
+function mkKv() {
+  const m = new Map();
+  const kv = { m, fail: false, puts: [],
+    async get(k, t) { if (kv.fail) throw new Error('KV GET failed: 500'); const v = m.get(k); if (v == null) return null; const type = t && typeof t === 'object' ? t.type : t; return type === 'json' ? JSON.parse(v) : v; },
+    async put(k, v, o) { kv.puts.push({ k, o }); m.set(k, typeof v === 'string' ? v : JSON.stringify(v)); },
+    async delete(k) { m.delete(k); },
+    async list({ prefix = '' } = {}) { return { keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; } };
+  return kv;
+}
+function mkNs(name) {
+  const ns = { name, calls: [], idFromName: (n) => name + ':' + n, idFromString: (n) => n, newUniqueId: () => name + ':u',
+    get: (id) => ({ fetch: async (u, init) => { const r = u instanceof Request ? u : new Request(u, init); let body = null; try { const t = r.method === 'GET' || r.method === 'HEAD' ? '' : await r.text(); body = t ? JSON.parse(t) : null; } catch (e) { body = null; } ns.calls.push({ id, url: r.url, body }); return new Response(JSON.stringify({ ok: true, list: [], checkin: null, sync: null }), { headers: { 'Content-Type': 'application/json' } }); } }) };
+  return ns;
+}
+const KEY = 'test-key', SEAL = 'q'.repeat(43), ORIGIN = 'https://koz8738.com', OA = 'https://oneaoc.test';
+const mkEnv = (extra) => ({ STORE: mkKv(), SESSION_KEY: KEY, ALLOWED_ORIGINS: ORIGIN, EFB_URL: ORIGIN + '/efb/', ONEAOC_BASE: OA, ONEAOC_SEAL_KEY: SEAL,
+  VAMSYS_CLIENT_ID: 'id', VAMSYS_CLIENT_SECRET: 'secret', CREW: mkNs('CREW'), PM: mkNs('PM'), KB: mkNs('KB'), PFD: mkNs('PFD'), PHOTOS: mkNs('PHOTOS'), LEDGER: mkNs('LEDGER'), CAM: mkNs('CAM'), TASKS: mkNs('TASKS'), ...extra });
+/* a vAMSYS sign-in token as auth.js makes it (extra: fields to add, as a forged one would) */
+function mint(u, sid, extra) {
+  const body = Buffer.from(JSON.stringify({ u, pid: 6, n: 'Polaris Test', r: 'Captain', c: '1234567', sid, iat: Date.now(), exp: Date.now() + 30 * 86400_000, ...(extra || {}) })).toString('base64url');
+  return 'v1.' + body + '.' + createHmac('sha256', KEY).update('v1.' + body).digest('base64url');
+}
+const recPut = (env, u, sids) => env.STORE.m.set('auth:p:' + u, JSON.stringify({ u, pid: 6, name: 'Polaris Test', s: sids.map((sid) => ({ sid, t: Date.now(), exp: Date.now() + 30 * 86400_000 })) }));
+/* fetch: OneAOC's stand-in, vAMSYS's answers (counted), nothing else */
+const VAM = { calls: [] };
+globalThis.fetch = async (input, init) => {
+  const req = input instanceof Request ? input : new Request(String(input), init), u = new URL(req.url);
+  if (u.origin === OA) return fxFetch(req);
+  if (u.hostname === 'vamsys.io') {
+    VAM.calls.push(u.pathname + u.search);
+    if (u.pathname === '/oauth/token') return new Response(JSON.stringify({ access_token: 'vam', expires_in: 3600 }));
+    if (u.pathname.endsWith('/flight-map')) return new Response(JSON.stringify({ data: [{ bookingId: 77, pilot: { username: 'PAW0006' }, booking: { callsign: 'PAW77' }, progress: { latitude: 10, longitude: 20 } }] }));
+    if (u.pathname.endsWith('/pilots')) return new Response(JSON.stringify({ data: [{ id: 6, username: 'PAW0006', rank_id: 1 }] }));
+    if (u.pathname.endsWith('/pireps')) return new Response(JSON.stringify({ data: [{ id: 5123, booking_id: 1 }] }));
+    return new Response(JSON.stringify({ data: [] }));
+  }
+  throw new Error('unexpected fetch ' + req.url);
+};
+const { default: worker } = await import('../src/index.js');
+const ctx = { waitUntil() {} };
+let ipN = 0;
+const wfetch = (env, path, init = {}) => worker.fetch(new Request('https://efb-api.koz8738.com' + path, { ...init, headers: { Origin: ORIGIN, 'CF-Connecting-IP': '10.0.0.' + (++ipN % 250), ...(init.headers || {}) } }), env, ctx);
+const bearer = (t, init = {}) => ({ ...init, headers: { Authorization: 'Bearer ' + t, ...(init.headers || {}) } });
+const postJson = (b, t) => ({ method: 'POST', headers: { 'Content-Type': 'application/json', ...(t ? { Authorization: 'Bearer ' + t } : {}) }, body: JSON.stringify(b) });
+const oaCalls = (p) => fxState.calls.filter((c) => !p || c.p === p).length;
+/* a MEDIUM5 pilot signed in through the real route: { env, token } */
+async function m5In(env) {
+  const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() }));
+  assert.equal(r.status, 200, 'exchange: ' + (await r.clone().text()));
+  return (await r.json()).token;
+}
+const fresh = () => { fxReset(); m5Forget(); VAM.calls.length = 0; };
+
+/* ================= the code and the exchange's answer ================= */
+await test('the EFB one-time code: oaoc_e_ and 43 of [A-Za-z0-9_-], nothing else', () => {
+  assert.ok(m5CodeOk(fxCode()));
+  assert.ok(m5CodeOk('oaoc_e_' + 'A'.repeat(43)));
+  assert.ok(m5CodeOk('oaoc_e_' + 'a_-9'.repeat(10) + 'xyz'));
+  for (const bad of ['', 'oaoc_e_', 'oaoc_e_' + 'A'.repeat(42), 'oaoc_e_' + 'A'.repeat(44), 'oaoc_p_' + 'A'.repeat(43), 'OAOC_E_' + 'A'.repeat(43),
+    ' oaoc_e_' + 'A'.repeat(43), 'oaoc_e_' + 'A'.repeat(42) + '=', 'oaoc_e_' + 'A'.repeat(42) + '.', 'oaoc_e_' + 'A'.repeat(42) + '\n', null, 42, { code: 'x' }])
+    assert.equal(m5CodeOk(bad), false, JSON.stringify(bad));
+});
+
+await test('exchangeKey: the key under its usual names, at the top or one level down, with when it runs out', () => {
+  const k = 'oaoc_p_' + 'K'.repeat(40), t = Date.UTC(2027, 5, 1);
+  assert.deepEqual(exchangeKey({ api_key: k }), { key: k, exp: 0 });
+  assert.deepEqual(exchangeKey({ key: k, expires_at: new Date(t).toISOString() }), { key: k, exp: t });
+  assert.deepEqual(exchangeKey({ token: k, expires_at: t / 1000 }), { key: k, exp: t }, 'unix seconds');
+  assert.deepEqual(exchangeKey({ access_token: k, expires_at: t }), { key: k, exp: t }, 'ms');
+  assert.deepEqual(exchangeKey({ accessToken: k }), { key: k, exp: 0 });
+  assert.deepEqual(exchangeKey({ data: { api_key: k, expires_at: new Date(t).toISOString() } }), { key: k, exp: t }, 'under data');
+  assert.deepEqual(exchangeKey({ api_key: { key: k, id: 'k-1' }, expires_at: new Date(t).toISOString() }), { key: k, exp: t }, 'an object under api_key, expiry beside it');
+  assert.deepEqual(exchangeKey({ result: { credential: { secret: k } } }), { key: k, exp: 0 }, 'two levels down');
+  const e = exchangeKey({ token: k, expires_in: 3600 }); assert.equal(e.key, k); assert.ok(Math.abs(e.exp - (Date.now() + 3600_000)) < 5000, 'expires_in seconds');
+  /* the fixture's guess */
+  assert.equal(exchangeKey({ api_key: k, key_id: 'k-1', expires_at: '2028-01-01T00:00:00Z', scopes: ['read'] }).key, k);
+});
+
+await test('exchangeKey: nothing that is not a key (the code sent back, an id, short or spaced text, no object)', () => {
+  assert.equal(exchangeKey(null), null); assert.equal(exchangeKey('oaoc_p_' + 'K'.repeat(40)), null); assert.equal(exchangeKey([{ api_key: 'oaoc_p_' + 'K'.repeat(40) }]), null);
+  assert.equal(exchangeKey({}), null);
+  assert.equal(exchangeKey({ ok: true, key_id: 'k-123456789012345678' }), null, 'key_id is not the key');
+  assert.equal(exchangeKey({ token: 'short' }), null);
+  assert.equal(exchangeKey({ token: 'has a space in it 12345' }), null);
+  assert.equal(exchangeKey({ token: 'oaoc_e_' + 'A'.repeat(43) }), null, 'the one-time code itself');
+  assert.equal(exchangeKey({ api_key: 12345678901234567890 }), null);
+  assert.equal(exchangeKey({ a: { b: { c: { api_key: 'oaoc_p_' + 'K'.repeat(40) } } } }), null, 'not deeper than two levels');
+});
+
+await test('oaCode: OneAOC\'s error code wherever the answer puts it', () => {
+  assert.equal(oaCode({ detail: { code: 'API_KEY_INVALID', message: 'x' } }), 'API_KEY_INVALID');
+  assert.equal(oaCode({ detail: 'API_KEY_INVALID' }), 'API_KEY_INVALID');
+  assert.equal(oaCode({ code: 'API_SCOPE_REQUIRED' }), 'API_SCOPE_REQUIRED');
+  assert.equal(oaCode({ error: { code: 'API_KEY_INVALID' } }), 'API_KEY_INVALID');
+  assert.equal(oaCode({ error: 'API_KEY_INVALID' }), 'API_KEY_INVALID');
+  assert.equal(oaCode({ error_code: 'API_KEY_REVOKED' }), 'API_KEY_REVOKED');
+  assert.equal(oaCode({ detail: 'Not Found' }), '', 'words, not a code');
+  assert.equal(oaCode({ detail: [{ msg: 'x' }] }), '');
+  assert.equal(oaCode(null), '');
+  assert.ok(new OneAocError(401, 'x', 'API_KEY_INVALID').keyGone); assert.ok(!new OneAocError(403, 'x', 'API_SCOPE_REQUIRED').keyGone);
+});
+
+await test('who the pilot is: M5- and the Dimensionet number; an active status only', () => {
+  assert.equal(m5User({ dimensionet_number: '7001' }), 'M5-7001');
+  assert.equal(m5User({ dimensionet_number: 'md-0042' }), 'M5-MD0042');
+  assert.equal(m5User({ dimensionet_number: '', id: 'ab12cd34-0000-1111-2222-333344445555' }), 'M5-AB12CD340000');
+  assert.equal(m5User({}), '');
+  assert.ok(isM5('M5-7001') && isM5('m5-7001') && !isM5('PAW0006') && !isM5('M57001') && !isM5('M5-') && !isM5('M5-a b'));
+  for (const s of ['active', 'ACTIVE', ' Active ', '在职']) assert.ok(m5Active(s), s);
+  for (const s of ['suspended', 'inactive', 'banned', 'pending', '', null, 'active-ish']) assert.ok(!m5Active(s), String(s));
+});
+
+await test('the sealed key: AES-256-GCM, opens only for the same pilot and seal key; no seal key: 503 before anything', async () => {
+  const env = mkEnv(), k = 'oaoc_p_' + 'S'.repeat(40);
+  const s = await m5Seal(env, 'M5-7001', k);
+  assert.match(s, /^g1\.[\w-]{16}\.[\w-]+$/); assert.ok(!s.includes(k));
+  assert.equal(await m5Unseal(env, 'M5-7001', s), k);
+  assert.equal(await m5Unseal(env, 'm5-7001', s), k, 'the username is upper-cased');
+  assert.equal(await m5Unseal(env, 'M5-7002', s), null, 'another pilot');
+  assert.equal(await m5Unseal({ ...env, ONEAOC_SEAL_KEY: 'r'.repeat(43) }, 'M5-7001', s), null, 'another seal key');
+  const p = s.split('.'); p[2] = (p[2][0] === 'A' ? 'B' : 'A') + p[2].slice(1);
+  assert.equal(await m5Unseal(env, 'M5-7001', p.join('.')), null, 'changed');
+  assert.notEqual(await m5Seal(env, 'M5-7001', k), s, 'a new IV each time');
+  assert.equal(await m5Unseal({ ...env, ONEAOC_SEAL_KEY: 'a passphrase that is not base64 at all!' }, 'M5-7001', await m5Seal({ ...env, ONEAOC_SEAL_KEY: 'a passphrase that is not base64 at all!' }, 'M5-7001', k)), k, 'other text is hashed');
+  await assert.rejects(m5Seal({ ...env, ONEAOC_SEAL_KEY: '' }, 'M5-7001', k), (e) => e instanceof OneAocError && e.status === 503);
+  await assert.rejects(m5Seal({ ...env, ONEAOC_SEAL_KEY: 'short' }, 'M5-7001', k), (e) => e instanceof OneAocError && e.status === 503);
+});
+
+/* ================= the adapters ================= */
+await test('adaptPilot: profile, stats from the reports, points from the wallet, rows with m5: ids', () => {
+  const j = adaptPilot(FX.me, FX.wallet, FX.reports, FX.flights, 'M5-7001');
+  assert.deepEqual(j.pilot, { id: FX.me.id, username: 'M5-7001', name: 'Avery Test', rank: 'First Officer', rankAbbr: 'FO', since: null, base: 'RCTP' });
+  assert.equal(j.stats.pireps, 2); assert.equal(j.stats.accepted, 1); assert.equal(j.stats.avgLandingRate, Math.round((-182 - 316) / 2));
+  assert.equal(j.stats.points, 834); assert.equal(j.stats.flightSeconds, 6120 + 9000); assert.equal(j.stats.flightTime, '4:12'); assert.equal(j.stats.fuelUsed, 8400 + 11200);
+  assert.equal(j.pireps.length, 2); assert.equal(j.pireps[0].id, 'm5:' + FX.reports[0].id, 'newest first');
+  assert.deepEqual({ ...j.pireps[0], date: 0 }, { id: 'm5:' + FX.reports[0].id, date: 0, flight: 'MF099', callsign: 'MFX099', from: 'VHHH', to: 'RCTP', registration: 'B-FX02', type: 'A359',
+    blockMinutes: 120, flightMinutes: 102, landingRate: -182, landingG: null, fuelUsed: 8400, distanceNm: null, points: null, score: null, status: 'Accepted', reviewStatus: 'APPROVED', network: null });
+  assert.equal(j.pireps[1].status, 'Awaiting evidence'); assert.equal(j.pireps[1].flight, '', 'its flight not in the list: no made-up number');
+  assert.equal(j.source, 'oneaoc');
+  const e = adaptPilot({}, null, [], [], 'M5-1'); assert.equal(e.stats.pireps, 0); assert.equal(e.stats.avgLandingRate, null); assert.equal(e.stats.points, null);
+});
+
+await test('m5Review: the review in the EFB\'s words (accepted, rejected or returned, awaiting evidence, pending)', () => {
+  for (const [a, b] of [['APPROVED', 'Accepted'], ['approved', 'Accepted'], ['REJECTED', 'Rejected'], ['RETURNED', 'Returned'], ['changes requested', 'Returned'], ['PENDING_EVIDENCE', 'Awaiting evidence'],
+    ['AWAITING_EVIDENCE', 'Awaiting evidence'], ['PENDING', 'Pending review'], ['IN_REVIEW', 'Pending review'], ['AUTO_FLAGGED', 'Auto flagged'], ['', '']]) assert.equal(m5Review(a), b, a);
+});
+
+await test('adaptBookings: the flights still to fly, soonest first, with m5: ids and the OFP id; the roster legs in order with flown or not', () => {
+  const j = adaptBookings(FX.flights, FX.roster, FX.me.id);
+  assert.deepEqual(j.bookings.map((b) => b.id), ['m5:' + FX.flights[0].id, 'm5:' + FX.flights[1].id], 'COMPLETED left out');
+  const b = j.bookings[0];
+  assert.equal(b.flight, 'MF101'); assert.equal(b.callsign, 'MFX101'); assert.equal(b.from, 'RCTP'); assert.equal(b.to, 'RJAA'); assert.equal(b.registration, 'B-FX01'); assert.equal(b.type, 'A21N');
+  assert.equal(b.departureTime, FX.flights[0].scheduled_dep_utc); assert.equal(b.route, 'PIMOL2A PIMOL A1 MOLKA'); assert.equal(b.simbriefOfpId, '1700000001_FXOFP'); assert.equal(b.src, 'oneaoc');
+  assert.equal(j.bookings[1].simbriefOfpId, null); assert.equal(j.bookings[1].route, null);
+  assert.deepEqual(j.roster.legs.map((l) => [l.seq, l.flight, l.completed]), [[0, 'MF099', true], [1, 'MF101', false], [2, 'MF102', false]]);
+  assert.match(j.roster.legs[0].id, /^m5:/);
+  /* another pilot's flight in the list is never taken for the pilot's own */
+  assert.equal(adaptBookings([{ ...FX.flights[0], pilot_id: 'someone-else' }], null, FX.me.id).bookings.length, 0);
+  assert.equal(adaptBookings([], { roster: null }).roster, null);
+});
+
+await test('adaptPirep: OOOI, block, fuel, landing, review; the track as [lat, lon, ft, kt, ms] from "sampled", src OneAOC', () => {
+  const j = adaptPirep(FX.reports[0], FX.track, FX.flights[2]);
+  assert.equal(j.pirep.id, 'm5:' + FX.reports[0].id); assert.equal(j.pirep.status, 'Accepted'); assert.equal(j.pirep.blockMinutes, 120); assert.equal(j.pirep.fuelUsed, 8400); assert.equal(j.pirep.landingRate, -182);
+  assert.equal(j.pirep.out, FX.reports[0].out_utc); assert.equal(j.pirep.in, FX.reports[0].in_utc); assert.equal(j.pirep.departedAt, FX.reports[0].off_utc); assert.equal(j.pirep.route, 'OCEAN1 ELATO');
+  assert.equal(j.track.src, 'OneAOC'); assert.equal(j.track.pts.length, 4);
+  assert.deepEqual(j.track.pts[1], [23.1, 116.5, 36000, 470, Date.parse(FX.track.sampled[1].utc)]);
+  assert.deepEqual(j.approach[0], [5, 1700, 150]);
+  assert.equal(adaptPirep(FX.reports[0], { sampled: [{ lat: 1, lon: 2 }] }, null).track, null, 'one point is no track');
+  assert.equal(adaptPirep(FX.reports[0], null, null).track, null);
+  const big = { sampled: Array.from({ length: 4000 }, (_, i) => ({ lat: i / 1000, lon: 0, alt_ft: i, gs_kt: 300, utc: new Date(i * 1000).toISOString() })) };
+  assert.equal(adaptPirep({}, big, null).track.pts.length, 1500, 'thinned as the vAMSYS tracks are');
+});
+
+await test('adaptLive: MEDIUM5 flights only; the own one carries the username, the others only their callsign (no pilot, OneAOC or VATSIM id)', () => {
+  const j = adaptLive(FX.live, { u: 'M5-7001', pid: FX.me.id });
+  assert.equal(j.flights.length, 2, 'the one with no position left out');
+  const [mine, other] = j.flights;
+  assert.equal(mine.pilot, 'M5-7001'); assert.equal(mine.callsign, 'MFX101'); assert.equal(mine.bookingId, 'm5:' + FX.live.flights[0].flight_id); assert.equal(mine.altitude, 24000); assert.equal(mine.groundspeed, 440); assert.equal(mine.heading, 45);
+  assert.equal(other.pilot, ''); assert.equal(other.bookingId, null); assert.equal(other.callsign, 'MFX377');
+  const s = JSON.stringify(j); assert.ok(!s.includes(FX.live.flights[1].pilot_id) && !s.includes('1900077') && !s.includes('1900001') && !s.includes(FX.me.id), 'no ids of anyone');
+  assert.equal(adaptLive(FX.live, { u: 'M5-9', pid: 'nobody' }).flights.filter((f) => f.pilot).length, 0);
+});
+
+await test('adaptFleet: one group per brand and type; adaptEvents: calendar entries (read only) from the usual names', () => {
+  const f = adaptFleet(FX.aircraft.items, FX.brands).fleet;
+  assert.deepEqual(f.map((g) => [g.name, g.aircraft.map((a) => a.registration)]), [['Fixture Air A21N', ['B-FX01']], ['Fixture Air A359', ['B-FX02']], ['Fixture Regional A21N', ['B-FX03']]]);
+  const ev = adaptEvents(FX.events);
+  assert.equal(ev.length, 2);
+  assert.deepEqual({ ...ev[0], s: 0, e: 0 }, { id: 'm5:ev-fx-1', title: 'Fixture group flight', type: 'event', s: 0, e: 0, allDay: false, rep: '', until: 0, loc: 'RCTP → RJAA', body: 'RCTP to RJAA together.', remind: 0, to: null, src: 'oneaoc' });
+  assert.equal(ev[0].s, Date.parse(FX.events.items[0].start_utc)); assert.equal(ev[0].e, Date.parse(FX.events.items[0].end_utc));
+  assert.equal(ev[1].title, 'Fixture training night'); assert.equal(ev[1].e, 0);
+  assert.deepEqual(adaptEvents({ items: [{ title: 'no start' }, { start: '2027-02-01T00:00:00Z' }, null, 7] }), [], 'no title or no start: left out');
+  assert.equal(adaptEvents([{ name: 'bare array', start: '2027-02-01T10:00:00Z' }]).length, 1);
+  assert.deepEqual(adaptEvents({ items: [], total: 0 }), []);
+});
+
+await test('m5: ids: OneAOC ids always carry m5:, vAMSYS ids (numbers) never read as one', () => {
+  assert.equal(m5Id('abc'), 'm5:abc'); assert.equal(m5Of('m5:' + FX.reports[0].id), FX.reports[0].id);
+  for (const v of ['5123', 5123, 'M5:abc', 'm5:', 'm5:a/b', 'm5:../x', '', null]) assert.equal(m5Of(v), '', String(v));
+});
+
+/* ================= sign-in ================= */
+await test('POST /auth/m5/exchange: the code for the EFB\'s own token (src m5); the record under auth:m5:, the key sealed under auth:m5k:', async () => {
+  fresh(); const env = mkEnv();
+  const token = await m5In(env);
+  assert.match(token, /^v1\./);
+  const pay = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+  assert.equal(pay.u, 'M5-7001'); assert.equal(pay.src, 'm5'); assert.equal(pay.pid, FX.me.id); assert.equal(pay.n, 'Avery Test'); assert.equal(pay.c, '1900001');
+  assert.ok(!JSON.stringify(pay).includes('oaoc_'), 'no OneAOC key or code in the token');
+  assert.ok(env.STORE.m.has('auth:m5:7001') && !env.STORE.m.has('auth:p:M5-7001'), 'its own prefix');
+  const rec = JSON.parse(env.STORE.m.get('auth:m5:7001')); assert.equal(rec.src, 'm5'); assert.equal(rec.base, 'RCTP'); assert.equal(rec.s.length, 1);
+  const cred = JSON.parse(env.STORE.m.get(m5CredKey('M5-7001')));
+  assert.match(cred.v, /^g1\./);
+  const issued = [...fxState.keys][0];
+  assert.ok(!env.STORE.m.get(m5CredKey('M5-7001')).includes(issued) && !env.STORE.m.get('auth:m5:7001').includes(issued), 'never in the clear in KV');
+  const put = env.STORE.puts.find((p) => p.k === m5CredKey('M5-7001')); assert.ok(put.o.expirationTtl <= 30 * 86400 && put.o.expirationTtl > 29 * 86400, 'no longer than the sign-in');
+  /* exactly the exchange and auth/me were asked, the exchange without a key */
+  assert.deepEqual(fxState.calls.map((c) => c.m + ' ' + c.p + ' ' + c.key), ['POST /auth/exchange ', 'GET /auth/me yes']);
+  const me = await wfetch(env, '/auth/me', bearer(token));
+  assert.equal(me.status, 200); const mj = await me.json();
+  assert.equal(mj.source, 'oneaoc'); assert.equal(mj.pilot.username, 'M5-7001');
+  assert.ok((await sessionOf(new Request('https://x/', bearer(token)), env)).src === 'm5');
+});
+
+await test('exchange: a code in the wrong format is refused before OneAOC is asked; a code used once is refused', async () => {
+  fresh(); const env = mkEnv();
+  for (const c of ['', 'oaoc_p_' + 'A'.repeat(43), 'oaoc_e_short', 'oaoc_e_' + 'A'.repeat(42) + '!']) {
+    const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: c }));
+    assert.equal(r.status, 400, c); const j = await r.json(); assert.equal(j.source, 'oneaoc'); assert.match(j.error, /one-time code/);
+  }
+  assert.equal(oaCalls(), 0, 'OneAOC never asked');
+  const code = fxCode();
+  assert.equal((await wfetch(env, '/auth/m5/exchange', postJson({ code }))).status, 200);
+  const again = await wfetch(env, '/auth/m5/exchange', postJson({ code }));
+  assert.equal(again.status, 400); assert.match((await again.json()).error, /used already or run out/);
+  assert.equal((await wfetch(env, '/auth/m5/exchange', { method: 'POST', body: '{"code":"x"}' })).status, 415, 'JSON only');
+});
+
+await test('exchange: no ONEAOC_SEAL_KEY: 503 and the code is not spent (OneAOC not asked)', async () => {
+  fresh(); const env = mkEnv({ ONEAOC_SEAL_KEY: '' });
+  const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() }));
+  assert.equal(r.status, 503); assert.match((await r.json()).error, /not set up/);
+  assert.equal(oaCalls(), 0);
+  assert.ok(![...env.STORE.m.keys()].some((k) => k.startsWith('auth:')));
+});
+
+await test('exchange: a pilot who is not active is refused (403), nothing kept; an answer without a key: 502, only its field names logged', async () => {
+  fresh(); const env = mkEnv(), was = FX.me.status;
+  FX.me.status = 'suspended';
+  try { const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() })); assert.equal(r.status, 403); assert.match((await r.json()).error, /not active/); }
+  finally { FX.me.status = was; }
+  assert.ok(![...env.STORE.m.keys()].some((k) => k.startsWith('auth:m5')), 'no record, no key');
+  /* an exchange answer with no key in it */
+  const realFetch = globalThis.fetch, logs = [], warn = console.warn;
+  globalThis.fetch = async (i, n) => { const q = i instanceof Request ? i : new Request(String(i), n); if (new URL(q.url).pathname.endsWith('/auth/exchange')) return new Response(JSON.stringify({ ok: true, grant: 'g-secret-value-12345', n: 3 })); return realFetch(i, n); };
+  console.warn = (...a) => logs.push(a.join(' '));
+  try { const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() })); assert.equal(r.status, 502); }
+  finally { globalThis.fetch = realFetch; console.warn = warn; }
+  assert.ok(logs.some((l) => /ok:boolean,grant:string,n:number/.test(l)), 'the shape is logged');
+  assert.ok(!logs.some((l) => l.includes('g-secret-value')), 'never a value');
+});
+
+await test('exchange: the key, the code and the token never appear in a log or an error answer', async () => {
+  fresh(); const env = mkEnv(), logs = [], warn = console.warn, log = console.log; const code = fxCode();
+  console.warn = (...a) => logs.push(a.join(' ')); console.log = (...a) => logs.push(a.join(' '));
+  let token;
+  try {
+    const r = await wfetch(env, '/auth/m5/exchange', postJson({ code })); token = (await r.json()).token;
+    fxState.keys.clear();   // the authorization removed in OneAOC
+    const b = await wfetch(env, '/api/efb/bookings', bearer(token)); const bt = await b.text();
+    assert.ok(!bt.includes('oaoc_'), 'not in the answer');
+  } finally { console.warn = warn; console.log = log; }
+  const all = logs.join('\n');
+  assert.ok(!all.includes('oaoc_') && !all.includes(code) && !all.includes(token.split('.')[2]), 'not in the logs');
+});
+
+/* ================= the routes for a MEDIUM5 sign-in ================= */
+await test('MEDIUM5: pilot, bookings, PIREP, fleet and calendar come from OneAOC; vAMSYS is not asked', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env);
+  const p = await (await wfetch(env, '/api/efb/pilot?username=M5-7001', bearer(t))).json();
+  assert.equal(p.pilot.username, 'M5-7001'); assert.equal(p.stats.points, 834); assert.equal(p.pireps.length, 2); assert.equal(p.source, 'oneaoc');
+  const b = await (await wfetch(env, '/api/efb/bookings', bearer(t))).json();
+  assert.equal(b.bookings.length, 2); assert.ok(b.bookings.every((x) => /^m5:/.test(x.id))); assert.equal(b.roster.legs.length, 3);
+  assert.ok(fxState.calls.some((c) => c.p === '/flights' && /status=SCHEDULED&status=DISPATCHED&status=IN_FLIGHT/.test(c.q)), 'the open statuses asked');
+  const pr = await wfetch(env, '/api/efb/pirep?id=' + encodeURIComponent(p.pireps[0].id), bearer(t));
+  assert.equal(pr.status, 200); const pj = await pr.json(); assert.equal(pj.track.src, 'OneAOC'); assert.equal(pj.pirep.from, 'VHHH');
+  assert.equal((await wfetch(env, '/api/efb/pirep?id=5123', bearer(t))).status, 404, 'a vAMSYS id is never one of theirs');
+  const f = await (await wfetch(env, '/api/efb/fleet', bearer(t))).json(); assert.equal(f.fleet.length, 3);
+  const c = await wfetch(env, '/api/efb/cal', bearer(t)); assert.equal(c.status, 200);
+  const cj = await c.json(); assert.equal(cj.items.length, 2); assert.deepEqual(cj.vamsys, [], 'no vAMSYS events'); assert.equal(cj.source, 'oneaoc');
+  assert.ok(cj.items.every((x) => x.src === 'oneaoc' && x.remind === 0 && x.to === null), 'read only');
+  assert.deepEqual(VAM.calls, [], 'vAMSYS not asked');
+  assert.ok(!env.STORE.m.has('cal:v1:index') && ![...env.STORE.m.keys()].some((k) => k.startsWith('cal:')), 'the Polaris calendar not read into or written');
+});
+
+await test('MEDIUM5 live map: MEDIUM5 flights only, one copy for every MEDIUM5 pilot, OneAOC asked at most every 30 s (or its min_poll_seconds)', async () => {
+  fresh(); const env = mkEnv(), t1 = await m5In(env);
+  /* a second MEDIUM5 pilot */
+  const was = { ...FX.me }; Object.assign(FX.me, { id: 'second-pilot-id-0000', dimensionet_number: '7002', display_name: 'Blake Test' });
+  let t2; try { t2 = await m5In(env); } finally { Object.assign(FX.me, was); }
+  const a = await (await wfetch(env, '/api/efb/live', bearer(t1))).json(), b = await (await wfetch(env, '/api/efb/live', bearer(t2))).json();
+  assert.equal(oaCalls('/map/live'), 1, 'one request for both');
+  assert.equal(a.flights.find((x) => x.callsign === 'MFX101').pilot, 'M5-7001'); assert.equal(b.flights.find((x) => x.callsign === 'MFX101').pilot, '', 'not theirs');
+  assert.ok(!a.flights.some((x) => /^PAW/.test(x.callsign)), 'no Polaris flights'); assert.deepEqual(VAM.calls, [], 'vAMSYS flight map not asked');
+  later(20_000); await wfetch(env, '/api/efb/live', bearer(t1)); assert.equal(oaCalls('/map/live'), 1, 'within 30 s');
+  later(11_000); await wfetch(env, '/api/efb/live', bearer(t2)); assert.equal(oaCalls('/map/live'), 2, 'after 30 s');
+  FX.live.min_poll_seconds = 60;
+  try { later(31_000); await wfetch(env, '/api/efb/live', bearer(t1)); assert.equal(oaCalls('/map/live'), 3);
+    later(45_000); await wfetch(env, '/api/efb/live', bearer(t1)); assert.equal(oaCalls('/map/live'), 3, 'min_poll_seconds 60 kept');
+    later(16_000); await wfetch(env, '/api/efb/live', bearer(t1)); assert.equal(oaCalls('/map/live'), 4); }
+  finally { FX.live.min_poll_seconds = 30; }
+});
+
+await test('Polaris pilots unchanged: /api/efb/live without a token, or with a vAMSYS token, is vAMSYS\'s flight map; OneAOC never asked', async () => {
+  fresh(); const env = mkEnv(); recPut(env, 'PAW0006', ['s1']);
+  const r = await wfetch(env, '/api/efb/live');
+  assert.equal(r.status, 200); const j = await r.json(); assert.equal(j.flights[0].callsign, 'PAW77'); assert.equal(j.flights[0].pilot, 'PAW0006');
+  assert.ok(VAM.calls.some((c) => c.includes('/flight-map')));
+  const r2 = await wfetch(env, '/api/efb/live', bearer(mint('PAW0006', 's1'))); assert.equal(r2.status, 200); assert.equal((await r2.json()).flights[0].callsign, 'PAW77');
+  assert.equal(oaCalls(), 0, 'OneAOC never asked for a Polaris pilot');
+  assert.equal(j.source, undefined, 'the answer as before');
+});
+
+await test('tokens: one from before (no src) still works; src m5 on a vAMSYS username, or an M5- username without it, is no sign-in', async () => {
+  fresh(); const env = mkEnv(); recPut(env, 'PAW0006', ['s1']);
+  const old = mint('PAW0006', 's1');
+  assert.equal((await sessionOf(new Request('https://x/', bearer(old)), env)).u, 'PAW0006');
+  const me = await (await wfetch(env, '/auth/me', bearer(old))).json(); assert.equal(me.source, 'vamsys'); assert.equal(me.pilot.username, 'PAW0006');
+  assert.equal(await sessionOf(new Request('https://x/', bearer(mint('PAW0006', 's1', { src: 'm5' }))), env), null, 'src m5 on PAW0006');
+  /* (a username no other test signs in: auth.js keeps records in memory for 30 s) */
+  env.STORE.m.set('auth:m5:7999', JSON.stringify({ u: 'M5-7999', s: [{ sid: 's2', t: Date.now(), exp: Date.now() + 86400_000 }] }));
+  assert.equal(await sessionOf(new Request('https://x/', bearer(mint('M5-7999', 's2'))), env), null, 'M5- without src');
+  assert.ok(await sessionOf(new Request('https://x/', bearer(mint('M5-7999', 's2', { src: 'm5' }))), env), 'with it');
+  assert.equal(await sessionOf(new Request('https://x/', bearer(mint('M5-7999', 's9', { src: 'm5' }))), env), null, 'a sid the record does not list');
+});
+
+await test('m5: ids and vAMSYS ids never meet: a Polaris pilot\'s /api/efb/pirep?id=m5:… is 404 without vAMSYS being asked for its digits', async () => {
+  fresh(); const env = mkEnv(); recPut(env, 'PAW0006', ['s1']);
+  const r = await wfetch(env, '/api/efb/pirep?id=' + encodeURIComponent('m5:5123'), bearer(mint('PAW0006', 's1')));
+  assert.equal(r.status, 404); assert.ok(!VAM.calls.some((c) => c.includes('/pireps')), 'vAMSYS not asked');
+  const ok = await wfetch(env, '/api/efb/pirep?id=5123', bearer(mint('PAW0006', 's1')));
+  assert.notEqual(ok.status, 404, 'a vAMSYS id as before'); assert.equal(oaCalls(), 0);
+});
+
+await test('API_KEY_INVALID (the authorization removed in OneAOC): 401, every MEDIUM5 sign-in of the pilot ends, the sealed key is deleted', async () => {
+  fresh(); const env = mkEnv(), t1 = await m5In(env), t2 = await m5In(env);
+  assert.equal(JSON.parse(env.STORE.m.get('auth:m5:7001')).s.length, 2, 'two devices');
+  assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t1))).status, 200);
+  m5Forget(); fxState.keys.clear();
+  const r = await wfetch(env, '/api/efb/bookings', bearer(t1));
+  assert.equal(r.status, 401); const j = await r.json(); assert.equal(j.source, 'oneaoc'); assert.equal(j.signedOut, true);
+  assert.equal(JSON.parse(env.STORE.m.get('auth:m5:7001')).s.length, 0, 'both devices');
+  assert.ok(!env.STORE.m.has(m5CredKey('M5-7001')), 'key gone');
+  assert.equal((await wfetch(env, '/auth/me', bearer(t2))).status, 401, 'the other device is signed out too');
+  assert.ok(env.PFD.calls.some((c) => c.url === 'https://pfd/revoke' && c.body && c.body.all === true && c.id === 'PFD:M5-7001'), 'its backup PFD sockets closed');
+});
+
+await test('503 and the last answer kept: OneAOC away within 10 minutes gives the last answer (stale: true), later 503 { source: oneaoc }', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env);
+  const first = await (await wfetch(env, '/api/efb/bookings', bearer(t))).json(); assert.equal(first.stale, undefined);
+  fxState.down = true;
+  later(61_000);
+  const r = await wfetch(env, '/api/efb/bookings', bearer(t)); assert.equal(r.status, 200);
+  const j = await r.json(); assert.equal(j.stale, true); assert.deepEqual(j.bookings.map((x) => x.id), first.bookings.map((x) => x.id), 'the same flights');
+  const p = await wfetch(env, '/api/efb/pilot', bearer(t)); assert.equal(p.status, 503, 'nothing kept for it'); const pj = await p.json();
+  assert.equal(pj.source, 'oneaoc'); assert.equal(pj.retry, true); assert.match(pj.error, /temporarily unavailable/); assert.equal(p.headers.get('Retry-After'), '30');
+  later(10 * 60_000);
+  const late = await wfetch(env, '/api/efb/bookings', bearer(t)); assert.equal(late.status, 503, 'too old to show');
+  assert.equal(JSON.parse(env.STORE.m.get('auth:m5:7001')).s.length, 1, 'OneAOC away signs no one out');
+  fxState.down = false;
+  assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t))).status, 200, 'back');
+});
+
+await test('signing out: one device of two keeps the key; the last one deletes it', async () => {
+  fresh(); const env = mkEnv(), t1 = await m5In(env), t2 = await m5In(env);
+  assert.equal((await wfetch(env, '/auth/logout', bearer(t1, { method: 'POST' }))).status, 200);
+  assert.ok(env.STORE.m.has(m5CredKey('M5-7001')), 'the other device still uses it');
+  assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t2))).status, 200);
+  assert.equal((await wfetch(env, '/auth/logout', bearer(t2, { method: 'POST' }))).status, 200);
+  assert.ok(!env.STORE.m.has(m5CredKey('M5-7001')), 'gone with the last sign-in');
+  assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t2))).status, 401);
+});
+
+/* ================= Polaris only ================= */
+const POLARIS_ONLY = [['GET', '/api/efb/crew'], ['POST', '/api/efb/crew/checkin', { bookingId: 'm5:' + FX.flights[0].id }], ['POST', '/api/efb/crew/checkout', {}], ['POST', '/api/efb/crew/ofp', { bookingId: 'x' }],
+  ['POST', '/api/efb/crew/release', { bookingId: 'x', reason: 'x' }], ['GET', '/api/efb/crew/alarms'], ['POST', '/api/efb/crew/alarms', { list: [] }],
+  ['POST', '/api/efb/push/sub', { sub: {} }], ['POST', '/api/efb/push/unsub', { endpoint: 'https://fcm.googleapis.com/x' }], ['POST', '/api/efb/push/state', {}], ['POST', '/api/efb/push/test', {}], ['POST', '/api/efb/push/dnd', {}],
+  ['GET', '/api/efb/mail'], ['GET', '/api/efb/mail-att?id=x&k=0&s=x'], ['GET', '/api/efb/pm'], ['POST', '/api/efb/pm', { to: { dept: 'ops' }, subject: 'x', body: 'x' }], ['POST', '/api/efb/pm/state', { ids: [] }],
+  ['GET', '/api/efb/aoc'], ['POST', '/api/efb/aoc/ack', { id: 'x', cs: 'MFX101' }], ['GET', '/api/efb/docs'], ['POST', '/api/efb/docs/ack', { id: 'x', v: 1 }], ['GET', '/api/efb/doc-file?id=x'], ['GET', '/api/efb/doc-cover?id=x'],
+  ['GET', '/api/efb/photos'], ['POST', '/api/efb/photos', {}], ['POST', '/api/efb/photos/del', { id: 'x' }],
+  ['POST', '/api/efb/nav/pair', { name: 'PC' }], ['GET', '/api/efb/nav/pairs'], ['POST', '/api/efb/nav/unpair', { kid: 'x' }], ['POST', '/api/efb/nav/want', { icao: 'RCTP' }], ['GET', '/api/efb/nav/want?icao=RCTP'],
+  ['GET', '/api/efb/navproc?icao=RCTP'], ['POST', '/api/efb/navproc', { data: { icao: 'RCTP', dep: [], arr: [], rw: [] } }]];
+await test('Polaris-only routes: 403 { error: "Polaris only" } for a MEDIUM5 sign-in, before anything is read or written', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env);
+  const before = [...env.STORE.m.keys()].sort().join(), calls = () => ['CREW', 'PM', 'KB', 'PFD', 'PHOTOS', 'LEDGER', 'CAM'].map((n) => env[n].calls.length).join();
+  const c0 = calls();
+  for (const [m, p, b] of POLARIS_ONLY) {
+    const r = await wfetch(env, p, m === 'GET' ? bearer(t) : postJson(b, t));
+    assert.equal(r.status, 403, m + ' ' + p); assert.deepEqual(await r.json(), { error: 'Polaris only' }, p);
+  }
+  assert.equal(calls(), c0, 'no Durable Object reached'); assert.equal([...env.STORE.m.keys()].sort().join(), before, 'nothing written to KV');
+  assert.equal(oaCalls('/map/live') + oaCalls('/flights'), 0);
+});
+
+await test('Polaris-only routes stay open to Polaris pilots (not 403); what MEDIUM5 keeps (SimBrief sync, Scratch Pad, PFD, share, Hoppie, ovgeo, Weather, notes, AIP) is not refused', async () => {
+  fresh(); const env = mkEnv(); recPut(env, 'PAW0006', ['s1']); const pt = mint('PAW0006', 's1');
+  for (const [m, p, b] of POLARIS_ONLY) { const r = await wfetch(env, p, m === 'GET' ? bearer(pt) : postJson(b, pt)); assert.notEqual(r.status, 403, 'Polaris ' + m + ' ' + p); }
+  const t = await m5In(env);
+  for (const [m, p, b] of [['GET', '/api/efb/crew/sync'], ['POST', '/api/efb/crew/sync', { sb: 'fxuser', sbAt: Date.now() }], ['GET', '/api/efb/kb'], ['GET', '/api/efb/wx'], ['GET', '/api/efb/apps'],
+    ['GET', '/api/efb/chartnotes?k=' + encodeURIComponent('RCTP|ILS 05L|1')], ['GET', '/api/efb/mapnotes'], ['POST', '/api/efb/pfd/ticket', {}], ['GET', '/api/efb/share'],
+    ['POST', '/api/efb/ovgeo', { icao: 'RCTP', name: 'ILS 05L', page: 1, geo: { lat: 25.08, lon: 121.23, h: 5000, rot: 0 } }], ['GET', '/api/efb/gsx']]) {
+    const r = await wfetch(env, p, m === 'GET' ? bearer(t) : postJson(b, t));
+    assert.ok(r.status !== 403 && r.status !== 401, m + ' ' + p + ' answered ' + r.status);
+  }
+  const ov = JSON.parse(env.STORE.m.get('ovgeo:v1:RCTP:ILS 05L:1')); assert.equal(ov.by, 'M5-7001', 'a MEDIUM5 pilot may line charts up for everyone');
+});
+
+/* ================= nothing of OneAOC's where /admin reads ================= */
+await test('no leakage into /admin: after a MEDIUM5 pilot used everything, no KV key /admin reads, no check-in, no Pilots row, no ops cache', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env);
+  for (const p of ['/api/efb/pilot', '/api/efb/bookings', '/api/efb/live', '/api/efb/fleet', '/api/efb/cal']) assert.equal((await wfetch(env, p, bearer(t))).status, 200, p);
+  for (const [m, p, b] of POLARIS_ONLY) await wfetch(env, p, m === 'GET' ? bearer(t) : postJson(b, t));
+  await wfetch(env, '/api/efb/share', postJson({ cs: 'MFX101', dep: 'RCTP', arr: 'RJAA', route: [[25, 121], [35, 140]] }, t));
+  /* KV: only the pilot's own record and sealed key, the share and the alignment-free keys; nothing under what /admin
+     reads (auth:p: Pilots, np: Nav Data, mail, AOC, calendar, documents, gates, OOOI, check-ins) */
+  const keys = [...env.STORE.m.keys()];
+  for (const pre of ['auth:p:', 'np:', 'mail:', 'aoc:', 'cal:', 'docs:', 'doc:', 'stands:', 'ooo:', 'ci:', 'pm:', 'photos:', 'admin:', 'trk:'])
+    assert.ok(!keys.some((k) => k.startsWith(pre)), 'no ' + pre + ' key: ' + keys.join(' '));
+  assert.ok(keys.every((k) => /^(auth:m5:7001|auth:m5k:7001|sh:[\w-]+|shu:M5-7001)$/.test(k)), 'only these: ' + keys.join(' '));
+  /* the Pilots tab's list (signedInPilots reads auth:p:) */
+  assert.deepEqual(await signedInPilots(env), []);
+  /* the crew object (check-ins ci, pushes, alarms, dispatch) never asked about this pilot; nor the mailbox, photos, ledger, cam */
+  const crewOps = env.CREW.calls.map((c) => c.body && c.body.op);
+  for (const op of ['checkin', 'checkout', 'ciOfp', 'dispCapt', 'sub', 'dnd', 'alarmSync', 'aocAck', 'aocSeen', 'docAck', 'notify', 'navWant', 'schedule']) assert.ok(!crewOps.includes(op), 'crew ' + op);
+  for (const n of ['PM', 'PHOTOS', 'LEDGER', 'CAM', 'TASKS']) assert.equal(env[n].calls.length, 0, n);
+  assert.ok(!JSON.stringify(env.CREW.calls).includes('oaoc_'), 'no key passed on');
+});
+
+await test('no leakage into /admin (the code): the crons and /admin\'s sources never call OneAOC; oneaoc.js reaches none of their stores', () => {
+  const src = (f) => readFileSync(new URL('../src/' + f, import.meta.url), 'utf8');
+  const idx = src('index.js');
+  const body = (name) => { const i = idx.indexOf('function ' + name + '('); assert.ok(i >= 0, name); const j = idx.indexOf('\nfunction ', i + 10), k = idx.indexOf('\nasync function ', i + 10); return idx.slice(i, Math.min(...[j, k].filter((x) => x > 0))); };
+  for (const f of ['liveTick', 'opsTick', 'wxWatch', 'withTracks']) { if (idx.indexOf('function ' + f + '(') < 0) continue; assert.ok(!/m5[A-Z]|oneaoc/i.test(body(f)), f + ' touches OneAOC'); }
+  const sched = idx.slice(idx.indexOf('async scheduled('), idx.indexOf('async queue('));
+  assert.ok(sched.length > 100 && !/m5|oneaoc/i.test(sched), 'scheduled() has no OneAOC');
+  const adminPart = idx.slice(idx.indexOf("pth === '/admin'"), idx.indexOf("if (req.method !== 'GET') return json({ error: 'Method not allowed' }"));
+  assert.ok(adminPart.length > 500 && !/m5[A-Z]|oneaoc/i.test(adminPart), '/admin\'s sources have no OneAOC');
+  for (const f of ['admin.js', 'mail.js', 'crew.js', 'ooo.js', 'stands.js', 'watch.js', 'live.js', 'aoc.js', 'pm.js', 'cal.js', 'docs.js', 'photos.js', 'navdata.js', 'ledger.js', 'desk.js', 'cam.js', 'reel.js', 'jobs.js', 'site.js'])
+    assert.ok(!/oneaoc|m5Pilot|m5Live|m5Cal/.test(src(f)), f + ' mentions OneAOC');
+  const oa = src('oneaoc.js'); const imports = [...oa.matchAll(/from '\.\/([\w-]+)\.js'/g)].map((m) => m[1]);
+  assert.deepEqual(imports, ['auth'], 'oneaoc.js imports auth.js only');
+  assert.ok(!/STORE\.put\((?!m5CredKey)/.test(oa), 'the only KV write in oneaoc.js is the sealed key');
+  assert.ok(!/admin|OPS_PG/.test(src('auth.js').match(/export async function m5SignIn[\s\S]*?\n}/)[0]), 'm5SignIn writes only the pilot record');
+});
+
+await test('KV failing while a MEDIUM5 sign-in is checked is 503 (never 401), as for Polaris pilots', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env);
+  m5Forget(); env.STORE.fail = true; later(31_000);
+  const r = await wfetch(env, '/api/efb/bookings', bearer(t));
+  assert.equal(r.status, 503); assert.equal((await r.json()).retry, true);
+  env.STORE.fail = false;
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);

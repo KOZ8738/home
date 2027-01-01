@@ -5,3 +5,6 @@
 .atc-index/
 # sharp for scripts/build-photos.mjs (npm ci in scripts/)
 scripts/node_modules/
+# local Worker secrets (wrangler dev reads these; never commit)
+.dev.vars
+.dev.vars.*

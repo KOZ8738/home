@@ -15,12 +15,23 @@
      POST /auth/logout   (Bearer token)      -> ends this device's sign-in, closes its backup PFD sockets and, given
                          { endpoint }           its push subscription, takes that device off push (P1, Dec 2026);
                                                 the record not written (KV failing): those two still, then 503 (P2)
+     POST /auth/m5/exchange { code }         -> MEDIUM5 pilots (Jan 2027): the OneAOC "EFB one-time code" for the same
+                                                30-day token (see oneaoc.js; index.js routes it there, this file keeps
+                                                the record and signs the token: m5SignIn)
 
-   Token: v1.<payload>.<HMAC-SHA256>, payload { u, pid, n, r, c, sid, iat, exp }. It is only good while the pilot's
-   record still lists its sid, so signing out (here or by staff on /admin) ends it at once.
+   Token: v1.<payload>.<HMAC-SHA256>, payload { u, pid, n, r, c, sid, iat, exp } (+ src: 'm5' for a MEDIUM5 pilot,
+   whose u is "M5-<Dimensionet number>"; a vAMSYS token has no src, as before). It is only good while the pilot's
+   record still lists its sid, so signing out (here or by staff on /admin) ends it at once. A token whose src and u
+   disagree (src 'm5' on a vAMSYS username, or an M5- username without it) is no sign-in at all.
    Signing key: the SESSION_KEY secret, or else derived from VAMSYS_CLIENT_SECRET.
    KV (STORE):  auth:p:<USERNAME>   -> { u, pid, name, rank, cid, first, last, s: [{ sid, t, exp }], nk: [...] } (a sign-in
                                        rewrites only its own fields: nk, Polaris Navdata's keys, and any other field stay)
+                auth:m5:<NUMBER>    -> a MEDIUM5 pilot's record { u: "M5-<NUMBER>", src: 'm5', pid (OneAOC id), name, rank,
+                                       cid, base, first, last, s }: its own prefix, so /admin (signedInPilots lists
+                                       auth:p:) never shows MEDIUM5 pilots
+                auth:m5k:<NUMBER>   -> that pilot's OneAOC credential, sealed (AES-256-GCM, oneaoc.js); deleted with the
+                                       pilot's last sign-in (signing out on the last device, or OneAOC saying the key is
+                                       no longer good: m5EndAll)
                 auth:nkl:<kid>      -> when that Navdata key was last used (ms), to the hour; its own key, so using it
                                        never rewrites the pilot's record
                 auth:wnu:<n>        -> a Navdata WebSocket ticket already used (2 minutes)
@@ -105,7 +116,13 @@ export async function linkSig(env, text) {
 }
 
 /* ---- pilot records ---- */
-const recKey = (u) => 'auth:p:' + String(u).toUpperCase();
+/* a MEDIUM5 pilot's username (Jan 2027): "M5-" and their Dimensionet number. vAMSYS usernames are letters and digits
+   only, so the two can never meet; the record has its own prefix (auth:m5:), which /admin does not read */
+export const M5_USER = /^M5-[A-Z0-9]{1,16}$/;
+export const isM5 = (u) => M5_USER.test(String(u == null ? '' : u).toUpperCase());
+const recKey = (u) => { const k = String(u).toUpperCase(); return isM5(k) ? 'auth:m5:' + k.slice(3) : 'auth:p:' + k; };
+/** where a MEDIUM5 pilot's sealed OneAOC credential is kept (see oneaoc.js) */
+export const m5CredKey = (u) => 'auth:m5k:' + String(u).toUpperCase().slice(3);
 const recMem = new Map(); // username -> { at, rec }
 /** the store could not be read just now (not the same as no record): the caller answers 503, and nothing is decided.
    status 503: a route that answers an error with its status answers this one so (index.js answers it so for all). */
@@ -179,7 +196,7 @@ async function camNavRevoke(env, pilot, kid) {
 async function pfdRevoke(env, pilot, what) {
   try {
     const P = env && env.PFD; if (!P || typeof P.idFromName !== 'function' || typeof P.get !== 'function') return;
-    const p = String(pilot == null ? '' : pilot).trim().toUpperCase(); if (!/^[A-Z0-9]{2,16}$/.test(p)) return;
+    const p = String(pilot == null ? '' : pilot).trim().toUpperCase(); if (!/^[A-Z0-9]{2,16}$/.test(p) && !isM5(p)) return;
     await P.get(P.idFromName(p)).fetch('https://pfd/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(what || {}) });
   } catch (e) { console.warn('[auth] PFD revoke', e && e.message); }
 }
@@ -230,9 +247,49 @@ export async function sessionOf(req, env, fresh) {
   try { await signKey(env); } catch (e) { throw new RecUnavailable(e); }
   const t = await unsign(env, 'v1', m[1]);
   if (!t || !t.u || !t.sid) return null;
+  /* MEDIUM5 (Jan 2027): src 'm5' and an M5- username go together, or it is no sign-in */
+  if ((t.src === 'm5') !== isM5(t.u)) return null;
   const rec = await loadRec(env, t.u, fresh);
   if (!rec || !(rec.s || []).some((x) => x.sid === t.sid && x.exp > Date.now())) return null;
   return t;
+}
+/** What the Bearer token on this request says it is, from its signature alone (no KV read): { u, src } (src 'm5' or
+   'vamsys'), or null (no token, or not one signed here). Only for telling a MEDIUM5 EFB's request apart before the
+   sign-in is checked (sessionOf decides whether it is still good). */
+export async function bearerInfo(req, env) {
+  const m = ((req && req.headers && req.headers.get('Authorization')) || '').match(/^Bearer\s+(\S+)$/i);
+  if (!m || !env) return null;
+  try { await signKey(env); } catch (e) { throw new RecUnavailable(e); }
+  const t = await unsign(env, 'v1', m[1]);
+  return t && t.u ? { u: String(t.u), src: t.src === 'm5' ? 'm5' : 'vamsys' } : null;
+}
+
+/* ---- MEDIUM5 pilots (Jan 2027; see oneaoc.js, which checks the pilot with OneAOC first) ---- */
+/** A MEDIUM5 pilot's sign-in on this device: their record (auth:m5:) gets this sign-in and who they are now, the rest
+   stays (their other devices' sign-ins), and the EFB's own token comes back, as after Login with vAMSYS.
+   who: { u: "M5-<NUMBER>", pid, name, rank, cid, base }. Throws RecUnavailable when the record cannot be read. */
+export async function m5SignIn(env, who) {
+  const u = String(who && who.u || '').toUpperCase(); if (!isM5(u)) throw new Error('not a MEDIUM5 username');
+  const now = Date.now(), old = await loadRec(env, u, true);
+  const sid = rand(12), exp = now + SESSION_MS;
+  const rec = { ...(old && typeof old === 'object' ? old : {}), u, src: 'm5', pid: String(who.pid || ''), name: String(who.name || '').slice(0, 40), rank: String(who.rank || '').slice(0, 40),
+    cid: String(who.cid || ''), base: String(who.base || '').slice(0, 4), first: (old && old.first) || now, last: now,
+    s: [{ sid, t: now, exp }, ...((old && old.s) || [])].slice(0, MAX_DEVICES) };
+  delete rec.nk;   // Polaris Navdata is for Polaris pilots only
+  await writeRec(env, rec);
+  return { token: await sign(env, 'v1', { u, pid: rec.pid, n: rec.name, r: rec.rank, c: rec.cid, sid, iat: now, exp, src: 'm5' }), exp };
+}
+/** How long the pilot's newest sign-in lasts (ms, 0 with none): the sealed credential is kept no longer */
+export async function m5LastExp(env, u) { const rec = await loadRec(env, u, true); return Math.max(0, ...(((rec && rec.s) || []).map((x) => +x.exp || 0))); }
+/** OneAOC says the pilot's key is no longer good (API_KEY_INVALID: they removed the authorization there): every
+   MEDIUM5 sign-in of theirs ends and the sealed credential goes. Best effort on the sockets, as signOutPilot. */
+export async function m5EndAll(env, u) {
+  if (!isM5(u)) return false;
+  await env.STORE.delete(m5CredKey(u)).catch(() => {});
+  const rec = await loadRec(env, u, true);
+  if (rec) { rec.s = []; await writeRec(env, rec); }
+  await pfdRevoke(env, u, { all: true });
+  return !!rec;
 }
 /** For a relay that keeps the pilot's sockets open (pfd.js): which of the pilot's sign-ins (sid) and Polaris Navdata
    keys (kid) are good now, read afresh: { sids, kids } (Sets; both empty when the pilot has no record). Throws
@@ -392,7 +449,8 @@ export async function authRoute(req, url, env, deps) {
   if (path === '/auth/me' && req.method === 'GET') {
     const s = await sessionOf(req, env, true);
     if (!s) return deps.json({ error: 'Not signed in' }, 401, h);
-    return deps.json({ pilot: { username: s.u, name: s.n || '', rank: s.r || '', vatsim: s.c || '' }, exp: s.exp }, 200, h);
+    /* source (Jan 2027): where the pilot signed in, vAMSYS (Polaris) or OneAOC (MEDIUM5) */
+    return deps.json({ pilot: { username: s.u, name: s.n || '', rank: s.r || '', vatsim: s.c || '' }, exp: s.exp, source: s.src === 'm5' ? 'oneaoc' : 'vamsys' }, 200, h);
   }
   if (path === '/auth/logout' && req.method === 'POST') {
     /* the store failing: RecUnavailable (503), never an "ok" for a sign-in left as it was */
@@ -404,6 +462,8 @@ export async function authRoute(req, url, env, deps) {
       try {
         const rec = await loadRec(env, s.u, true);
         if (rec) { rec.s = (rec.s || []).filter((x) => x.sid !== s.sid); await writeRec(env, rec); }
+        /* a MEDIUM5 pilot's last sign-in gone: the sealed OneAOC credential goes with it (Jan 2027) */
+        if (rec && isM5(s.u) && !rec.s.length) await env.STORE.delete(m5CredKey(s.u));
       } catch (e) { failed = e; }
       /* what this device had open goes with its sign-in (P1, Dec 2026): its backup PFD sockets, and its push
          subscription when the EFB names it ({ endpoint }; only one of this pilot's: see crew.js unsub). Best effort:

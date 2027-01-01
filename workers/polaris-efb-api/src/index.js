@@ -69,14 +69,27 @@
  *       over with the FOQA rules (foqa.js), and Polaris Cam's clips of what it found; /admin/api/reels on Replays (see reel.js)
  *   GET /privacy                        -> the EFB privacy policy (shown on the Login with vAMSYS consent screen)
  *   /auth/start, /auth/callback, /auth/me, /auth/logout -> pilot sign-in with vAMSYS (see auth.js)
+ *   POST /auth/m5/exchange {code}       -> MEDIUM5 pilots' sign-in with OneAOC's EFB one-time code (see oneaoc.js)
  *
- * Secrets (wrangler secret put ...): VAMSYS_CLIENT_ID, VAMSYS_CLIENT_SECRET
- * Vars (wrangler.toml): VAMSYS_SCOPE (default "ops:read"), ALLOWED_ORIGINS (comma list, or "*")
+ * MEDIUM5 pilots (Jan 2027; a sign-in whose token has src 'm5', see auth.js and oneaoc.js):
+ *   /api/efb/pilot, /bookings, /pirep, /live, /fleet, /cal answer from OneAOC (the pilot's own key; the live map is
+ *     MEDIUM5's flights only). Polaris pilots get vAMSYS as before: a request without a MEDIUM5 token is not touched.
+ *   Polaris only, 403 { error: 'Polaris only' } to a MEDIUM5 sign-in (POLARIS_ONLY): check-in and the dispatch
+ *     release (crew, crew/checkin|checkout|ofp|release|alarms), Mail, pilots' messages, AOC messages (Hoppie stays),
+ *     Documents, Photos, Polaris Navdata (nav/pair|pairs|unpair|want, navproc) and push notifications.
+ *   Everything else works for them as for anyone signed in: the SimBrief sync, Scratch Pad, the backup PFD, Share my
+ *     flight, Weather settings, chart and map notes, shared chart alignment (ovgeo, writes too), the China and Japan
+ *     AIP. Nothing of OneAOC's goes where /admin reads: no cron touches OneAOC, and MEDIUM5 records are not auth:p:.
+ *
+ * Secrets (wrangler secret put ...): VAMSYS_CLIENT_ID, VAMSYS_CLIENT_SECRET, ONEAOC_SEAL_KEY (MEDIUM5 sign-in)
+ * Vars (wrangler.toml): VAMSYS_SCOPE (default "ops:read"), ALLOWED_ORIGINS (comma list, or "*"),
+ *   ONEAOC_BASE (default https://fly.medium5va.org)
  */
 import { liveFlights, PAW_APTS } from './live.js';
 import { siteRoute, siteLive, siteEvents } from './site.js';
 import { PRIVACY_HTML } from './privacy.js';
-import { authRoute, sessionOf, linkSig, signedInPilots, signOutPilot, RecUnavailable } from './auth.js';
+import { authRoute, sessionOf, bearerInfo, linkSig, signedInPilots, signOutPilot, RecUnavailable } from './auth.js';
+import { m5Exchange, m5Answer, m5Pilot, m5Bookings, m5Pirep, m5Live, m5Fleet, m5Cal } from './oneaoc.js';
 import { mailPublic, mailAttachment, mailAdmin, taskStaff, staffOfPilot } from './mail.js';
 import { board as taskBoard } from './tasks.js';
 import { taskDueCron } from './taskmail.js';
@@ -315,6 +328,8 @@ async function pirepPosreps(env, id) {
   return [];
 }
 async function pirepRoute(env, me, idRaw) {
+  /* a MEDIUM5 report's id ("m5:<OneAOC id>", Jan 2027) is never read as a vAMSYS one: its digits could be one */
+  if (/^m5:/i.test(String(idRaw || '').trim())) throw new HttpError(404, 'That PIREP is not one of your recent flights');
   const id = String(idRaw || '').replace(/\D/g, ''); if (!id) throw new HttpError(400, 'Which PIREP?');
   const p = await findPilot(env, me.u);
   const [ap, ac, list] = await Promise.all([airports(env).catch(() => new Map()), aircraftIndex(env).catch(() => new Map()),
@@ -886,6 +901,10 @@ function cors(req, env) {
   return { 'Access-Control-Allow-Origin': ok ? (allowed.includes('*') ? '*' : origin) : 'null', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Accept, If-None-Match, Authorization, Content-Type', 'Access-Control-Max-Age': '86400', 'Access-Control-Expose-Headers': 'ETag', Vary: 'Origin' };
 }
 const json = (body, status, headers) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers } });
+/* the routes a MEDIUM5 sign-in is refused (403 'Polaris only', Jan 2027): check-in and the dispatch release, Clock
+   alarms (rung by push), push itself, Mail, pilots' messages, AOC messages (Hoppie is not here), Documents, Photos
+   (the pictures by signed link carry no sign-in and are not refused), Polaris Navdata. See the top of this file. */
+export const POLARIS_ONLY = /^\/api\/efb\/(crew(\/(checkin|checkout|ofp|release|alarms))?|push\/(sub|unsub|state|test|dnd)|mail|mail-att|pm(\/state)?|aoc(\/ack)?|docs(\/ack)?|doc-file|doc-cover|photos(\/(del|i\/[A-Za-z0-9_-]{16}\/[ft]))?|nav\/(pair|pairs|unpair|want)|navproc)\/?$/;
 
 /* what is stored for the major airports (for the app list and for checking) */
 async function majorRoute(env) {
@@ -1894,6 +1913,8 @@ async function fetchAll(req, env, ctx) {
     if (new URL(req.url).pathname.startsWith('/api/site/')) return siteRoute(req, new URL(req.url), siteDeps);
     /* pilot sign-in with vAMSYS (see auth.js) */
     if (new URL(req.url).pathname.startsWith('/auth/')) {
+      /* MEDIUM5: OneAOC's EFB one-time code for the EFB's sign-in (see oneaoc.js; its CORS preflight is authRoute's) */
+      if (new URL(req.url).pathname.replace(/\/+$/, '') === '/auth/m5/exchange' && req.method === 'POST') return m5Exchange(req, env, { cors, json });
       const display = async (e, u) => { const p = await findPilot(e, u), rk = await ranks(e).catch(() => new Map()), k = rk.get(p.rank_id); return { name: p.name || '', rank: (k && k.name) || '' }; };
       /* signing out takes that device's push subscription off too, when the EFB names it (only one of this pilot's) */
       const unsub = (u, endpoint) => crewCall(env, { op: 'unsub', u, endpoint });
@@ -1902,6 +1923,12 @@ async function fetchAll(req, env, ctx) {
     }
     const h = cors(req, env);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
+    /* Polaris's own features are not for MEDIUM5 pilots (Jan 2027): 403 before any of them is reached, so nothing of a
+       MEDIUM5 pilot's goes into check-ins, Mail, messages, AOC, Documents, Photos, Navdata or push */
+    if (POLARIS_ONLY.test(new URL(req.url).pathname) && req.headers.has('Authorization')) {
+      const bi = await bearerInfo(req, env);
+      if (bi && bi.src === 'm5') return json({ error: 'Polaris only' }, 403, h);
+    }
     if (new URL(req.url).pathname.replace(/\/+$/, '') === '/api/efb/ovgeo' && (req.method === 'GET' || req.method === 'POST')) { try { return await ovgeoRoute(req, new URL(req.url), env, h); } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, e.status || 500, h); } }
     /* Polaris flights online now: vAMSYS (ACARS) first, then PAW flights seen only on VATSIM; either source may be down */
     const pawLive = async () => {
@@ -2092,6 +2119,18 @@ async function fetchAll(req, env, ctx) {
     try {
       const ov = url.pathname.match(/^\/api\/efb\/oaip\/v\/(\d+)\/(\d+)\/(\d+)\.pbf$/);
       if (ov) return await oaipVector(ov, env, ctx, h);
+      /* a MEDIUM5 sign-in (Jan 2027): the pilot's own data, the live map, the fleet and the calendar come from OneAOC
+         (see oneaoc.js). Only a request that carries a MEDIUM5 token is looked at here: a Polaris pilot's (and one with
+         no token at all) goes on to vAMSYS below, exactly as before */
+      { const M5R = { '/api/efb/pilot': m5Pilot, '/api/efb/bookings': m5Bookings, '/api/efb/pirep': m5Pirep, '/api/efb/live': m5Live, '/api/efb/fleet': m5Fleet, '/api/efb/cal': m5Cal }, p = url.pathname.replace(/\/+$/, '');
+        if (M5R[p] && req.headers.has('Authorization')) {
+          const bi = await bearerInfo(req, env);
+          if (bi && bi.src === 'm5') {
+            const me = await sessionOf(req, env);
+            if (!me) return json({ error: 'Your MEDIUM5 sign-in has ended. Please sign in again.', source: 'oneaoc' }, 401, h);
+            return await m5Answer(env, me, () => M5R[p](env, me, url.searchParams.get('id')), { ...h, Vary: 'Origin, Authorization' }, json);
+          }
+        } }
       switch (url.pathname.replace(/\/+$/, '')) {
         case '/api/efb/health': return json({ ok: true, configured, openaip: Boolean(env.OPENAIP_API_KEY), updatedAt: new Date().toISOString() }, 200, h);
         /* a pilot's own profile, logbook and bookings: the signed-in pilot only */

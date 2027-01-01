@@ -1,6 +1,17 @@
 
 (function(){
 "use strict";
+/* MEDIUM5 pilots (Jan 2027, phase 1): signed in with OneAOC instead of vAMSYS (the sign-in token's src is "m5"). Their
+   EFB reads their own flights, reports, roster, the MEDIUM5 live map and MEDIUM5's events from OneAOC through the EFB
+   server, and has none of Polaris's own features: check-in and the dispatch release, Polaris Mail and messages to
+   departments, AOC messages (Hoppie stays), Polaris documents, Photos, Polaris Navdata pairing, push notifications,
+   Clock alarms on the server, Operations. The EFB server refuses those to a MEDIUM5 sign-in too (403 "Polaris only").
+   A Polaris pilot's EFB is as before: none of this changes anything without a MEDIUM5 sign-in. */
+function m5(){try{return !!(AUTH.tok&&AUTH.tok.src==="m5")}catch(e){return false}}
+const M5_OFF=["mail","photos","admin"];
+const m5Off=id=>m5()&&M5_OFF.includes(id);
+/* the words that follow the sign-in: where the pilot's record comes from, and whose pilot they are */
+const vaName=()=>m5()?"OneAOC":"vAMSYS",coName=()=>m5()?"MEDIUM5":"Polaris";
 const mem={};
 const store={get(k,d){if(k in mem)return JSON.parse(mem[k]);try{const v=localStorage.getItem("pefb:"+k);return v==null?d:JSON.parse(v)}catch(e){return d}},
   set(k,v){mem[k]=JSON.stringify(v);try{localStorage.setItem("pefb:"+k,mem[k])}catch(e){if(storeFull(e))storeRoom(k,mem[k])}if(STORE_PRUNE.test(k))storeAt(k)}};
@@ -1170,7 +1181,7 @@ function mlStatus(){const st={},err={};const E=(k,t)=>{st[k]=t;err[k]=true};
   if(FIR.err)E("fir","Couldn’t load, trying again soon");else if(FIR.loading)st.fir="Loading…";else st.fir="";
   if(RADAR.err)E("radar","Couldn’t load");else if(RADAR.loading)st.radar="Loading…";else if(RADAR.time)st.radar="Updated "+tz2(RADAR.time);else st.radar="";
   if(SIG.err)E("sig",String(SIG.err).replace(/^SIGMET:\s*/,""));else if(SIG.loading)st.sig="Loading…";else if(SIG.list)st.sig=SIG.list.length+" active";
-  if(!vamOn())st.traffic="Connect vAMSYS in Settings";else if(MAP.liveErr)E("traffic",MAP.liveErr);else if(MAP.live)st.traffic=MAP.live.length+" Polaris flight"+(MAP.live.length===1?"":"s")+" online";
+  if(!vamOn())st.traffic="Connect vAMSYS in Settings";else if(MAP.liveErr)E("traffic",MAP.liveErr);else if(MAP.live)st.traffic=MAP.live.length+" "+coName()+" flight"+(MAP.live.length===1?"":"s")+" online";
   {const pn=$("#mlPanel");if(pn){let el=document.getElementById("mlErr");const msg=MAP.lastErr||(()=>{try{return localStorage.getItem("efb:maperr")}catch(e){return null}})();
     if(msg){if(!el){el=document.createElement("div");el.id="mlErr";el.className="ml-err";pn.appendChild(el)}el.textContent="Map error: "+msg}else if(el)el.remove()}}
   document.querySelectorAll("[data-mls]").forEach(e=>{const k=e.dataset.mls;e.textContent=st[k]||"";e.classList.toggle("err",!!err[k])});
@@ -3236,11 +3247,11 @@ const PIN_SVG='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3l6 6-3 
 /* one tap on × unpins; "Undo" stays for a few seconds in case it was the wrong tab */
 let PIN_UNDO=null;
 const pinUndoHtml=()=>PIN_UNDO?`<span class="pin-undo" role="status">Unpinned <b>${esc(pinShort(PIN_UNDO.p.name))}</b><button type="button" data-pinundo>Undo</button></span>`:"";
-function pinToggleSync(){document.querySelectorAll("[data-pin]").forEach(b=>{const on=pinHas(b.dataset.pinicao,b.dataset.pin);b.setAttribute("aria-pressed",String(on))})}
+function pinToggleSync(){document.querySelectorAll("[data-pin]").forEach(b=>{const on=pinHas(b.dataset.pinicao,b.dataset.pin);b.setAttribute("aria-pressed",String(on));b.setAttribute("aria-label",(on?"Unpin ":"Pin ")+(b.dataset.pinname||"chart"))});chPinSync()}
 function pinSave(){store.set("chPins",PINS.map(({icao,name,pdf,group,cycle})=>({icao,name,pdf,group,cycle})))}
 function pinToggle(c){const i=PINS.findIndex(p=>p.icao===c.icao&&p.pdf===c.pdf);if(i>=0)PINS.splice(i,1);else{PINS.push({icao:c.icao,name:c.name,pdf:c.pdf,group:c.group||"",cycle:c.cycle||""});if(PINS.length>24)PINS.shift()}
   pinSave();pinUi();
-  document.querySelectorAll("[data-pin]").forEach(b=>{const on=pinHas(b.dataset.pinicao,b.dataset.pin);b.setAttribute("aria-pressed",String(on));b.setAttribute("aria-label",(on?"Unpin ":"Pin ")+(b.dataset.pinname||"chart"))})}
+  document.querySelectorAll("[data-pin]").forEach(b=>{const on=pinHas(b.dataset.pinicao,b.dataset.pin);b.setAttribute("aria-pressed",String(on));b.setAttribute("aria-label",(on?"Unpin ":"Pin ")+(b.dataset.pinname||"chart"))});chPinSync()}
 async function pinResolve(p){let cyc=p.cycle,pdf=p.pdf;
   try{let d=CH.data[p.icao];if(!d){d=await vamGet("/api/efb/charts?icao="+encodeURIComponent(p.icao));CH.data[p.icao]=d}
     if(d&&d.cycle){cyc=d.cycle;const hit=(d.charts||[]).find(c=>c.pdf===p.pdf)||(d.charts||[]).find(c=>c.name===p.name);if(hit&&hit.pdf!==p.pdf){p.pdf=pdf=hit.pdf;pinSave()}if(p.cycle!==cyc){p.cycle=cyc;pinSave()}}}catch(e){}
@@ -3263,7 +3274,14 @@ function pinUi(){
   if(cv){let bar=cv.querySelector("#cvPins");if(!bar){bar=document.createElement("div");bar.id="cvPins";bar.className="cv-pins";cv.appendChild(bar)}
     bar.hidden=!PINS.length&&!PIN_UNDO;bar.innerHTML=(PINS.length?pinTabs(CV.sel,true):"")+pinUndoHtml();
     const b=cv.querySelector('[data-cv="pin"]');if(b&&CV.sel){const on=pinHas(CV.sel.icao,CV.sel.pdf);b.setAttribute("aria-pressed",String(on));b.textContent=on?"Pinned":"Pin"}
-    const t=bar.querySelector(".pin-tab.on");if(t&&t.scrollIntoView)try{t.scrollIntoView({block:"nearest",inline:"nearest"})}catch(e){}}}
+    const t=bar.querySelector(".pin-tab.on");if(t&&t.scrollIntoView)try{t.scrollIntoView({block:"nearest",inline:"nearest"})}catch(e){}}
+  chPinsUi()}
+/* the Charts tab's Pin button and its pinned strip stay with the same list as the map */
+function chPinSync(){const b=document.getElementById("chPin");if(!b||!CH.sel)return;const on=pinHas(CH.sel.icao||CH.icao,CH.sel.pdf);b.setAttribute("aria-pressed",String(on));b.textContent=on?"Pinned":"Pin"}
+function chPinsUi(){const panel=document.querySelector(".chpanel");if(!panel)return;
+  let bar=panel.querySelector("#chPins");if(!bar){bar=document.createElement("div");bar.id="chPins";bar.className="ch-pins";bar.setAttribute("role","toolbar");bar.setAttribute("aria-label","Pinned charts");panel.insertBefore(bar,panel.firstChild)}
+  else if(panel.firstElementChild!==bar)panel.insertBefore(bar,panel.firstChild);
+  const show=!!(PINS.length||PIN_UNDO);bar.hidden=!show;bar.innerHTML=(PINS.length?pinTabs(CH.sel,true):"")+pinUndoHtml();chPinSync()}
 /* a Pin button in the viewer's top bar, next to the others */
 {const _el=cvEl;cvEl=function(){const had=!!document.getElementById("cvWrap"),el=_el();if(!had){const n=el.querySelector('[data-cv="map"]');if(n)n.insertAdjacentHTML("beforebegin",'<button class="btn sm" data-cv="pin" aria-pressed="false">Pin</button>')}return el}}
 {const _u=cvUi;cvUi=function(){_u();pinUi()}}
@@ -3271,14 +3289,17 @@ function pinUi(){
 {const _ac=asCharts;asCharts=function(icao){return _ac(icao).replace(/<button class="as-chv" data-asview="([^"]*)" data-asname="([^"]*)" data-asgroup="([^"]*)"/g,(m,pdf,name)=>{const on=pinHas(icao,pdf);
   return`<button class="as-pin" type="button" data-pin="${pdf}" data-pinicao="${icao}" data-pinname="${name}" aria-pressed="${on}" aria-label="${on?"Unpin":"Pin"} ${name}">${PIN_SVG}</button>`+m})}}
 {const _rd=render;render=function(){const v=_rd.apply(this,arguments);pinUi();return v}}
-document.addEventListener("click",e=>{
+function pinClick(e){
+  const chp=e.target.closest&&e.target.closest("#chPin");if(chp){e.stopPropagation();const sel=CH.sel;if(!sel)return;const icao=sel.icao||CH.icao,d=CH.data[icao];
+    pinToggle({icao:sel.icao||icao,name:sel.name,pdf:sel.pdf,group:sel.group||"",cycle:sel.cycle||(d&&d.cycle)||""});return}
   const pb=e.target.closest("[data-pin]");if(pb){e.stopPropagation();const icao=pb.dataset.pinicao,d=CH.data[icao];const c=d&&(d.charts||[]).find(x=>x.pdf===pb.dataset.pin);
     pinToggle({icao,pdf:pb.dataset.pin,name:c?c.name:pb.dataset.pinname,group:c?(c.group||""):"",cycle:d?d.cycle:""});return}
   if(e.target.closest('[data-cv="pin"]')&&CV.sel){pinToggle(CV.sel);return}
   const x=e.target.closest("[data-pinx]");if(x){const i=+x.dataset.pinx,p=PINS[i];if(p){clearTimeout(PIN_UNDO&&PIN_UNDO.tm);PIN_UNDO={p,i,tm:setTimeout(()=>{PIN_UNDO=null;pinUi()},5000)};pinToggle(p)}return}
   if(e.target.closest("[data-pinundo]")&&PIN_UNDO){const u=PIN_UNDO;clearTimeout(u.tm);PIN_UNDO=null;if(!pinHas(u.p.icao,u.p.pdf)){PINS.splice(Math.min(u.i,PINS.length),0,u.p);pinSave()}pinToggleSync();pinUi();return}
   const mp=e.target.closest("[data-pinmap]");if(mp){const p=PINS[+mp.dataset.pinmap];if(p)pinMap(p);return}
-  const o=e.target.closest("[data-pinopen]");if(o){const p=PINS[+o.dataset.pinopen];if(p)pinView(p)}},true);
+  const o=e.target.closest("[data-pinopen]");if(o){const p=PINS[+o.dataset.pinopen];if(!p)return;if(o.closest("#chPins")){if(CV.open)cvClose();pinView(p)}else pinView(p)}}
+document.addEventListener("click",pinClick,true);
 
 {const _oc=ovClose;ovClose=function(){const v=_oc.apply(this,arguments);pinUi();return v}}
 {const _ou=ovUi;ovUi=function(){const v=_ou.apply(this,arguments);const b=document.querySelector("#pinBar");if(b&&PINS.length)b.querySelectorAll("[data-pinmap]").forEach(x=>{const p=PINS[+x.dataset.pinmap];x.setAttribute("aria-pressed",String(!!p&&pinOnMap(p)))});return v}}
@@ -3699,7 +3720,7 @@ function chLoad(icao,force){if(!vam.url||!icao)return;if(!force&&(CH.data[icao]|
 let pdfLib=null;function loadPdfJs(){if(pdfLib)return pdfLib;const add=src=>new Promise((res,rej)=>{const sc=document.createElement("script");sc.src=src;sc.onload=res;sc.onerror=()=>rej(new Error("Chart viewer couldn’t load"));document.head.appendChild(sc)});
   pdfLib=add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js").then(()=>add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js")).then(()=>window.pdfjsLib).catch(e=>{pdfLib=null;throw e});return pdfLib}
 function chDrop(){if(typeof CHZ!=="undefined")CHZ.gen++;if(CH.task){try{CH.task.cancel()}catch(e){}CH.task=null}ovDocFree(CH.doc);CH.doc=null}
-async function chOpen(c,cycle){const sel=CH.sel={...c,cycle};chDrop();CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
+async function chOpen(c,cycle){const sel=CH.sel={...c,icao:c.icao||CH.icao,cycle};chDrop();CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
   try{const lib=await loadPdfJs();const url=vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf);
     const doc=await lib.getDocument({url,isEvalSupported:false}).promise;if(CH.sel!==sel){ovDocFree(doc);return}CH.doc=doc;CH.pages=doc.numPages}
   catch(e){CH.pdfErr=/fetch|network|load/i.test(e.message||"")?"Couldn’t download this chart. Check the connection and try again, or open the PDF.":(e.message||"Chart couldn’t load")}
@@ -3790,11 +3811,11 @@ V.charts=()=>{const apts=chApts();if(!CH.icao)CH.icao=(apts[0]||[])[1]||"KSFO";c
   else if(d&&(d.notFound||!Array.isArray(d.charts)||!d.charts.length))list=`<div class="empty">No charts for ${esc(icao)} in the EFB. They come from the FAA for US airports, and from the official AIP for the airports of the ROC, Japan, China, Hong Kong and Macau, Singapore, South Korea, Malaysia, the United Kingdom, Ireland, Iceland, Norway, Sweden, Finland, Denmark (with the Faroe Islands and Greenland), Estonia, Latvia, the Netherlands, Belgium and Luxembourg, France, Spain, Portugal, Austria, the Czech Republic, Slovakia, Poland, Hungary, Romania, Serbia and Montenegro, Bosnia and Herzegovina, Albania, Kosovo, North Macedonia, Georgia and Armenia.</div>${chartLinks(icao)}`;
   else if(d){const q=CH.q.trim().toUpperCase();const groups={};d.charts.filter(c=>!q||c.name.toUpperCase().includes(q)).forEach(c=>{(groups[c.group]=groups[c.group]||[]).push(c)});
     list=chCards(d,icao)}
-  const sel=CH.sel;const pdfU=sel?sel.url||"https://aeronav.faa.gov/d-tpp/"+sel.cycle+"/"+sel.pdf:"";
-  const viewer=sel?`<div class="chtool"><div class="row"><button class="btn sm chback" id="chBack">‹ List</button><div><span class="eyebrow">${esc(icao)} · ${esc(sel.group||"Chart")}</span><h3>${esc(sel.name)}</h3></div></div><div class="row" style="gap:6px"><button class="btn sm" id="chOut" aria-label="Zoom out">−</button><button class="btn sm" id="chIn" aria-label="Zoom in">+</button><button class="btn sm" id="chFit">Fit</button><button class="btn sm chrot" id="chRot" aria-label="Rotate the chart a quarter turn" title="Rotate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5A8 8 0 1 1 17.2 5.6"/><path d="M20.5 3.5V8h-4.5"/></svg></button>${CH.pages>1?`<button class="btn sm" id="chPrev" aria-label="Previous page">‹</button><span class="mono">${CH.page}/${CH.pages}</span><button class="btn sm" id="chNext" aria-label="Next page">›</button>`:""}<button class="btn sm" id="chMap">On map</button><button class="btn sm" id="chInv" aria-pressed="${CH.invert}">Night</button><a class="btn sm" href="${esc(pdfU)}" target="_blank" rel="noopener">PDF ↗</a></div></div>
+  const sel=CH.sel;const on=!!(sel&&pinHas(sel.icao||icao,sel.pdf));const pdfU=sel?sel.url||"https://aeronav.faa.gov/d-tpp/"+sel.cycle+"/"+sel.pdf:"";
+  const viewer=sel?`<div class="chtool"><div class="row"><button class="btn sm chback" id="chBack">‹ List</button><div><span class="eyebrow">${esc(icao)} · ${esc(sel.group||"Chart")}</span><h3>${esc(sel.name)}</h3></div></div><div class="row" style="gap:6px"><button class="btn sm" id="chOut" aria-label="Zoom out">−</button><button class="btn sm" id="chIn" aria-label="Zoom in">+</button><button class="btn sm" id="chFit">Fit</button><button class="btn sm chrot" id="chRot" aria-label="Rotate the chart a quarter turn" title="Rotate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5A8 8 0 1 1 17.2 5.6"/><path d="M20.5 3.5V8h-4.5"/></svg></button>${CH.pages>1?`<button class="btn sm" id="chPrev" aria-label="Previous page">‹</button><span class="mono">${CH.page}/${CH.pages}</span><button class="btn sm" id="chNext" aria-label="Next page">›</button>`:""}<button class="btn sm" id="chPin" data-chpin aria-pressed="${on}">${on?"Pinned":"Pin"}</button><button class="btn sm" id="chMap">On map</button><button class="btn sm" id="chInv" aria-pressed="${CH.invert}">Night</button><a class="btn sm" href="${esc(pdfU)}" target="_blank" rel="noopener">PDF ↗</a></div></div>
      <div class="chview${CH.invert&&isDark()?" inv":""}" id="chView">${CH.pdfLoading?`<div class="chempty">Opening chart…</div>`:CH.pdfErr?`<div class="chempty">${esc(CH.pdfErr)}<br><a class="btn" style="margin-top:12px" href="${esc(pdfU)}" target="_blank" rel="noopener">Open the PDF ↗</a></div>`:`<canvas id="chCanvas"></canvas>`}</div>`
     :`<div class="chview"><div class="chempty">${ROSE_SVG.replace('class="rose"','')}<h3>Select a chart</h3><p class="note">The airport diagram is at the top of the list. ${d&&d.src==="ea"?`Charts are from ${esc(d.label||"the AIP")} (${esc(d.host||"eAIP")})${d.eff?", effective "+esc(d.eff):""}`:d&&(d.src==="jp"||d.src==="cn")?`Charts are from ${d.src==="cn"?"AIP China (CAAC)":"AIP Japan (JCAB)"}${d.eff?(d.pending?", in force from ":", effective ")+esc(d.eff):""}`:d&&d.src==="tw"?`Charts are from the CAA eAIP, ${esc(d.label||"AIP ROC")}${d.eff?", effective "+esc(d.eff):""}`:"Charts are FAA d-TPP"}, for flight simulation only.</p></div></div>`;
-  return `<div class="split chwrap${sel?" has-sel":""}"><aside class="side chlist">${head}${pick}<div class="sx"><input type="text" id="chQ" placeholder="Search charts" value="${esc(CH.q)}" aria-label="Search charts"></div>${list}</aside><div class="chpanel">${viewer}</div></div>`};
+  return `<div class="split chwrap${sel?" has-sel":""}"><aside class="side chlist">${head}${pick}<div class="sx"><input type="text" id="chQ" placeholder="Search charts" value="${esc(CH.q)}" aria-label="Search charts"></div>${list}</aside><div class="chpanel"><div id="chPins" class="ch-pins" role="toolbar" aria-label="Pinned charts"${PINS.length||PIN_UNDO?"":" hidden"}>${PINS.length?pinTabs(CH.sel,true):""}${pinUndoHtml()}</div>${viewer}</div></div>`};
 
 /* ===== Checklist ===== */
 let clMode=store.get("clMode","normal"),nnIdx=store.get("nnIdx",0);
@@ -3836,18 +3857,18 @@ function vamLogHtml(){
   if(!vamOn())return `<section class="hero">${ROSE_SVG}<span class="eyebrow">vAMSYS</span><h2>Connect your <em>pilot record</em></h2><p>Link your vAMSYS account in Settings to see PIREPs, landing rates and hours here.</p><div class="row" style="margin-top:16px"><a class="btn pri" href="#prefs">Open Settings</a></div></section>`;
   vamLoad("pilot");const s=vamState("pilot"),j=s.data;
   const tools=`<span class="tagl">${s.loading?"LOADING":s.err?"OFFLINE":"LIVE"}</span><button class="btn sm" id="vamRefresh" style="color:#fff;border-color:rgba(255,255,255,.4)">Refresh</button>`;
-  if(!j)return `<section class="card feat">${cardH("vAMSYS · "+esc(vam.user),"Pilot record",tools)}<div class="empty">${s.err?esc(s.err):"Loading your vAMSYS record…"}</div></section>`;
+  if(!j)return `<section class="card feat">${cardH(vaName()+" · "+esc(vam.user),"Pilot record",tools)}<div class="empty">${s.err?esc(s.err):"Loading your "+vaName()+" record…"}</div></section>`;
   const P=j.pilot||{},T=j.stats||{};const hrs=T.flightTime||(T.flightSeconds!=null?Math.floor(T.flightSeconds/3600)+":"+pad(Math.floor(T.flightSeconds%3600/60)):"—");const pr=j.pireps||[];
-  const rows=pr.map(r=>{const lr=r.landingRate!=null?Math.abs(r.landingRate):null;const c=lr==null?"":lr<=200?"c-green":lr<=400?"c-amber":"c-red";const sc=/accept/i.test(r.status)?"c-green":/reject|invalid/i.test(r.status)?"c-red":"c-amber";
+  const rows=pr.map(r=>{const lr=r.landingRate!=null?Math.abs(r.landingRate):null;const c=lr==null?"":lr<=200?"c-green":lr<=400?"c-amber":"c-red";const sc=/accept/i.test(r.status)?"c-green":/reject|invalid|return/i.test(r.status)?"c-red":"c-amber";
     return lgRow(String(r.date||"").slice(0,10),r.flight,r.from,r.to,esc(r.type)+" "+esc(r.registration)+(r.fuelUsed!=null?" · fuel "+fmt(r.fuelUsed):"")+(r.points!=null?" · "+fmt(r.points)+" pts":""),[["Block",r.blockMinutes!=null?hm(r.blockMinutes):"—"],["Landing",lr!=null?"−"+lr:"—",c],["G",r.landingG!=null?(+r.landingG).toFixed(2):"—"]],`<span class="pill ${sc}">${esc(String(r.status||""))}</span>`)}).join("");
-  return `<section class="card feat">${cardH("vAMSYS · "+esc(P.rank||vam.user),esc(P.name||P.username||vam.user),tools)}<dl class="stats big"><div><dt>PIREPs</dt><dd>${T.pireps??"—"}</dd></div><div><dt>Hours</dt><dd>${esc(hrs)}</dd></div><div><dt>Avg landing</dt><dd>${T.avgLandingRate!=null?"−"+Math.abs(Math.round(T.avgLandingRate)):"—"}</dd></div><div><dt>Points</dt><dd>${T.points!=null?fmt(T.points):"—"}</dd></div></dl></section>
-   ${s.err?`<div class="notice"><b>Offline</b><span>Showing the last data loaded. ${esc(s.err)}</span></div>`:""}
+  return `<section class="card feat">${cardH(vaName()+" · "+esc(P.rank||vam.user),esc(P.name||P.username||vam.user),tools)}<dl class="stats big"><div><dt>PIREPs</dt><dd>${T.pireps??"—"}</dd></div><div><dt>Hours</dt><dd>${esc(hrs)}</dd></div><div><dt>Avg landing</dt><dd>${T.avgLandingRate!=null?"−"+Math.abs(Math.round(T.avgLandingRate)):"—"}</dd></div><div><dt>Points</dt><dd>${T.points!=null?fmt(T.points):"—"}</dd></div></dl></section>
+   ${s.err?`<div class="notice"><b>${(typeof m5==="function"&&m5())&&/MEDIUM5/.test(s.err)?"MEDIUM5 unavailable":"Offline"}</b><span>Showing the last data loaded. ${esc(s.err)}</span></div>`:j.stale?`<div class="notice"><b>MEDIUM5 unavailable</b><span>Showing what was loaded${j.staleSince?" at "+esc(isoZ(j.staleSince)):""}. It updates by itself when OneAOC answers again.</span></div>`:""}
    ${pr.length>1?`<section class="card">${cardH("Landing rate","Recent PIREPs",'<span class="pill c-green"><i></i>≤200</span><span class="pill c-amber"><i></i>≤400</span>')}<div class="card-b">${lrChart(pr.slice().reverse().map(r=>r.landingRate))}</div></section>`:""}
-   <section class="card">${cardH("PIREPs","Latest flights")}${rows||`<div class="empty">No PIREPs on vAMSYS yet.</div>`}</section>`}
+   <section class="card">${cardH((typeof m5==="function"&&m5())?"Reports":"PIREPs","Latest flights")}${rows||`<div class="empty">${(typeof m5==="function"&&m5())?"No flight reports on OneAOC yet.":"No PIREPs on vAMSYS yet."}</div>`}</section>`}
 V.logbook=()=>{const x=O(),log=store.get("log",[]);if(!lgTab)lgTab=vamOn()?"vam":"dev";
   const mins=log.reduce((a,e)=>({b:a.b+(e.block||0),f:a.f+(e.air||0)}),{b:0,f:0});
   const land=log.filter(e=>e.fpm);const avg=land.length?Math.round(land.reduce((s,e)=>s+Math.abs(e.fpm),0)/land.length):null;
-  const side=sideHead("Pilot logbook",vamOn()?esc(vam.user):"This device",log.length+" flights · "+hm(mins.b)+" block")+`<nav class="snav">${navBtn('data-lgtab="vam"',lgTab==="vam",ico("user"),"vAMSYS PIREPs",vamOn()?"":"Off")}${navBtn('data-lgtab="dev"',lgTab==="dev",ico("book"),"On this device",String(log.length))}${navBtn('data-lgtab="new"',lgTab==="new",ico("plus"),"Add a flight","")}</nav>`;
+  const side=sideHead("Pilot logbook",vamOn()?esc(vam.user):"This device",log.length+" flights · "+hm(mins.b)+" block")+`<nav class="snav">${navBtn('data-lgtab="vam"',lgTab==="vam",ico("user"),(typeof m5==="function"&&m5())?"OneAOC reports":"vAMSYS PIREPs",vamOn()?"":"Off")}${navBtn('data-lgtab="dev"',lgTab==="dev",ico("book"),"On this device",String(log.length))}${navBtn('data-lgtab="new"',lgTab==="new",ico("plus"),"Add a flight","")}</nav>`;
   let main="";
   if(lgTab==="vam")main=vamLogHtml();
   else if(lgTab==="new")main=`<section class="card">${cardH("New entry · UTC","Add a flight manually")}<div class="card-b" style="display:grid;gap:16px"><div class="fields">
@@ -3860,7 +3881,7 @@ V.logbook=()=>{const x=O(),log=store.get("log",[]);if(!lgTab)lgTab=vamOn()?"vam"
    <section class="card">${cardH("Entries","Newest first",`<button class="btn sm" data-lgtab="new">+ Add</button>`)}${log.length?log.slice().reverse().map(e=>{const r=e.fpm?Math.abs(e.fpm):null;const c=r==null?"":r<=200?"c-green":r<=400?"c-amber":"c-red";
      return lgRow(e.date,e.flight,e.dep,e.arr,esc(e.ac)+(e.notes?" · "+esc(e.notes):""),[["Block",e.block!=null?hm(e.block):"—"],["Air",e.air!=null?hm(e.air):"—"],["Landing",r!=null?"−"+r:"—",c]],pendingDel===e.id?`<span class="confirm">Delete? <button class="btn sm warn" data-del-yes="${e.id}">Delete</button><button class="btn sm" data-del-no>Keep</button></span>`:`<button class="btn sm" data-del="${e.id}" aria-label="Delete entry">Delete</button>`)}).join("")
     :`<div class="empty">No flights yet. Finish a flight in Flight Plan › Block times and save it here.</div>`}</section>`;
-  return split(side,main,"",tabbar([["vam","user","vAMSYS"],["dev","book","Logbook"],["new","plus","Add"]].map(t=>[`data-lgtab="${t[0]}"`,lgTab===t[0],ico(t[1]),t[2]])))};
+  return split(side,main,"",tabbar([["vam","user",vaName()],["dev","book","Logbook"],["new","plus","Add"]].map(t=>[`data-lgtab="${t[0]}"`,lgTab===t[0],ico(t[1]),t[2]])))};
 
 /* ===== Dispatch ===== */
 function sbHref(u){u=(u||"").trim();if(!u)return "https://dispatch.simbrief.com/options/custom";const q=/^\d+$/.test(u)?"userid=":"username=";return `https://www.simbrief.com/api/xml.fetcher.php?${q}${encodeURIComponent(u)}&json=1`}
@@ -3915,13 +3936,13 @@ function dl3Side(B){const x=O(),none=!!ofp._sample,u=dl3User();
   const row=(sel,ic,t,sub,end)=>`<button type="button" class="dk-row${DL3.sel===sel?" on":""}" data-dl3="${esc(sel)}"><span class="dk-ri">${ic}</span><span class="dk-rt"><b>${t}</b><small>${sub}</small></span>${end||""}</button>`;
   let bk="";
   if(B){if(!B.s.data)bk=`<div class="dl3-note">${B.s.err?esc(B.s.err):"Loading bookings…"}</div>`;
-    else if(!B.list.length)bk=`<div class="dl3-note">No bookings. Book a flight in vAMSYS, then plan it in SimBrief.</div>`;
+    else if(!B.list.length)bk=`<div class="dl3-note">${(typeof m5==="function"&&m5())?"No flights to fly. Dispatch a flight in OneAOC, then plan it in SimBrief.":"No bookings. Book a flight in vAMSYS, then plan it in SimBrief."}</div>`;
     else bk=B.list.map((b,i)=>row("bk:"+dl3BkId(b,i),dl3Plane()+(dl3Match(b)?`<span class="dl3-bdg" title="Its plan is on this device">${dkSvg("check")}</span>`:""),esc(dl3BkName(b)),esc(b.from)+" → "+esc(b.to)+(b.type?" · "+esc(b.type):""),dl3WhenHtml(b.departureTime))).join("")}
   return `<aside class="dk-side"><div class="dk-sl">
     <div class="dk-sec">This Flight</div>${none?row("plan",dkSvg("fold"),"No flight plan",u?"Download it from SimBrief":"Add your SimBrief account")+(RS.ci?`<button type="button" class="dk-row dl3-sx${DL3.sel==="plan"&&ofpTab==="ci"?" on":""}" data-dl3="plan" data-tab="ci"><span class="dk-ri s"><svg viewBox="0 0 24 24" aria-hidden="true">${DL3_CI}</svg></span><span class="dk-rt"><b>Check-in</b></span><span class="dl3-v">${esc(RS.ci.callsign||RS.ci.flight||"")}</span></button>`:"")
       :`<div class="dl3-fl"><b>${esc(x.flight)}</b><span>${esc(S(x.o.icao_code))} → ${esc(S(x.d.icao_code))}${S(x.ac.icaocode)?" · "+esc(S(x.ac.icaocode)):""}${S(x.ac.reg)?" · "+esc(S(x.ac.reg)):""}</span></div>`
         +dl3Secs().map(([k,ic,t,v])=>`<button type="button" class="dk-row dl3-sx${DL3.sel==="plan"&&ofpTab===k?" on":""}" data-dl3="plan" data-tab="${k}"><span class="dk-ri s">${ic[0]==="<"?`<svg viewBox="0 0 24 24" aria-hidden="true">${ic}</svg>`:ico(ic)}</span><span class="dk-rt"><b>${esc(t)}</b></span><span class="dl3-v">${esc(v)}</span></button>`).join("")}
-    ${B?`<div class="dk-sec">Bookings</div>${bk}`:""}
+    ${B?`<div class="dk-sec">Bookings</div>${bk}`:""}${(typeof m5==="function"&&m5())?m5RosterHtml():""}
   </div>${nvStartHtml("dl")}<div class="dk-foot"><button type="button" class="dl3-acct" data-sbset>${u?"SimBrief · "+esc(u):"No SimBrief account"}</button></div></aside>`}
 /* a row of the table: the name on the left, the value on the right */
 const dl3R=(k,v)=>`<div class="dl3-r"><span>${k}</span><b>${v}</b></div>`;
@@ -3930,8 +3951,8 @@ const dl3Sh=t=>`<div class="dl3-sh">${t}</div>`;
 function dl3Secs(){const x=O(),fu=ofp.fuel||{},o=store.get("oooi:"+x.id,{}),next=OO.find(k=>!o[k]),dist=N(x.g.route_distance)||N(x.g.air_distance);
   let nt="";try{if(typeof ntAll==="function"){const A=ntAll();nt=A.length?String(A.length):"None"}}catch(e){}
   return [["ci",DL3_CI,"Check-in",dl3CiState()],["sum","doc","Overview",""],["brief","cloud","Briefing","Route"],["fuel","fuel","Fuel & weights",N(fu.plan_ramp)!=null?fmt(N(fu.plan_ramp)):""],["route","route","Route",dist?fmt(dist)+" NM":""],
-    ["navlog","list","Nav log",x.fixes.length+" fixes"],["oooi","clock","Block times",next?"Next "+next:"Done"],["notam","alert","NOTAMs",nt]].filter(z=>z[0]!=="brief"||typeof brPage==="function").filter(z=>z[0]!=="notam"||typeof ntPage==="function")}
-function dl3Sec(){const k=ofpTab;let h="";if(k==="ci")return dl3Ci();
+    ["navlog","list","Nav log",x.fixes.length+" fixes"],["oooi","clock","Block times",next?"Next "+next:"Done"],["notam","alert","NOTAMs",nt]].filter(z=>z[0]!=="brief"||typeof brPage==="function").filter(z=>z[0]!=="notam"||typeof ntPage==="function").filter(z=>z[0]!=="ci"||!(typeof m5==="function"&&m5()))}
+function dl3Sec(){const k=ofpTab;let h="";if(k==="ci"&&!(typeof m5==="function"&&m5()))return dl3Ci();
   try{h=k==="brief"&&typeof brPage==="function"?brPage():k==="notam"&&typeof ntPage==="function"?ntPage():k==="fuel"?ofpFuel():k==="route"?ofpRoute():k==="navlog"?ofpNavlog():k==="oooi"?ofpTimes():ofpSummary()}
   catch(e){h=`<div class="empty">This part of the plan couldn’t be shown.</div>`}
   if(k==="brief"){const x=O(),a=S(x.o.icao_code),b=S(x.d.icao_code);if(a&&b&&vam.url){const body=rsWxHtml(a,"Departure")+rsWxHtml(b,"Arrival"),st=dl3WxState(a,b);
@@ -3992,7 +4013,7 @@ function dl3None(){return dl3User()
   :dkEmpty(dkSvg("gear"),"Add your SimBrief account","Your SimBrief username or pilot ID goes in Flight’s Settings. Then download your plan here.",`<button type="button" class="dk-btn" data-sbset>Open Settings</button>`)}
 /* a booking: its printed cover, its details, and Plan in SimBrief */
 function dl3BkPaper(b){const dt=b.departureTime?new Date(b.departureTime):null,ok=dt&&!isNaN(dt),day=ok?pad(dt.getUTCDate())+" "+DK_MON[dt.getUTCMonth()]+" "+dt.getUTCFullYear():"";
-  return `<span class="dk-paper"><span class="dk-ph">${dkSvg("star","dk-mk")}<b>POLARIS AIRWAYS</b></span><span class="dk-pk">vAMSYS Booking</span><span class="dk-pt">${esc(dl3BkName(b))}</span>
+  return `<span class="dk-paper"><span class="dk-ph">${dkSvg("star","dk-mk")}<b>${(typeof m5==="function"&&m5())?"MEDIUM5":"POLARIS AIRWAYS"}</b></span><span class="dk-pk">${(typeof m5==="function"&&m5())?"OneAOC Flight":"vAMSYS Booking"}</span><span class="dk-pt">${esc(dl3BkName(b))}</span>
     <span class="dk-pi">${dl3Plane()}</span><span class="dk-pf"><b>${esc(b.from)} → ${esc(b.to)}</b><i>${ok?"STD "+esc(isoZ(b.departureTime)):"&nbsp;"}</i></span><span class="dk-pd">${esc([b.type,day].filter(Boolean).join(" · "))}</span></span>`}
 function dl3Book(b){const dt=b.departureTime?Date.parse(b.departureTime):0,url=rsSbUrl({...b,std:dt||0}),m=dl3Match(b),x=O(),pa=ofp.params||{},gen=N(pa.time_generated)?N(pa.time_generated)*1000:0,i=v=>`<i>${v}</i>`;
   return `<div class="dl3-pl">
@@ -4004,10 +4025,22 @@ function dl3Book(b){const dt=b.departureTime?Date.parse(b.departureTime):0,url=r
       ${b.route?`<div class="dl3-rt">${esc(b.route)}</div>`:""}
       ${dl3Sh("Flight Plan")}${m?dl3R("On this device",esc(x.flight)+(gen?" "+i("generated "+esc(utcHM(gen/1000))):"")):`<div class="dl3-r"><span>Not planned yet</span><b class="t">Plan it in SimBrief, then download it here</b></div>`}
       <a class="dk-btn dl3-sb" href="${esc(url)}" target="_blank" rel="noopener">Plan in SimBrief ↗</a>
-      ${typeof authOn==="function"&&authOn()?`${dl3Sh("Check-in")}<div class="dl3-r"><span>${dl3CiOf(b)?"Checked in":dl3CiOpen(b)?"Open now":"Opens 12 h before STD"}</span><b class="t">${dl3CiOf(b)?`<button type="button" class="btn sm" data-dl3open="ci">Open check-in</button>`:dl3CiBtn(b)}</b></div>`:""}</div></div>`}
+      ${(typeof m5==="function"&&m5())?m5BkHtml(b):typeof authOn==="function"&&authOn()?`${dl3Sh("Check-in")}<div class="dl3-r"><span>${dl3CiOf(b)?"Checked in":dl3CiOpen(b)?"Open now":"Opens 12 h before STD"}</span><b class="t">${dl3CiOf(b)?`<button type="button" class="btn sm" data-dl3open="ci">Open check-in</button>`:dl3CiBtn(b)}</b></div>`:""}</div></div>`}
+/* MEDIUM5 (Jan 2027): a OneAOC flight's status, and whether the plan on this device is the SimBrief OFP OneAOC has for
+   it (its simbrief_ofp_id against the plan's own ids: null when that cannot be told); and the pilot's current roster,
+   each leg flown or not, under the flights */
+const M5_ST={SCHEDULED:"Scheduled",DISPATCHED:"Dispatched",IN_FLIGHT:"In flight",COMPLETED:"Completed",CANCELLED:"Cancelled"};
+function m5OfpIs(b){const id=String(b&&b.simbriefOfpId||"").trim();if(!id||ofp._sample)return null;const p=ofp.params||{};
+  const ids=[p.request_id,p.static_id,p.sequence_id,p.time_generated].map(v=>String(v==null?"":v).trim()).filter(Boolean);if(!ids.length)return null;
+  return ids.some(v=>v===id||id.split("_")[0]===v)||String(p.xml_file||"").includes(id)}
+function m5BkHtml(b){const st=String(b.status||""),ok=m5OfpIs(b);
+  return `${dl3Sh("OneAOC")}${st?dl3R("Status",esc(M5_ST[st]||st)):""}${b.dispatch?dl3R("Dispatch",esc(b.dispatch)):""}${b.simbriefOfpId?dl3R("SimBrief OFP",esc(b.simbriefOfpId)):""}
+      ${ok===true?`<div class="dl3-r"><span>The plan on this device</span><b class="t">is this flight’s OFP</b></div>`:ok===false?`<div class="notice"><b>Not the OFP in OneAOC</b><span>The plan on this device is not the SimBrief OFP OneAOC has for this flight. Download that plan, or dispatch the flight again in OneAOC.</span></div>`:""}`}
+function m5RosterHtml(){const ro=((vamState("bookings").data||{}).roster)||RS.roster,L=ro&&Array.isArray(ro.legs)?ro.legs:[];if(!L.length)return "";
+  return `<div class="dk-sec">Roster${ro.expiresAt?" · until "+esc(dl3When(ro.expiresAt)):""}</div>${L.map(l=>`<div class="dk-row dl3-leg${l.completed?" done":""}"><span class="dk-ri">${l.completed?dkSvg("check"):dl3Plane()}</span><span class="dk-rt"><b>${esc(l.flight||"—")}${l.completed?" · Flown":""}</b><small>${esc(l.from||"")} → ${esc(l.to||"")}${l.departureTime?" · "+esc(dl3When(l.departureTime)):""}</small></span></div>`).join("")}`}
 /* a phone's Bookings tab */
 function dl3BkList(B){if(!B.s.data)return `<div class="dk-wait">${B.s.err?esc(B.s.err):'<span class="dk-spin" aria-hidden="true"></span>Loading bookings…'}</div>`;
-  if(!B.list.length)return dkEmpty(dl3Plane(),"No bookings","Book a flight in vAMSYS, then plan it in SimBrief and download it here.","");
+  if(!B.list.length)return (typeof m5==="function"&&m5())?dkEmpty(dl3Plane(),"No flights","Dispatch a flight in OneAOC, then plan it in SimBrief and download it here.",""):dkEmpty(dl3Plane(),"No bookings","Book a flight in vAMSYS, then plan it in SimBrief and download it here.","");
   return `<div class="dk-list">${B.list.map((b,i)=>`<button type="button" class="dk-li" data-dl3="bk:${esc(dl3BkId(b,i))}"><span class="dk-lc dk-lf">${dl3Plane()}</span><span class="dk-lt"><b>${esc(dl3BkName(b))} · ${esc(b.from)} → ${esc(b.to)}</b><small>${esc([b.departureTime?"STD "+dl3When(b.departureTime):"",b.type,b.registration].filter(Boolean).join(" · "))}</small></span>${dl3Match(b)?`<span class="dk-st ok">${dkSvg("check")}</span>`:`<svg class="dk-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`}</button>`).join("")}</div>`}
 /* the paste card: when a download fails, or from Settings */
 function dl3Man(){
@@ -4192,7 +4225,7 @@ V.prefs=()=>{const t=store.get("theme","auto"),log=store.get("log",[]),isl=store
   /* sidebar */
   let pn=null;if(vamOn()){try{vamLoad("pilot");const d=vamState("pilot").data;pn=d&&d.pilot}catch(e){}}
   const who=vamOn()?(pn&&pn.name)||(AUTH.tok&&AUTH.tok.n)||vam.user:"Not signed in",ini=!vamOn()?"?":pn&&pn.name?pn.name.split(/\s+/).map(w=>w[0]).join("").slice(0,2).toUpperCase():vam.user.slice(0,2).toUpperCase();
-  const sub=vamOn()?["vAMSYS account",vam.user!==who?vam.user:"",pn&&pn.rank].filter(Boolean).join(", "):"Connect your vAMSYS account";
+  const sub=vamOn()?[vaName()+" account",vam.user!==who?vam.user:"",pn&&pn.rank].filter(Boolean).join(", "):"Connect your vAMSYS account";
   const me=vsMe(),cid=String(store.get("vatsimCid","")),cs=connSummary();
   const S0=k=>ST_SECS.find(s=>s[0]===k);
   const nav=(k,valTxt,badgeN)=>{const s=S0(k);return `<button class="st-n" data-psec="${k}" aria-pressed="${psec===k}" data-kw="${esc((s[3]+" "+s[5]).toLowerCase())}">${stIc(s[1],s[2])}<span>${s[3]}</span>${badgeN?`<b class="st-bd">${badgeN}</b>`:valTxt?`<em>${valTxt}</em>`:""}${stI("chev")}</button>`};
@@ -4208,7 +4241,7 @@ V.prefs=()=>{const t=store.get("theme","auto"),log=store.get("log",[]),isl=store
     <p class="st-none" hidden>No settings match.</p></div>`;
   /* section */
   const S=S0(psec),alN=typeof AL==="function"?AL().name:"Polaris Airways";
-  let main=`<button class="st-back" data-stback>${stI("back")}<span>Settings</span></button><section class="st-hero">${stIc(S[1],S[2])}<h2>${S[3]}</h2><p>${psec==="about"?esc(alN)+" electronic flight bag, for flight simulation only. Not for real-world navigation.":S[4]}</p></section>`;
+  let main=`<button class="st-back" data-stback>${stI("back")}<span>Settings</span></button><section class="st-hero">${stIc(S[1],S[2])}<h2>${S[3]}</h2><p>${psec==="about"?esc(alN)+" electronic flight bag, for flight simulation only. Not for real-world navigation.":psec==="vam"&&(typeof m5==="function"&&m5())?"Your MEDIUM5 pilot account, signed in with OneAOC, and the lock screen. The EFB keeps no password.":S[4]}</p></section>`;
   if(psec==="general"){
     if(pwaOldInstall())main+=grp("Home Screen app",[r("Use the full screen","Polaris EFB was added to this iPhone’s Home Screen with an older setting, so iOS keeps a black status bar above it. To run under the status bar instead, remove Polaris EFB from the Home Screen, then open the EFB in Safari and add it again (Share › Add to Home Screen). You may need to sign in again.","")]);
     main+=UPD.build?grp("Software update",[r(`Polaris EFB build ${esc(UPD.build)}`,"A new version is ready. Updating reloads the EFB; your flight plan, settings and mail stay on this device.",`<b class="st-bd">1</b>`),act("data-upd-go","Update now")])
@@ -4218,10 +4251,10 @@ V.prefs=()=>{const t=store.get("theme","auto"),log=store.get("log",[]),isl=store
   else if(psec==="notif"){const ntOk="Notification" in window,den=ntOk&&Notification.permission==="denied";
     main+=grp("Do Not Disturb",[r("Do Not Disturb","Holds mail, message and update alerts, push notifications included, until you turn it off",sw("data-dnd",store.get("dnd",false)===true,"Do Not Disturb")),
         r("During flight","Holds them while your flight is airborne, push notifications included, then tells you after landing. Checklist alerts and flight briefings still come through.",sw("data-dnd-flight",store.get("dndFlight",true)!==false,"Do Not Disturb during flight"))],
-        dndActive()?(store.get("dnd",false)===true?"Do Not Disturb is on.":"Your flight is airborne: alerts are being held.")+(DND.held.length?` ${DND.held.length} held so far.`:""):"Your flight is found through your vAMSYS live flight, or your VATSIM CID in VATSIM.")
-      +(typeof pushSettingsHtml==="function"?pushSettingsHtml({grp,r,sw,act}):"")
+        dndActive()?(store.get("dnd",false)===true?"Do Not Disturb is on.":"Your flight is airborne: alerts are being held.")+(DND.held.length?` ${DND.held.length} held so far.`:""):"Your flight is found through your "+((typeof m5==="function"&&m5())?"MEDIUM5 (OneAOC)":"vAMSYS")+" live flight, or your VATSIM CID in VATSIM.")
+      +(typeof pushSettingsHtml==="function"&&!(typeof m5==="function"&&m5())?pushSettingsHtml({grp,r,sw,act}):"")
       +grp("Alert style",[r("Dynamic Island","Alerts open in the Dynamic Island. When it’s off, a short banner shows at the bottom instead.",sw("data-island",isl,"Dynamic Island"))])
-      +grp("Mail",[r("New mail alerts","When a notice from Polaris staff arrives",sw("data-noti-mail",nt.mail,"New mail alerts")),r("Sound","A soft chime with each new mail alert",sw("data-noti-sound",nt.sound,"Sound")),act("data-noti-test","Play the sound")],"The badge on the Mail icon always shows unread mail.")
+      +((typeof m5==="function"&&m5())?"":grp("Mail",[r("New mail alerts","When a notice from Polaris staff arrives",sw("data-noti-mail",nt.mail,"New mail alerts")),r("Sound","A soft chime with each new mail alert",sw("data-noti-sound",nt.sound,"Sound")),act("data-noti-test","Play the sound")],"The badge on the Mail icon always shows unread mail."))
       +grp("Checklists",[r("Push checklists by flight phase","Boarding, taxi, climb, descent, final, taxi in and arrival",sw("data-clauto",CLP.on,"Push checklists by flight phase")),
         r("Notify in the background",!ntOk?"Not supported by this browser":den?"Blocked in this browser’s site settings":"A system notification when a checklist is due",sw("data-clnotify",CLP.notify,"Notify in the background"))])
       +grp("Software update",[r("Update alerts","Tells you when a new version of the EFB is ready",sw("data-noti-upd",nt.upd,"Update alerts"))])}
@@ -4233,7 +4266,7 @@ V.prefs=()=>{const t=store.get("theme","auto"),log=store.get("log",[]),isl=store
     const mlV=MAIL.err?dot("r",esc(MAIL.err)):MAIL.at?dot("g","Checked "+ago(MAIL.at)):dot("n","Not checked yet");
     main+=(apmOn()?`<div class="st-g st-warn">${r("Airplane Mode is on","Mail, VATSIM traffic, update checks and these tests are paused. Anything you open by hand still loads.",sw("data-apm",true,"Airplane Mode"))}</div>`:"")
       +grp("This device",[r("Internet","",navigator.onLine?dot("g","Online"):dot("r","Offline"))])
-      +grp("Polaris services",[r("EFB server",esc(host||"No address set"),srvV),r("vAMSYS","Bookings, live flights, PIREPs",vamV),r("Mail","Notices from Polaris staff",mlV)])
+      +grp("Polaris services",[r("EFB server",esc(host||"No address set"),srvV),r(vaName(),(typeof m5==="function"&&m5())?"Flights, roster, reports, the MEDIUM5 live map":"Bookings, live flights, PIREPs",vamV),...((typeof m5==="function"&&m5())?[]:[r("Mail","Notices from Polaris staff",mlV)])])
       +grp("Data",[r("VATSIM",VS.list?(VS.direct?"Straight from the VATSIM network":"Through the Polaris server"):"Live network traffic",vsV),r("Weather radar","RainViewer",rdV),r("Map","OpenFreeMap",typeof VEC!=="undefined"&&VEC.err?dot("r","Simple map in use"):dot("g","Ready"))])
       +grp("",[act("data-conn-test",CONN.busy?"Testing…":"Test again",false,CONN.busy)],"Response time is how long the Polaris server took to answer, from this device.")}
   else if(psec==="vatsim"){const at=me&&me.t?new Date(me.t):null,fp=me&&me.fp;
@@ -4252,7 +4285,7 @@ V.prefs=()=>{const t=store.get("theme","auto"),log=store.get("log",[]),isl=store
   else if(psec==="cl"){const ntOk="Notification" in window,den=ntOk&&Notification.permission==="denied";
     main+=grp("Live checklist push",[r("Push checklists by flight phase","Boarding, taxi, climb, descent, final, taxi in and arrival",sw("data-clauto",CLP.on,"Push checklists by flight phase")),
       r("Notify in the background",!ntOk?"Not supported by this browser":den?"Blocked in this browser’s site settings":"A system notification when a checklist is due",sw("data-clnotify",CLP.notify,"Notify in the background"))],
-      vamOn()?"Uses your live vAMSYS flight.":"Needs a vAMSYS connection. Set it up in vAMSYS.")}
+      vamOn()?"Uses your live "+vaName()+" flight.":"Needs a vAMSYS connection. Set it up in vAMSYS.")}
   else if(psec==="data")main+=grp("Stored on this device",[reset("plan",ofp._sample?"No flight plan loaded":"Flight plan "+esc(O().flight),"The loaded SimBrief OFP","Remove",ofp._sample),reset("cl","Checklist progress","Ticked items for this flight","Reset",false),reset("log","Logbook",log.length+" entr"+(log.length===1?"y":"ies")+" on this device","Clear",!log.length)],"Mail read and trash marks, your Home Screen arrangement and your VATSIM CID also stay on this device.");
   else if(psec==="about")main+=grp(esc(alN)+" EFB",[r("Version","",val("2.0")),r("Build","",`<span class="st-v mono">${esc(EFB_BUILD||"—")}</span>`),r("Base","",val("KSFO · San Francisco")),r("Fleet","",val("A321neo · A350-900"))])
       +grp("Data sources",[["SimBrief","Flight plans"],["vAMSYS","PIREPs, bookings, live flights"],["FAA d-TPP","Terminal procedure charts, US"],["CAA eAIP","AIP ROC charts"],["CAAC eAIP","AIP China: charts, airspace, airways, runways"],["JCAB SWIM portal","AIP Japan: charts, airspace, airways"],["CAD eAIP","AIP Hong Kong (and Macau): charts"],["CAAS AIM-SG","AIP Singapore: charts"],["NATS eAIP","UK AIP: charts"],["Avinor eAIP","AIP Norway: charts"],["CAAM eAIP","AIP Malaysia: charts"],["LFV eAIP","AIP Sweden: charts"],["Fintraffic eAIP","AIP Finland: charts"],["LVNL eAIP","AIP Netherlands: charts"],["Naviair AIM","AIP Denmark, the Faroe Islands and Greenland: charts"],["KOCA AIM","AIP Korea: charts"],["Avians eAIP","AIP Iceland: charts"],["AirNav Ireland eAIP","AIP Ireland: charts"],["EANS eAIP","AIP Estonia: charts"],["LGS eAIP","AIP Latvia: charts"],["skeyes eAIP","AIP Belgium and Luxembourg: charts"],["SIA eAIP","AIP France: charts"],["ENAIRE AIP","AIP Spain: charts"],["NAV Portugal eAIP","AIP Portugal: charts"],["Austro Control eAIP","AIP Austria: charts"],["ANS CR eAIP","AIP Czech Republic: charts"],["LPS SR eAIP","AIP Slovakia: charts"],["PANSA eAIP","AIP Poland: charts"],["HungaroControl eAIP","AIP Hungary: charts"],["ROMATSA AIS","AIP Romania: charts"],["SMATSA eAIP","AIP Serbia and Montenegro: charts"],["BHANSA eAIP","AIP Bosnia and Herzegovina: charts"],["Albcontrol eAIP","AIP Albania: charts"],["ANSA eAIP","AIP Kosovo: charts"],["M-NAV eAIP","AIP North Macedonia: charts"],["Sakaeronavigatsia eAIP","AIP Georgia: charts"],["ARMATS eAIP","AIP Armenia: charts"],["OpenStreetMap","Airport layouts"],["OpenFreeMap · Natural Earth","Base map"],["openAIP · VATSpy","FIR boundaries"],["RainViewer · aviationweather.gov","Radar, SIGMETs"],["VATSIM","Live network traffic"]].map(x=>r(x[0],"",val(x[1]))))
@@ -4540,8 +4573,9 @@ function chCards(d,icao){const all=d.charts.map((c,i)=>({c,i,k:chCatOf(c.group)}
   const pinned=c=>typeof PINS!=="undefined"&&PINS.some(p=>p.icao===icao&&p.pdf===c.pdf);
   const q=CH.q.trim().toUpperCase();
   const tiles=`<div class="chcats" role="tablist" aria-label="Chart categories">${CH_CAT.map(c=>`<button class="chcat" role="tab" style="--cc:${c.c}" data-chcat="${c.k}" aria-selected="${CH.cat===c.k}" title="${c.t}" aria-label="${c.t}, ${n[c.k]||0} charts"${n[c.k]?"":" disabled"}><b>${c.ab}</b><i>${n[c.k]||0}</i></button>`).join("")}</div>`;
-  const cards=all.map(({c,k})=>{const sel=!!(CH.sel&&CH.sel.pdf===c.pdf&&CH.sel.name===c.name);
-    return `<button class="chitem chc" style="--cc:${k.c}" data-cat="${k.k}" data-chpdf="${esc(c.pdf)}" data-chname="${esc(c.name)}" aria-pressed="${sel}"${q&&!c.name.toUpperCase().includes(q)?" hidden":""}><span class="chc-t"><b>${esc(c.name)}</b><small>${k.ab} · ${esc(c.group==="Other"?"Reference":c.group)}${c.changed?' <em>Changed</em>':""}</small></span>${pinned(c)?`<span class="chc-pin" title="Pinned">${CH_PINSVG}</span>`:""}</button>`}).join("");
+  const cards=all.map(({c,k})=>{const sel=!!(CH.sel&&CH.sel.pdf===c.pdf&&CH.sel.name===c.name);const pon=pinned(c);const hide=q&&!c.name.toUpperCase().includes(q);
+    const pinBtn=`<button type="button" class="chc-pinbtn" data-pin="${esc(c.pdf)}" data-pinicao="${esc(icao)}" data-pinname="${esc(c.name)}" aria-pressed="${pon}" aria-label="${esc((pon?"Unpin":"Pin")+" "+c.name)}">${CH_PINSVG}</button>`;
+    return `<div class="chc-row" data-cat="${k.k}"${hide?" hidden":""}><button class="chitem chc" style="--cc:${k.c}" data-cat="${k.k}" data-chpdf="${esc(c.pdf)}" data-chname="${esc(c.name)}" aria-pressed="${sel}"${hide?" hidden":""}><span class="chc-t"><b>${esc(c.name)}</b><small>${k.ab} · ${esc(c.group==="Other"?"Reference":c.group)}${c.changed?' <em>Changed</em>':""}</small></span></button>${pinBtn}</div>`}).join("");
   return `${tiles}<div class="chcards${q?" q":""}" data-cat="${CH.cat}">${cards}<div class="empty chc-none">No charts match.</div></div>`}
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-chcat]");if(!t||t.disabled)return;CH.cat=t.dataset.chcat;
   document.querySelectorAll("[data-chcat]").forEach(b=>b.setAttribute("aria-selected",b===t));const L=document.querySelector(".chcards");
@@ -4578,8 +4612,16 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .chc-t small{font:600 11.5px/1 var(--f-mono);letter-spacing:.05em;color:color-mix(in srgb,var(--cc) 75%,var(--ink));text-transform:uppercase}
 .chc-t em{font-style:normal;margin-left:6px;padding:2px 6px;border-radius:3px;background:color-mix(in srgb,var(--amber) 16%,transparent);color:var(--amber);letter-spacing:.03em}
 .chc-pin{flex:none;width:18px;height:18px;color:var(--label)}.chc-pin svg{width:100%;height:100%}
+.chc-row{display:flex;align-items:stretch;gap:6px}.chc-row>.chitem.chc{flex:1;min-width:0}
+.chcards:not(.q) .chc-row{display:none}
+.chcards:not(.q)[data-cat=apt] .chc-row[data-cat=apt],.chcards:not(.q)[data-cat=sid] .chc-row[data-cat=sid],.chcards:not(.q)[data-cat=star] .chc-row[data-cat=star],.chcards:not(.q)[data-cat=app] .chc-row[data-cat=app],.chcards:not(.q)[data-cat=ref] .chc-row[data-cat=ref]{display:flex}
+.chc-row[hidden],.chc-row:has(>.chitem.chc[hidden]){display:none!important}
+.chc-pinbtn{flex:none;align-self:stretch;display:grid;place-items:center;width:36px;min-width:36px;min-height:36px;padding:0;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--label);cursor:pointer}
+.chc-pinbtn svg{width:16px;height:16px}.chc-pinbtn[aria-pressed="true"]{color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,var(--panel));border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+.chcards.swap .chc-row{animation:chcIn .28s cubic-bezier(.2,.85,.25,1) both}
+@media (pointer:coarse){.chc-pinbtn{width:44px;min-width:44px;min-height:44px}}
 @media (max-width:560px){.chcats{gap:5px;padding:4px 12px 10px}.chcat{min-height:54px;padding:7px 7px}.chcat b{font-size:13px}.chcards{padding:2px 12px 18px}}
-@media (prefers-reduced-motion:reduce){.chcards.swap .chc{animation:none}}
+@media (prefers-reduced-motion:reduce){.chcards.swap .chc,.chcards.swap .chc-row{animation:none}}
 </style>`);
 
 /* ===== Weather in the iOS 18 style =====
@@ -6829,9 +6871,9 @@ function npWs(){if(NP.ws&&NP.ws.readyState<2)return NP.ws;if(!npBridgeOn()||Date
 function npAsk(ic,force){const w=npWs();NP.q[ic]=1;if(!w||w.readyState!==1||NP.sim===false)return false;NP.asked=NP.asked||{};if(!force&&NP.loading[ic]&&Date.now()-(NP.asked[ic]||0)<20000)return true;
   NP.asked[ic]=Date.now();NP.loading[ic]=true;try{w.send(JSON.stringify({cmd:"procs",icao:ic,id:++NP.id}))}catch(e){}return true}
 /* to the EFB server for this pilot's other devices (only data read from the simulator here) */
-function npUpload(ic){const d=NP.data[ic];if(!d||d.src!=="sim"||typeof authOn!=="function"||!authOn()||(NP.up[ic]&&Date.now()-NP.up[ic]<6*3600e3))return;NP.up[ic]=Date.now();
+function npUpload(ic){const d=NP.data[ic];if(!d||d.src!=="sim"||typeof authOn!=="function"||!authOn()||(typeof m5==="function"&&m5())||(NP.up[ic]&&Date.now()-NP.up[ic]<6*3600e3))return;NP.up[ic]=Date.now();
   fetch(authSrv()+"/api/efb/navproc",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({data:d})}).catch(()=>{NP.up[ic]=0})}
-function npFromServer(ic){if(typeof authOn!=="function"||!authOn()||NP.loading["s"+ic])return;NP.srvAt=NP.srvAt||{};if(Date.now()-(NP.srvAt[ic]||0)<60000)return;NP.srvAt[ic]=Date.now();NP.loading["s"+ic]=true;
+function npFromServer(ic){if(typeof authOn!=="function"||!authOn()||(typeof m5==="function"&&m5())||NP.loading["s"+ic])return;NP.srvAt=NP.srvAt||{};if(Date.now()-(NP.srvAt[ic]||0)<60000)return;NP.srvAt[ic]=Date.now();NP.loading["s"+ic]=true;
   fetch(authSrv()+"/api/efb/navproc?icao="+encodeURIComponent(ic)).then(r=>r.ok?r.json():null).then(d=>{NP.loading["s"+ic]=false;
     if(d&&d.icao===ic&&Array.isArray(d.dep)){const have=NP.data[ic];if(!have||(d.at||0)>(have.at||0)){npKeep(ic,Object.assign(d,{src:"server"}));npRefresh()}}else{NP.srvNo=NP.srvNo||{};NP.srvNo[ic]=1;npRefresh()}})
     .catch(()=>{NP.loading["s"+ic]=false})}
@@ -7873,7 +7915,7 @@ const DEFAULT_SRV="https://efb-api.koz8738.com";
 function authTokSrv(){if(!AUTH.tok)return "";if(!AUTH.tok.srv){AUTH.tok={...AUTH.tok,srv:authSrv()||DEFAULT_SRV};try{store.set("auth",AUTH.tok)}catch(e){}}return AUTH.tok.srv}
 const authBound=()=>authOn()&&!!authSrv()&&authTokSrv()===authSrv();
 const authB64=s=>{s=String(s).replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";return decodeURIComponent(escape(atob(s)))};
-function authParse(t){try{const p=JSON.parse(authB64(String(t).split(".")[1]));return p&&p.u&&p.exp?{t,u:p.u,n:p.n||"",r:p.r||"",c:p.c||"",exp:p.exp}:null}catch(e){return null}}
+function authParse(t){try{const p=JSON.parse(authB64(String(t).split(".")[1]));return p&&p.u&&p.exp?{t,u:p.u,n:p.n||"",r:p.r||"",c:p.c||"",exp:p.exp,...(p.src==="m5"?{src:"m5"}:{})}:null}catch(e){return null}}
 function authApply(){if(!authOn())return;authTokSrv();vam.user=AUTH.tok.u;if(!vam.url&&EFB_HOST_SERVER)vam.url=EFB_HOST_SERVER;store.set("vam",vam);
   if(AUTH.tok.c&&!String(store.get("vatsimCid","")).trim())store.set("vatsimCid",AUTH.tok.c)}
 
@@ -7912,7 +7954,8 @@ function authEnd(t,srv0){const srv=String(srv0||authSrv()||"").replace(/\/+$/,""
     const ep=sub.endpoint;await sub.unsubscribe().catch(()=>{});return ep}catch(e){return""}})();
   try{if(store.get("push",false)===true){store.set("push",false);if(typeof PUSH!=="undefined"&&PUSH)PUSH.state="off"}}catch(e){}
   return subP.then(async ep=>{if(!srv||!t)return;const h={Authorization:"Bearer "+t,"Content-Type":"application/json"};
-    if(ep)await fetch(srv+"/api/efb/push/unsub",{method:"POST",headers:h,body:JSON.stringify({endpoint:ep})}).catch(()=>{});
+    /* (a MEDIUM5 sign-in has no push on the server: nothing to take off there) */
+    if(ep&&(authParse(t)||{}).src!=="m5")await fetch(srv+"/api/efb/push/unsub",{method:"POST",headers:h,body:JSON.stringify({endpoint:ep})}).catch(()=>{});
     await fetch(srv+"/auth/logout",{method:"POST",headers:h,body:JSON.stringify(ep?{endpoint:ep}:{})}).catch(()=>{})}).catch(()=>{})}
 /* a sign-in taken: another pilot signed in here is signed out first (as Settings › Sign out does), so nothing of
    theirs (mail, bookings, the plan's sync, the passcode they set) carries over to this pilot */
@@ -7930,13 +7973,17 @@ function authAccept(p){{const L=store.get("lock",{})||{};
 
 /* the server's sign-in only rides on the requests that need it */
 const AUTH_PATHS=/^\/(api\/efb\/(mail|pilot|bookings|ovgeo|pm|pm\/online|pm\/state|push\/(sub|unsub|state|test|dnd)|crew|crew\/(checkin|checkout|alarms|ofp|sync|sync\/ofp)|kb|apps|pirep|docs|docs\/ack|aoc|aoc\/ack|hoppie|cal|gsx|wx|pfd\/ticket|nav\/(pair|pairs|unpair|want)|navproc|chartnotes|mapnotes|share|photos|photos\/del|cn\/(ifr|asp|apt)|jp\/asp|aip\/ifr|charts(?=\?icao=([Rr][JjOo]|[Zz]|[Vv][HhMm]|[Ww][SsMmBb]|[Ee][GgNnSsFfHhKk]|[Bb][Gg]))|chart-pdf(?=\?cycle=(JP|CN|HK|SG|UK|NO|MY|SE|FI|NL|DK))|chart-fixes)|auth\/(me|logout))(\?|$)/;
+/* MEDIUM5 (Jan 2027): the live map and the fleet are the pilot's own airline's, so a MEDIUM5 sign-in rides on those
+   too (a Polaris pilot's requests for them go as before, without it) */
+const AUTH_M5_PATHS=/^\/api\/efb\/(live|fleet)(\?|$)/;
+const authPathOk=p=>AUTH_PATHS.test(p)||((typeof m5==="function"&&m5())&&AUTH_M5_PATHS.test(p));
 {const _f=window.fetch.bind(window);window.fetch=function(input,init){
   const url=typeof input==="string"?input:input&&input.url,srv=authSrv();
-  if(!url||!srv||!authOn()||url.indexOf(srv+"/")!==0||!AUTH_PATHS.test(url.slice(srv.length)))return _f(input,init);
+  if(!url||!srv||!authOn()||url.indexOf(srv+"/")!==0||!authPathOk(url.slice(srv.length)))return _f(input,init);
   /* Dec 2026 (P2): never to a server other than the one that issued the sign-in */
   if(authTokSrv()!==srv)return _f(input,init);
   const o={...(init||{})},h=new Headers(o.headers||(typeof input!=="string"&&input.headers)||{}),own=h.has("Authorization");if(!own)h.set("Authorization","Bearer "+AUTH.tok.t);o.headers=h;
-  return _f(input,o).then(r=>{if(r.status===401&&!own&&!/\/auth\/logout/.test(url)){const m="Your sign-in has ended. Please sign in again with vAMSYS.";
+  return _f(input,o).then(r=>{if(r.status===401&&!own&&!/\/auth\/logout/.test(url)){const m=(typeof m5==="function"&&m5())?"Your MEDIUM5 sign-in has ended. Please sign in again with a new OneAOC code.":"Your sign-in has ended. Please sign in again with vAMSYS.";
     if(/^\/auth\/me(\?|$)/.test(url.slice(srv.length)))authLost(m);else authCheck(m)}return r})}}
 /* Dec 2026 (P1): only the server's own "not signed in" ends a sign-in. A 401 from any other request is checked with
    /auth/me first (with the same token): its 401 signs the pilot out; a 503 (the server's store had a moment), another
@@ -7945,8 +7992,8 @@ function authCheck(msg){if(!AUTH.tok||authCheck.busy)return;const srv=authTokSrv
   fetch(srv+"/auth/me",{headers:{Authorization:"Bearer "+t},cache:"no-store"})
     .then(r=>{if(r.status===401&&AUTH.tok&&AUTH.tok.t===t)authLost(msg)}).catch(()=>{}).then(()=>{authCheck.busy=0})}
 
-/* nothing personal is asked for before sign-in */
-{const _ml=mailLoad;mailLoad=function(){if(!authOn())return;return _ml.apply(this,arguments)}}
+/* nothing personal is asked for before sign-in; a MEDIUM5 pilot has no Polaris Mail (Jan 2027) */
+{const _ml=mailLoad;mailLoad=function(){if(!authOn()||(typeof m5==="function"&&m5()))return;return _ml.apply(this,arguments)}}
 
 /* the pilot's data leaves this device. Dec 2026 (P1): so does what is the pilot's own and would lock out or speak for
    the next pilot here: the passcode they set (the next one starts from their own pilot ID digits; the lock's on / off
@@ -7996,10 +8043,28 @@ function authPairGo(){const pr=AUTH.pair;if(!pr)return;
       else setTimeout(poll,2000)}).catch(()=>setTimeout(poll,3000))};
   setTimeout(poll,2500)}
 
+/* MEDIUM5 (Jan 2027): OneAOC's EFB one-time code, traded by the EFB server (POST /auth/m5/exchange) for this EFB's own
+   sign-in, as after Login with vAMSYS. The code works once, within 5 minutes; this device never keeps it, nor any
+   OneAOC key (the server keeps that, encrypted) */
+async function authM5(){const srv=authSrv(),i=$("#auM5"),code=String(i&&i.value||"").trim();
+  if(AUTH.m5busy)return;
+  if(!srv){AUTH.msg="Set the EFB server below first.";authShow();return}
+  if(!/^oaoc_e_[A-Za-z0-9_-]{43}$/.test(code)){AUTH.msg="That isn’t an EFB one-time code. In OneAOC open API 密钥 › EFB 一次性授权码 and copy the whole code (it starts with oaoc_e_).";authShow();return}
+  if(!navigator.onLine){AUTH.msg="You’re offline. Connect to the internet to sign in.";authShow();return}
+  AUTH.m5busy=true;AUTH.msg="";authShow();
+  try{const r=await fetch(srv+"/auth/m5/exchange",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code}),cache:"no-store"}),j=await r.json().catch(()=>({}));
+    const p=r.ok&&j&&j.token?authParse(j.token):null;
+    if(!p||p.src!=="m5"||!(p.exp>Date.now())){AUTH.msg=(j&&j.error)||(r.status>=500?"The EFB server didn’t answer just now. Please try again in a moment.":"That sign-in didn’t work. Please try again.");return}
+    AUTH.m5busy=false;authAccept({...p,srv})}
+  catch(e){AUTH.msg="Couldn’t reach the EFB server to finish signing in. Check the connection and try again."}
+  finally{if(AUTH.m5busy){AUTH.m5busy=false;authShow()}}}
+document.addEventListener("keydown",e=>{if(e.key==="Enter"&&e.target&&e.target.id==="auM5"){e.preventDefault();authM5()}});
+
 /* ---------- lock screen ---------- */
 /* Dec 2026 (P1): a passcode carries the pilot who set it (u); another pilot's is never asked for here */
 const lockGet=()=>{const L={on:true,h:"",len:0,after:"open",...(store.get("lock",{})||{})};if(L.h&&L.u&&!(AUTH.tok&&AUTH.tok.u===L.u)){L.h="";L.len=0}return L};
-const lockDefault=()=>String((AUTH.tok&&AUTH.tok.u)||"").replace(/\D/g,"");
+/* (a MEDIUM5 pilot ID, M5-7001: the digits after "M5-") */
+const lockDefault=()=>String((AUTH.tok&&AUTH.tok.u)||"").replace(/^M5-/i,"").replace(/\D/g,"");
 async function lockHash(code){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("pefb-lock:"+((AUTH.tok&&AUTH.tok.u)||"")+":"+code));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}
 const lockLen=()=>{const L=lockGet();return L.h?L.len:lockDefault().length};
 const lockActive=()=>{const L=lockGet();return authOn()&&L.on&&lockLen()>=4};
@@ -8037,20 +8102,31 @@ async function lockCheck(code){const L=lockGet();return L.h?(await lockHash(code
 const AU_LOGO="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB2aWV3Qm94PSIwIDAgMTUwOTIuNDg0IDM5MDUuNDYiPjxkZWZzPjxzdHlsZT4KICAgICAgLmNscy0xe2ZpbGw6I2ZmZmZmZn0KICAgIDwvc3R5bGU+PC9kZWZzPjxnIGlkPSJBc3NldF8zMSIgZGF0YS1uYW1lPSJBc3NldCAzMSI+PHBhdGggZD0iTTE4MzMuMDM2IDM3MS4xNjUgTDE5MDQuNDggMCBMMTk3OC42MTEgMzcxLjA3NSBMMTk3OC42MTEgMzcxLjA3NSBDMjI5MC4yMzEgMzg1LjAzNSAyNTc4LjMyIDQ4OS40MDkgMjgxNy4yNzcgNjU4LjU5NSBMMjg5Ny41MjYgNTk1Ljg4MyBMMjk2NS4yNjggNTQ0Ljk2IEMyOTY1LjgzMyA1NDQuNTM1IDI5NjYuNTE2IDU0NC4yOTMgMjk2Ny4yMjMgNTQ0LjI2OSBMMjk3Mi4wNjIgNTQ0LjA5OSBDMjk3NC40MjEgNTQ0LjAyNiAyOTc2LjE1OSA1NDYuMjg4IDI5NzUuNDc3IDU0OC41NSBMMjk3NC4wODMgNTUzLjE3MyBDMjk3My44NzkgNTUzLjg1IDI5NzMuNDcyIDU1NC40NDggMjk3Mi45MTYgNTU0Ljg4NyBMMjkwNi41MDUgNjA3LjMyNSBMMjgzMS40MDEgNjY4LjcxMiBDMzIxMC4xMzcgOTQzLjE1NyAzNDYyLjEwOCAxMzgxLjgxNSAzNDgyLjgzIDE4ODAuMjAyIEwzODAyLjk4OSAxOTQ2LjY1NiBMMzQ4Mi45MzUgMjAxMC45NTggQzM0NTAuMjc2IDI4MjguMjY4IDI3OTUuNzQ0IDM0ODUuNTY3IDE5NzkuNTcyIDM1MjIuNjIxIEwxOTc5LjU3MiAzNTIyLjYyMSBMMTkwNS40NjkgMzkwNS40NiBMMTkwNS40NjkgMzkwNS4yODQgTDE5MDUuNDM3IDM5MDUuNDYgTDE4MjkuOTA3IDM1MjIuNDI3IEMxNTMzLjQ4MiAzNTA4LjE5NyAxMjU4LjUxIDM0MTIuMTQ1IDEwMjcuMDg0IDMyNTYuMzY0IEwxMDIzLjY5IDMyNTcuMjI2IEw5NjUuMzY3IDMyNzAuMTM0IEw5MTEuOTgxIDMyNzkuOTk0IEw4NjUuMDkxIDMyODYuNzc4IEw4MjMuNDk5IDMyOTAuODYxIEw3ODYuMDA5IDMyOTIuNjI0IEM3ODUuOTQyIDMyOTIuNjI3IDc4NS44NzQgMzI5Mi42MjggNzg1LjgwNyAzMjkyLjYyNyBMNzUzLjcxMyAzMjkyLjI1NCBDNzUzLjYzNSAzMjkyLjI1MyA3NTMuNTU2IDMyOTIuMjUgNzUzLjQ3OCAzMjkyLjI0MyBMNzI0Ljg1NSAzMjg5Ljk1MyBDNzI0Ljc2OCAzMjg5Ljk0NiA3MjQuNjggMzI4OS45MzYgNzI0LjU5MyAzMjg5LjkyMiBMNjk5LjA0OSAzMjg1Ljg5NiBDNjk4Ljk0OSAzMjg1Ljg4MSA2OTguODUgMzI4NS44NiA2OTguNzUyIDMyODUuODM2IEw2NzYuNDc5IDMyODAuMjkyIEM2NzYuMzYzIDMyODAuMjYzIDY3Ni4yNDggMzI4MC4yMjggNjc2LjEzNiAzMjgwLjE4NyBMNjU2LjU0OCAzMjczLjA4NiBDNjU2LjQyMyAzMjczLjA0MSA2NTYuMzAxIDMyNzIuOTg5IDY1Ni4xODMgMzI3Mi45MyBMNjM4LjkzMyAzMjY0LjMyMiBDNjM4LjgwNCAzMjY0LjI1OCA2MzguNjc5IDMyNjQuMTg1IDYzOC41NTkgMzI2NC4xMDUgTDYyMy40NDIgMzI1NC4wMjIgQzYyMy4zMDcgMzI1My45MzIgNjIzLjE3OSAzMjUzLjgzMyA2MjMuMDU5IDMyNTMuNzI1IEw2MTAuMzIgMzI0Mi4zNTkgQzYxMC4xOTEgMzI0Mi4yNDMgNjEwLjA3IDMyNDIuMTE4IDYwOS45NiAzMjQxLjk4NSBMNTk5LjI0NiAzMjI5LjA1IEM1OTkuMTM1IDMyMjguOTE1IDU5OS4wMzMgMzIyOC43NzIgNTk4Ljk0MyAzMjI4LjYyMiBMNTkwLjI2NiAzMjE0LjEzNyBDNTkwLjE3OCAzMjEzLjk5MSA1OTAuMTAxIDMyMTMuODM4IDU5MC4wMzYgMzIxMy42OCBMNTgzLjQ0MiAzMTk3LjcwMiBDNTgzLjM4NSAzMTk3LjU2NSA1ODMuMzM3IDMxOTcuNDIzIDU4My4yOTkgMzE5Ny4yOCBMNTc3LjI1NCAzMTc0Ljc2NiBDNTc3LjIyNSAzMTc0LjY1OCA1NzcuMjAxIDMxNzQuNTQ4IDU3Ny4xODMgMzE3NC40MzggTDU3My4yNiAzMTUwLjg5MSBDNTczLjI0MiAzMTUwLjc4NiA1NzMuMjI5IDMxNTAuNjc5IDU3My4yMjIgMzE1MC41NzMgTDU3MS40MTUgMzEyNS42MzggQzU3MS40MDggMzEyNS41MzggNTcxLjQwNSAzMTI1LjQzNyA1NzEuNDA2IDMxMjUuMzM2IEw1NzEuODA2IDMwOTguODk5IEM1NzEuODA4IDMwOTguODA4IDU3MS44MTMgMzA5OC43MTYgNTcxLjgyMSAzMDk4LjYyNSBMNTc0LjU0MiAzMDcwLjAwOCBDNTc0LjU1IDMwNjkuOTI3IDU3NC41NiAzMDY5Ljg0NiA1NzQuNTc0IDMwNjkuNzY2IEw1NzkuNjU0IDMwMzkuMzY3IEM1NzkuNjY2IDMwMzkuMjkyIDU3OS42ODEgMzAzOS4yMTggNTc5LjY5OCAzMDM5LjE0NCBMNTg3LjMwNCAzMDA2Ljg1NiBDNTg3LjMyIDMwMDYuNzg3IDU4Ny4zMzkgMzAwNi43MiA1ODcuMzU5IDMwMDYuNjUzIEw1OTcuNzUyIDI5NzIuMSBDNTk3Ljc2OSAyOTcyLjA0MSA1OTcuNzg5IDI5NzEuOTgyIDU5Ny44MSAyOTcxLjkyNCBMNjExLjM5NSAyOTM0LjE5NSBMNjI4LjA1NiAyODk0LjEzNyBMNjM0Ljc3MSAyODc5LjgzOCBDNDUzLjg4NyAyNjMzLjYzIDM0Mi43NjUgMjMzMi45ODQgMzMwLjU0MSAyMDA3LjAzOSBMMCAxOTM5LjUxMiBMMzMxLjAzMiAxODc0Ljc4NSBDMzY3LjYxMSAxMDYxLjUyOCAxMDIwLjAwMiA0MDguNTk4IDE4MzMuMDM2IDM3MS4xNjUgWiBNMTkwNC41MjggMTE5LjAzOSBMMTkwNC42MjIgMzY5LjQ3MiBMMTkwNC42NDEgNDE5LjEyMiBMMTkwNC42OCA1MjMuMjI2IEwxOTA0LjY5MiA1NTQuMjU3IEwxOTA1LjAyNiAxNDM2LjYxOSBMMTkwNS4wNDEgMTQ3Ni43NDkgTDE5MDUuMTA5IDE2NTYuOTYzIEwxOTA1LjIxNiAxOTQxLjQzOSBMMTkwNS4yMTcgMTk0My4zNDIgTDE5MDMuNzkyIDE5NDQuNzQ4IEwxOTAyLjg3IDE5NDUuNjU2IEwxOTAyLjg2OSAxOTQ1LjY1NyBMMTkwMi4zMzkgMTk0NS4xMjkgTDE5MDIuODY3IDE5NDUuNjU5IEwxOTAxLjkyNSAxOTQ2LjU4OCBMMTg4MS42NjUgMTk2Ni41NjggTDE3NzMuNDI4IDIwNzMuMzA5IEwxNzczLjQyNyAyMDczLjMxIEwxNzM4LjAyOSAyMTA4LjcxNSBMMTcyNy4yNDQgMjExOS41MDEgTDE2MDEuNzQyIDIyNDUuMDI4IEwxNjA2LjI0IDIyNjcuODM5IEwxNjM1LjEyNyAyNDE0LjMzNSBMMTc0NS4yMTkgMjk3Mi42NDQgTDE3NTEuMzI1IDMwMDMuNjEgTDE4MTUuNDExIDMzMjguNjA5IEwxODIxLjYxOCAzMzYwLjA4NyBMMTg0My45NTIgMzQ3My4zNDkgTDE4NTMuODIgMzUyMy4zOTYgTDE5MDUuNDU3IDM3ODUuMjYgTDE5MDUuNDU3IDM3NzcuNDYgTDE5MDUuNDMyIDM1MjQuMjY5IEwxOTA1LjQyNyAzNDc0LjYxOCBMMTkwNS40MTYgMzM2Mi42MTEgTDE5MDUuNDEyIDMzMzEuNTggTDE5MDUuMzc0IDI5MzguMDMyIEwxOTA1LjM3IDI5MDUuOTk2IEwxOTA1LjMxMyAyMzI3LjkxNyBMMTkwNS4zMTEgMjMwNC4xNzkgTDE5MDUuMzA0IDIyMzcuOTgzIEwxOTA1LjMwMyAyMjIwLjAxOSBMMTkwNS4yNzkgMTk3Ni40NjkgTDE5MDUuMjc2IDE5NDguMDc2IEwxOTA1LjI3NiAxOTQ4LjA1OCBMMjA3OC4xNjkgMjEyMC41MSBMMTkwNS4yNzYgMTk0OC4wNTYgTDE5MDUuMjc1IDE5NDQuNzQ2IEwxOTA1LjI3NSAxOTQzLjQgTDE5MDYuNjA3IDE5NDQuNzQ0IEwyMjAzLjQyMiAyMjQ0LjI4NSBMMjIwMy41NTggMjI0NC4yNTggTDIzNzAuNDI1IDIyMTAuNzMzIEwzMjkzLjI1MyAyMDI1LjMyOCBMMzMyNC42ODUgMjAxOS4wMTMgTDM0MzMuNzUzIDE5OTcuMSBMMzQ4My43MTEgMTk4Ny4wNjMgTDM2ODQuNTg3IDE5NDYuNzA1IEwzNjgzLjI5NSAxOTQ2LjQ0NyBMMzQ4NC4yMTMgMTk0Ni4wOTkgTDM0MzQuNTYzIDE5NDYuMDEyIEwzMzI2LjY4NiAxOTQ1LjgyMyBMMzI5NS42NTUgMTk0NS43NjkgTDIxOTYuMDAzIDE5NDMuODQ3IEwyMTc4LjA0OCAxOTQzLjgxNiBMMTkwNi4xMDggMTk0My4zNDEgTDIxNzguNTk3IDE5NDIuOTkzIEwyMTk2LjU4OCAxOTQyLjk3IEwyMjkyLjYwNCAxOTQyLjg0NyBMMjE5Ni41ODggMTk0Mi45NjkgTDIxNzguNTk3IDE5NDIuOTkyIEwxOTA1LjI3NSAxOTQzLjMzOSBMMTkyOC41MTkgMTkyMC4wMzggTDIxOTguNDcxIDE2NDkuNDE4IEwyMjA4LjI4OSAxNjM5LjU3NyBMMjIwOC4wNDkgMTYzOC4zNzggTDIyMDUuODA2IDE2MjcuMTUxIEwyMTc1LjIyMSAxNDc0LjA1MiBMMjEzMy45NDIgMTI2Ny40MTggTDIxMjcuOTA2IDEyMzcuMjA3IEwxOTkxLjk4MyA1NTYuODEzIEwxOTg1LjcwMSA1MjUuMzY5IEwxOTY0LjY5MSA0MjAuMTk3IEwxOTU0LjY5OSAzNzAuMTgzIFogTTE5MDUuMjE3IDE5NDMuMzQyIEwxOTA0LjI2NyAxOTQyLjM4OSBMMTkwMS45MzkgMTk0MC4wNTYgTDE2NjYuMzQ5IDE3MDMuOTEgTDE2NDIuOTUxIDE2ODAuNDU3IEwxNjEwLjgyOSAxNjQ4LjI1OSBMMTYwNy4zMzcgMTY0OC45NDIgTDE0MzcuNjI4IDE2ODIuMTI1IEw1MjAuNjg0IDE4NjEuNDE2IEw0ODkuMjY3IDE4NjcuNTU5IEwzODAuMTQ0IDE4ODguODk2IEwzMzAuMTM2IDE4OTguNjc0IEwxMjAuMDQ3IDE5MzkuNzUzIEwzMjkuNDI4IDE5NDAuMTc0IEwzMjkuNDI4IDE5NDAuMTc0IEwzNzkuMDc5IDE5NDAuMjc0IEwzNzkuMDc5IDE5NDAuMjc0IEw0ODcuMzAzIDE5NDAuNDkxIEw0ODcuMzAzIDE5NDAuNDkxIEw1MTguMzM0IDE5NDAuNTU0IEw1MTguMzM0IDE5NDAuNTU0IEwxMzc2LjAwMyAxOTQyLjI3OCBMMTQyNy4zNTUgMTk0Mi4zODEgTDE1MTguMzc4IDE5NDIuNTY0IEwxNjA5Ljc1MSAxOTQyLjc0OCBMMTkwMC41NDcgMTk0My4zMzIgTDE5MDEuOTM1IDE5NDMuMzM1IEwxOTAzLjMxOSAxOTQzLjMzOCBaIE0xOTg4LjYzOSA0MjEuMjc0IEwyMDA5LjczNyA1MjYuODg0IEMyMjYwLjY4OCA1NDQuODMxIDI0OTMuNTkyIDYyOC4wMDQgMjY5MS41ODggNzU5LjU0MSBDMjY5Ny4wNzUgNzYzLjE4NiAyNzAyLjUzNiA3NjYuODY5IDI3MDcuOTY5IDc3MC41ODggQzMwNTYuODYgMTAwOS40MjEgMzI5My43MTcgMTM5OS45NDYgMzMyMy41MDkgMTg0Ny4xMzIgTDM0MzIuNjUyIDE4NjkuNzg2IEMzNDA4LjY5IDEzODcuNTg5IDMxNjEuMTY0IDk2NC4yNCAyNzkxLjU4OSA3MDEuMjUzIEMyNzg2LjU2NSA2OTcuNjc3IDI3ODEuNTE4IDY5NC4xMzIgMjc3Ni40NDkgNjkwLjYxNiBDMjU1MC41OTcgNTMzLjk3NiAyMjgwLjQ3NCA0MzYuNjc2IDE5ODguNjM5IDQyMS4yNzQgWiBNMTgyMy4zNzQgNDIxLjM2MSBDMTA0NS41MzYgNDYzLjIyNyA0MjIuMzIgMTA4Ni45MjkgMzgxLjIyMiAxODY0Ljk3MSBMNDkwLjcyNCAxODQzLjU2IEM1MzkuMzQ5IDExNDAuMTk4IDExMDAuMjk5IDU3Ny44MjYgMTgwMy4wNDUgNTI2Ljk3MSBaIE0yMDE2LjA0OCA1NTguNDc0IEwyMTQ4LjA3MiAxMjE5LjM0NiBMMjE1OC42ODkgMTIwOS45NDIgTDIzMTUuOTE5IDEwNzMuNTg1IEwyNDc3LjE0OSA5MzYuNjg0IEwyNjM1LjQyIDgwNS4xNjEgTDI2NjYuMzI2IDc4MC4wNTggQzI0NzYuNjg0IDY1NS45NzIgMjI1NC44MzggNTc3LjAyNCAyMDE2LjA0OCA1NTguNDc0IFogTTE3OTYuOTY3IDU1OC41NSBDMTExNi4yNjggNjExLjkwNyA1NzMuNDc1IDExNTYuMDg1IDUyMi4yODIgMTgzNy4zODkgTDE0MjMuNzUxIDE2NjEuMTI0IEwxMDM4LjAzMiAxMDc3LjM0MiBMMTYyMS41MjkgMTQ2OS45NzYgWiBNMjY4My4xMDEgNzkxLjIwOSBMMjY0Ny45OTkgODIwLjMxNSBMMjQ5MS4yNDQgOTUzLjI5MiBMMjMzMS41OTQgMTA5MS42NjYgTDIxNzUuOTUzIDEyMjkuNDM5IEwyMTU0LjA0NSAxMjQ5LjI0NCBMMjE5Ni4xMjcgMTQ1OS44OTYgTDI3ODQuNTYzIDEwNjEuNDI2IEwyMzg5Ljc3OSAxNjUzLjMyMSBMMzI5MS45NDQgMTg0MC41OCBDMzI2MC4xMTggMTQwMy42NTEgMzAyNi4xMzIgMTAyMi44MjIgMjY4My4xMDEgNzkxLjIwOSBaIE02MTYyLjY4NyAxOTM3Ljk0NyBDNjE2Mi42ODcgMTQ3Mi41NzcgNjQ0MC44NTIgOTI1LjIxOCA3MTEwLjg2MyA5MjUuMjE4IEM3NzY3LjA4IDkyNS4yMTggODAyNy45NTIgMTUzNS4yODggODAyNy45NTIgMTkzNy45NDcgQzgwMjcuOTUyIDI0ODkuMDcyIDc2NzkuNzc3IDI5NjEuNDY1IDcxMTAuODYzIDI5NjEuNDY1IEM2NDY3LjA3NyAyOTYxLjQ2NSA2MTYyLjY4NyAyNDc2LjUwNiA2MTYyLjY4NyAxOTM3Ljk0NyBaIE0xMzg0MC40MTcgMTQxOC45NTQgQzEzODQwLjQxNyAxMTM1LjA3MiAxNDA4OS41MiA5MjUuNTkxIDE0NDU3LjczMyA5MjUuNTkxIEMxNDgyNS45NDcgOTI1LjU5MSAxNDk4OS43MzkgMTA5Ny41MDYgMTQ5ODkuNzM5IDEwOTcuNTA2IEwxNDk4OS43MzkgMTM0MC45MjggTDE0OTU2Ljc5NSAxMzQwLjkyOCBDMTQ4NzguOTQgMTE3MS42NTcgMTQ2ODEuMjQ4IDEwMjkuNzI1IDE0NDU3LjczMyAxMDI5LjcyNSBDMTQyMzQuMjE5IDEwMjkuNzI1IDE0MDczLjcwMiAxMTU4LjQ0NiAxNDA3My43MDIgMTM2Ny44MzYgQzE0MDczLjcwMiAxNTc3LjIyNyAxNDIwOS4zOTIgMTY1Ny4wMSAxNDU1MS45NTEgMTc5Ny4xNDggQzE0ODk0LjUxMSAxOTM3LjI4NiAxNTA5Mi40ODQgMjA2MC41MzEgMTUwOTIuNDg0IDI0MjIuMjA5IEMxNTA5Mi40ODQgMjc4My44ODYgMTQ3NjEuMjc5IDI5NTguMjkzIDE0NDEzLjU1MSAyOTU4LjI5MyBDMTQwNjUuODI0IDI5NTguMjkzIDEzODE5LjEwOSAyNzY0LjY2OCAxMzgxOS4xMDkgMjc2NC42NjggTDEzODE5LjEwOSAyNTIyLjI2OSBMMTM4NDAuNDE3IDI1MjIuMjY5IEMxMzk0MS4wNTMgMjY3NC40NTEgMTQxMDcuODczIDI4NDguNzIzIDE0NDEzLjU1MSAyODQ4LjcyMyBDMTQ3MTkuMjMgMjg0OC43MjMgMTQ4NDYuNzc4IDI2NzIuMDk3IDE0ODQ2Ljc3OCAyNDg1LjQ1MSBDMTQ4NDYuNzc4IDIyOTguODA1IDE0NzgzLjk1MiAyMTg0LjkyOSAxNDM1NS44NyAyMDE2LjYzNCBDMTM5NDQuNjg2IDE4NTQuOTgzIDEzODQwLjQxNyAxNzAyLjgzNSAxMzg0MC40MTcgMTQxOC45NTQgWiBNMTAzMTEuNDY5IDExMjguNjk5IEwxMDM4Mi4zOTkgOTQwLjAxIEwxMDUwMy41MjcgOTQwLjAxIEwxMTEwNC4yMjIgMjU3Ni44MjMgTDExMTA0LjIyNCAyNTc2LjgyOSBDMTEyMDUuMDY5IDI4NTAuNzkgMTEzMzAuMDU4IDI5MTQuMTkyIDExMzMwLjA1OCAyOTE0LjE5MiBMMTEyMjguMDMzIDI5MTQuMTkyIEwxMTE1OS44ODkgMjkxNC4xOTIgTDEwOTY2LjcyOCAyOTE0LjE5MiBMMTA3MzQuOTIgMjI4Mi41NDYgTDk5OTguODUxIDIyODIuNTQ2IEw5ODI4LjMzNiAyNzM2LjE1MiBDOTgyOC4yMzggMjczNi40MTQgOTgyOC4xNCAyNzM2LjY3NiA5ODI4LjA0IDI3MzYuOTM3IEw5ODI4LjA0IDI3MzYuOTM5IEw5ODI2Ljc3NiAyNzQwLjMwMSBDOTc5NS42MDkgMjgyNC4xNzIgOTc4OC44OTYgMjkxNC4xOTIgOTc4OC44OTYgMjkxNC4xOTIgTDk3NjEuNDA4IDI5MTQuMTkyIEw5NjQwLjI4IDI5MTQuMTkyIEw5NjIwLjU5MSAyOTE0LjE5MiBDOTYzNS4zOTkgMjkwNy4zNyA5Njg3LjMwOSAyNzgzLjE2OCA5NzI5LjYwNyAyNjc2LjU2NiBaIE00NTU1Ljc4NCA5OTMuMzkzIEw0NTU1Ljc4NCA5NjEuNTg4IEw0NjgzLjAyIDk2MS41ODggTDQ5MzQuMDI3IDk2MS41ODggTDUzNDYuNDA4IDk2MS41ODggQzU1ODIuNTkxIDk2MS41ODggNTk5NS4xMTEgMTA2MC4zOSA1OTk1LjExMSAxNTI1LjU5NyBDNTk5NS4xMTEgMTk5MC44MDUgNTU0MS43MjIgMjA4NC4zNDIgNTM3Ni4zMDEgMjA4NC4zNDIgTDQ5MzQuMDI3IDIwODQuMzQyIEw0OTM0LjAyNyAyOTE0LjE5MiBMNDY4My4wMiAyOTE0LjE5MiBMNDY4My4wMiAxMjMyLjI1NyBMNDY4My4wMiAxMjEwLjAzOCBDNDY4MS4zNTEgMTE1NC40NDggNDY2Ni4xOTUgMTAxMi40MyA0NTU1Ljc4NCA5OTMuMzkzIFogTTgxNzAuODg1IDk5Mi4yMTcgTDgxNzAuODg1IDk2MS42NDUgTDgyOTcuNjUxIDk2MS42NDUgTDg1NDMuNDk0IDk2MS42NDUgTDg1NDguNjU5IDk2MS42NDUgTDg1NDguNjU5IDI4MDIuMDA0IEw5MDU1LjQzMSAyODAyLjAwNCBMOTE0OC41MyAyODAyLjAwNCBDOTE4MC40MjkgMjgwMS4yMDUgOTIxNC4zOTIgMjc5OS4zNjQgOTIzOS41NzYgMjc5NS40NjUgQzkzMDMuNDI5IDI3ODUuNTc4IDk0MTAuOTUgMjc1Ny45NzYgOTQ0OS4yNjIgMjcyMC40ODggTDk0NjguNjI0IDI3MjAuNDg4IEw5NDIzLjA2NSAyOTE0LjI0OSBMODU0OC42NTkgMjkxNC4yNDkgTDgyOTcuNjUxIDI5MTQuMjQ5IEw4Mjk3LjY1MSAyODAyLjAwNCBMODI5Ny42NTEgMTIzOS41MjYgQzgyOTcuNjUxIDEyMzkuNTE3IDgyOTcuNjUxIDEyMzkuNTA4IDgyOTcuNjUxIDEyMzkuNDk4IEM4Mjk3LjY1MSAxMTAzLjczMyA4Mjc5LjQzIDEwNjguOTQ4IDgyNDguOTQ1IDEwMzUuNTggQzgyMTguNDYgMTAwMi4yMTEgODE3MC44ODUgOTkyLjIxNyA4MTcwLjg4NSA5OTIuMjE3IFogTTExNDY1LjM1NiA5OTIuNzI0IEwxMTQ2NS4zNTYgOTYzLjQ4IEwxMTU5NS4wODcgOTYzLjQ4IEwxMTYwMi4xOTUgOTYzLjQ4IEwxMTY5Mi4yMDkgOTYzLjQ4IEwxMTczMy4yNDggOTYzLjQ4IEwxMTg0Ni4wOTQgOTYzLjQ4IEwxMTkzNC4wNzkgOTYzLjQ4IEwxMjI0Ny45MTcgOTYzLjQ4IEMxMjM1NC4xMTMgOTYzLjQ4IDEyODUzLjQwNyA5ODIuMjQyIDEyODUzLjQwNyAxNDkxLjA5OCBDMTI4NTMuNDA3IDE3NzEuOTAzIDEyNjMwLjI0OSAxOTY1LjM3NiAxMjM3OC45MyAxOTkxLjY0NCBDMTI0MjUuOTk1IDIwMTUuMzIzIDEyNTA5LjQwNSAyMDQ5LjU0OCAxMjYyNS44MzQgMjMwMi4xMDkgQzEyNzQyLjI2NCAyNTU0LjY2OSAxMjc2My4wODEgMjU5NS4zNCAxMjc2My4wODEgMjU5NS4zNCBMMTI3NjMuMDgxIDI1OTUuMzQyIEMxMjg4NS40MTYgMjg1NC4xOTMgMTMwMjYuNTI1IDI5MTUuOTY5IDEzMDI2LjUyNSAyOTE1Ljk2OSBMMTI4MTYuMDYyIDI5MTUuOTY5IEwxMjc1Ny45NDIgMjkxNi4wMDYgQzEyNjg0Ljk1NCAyOTE2LjA1NCAxMjYzMS40NDkgMjg5Ny44NDkgMTI1NTYuMzYzIDI3NDEgQzEyNDgxLjI3OCAyNTg0LjE1MiAxMjMyOS42MTYgMjI1Ni41NDYgMTIzMjkuNjE2IDIyNTYuNTQ2IEMxMjI1Ny4xODYgMjEwMi4yNTMgMTIxOTQuMzUyIDIwMTkuOTM5IDEyMDk3Ljc1NCAyMDE5LjkzOSBMMTE4NDYuMDk0IDIwMTkuOTM5IEwxMTg0Ni4wOTQgMjkxNi4wODQgTDExNTk1LjA4NyAyOTE2LjA4NCBMMTE1OTUuMDg3IDEyMzQuMjAzIEMxMTU5NS4wODcgMTAyNy40OTkgMTE1MDYuMDAzIDEwMDQuMjg5IDExNDY1LjM1NiA5OTIuNzI0IFogTTEzMTIwLjU4NiA5OTIuNzI0IEwxMzEyMC41ODYgOTYzLjQ4IEwxMzI0My4zMjUgOTYzLjQ4IEwxMzI1Ny40MjUgOTYzLjQ4IEwxMzM4OC40NzkgOTYzLjQ4IEwxMzQ5NC4zMzIgOTYzLjQ4IEwxMzQ5NC4zMzIgMjkxNi4wODQgTDEzMjQzLjMyNSAyOTE2LjA4NCBMMTMyNDMuMzI1IDEyMjAuMTkgQzEzMjQzLjMyNSAxMDA3Ljc2OCAxMzE1Mi44NzUgMTAwMi45NzkgMTMxMjAuNTg2IDk5Mi43MjQgWiBNNjQ0OC42OTQgMTkzMy43MzEgQzY0NDguNjk0IDIzMjAuMjg1IDY1OTQuODA3IDI4NTMuOTY4IDcxMTAuODYzIDI4NTMuOTY4IEM3NjEwLjQ2IDI4NTMuOTY4IDc3MzguODM2IDIyODEuNDEzIDc3MzguODM2IDE5MzkuMTgzIEM3NzM4LjgzNiAxNjUxLjk1NSA3NjI2LjQ4NSAxMDM4LjczMiA3MDk1LjMxOSAxMDMyLjk3NSBDNjU2OS45NjcgMTAyNy4yODEgNjQ0OC42OTQgMTYxOC44OTYgNjQ0OC42OTQgMTkzMy43MzEgWiBNNDkzNC4wMjcgMTA3My40MzUgTDQ5MzQuMDI3IDE5NzUuODA4IEw1MzE0LjkwMiAxOTc1LjgwOCBDNTUzNC40MjcgMTk3NS44MDggNTcyNi45NzYgMTgyNS44NjcgNTcyNi45NzYgMTUyNS41OTcgQzU3MjYuOTc2IDEyMjUuMzI4IDU1MzcuNjc3IDEwNzMuNDM1IDUzMjguODczIDEwNzMuNDM1IFogTTExODQ2LjA5NCAxMDc2LjY4NiBMMTE4NDYuMDk0IDE5MDYuNzMyIEwxMjE4MC45NDcgMTkwNi43MzIgQzEyMjg2Ljc3MiAxOTA2LjczMiAxMjU5Mi44NTggMTg0Mi42MjcgMTI1OTIuODU4IDE0OTguMzk4IEMxMjU5Mi44NTggMTI1Ny42NjUgMTI0NjcuNjE1IDEwNzYuNjg2IDEyMjA0Ljk2NyAxMDc2LjY4NiBMMTIwMjUuNDY4IDEwNzYuNjg2IEwxMjAyMC43MDkgMTA3Ni42ODYgWiBNMjczMC40OTkgMTExNS41MzMgTDIyMjcuODI4IDE2MTguNTg0IEwyMjI4LjA2MiAxNjE5Ljc1NCBMMjM3My45ODkgMTY1MC4wNDQgWiBNMTA5Mi40NjYgMTEzMS45OTYgTDE1ODcuNTY4IDE2MjkuMDkzIEwxNTkxLjAzMiAxNjI4LjQxNSBMMTYxOC40NTggMTQ4NS45MzQgWiBNMTAzNzEuMzA1IDEyOTEuNzQ2IEwxMDA0MS42MTkgMjE2OC43NzUgTDEwNjkzLjE2NyAyMTY4Ljc3NSBaIE0zODAuNjU4IDIwMTcuMjc3IEMzOTQuMzQ4IDIzMTkuMDYxIDQ5NS41OTEgMjU5OC4wMjggNjU5LjU4OCAyODI5LjM3OSBDNjY5LjIwMiAyODQyLjk0MiA2NzkuMDMyIDI4NTYuMzQyIDY4OS4wNzMgMjg2OS41NzMgQzc4OS44NTEgMzAwMi4zNjkgOTExLjg1NCAzMTE4LjE3NSAxMDUwLjAyNyAzMjExLjkzOCBMMTA4MS42NDYgMzIwNC4xOTkgTDExNTMuNTA1IDMxODQuNDkyIEwxMTk1LjY0MyAzMTcxLjgxIEMxMDE5LjAxNiAzMDY5LjM0OCA4NjYuNTEyIDI5MjkuODk5IDc0OC43MzEgMjc2NC4wNjMgQzczOS4wNTQgMjc1MC40MzcgNzI5LjYxMSAyNzM2LjYzNCA3MjAuNDA5IDI3MjIuNjU5IEM1ODkuNjk5IDI1MjQuMTUgNTA3LjQ2MyAyMjkwLjg5MSA0OTAuNTUgMjAzOS43MjggWiBNMzQzMi43OTUgMjAyMS4wMzEgTDMzMjMuMjEzIDIwNDMuMDQ3IEMzMjc0LjIzOCAyNzQ1Ljk0IDI3MTMuNjA5IDMzMDcuODUzIDIwMTEuMjczIDMzNTguODQxIEwxOTg5LjI4NiAzNDcyLjQzMSBDMjc3MC4xNTMgMzQzMC44OTMgMzM5NS40MTkgMjgwMi45OTUgMzQzMi43OTUgMjAyMS4wMzEgWiBNNTIyLjExMyAyMDQ2LjE3NiBDNTM5LjU2NCAyMjgzLjU4IDYxNi42OTkgMjUwNC4zOTcgNzM4LjU3NCAyNjkzLjY4MSBMNzcwLjc4MyAyNjQ0Ljg0IEw4MTMuNTI4IDI1ODQuNTYzIEw4NjIuNDI1IDI1MTkuMjY1IEw5MTYuOTkyIDI0NDkuNzg4IEw5NzcuNTgxIDIzNzYuMDI2IEwxMDQ1LjMzMyAyMjk2Ljc1MyBMMTExOS4yODYgMjIxMy40MTQgTDExNTQuMjQ5IDIxNzUuMzE2IFogTTMyOTEuNjM3IDIwNDkuMzkxIEwyMzg0LjE4OCAyMjMxLjcwNiBMMjYxNC41OTcgMjU4Mi44MiBMMjc4MS42NTkgMjUwNC4wMzcgTDI5MTIuMzM3IDI0NDAuNjMzIEMyOTEyLjkwNSAyNDQwLjM1OCAyOTEzLjUzNyAyNDQwLjI0MyAyOTE0LjE2NiAyNDQwLjMwMiBMMjkxNS42NTIgMjQ0MC40NCBDMjkxOC4xNzggMjQ0MC42NzYgMjkxOS41OTcgMjQ0My40NjIgMjkxOC4zMDIgMjQ0NS42NDQgTDI5MTcuNTQgMjQ0Ni45MjcgQzI5MTcuMjE4IDI0NDcuNDcgMjkxNi43NTMgMjQ0Ny45MTQgMjkxNi4xOTcgMjQ0OC4yMTEgTDI3ODcuOTk5IDI1MTYuNjU3IEwyNjI2LjMyNCAyNjAwLjY4OSBMMjc2Mi42ODcgMjgwOC40OSBMMjUyNS42MjkgMjY1MC43NSBMMjQyOC43MjEgMjY5Ny45OTEgTDIyNTIuNzQyIDI3ODEuMzc3IEwyMTEwLjM3MyAyODQ2Ljg1OCBMMjAxNy4zODYgMzMyNy4yNTcgQzI2OTcuNiAzMjczLjc2IDMyNDAuMDIyIDI3MzAuMTMzIDMyOTEuNjM3IDIwNDkuMzkxIFogTTExOTkuODkyIDIxODQuNjQxIEwxMTQ5LjYzOSAyMjQwLjUyOCBMMTA3Ny4wMTUgMjMyNC4wNjQgTDEwMTAuNTg5IDI0MDMuNDAxIEw5NTEuMzE2IDI0NzcuMDc0IEw4OTguMDYzIDI1NDYuMzE0IEw4NTAuNDg1IDI2MTEuMjE0IEw4MDkuMDU3IDI2NzAuOTA4IEw3NzEuNTgxIDI3MjcuNDc0IEw3NjYuNTc1IDI3MzUuNDg4IEM4ODguMzQ2IDI5MTAuMzc1IDEwNDkuMzE2IDMwNTUuOTI4IDEyMzYuNzU1IDMxNTkuNDE5IEwxMzI1LjA5NyAzMTMwLjY3MyBMMTQyNC4zODQgMzA5Ni4xOTUgTDE1MzIuOTM4IDMwNTYuMjcyIEwxNjUwLjA5NyAzMDExLjAyMSBMMTcyMy4yNDUgMjk4MS41MDkgTDE2MTQuMTk1IDI0MjguNDc5IEwxMDEwLjU1MyAyODM2LjMzNCBMMTAxMC42MzMgMjgzNi4yNTQgTDEwMTAuNTM4IDI4MzYuMzE5IEwxNDE3LjcwMyAyMjI5LjEzOCBaIE0xNDMzLjUzOSAyMjMyLjM3MyBMMTA2NS4xNiAyNzgxLjcxNSBMMTA2OC43MDUgMjc3OC4xNzEgTDE1ODEuOTI4IDIyNjQuODQ2IEwxNTgxLjUyMiAyMjYyLjc4NiBMMTU4MS40ODUgMjI2Mi41OTcgWiBNMjIyMi42ODggMjI2Ni41OTkgTDIxOTQuNDYxIDI0MTIuNDI3IEwyNTE4LjUwMiAyNjI4LjA0NSBMMjU0MS4yMDkgMjY0My4xNTQgTDI3MDguODY5IDI3NTQuNzE2IEwyNzA4LjM5OSAyNzU0LjAxMSBMMjU3OS4zODQgMjYyNC41NDUgTDI1NjIuMTQxIDI2MDcuMjQxIFogTTMwMDAuNzk0IDIzNjguODkzIEMzMDE5LjY4NCAyMzU2LjUxMiAzMDM2LjU1MiAyMzAyLjM0NiAzMDQzLjc5NCAyMzA0LjQ0NCBDMzA1MS4wMzcgMjMwNi41NDMgMzAzNi4zMzYgMjM2MS4zMzcgMzA0NS42ODIgMjM4MS44OTggQzMwNDYuNDUyIDIzODMuNTkyIDMwNDYuNzQzIDIzODQuNjM0IDMwNDcuNDQ5IDIzODUuOTE1IEMzMDQ4LjE1NCAyMzg3LjE5NyAzMDQ4Ljg3OSAyMzg4IDMwNDkuODk5IDIzODkuNTU2IEMzMDYyLjI4IDI0MDguNDQ2IDMxMTYuNDQ2IDI0MjUuMzE0IDMxMTQuMzQ4IDI0MzIuNTU2IEMzMTEyLjI1IDI0MzkuNzk5IDMwNTcuNDU1IDI0MjUuMDk4IDMwMzYuODk0IDI0MzQuNDQ0IEMzMDM1LjIgMjQzNS4yMTQgMzAzNC4xNTggMjQzNS41MDUgMzAzMi44NzcgMjQzNi4yMSBDMzAzMS41OTUgMjQzNi45MTYgMzAzMC43OTIgMjQzNy42NDEgMzAyOS4yMzYgMjQzOC42NjEgQzMwMTAuMzQ2IDI0NTEuMDQyIDI5OTMuNDc4IDI1MDUuMjA4IDI5ODYuMjM2IDI1MDMuMTEgQzI5NzguOTk0IDI1MDEuMDExIDI5OTMuNjk0IDI0NDYuMjE3IDI5ODQuMzQ4IDI0MjUuNjU2IEMyOTgzLjU3OSAyNDIzLjk2MiAyOTgzLjI4NyAyNDIyLjkyIDI5ODIuNTgyIDI0MjEuNjM5IEMyOTgxLjg3NiAyNDIwLjM1NyAyOTgxLjE1MSAyNDE5LjU1NCAyOTgwLjEzMSAyNDE3Ljk5OCBDMjk2Ny43NSAyMzk5LjEwOCAyOTEzLjU4NCAyMzgyLjI0IDI5MTUuNjgyIDIzNzQuOTk4IEMyOTE3Ljc4MSAyMzY3Ljc1NSAyOTcyLjU3NSAyMzgyLjQ1NiAyOTkzLjEzNiAyMzczLjExIEMyOTk0LjgzIDIzNzIuMzQgMjk5NS44NzIgMjM3Mi4wNDkgMjk5Ny4xNTMgMjM3MS4zNDMgQzI5OTguNDM1IDIzNzAuNjM4IDI5OTkuMjM4IDIzNjkuOTEzIDMwMDAuNzk0IDIzNjguODkzIFogTTIxOTEuMzgxIDI0MjguMzQgTDIxMTYuNzgzIDI4MTMuNzQyIEwyMjQxLjc1OCAyNzU3LjU4MSBMMjQxOC4yMDIgMjY3NS44NTggTDI1MDIuNzc0IDI2MzUuNTQyIFogTTY2NS4yMDQgMjkxOS45MTEgTDY1Mi4yNzQgMjk1MC4yNDYgTDYzOS4xMzMgMjk4NS43NjIgQzYzOS4xMTIgMjk4NS44MiA2MzkuMDkyIDI5ODUuODc4IDYzOS4wNzMgMjk4NS45MzcgTDYyOS4xMTQgMzAxOC4wMjggQzYyOS4wOTMgMzAxOC4wOTUgNjI5LjA3NCAzMDE4LjE2MiA2MjkuMDU4IDMwMTguMjMgTDYyMS44MTggMzA0Ny43OTggQzYyMS44IDMwNDcuODcyIDYyMS43ODUgMzA0Ny45NDYgNjIxLjc3MiAzMDQ4LjAyMSBMNjE2LjkzMyAzMDc1LjQ5MSBDNjE2LjkxOSAzMDc1LjU3MSA2MTYuOTA4IDMwNzUuNjUyIDYxNi44OTkgMzA3NS43MzMgTDYxNC4yNTkgMzEwMS4xMzQgQzYxNC4yNSAzMTAxLjIyNSA2MTQuMjQ0IDMxMDEuMzE3IDYxNC4yNDIgMzEwMS40MDkgTDYxMy42OTQgMzEyNC4yOTkgQzYxMy42OTIgMzEyNC4zOTkgNjEzLjY5NCAzMTI0LjUgNjEzLjcgMzEyNC42MDEgTDYxNS4wNDYgMzE0NS43NTUgQzYxNS4wNTIgMzE0NS44NjIgNjE1LjA2NCAzMTQ1Ljk2OCA2MTUuMDgxIDMxNDYuMDc0IEw2MTguMTc1IDMxNjUuNzEzIEM2MTguMTkzIDMxNjUuODIzIDYxOC4yMTUgMzE2NS45MzMgNjE4LjI0MyAzMTY2LjA0MSBMNjIyLjkgMzE4NC4wMjIgQzYyMi45MzggMzE4NC4xNjYgNjIyLjk4NCAzMTg0LjMwNyA2MjMuMDQgMzE4NC40NDUgTDYyNy4zMjkgMzE5NS4xMTMgQzYyNy4zOTMgMzE5NS4yNzEgNjI3LjQ2OCAzMTk1LjQyNCA2MjcuNTU1IDMxOTUuNTcyIEw2MzIuOTQgMzIwNC43NTIgQzYzMy4wMjkgMzIwNC45MDMgNjMzLjEyOSAzMjA1LjA0NyA2MzMuMjM5IDMyMDUuMTgzIEw2MzkuODggMzIxMy4zNTMgQzYzOS45OSAzMjEzLjQ4NyA2NDAuMTA5IDMyMTMuNjEzIDY0MC4yMzcgMzIxMy43MyBMNjQ4LjQyOSAzMjIxLjE3NSBDNjQ4LjU0OSAzMjIxLjI4NCA2NDguNjc2IDMyMjEuMzg0IDY0OC44MSAzMjIxLjQ3NSBMNjU5LjMxNyAzMjI4LjYyMSBDNjU5LjQzNyAzMjI4LjcwMyA2NTkuNTYxIDMyMjguNzc2IDY1OS42OSAzMjI4Ljg0MiBMNjcyLjQ3NCAzMjM1LjM2NCBDNjcyLjU5MiAzMjM1LjQyNSA2NzIuNzEzIDMyMzUuNDc4IDY3Mi44MzcgMzIzNS41MjQgTDY4OC4xNzcgMzI0MS4yNCBDNjg4LjI4OSAzMjQxLjI4MSA2ODguNDAzIDMyNDEuMzE3IDY4OC41MTkgMzI0MS4zNDcgTDcwNi45NzcgMzI0Ni4xMTUgQzcwNy4wNzUgMzI0Ni4xNDEgNzA3LjE3NCAzMjQ2LjE2MSA3MDcuMjczIDMyNDYuMTc4IEw3MjkuNTExIDMyNDkuODgzIEM3MjkuNTk3IDMyNDkuODk4IDcyOS42ODUgMzI0OS45MDkgNzI5Ljc3MyAzMjQ5LjkxNyBMNzU1LjQ3OCAzMjUyLjIwMSBDNzU1LjU1NiAzMjUyLjIwOCA3NTUuNjM1IDMyNTIuMjEyIDc1NS43MTQgMzI1Mi4yMTQgTDc4NS4yNzEgMzI1Mi44MTYgQzc4NS4zMzkgMzI1Mi44MTggNzg1LjQwNiAzMjUyLjgxNyA3ODUuNDc0IDMyNTIuODE0IEw4MjAuODEgMzI1MS40NjMgTDg2MC41NDMgMzI0Ny45MTMgTDkwNS44NTYgMzI0MS43NjIgTDk1Ny45MjEgMzIzMi42MTcgTDk4NC44MjcgMzIyNi45MDggQzg2NC40MjQgMzE0MC4wMzIgNzU2Ljc2OSAzMDM2LjU4NiA2NjUuMjA0IDI5MTkuOTExIFogTTE3MjkuMzkyIDMwMTIuNjgzIEwxNjYxLjkyMyAzMDQwLjU5MyBMMTU0NC42OTYgMzA4Ny4wNTIgTDE0MzUuOTU4IDMxMjguMTI2IEwxMzM2LjM2MiAzMTYzLjY5MSBMMTI4MC4zMiAzMTgyLjQ3MSBDMTQzNi4wNjggMzI2MS4zNjggMTYwOC42OTIgMzMxMS43NzMgMTc5MS4zMzkgMzMyNi44MzMgWiBNMTIzOS4xOTggMzE5Ni4wNjQgTDExNjMuNzM4IDMyMTkuNDk2IEwxMDkyLjQ1OSAzMjM5LjcxNiBDMTMwNS4yNDcgMzM3NC4wMzIgMTU1My41MDMgMzQ1Ny4yNjUgMTgyMC4wMDIgMzQ3Mi4xOTQgTDE3OTcuNTc1IDMzNTguNDU4IEMxNTk2Ljg5OCAzMzQzLjE2MiAxNDA3Ljg4OCAzMjg2LjE0NiAxMjM5LjE5OCAzMTk2LjA2NCBaIiBjbGFzcz0iY2xzLTEiLz48L2c+PC9zdmc+";
 const auDate=t=>t.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"});
 const auHM=t=>pad(t.getHours())+":"+pad(t.getMinutes()),auUTC=t=>pad(t.getUTCHours())+":"+pad(t.getUTCMinutes());
+/* MEDIUM5 (Jan 2027): the sign-in card asks which airline first (Polaris with vAMSYS, MEDIUM5 with OneAOC), kept for
+   next time on this device. A MEDIUM5 pilot pastes OneAOC's EFB one-time code (authM5) */
+const ONEAOC_URL="https://fly.medium5va.org";
+const authVia=()=>AUTH.via||(store.get("authVia","paw")==="m5"?"m5":"paw");
+function authViaHtml(){const v=authVia();
+  return `<div class="au-via" role="tablist" aria-label="Your airline"><button type="button" role="tab" data-auth="via" data-via="paw" aria-selected="${v!=="m5"}">Polaris Airways</button><button type="button" role="tab" data-auth="via" data-via="m5" aria-selected="${v==="m5"}">MEDIUM5</button></div>`}
+function authM5Html(srv){
+  return `<label class="au-code5">EFB one-time code<input type="text" id="auM5" placeholder="oaoc_e_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="80" aria-describedby="auM5n"></label>
+      <button class="au-go" data-auth="m5go"${srv&&!AUTH.m5busy?"":" disabled"}>${AUTH.m5busy?'<span class="au-spin"></span>Signing in…':"Sign in with OneAOC"}</button>
+      <p class="au-note" id="auM5n">In OneAOC, open API 密钥 › EFB 一次性授权码, make a code and paste it here. It works once, within 5 minutes. The EFB never sees your OneAOC password and does not keep the code.</p>
+      <a class="au-link" href="${esc(ONEAOC_URL)}" target="_blank" rel="noopener">Open OneAOC</a>${srv?" · ":""}`}
 function authPanel(){const pilot=AUTH.tok;
-  if(!authOn()){const srv=authSrv();
+  if(!authOn()){const srv=authSrv(),via5=authVia()==="m5";
     return `<div class="au-card" role="dialog" aria-modal="true" aria-labelledby="auT">
       <div class="au-star" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1.5l1.6 8.9L22.5 12l-8.9 1.6L12 22.5l-1.6-8.9L1.5 12l8.9-1.6z"/></svg></div>
-      <h1 id="auT">Polaris EFB</h1><p class="au-sub">Electronic flight bag for Polaris Airways pilots</p>
+      <h1 id="auT">Polaris EFB</h1>${authViaHtml()}<p class="au-sub">Electronic flight bag for ${via5?"MEDIUM5":"Polaris Airways"} pilots</p>
       ${AUTH.msg?`<p class="au-msg" role="status">${esc(AUTH.msg)}</p>`:""}
-      ${AUTH.pair?`<p class="au-msg" role="status">${AUTH.pair.opened?'<span class="au-spin"></span>Finish signing in on vAMSYS and paste or type this code:':'Copy or note this 6-digit code first — vAMSYS will open over this screen and ask for it:'}</p><p class="au-code" style="font:700 34px/1.2 var(--f-mono,monospace);letter-spacing:.14em;text-align:center;margin:6px 0 14px;user-select:all;-webkit-user-select:all" aria-label="Code ${esc(String(AUTH.pair.code||"").split("").join(" "))}">${esc(String(AUTH.pair.code||"").replace(/^(\d{3})(\d{3})$/,"$1 $2"))}</p><button class="au-go" data-auth="go" style="margin-bottom:10px">${AUTH.pair.opened?"Copy code &amp; open vAMSYS again":"Copy code &amp; open vAMSYS"}</button><button class="au-go" data-auth="cancel">Cancel</button>`:""}
-      <button class="au-go" data-auth="start"${srv?"":" disabled"}${AUTH.pair?" hidden":""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4"/></svg>Continue with vAMSYS</button>
-      <p class="au-note">You’ll sign in on vAMSYS and come straight back. The EFB never sees your vAMSYS password.</p>
+      ${AUTH.pair&&!via5?`<p class="au-msg" role="status">${AUTH.pair.opened?'<span class="au-spin"></span>Finish signing in on vAMSYS and paste or type this code:':'Copy or note this 6-digit code first — vAMSYS will open over this screen and ask for it:'}</p><p class="au-code" style="font:700 34px/1.2 var(--f-mono,monospace);letter-spacing:.14em;text-align:center;margin:6px 0 14px;user-select:all;-webkit-user-select:all" aria-label="Code ${esc(String(AUTH.pair.code||"").split("").join(" "))}">${esc(String(AUTH.pair.code||"").replace(/^(\d{3})(\d{3})$/,"$1 $2"))}</p><button class="au-go" data-auth="go" style="margin-bottom:10px">${AUTH.pair.opened?"Copy code &amp; open vAMSYS again":"Copy code &amp; open vAMSYS"}</button><button class="au-go" data-auth="cancel">Cancel</button>`:""}
+      ${via5?authM5Html(srv):`<button class="au-go" data-auth="start"${srv?"":" disabled"}${AUTH.pair?" hidden":""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4"/></svg>Continue with vAMSYS</button>
+      <p class="au-note">You’ll sign in on vAMSYS and come straight back. The EFB never sees your vAMSYS password.</p>`}
       ${srv?`<a class="au-link" href="${esc(srv)}/privacy" target="_blank" rel="noopener">Privacy policy</a>`:`<label class="au-srv">EFB server<input type="url" id="auSrv" placeholder="https://efb-api.example.com"><button data-auth="srv">Save</button></label>`}
     </div>`}
   const n=lockPadLen(),dots=Array.from({length:n},(_,i)=>`<i class="${i<AUTH.entry.length?"on":""}"></i>`).join("");
   /* Dec 2026 (P2): while the passcode is the pilot ID's digits, the pilot ID is not shown right above the keypad */
-  const own=!!lockGet().h,nm=pilot.n||(own?pilot.u:"Polaris pilot"),wait=lockWaitLeft()>0;
+  const own=!!lockGet().h,nm=pilot.n||(own?pilot.u:coName()+" pilot"),wait=lockWaitLeft()>0;
   const keys=["1","2","3","4","5","6","7","8","9","","0","del"].map(k=>k===""?"<span></span>":k==="del"?`<button class="au-k au-del" data-key="del" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M21 5H8l-6 7 6 7h13a1 1 0 001-1V6a1 1 0 00-1-1zM11 9l6 6M17 9l-6 6"/></svg></button>`:`<button class="au-k" data-key="${k}">${k}</button>`).join("");
   const ini=nm.split(/\s+/).map(w=>w[0]).join("").slice(0,2).toUpperCase();
   const sub=(own?[pilot.u,pilot.r]:[pilot.r]).filter(Boolean).map(esc).join(" · ");
@@ -8126,10 +8202,12 @@ document.addEventListener("click",e=>{const b=e.target.closest("#auth [data-auth
   const a=b.dataset.auth;
   if(a==="open"){authStage("pad");return}
   if(a==="cover"){AUTH.entry="";lockDots();authStage("cover");return}
+  if(a==="via"){const v=b.dataset.via==="m5"?"m5":"paw";AUTH.via=v;store.set("authVia",v);AUTH.msg="";AUTH.pair=null;authShow();if(v==="m5")setTimeout(()=>{const i=$("#auM5");if(i)i.focus()},60);return}
+  if(a==="m5go"){authM5();return}
   if(a==="start")authStart();
   else if(a==="go")authPairGo();
   else if(a==="cancel"){AUTH.pair=null;authShow()}
-  else if(a==="forgot"){AUTH.locked=false;authForget();AUTH.msg="Sign in again with vAMSYS. Your passcode goes back to the digits of your pilot ID.";authShow()}
+  else if(a==="forgot"){const w5=(typeof m5==="function"&&m5());AUTH.locked=false;authForget();AUTH.msg=(w5?"Sign in again with a new OneAOC code.":"Sign in again with vAMSYS.")+" Your passcode goes back to the digits of your pilot ID.";authShow()}
   else if(a==="signout"){AUTH.locked=false;authForget();AUTH.msg="You’re signed out.";authShow()}
   else if(a==="srv"){const v=($("#auSrv").value||"").trim();if(!/^https:\/\//i.test(v)){toast("Enter the server address starting with https://");return}const nu=v.replace(/\/+$/,"");
     /* Dec 2026 (P2): a sign-in kept here is ended before the server changes (it belongs to the old one) */
@@ -8157,15 +8235,15 @@ setInterval(()=>{const el=document.getElementById("auth");if(!el||document.hidde
 const LOCK_AFTER=[["open","When the EFB opens"],["5","Also after 5 minutes away"],["15","Also after 15 minutes away"],["60","Also after 1 hour away"]];
 /* H: the Settings page's own row helpers (grp, sw, r, val, pick, act) */
 function authSettingsHtml(H){const p=AUTH.tok,L=lockGet();
-  if(!authOn())return H.grp("Account",[H.act('data-auth2="start"',"Continue with vAMSYS")],"Sign in with your vAMSYS account.");
+  if(!authOn())return H.grp("Account",[H.act('data-auth2="start"',"Continue with vAMSYS"),H.act('data-auth2="m5"',"Sign in as a MEDIUM5 pilot (OneAOC)")],"Polaris pilots sign in with their vAMSYS account; MEDIUM5 pilots with an EFB one-time code from OneAOC.");
   const until=new Date(p.exp).toLocaleDateString("en-US",{dateStyle:"medium"});
   const inp=(id,label,ph)=>`<label class="st-r st-in"><span class="st-l">${label}</span><input type="password" inputmode="numeric" id="${id}" maxlength="8" placeholder="${ph}" autocomplete="off"></label>`;
   const lockRows=[H.r("Require passcode","",H.sw("data-lockon",L.on,"Require passcode"))];
   if(L.on){lockRows.push(...LOCK_AFTER.map(([k,l])=>H.pick("data-lockafter",k,L.after===k,l)));
     if(AUTH.chg)lockRows.push(inp("lkNew","New passcode","4 to 8 digits"),inp("lkNew2","Again","Repeat it"),H.act('data-auth2="lksave"',"Save passcode"),H.act('data-auth2="lkcancel"',"Cancel"));
     else{lockRows.push(H.act('data-auth2="lkchg"',L.h||lockDefault().length>=4?"Change passcode":"Choose a passcode"));if(L.h&&lockDefault().length>=4)lockRows.push(H.act('data-auth2="lkreset"',"Use my pilot ID digits again"))}}
-  return H.grp("Polaris pilot",[H.r("Pilot ID","",H.val(`<b class="mono">${esc(p.u)}</b>`)),H.r("Name","",H.val(esc(p.n||"—"))),H.r("Rank","",H.val(esc(p.r||"—"))),H.r("VATSIM CID","",H.val(esc(p.c||"Not on your vAMSYS account")))],
-      `Signed in with vAMSYS until ${esc(until)}. The EFB keeps no password; your account is protected by vAMSYS.`)
+  return H.grp(coName()+" pilot",[H.r("Pilot ID","",H.val(`<b class="mono">${esc(p.u)}</b>`)),H.r("Name","",H.val(esc(p.n||"—"))),H.r("Rank","",H.val(esc(p.r||"—"))),H.r("VATSIM CID","",H.val(esc(p.c||"Not on your "+vaName()+" account")))],
+      (typeof m5==="function"&&m5())?`Signed in with OneAOC until ${esc(until)}. The EFB keeps no password; your OneAOC key stays encrypted on the EFB server, never on this device. To take the EFB’s access back, remove it in OneAOC under API 密钥 › 有效授权, or sign out here.`:`Signed in with vAMSYS until ${esc(until)}. The EFB keeps no password; your account is protected by vAMSYS.`)
     +H.grp("Lock screen",lockRows,L.on?(L.h?"Your own passcode is set on this device.":lockDefault().length<4?"Your pilot ID is too short to be a passcode: choose one, or the lock screen asks you for one the next time the EFB opens.":`The passcode is the digits of your pilot ID (${esc(lockDefault())}). Change it to something only you know.`):"Anyone with this device can open the EFB.")
     +H.grp("EFB server",[`<label class="st-r st-in"><span class="st-l">Address</span><input type="text" inputmode="url" id="vamUrl" value="${esc(vam.url)}" autocomplete="off" spellcheck="false"></label>`,H.act('data-auth2="srv"',"Save address")],"The Polaris EFB server. It also serves charts, airport layouts and weather.")
     +H.grp("",[H.act('data-auth2="out"',"Sign out",true)],"Signing out ends this device’s sign-in. Your flight plan and logbook on this device stay.")}
@@ -8174,6 +8252,7 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-auth
   if(b.dataset.lockafter){store.set("lock",{...L,after:b.dataset.lockafter});render();return}
   const a=b.dataset.auth2;
   if(a==="start")authStart();
+  else if(a==="m5"){AUTH.via="m5";store.set("authVia","m5");AUTH.msg="";AUTH.stage="pad";authShow();setTimeout(()=>{const i=$("#auM5");if(i)i.focus()},80)}
   else if(a==="out"){if(confirm("Sign out of the Polaris EFB on this device?"))authSignOut()}
   else if(a==="lkchg"){AUTH.chg=true;render();setTimeout(()=>{const i=$("#lkNew");if(i)i.focus()},50)}
   else if(a==="lkcancel"){AUTH.chg=false;render()}
@@ -8321,6 +8400,12 @@ button.st-n[aria-pressed="true"]{background:var(--ios-tint);color:#fff;border-ra
 #auth .au-link{font:400 15px var(--f-os);color:#0A84FF;text-decoration:none}
 #auth .au-msg{background:rgba(118,118,128,.24);border-radius:12px;font:400 15px/1.35 var(--f-os)}
 #auth .au-go[data-auth="cancel"]{background:rgba(118,118,128,.24);color:#0A84FF}
+/* MEDIUM5 (Jan 2027): the airline picked on the sign-in card, and OneAOC's one-time code */
+#auth .au-via{display:flex;gap:2px;padding:2px;margin:0 0 20px;border-radius:9px;background:rgba(118,118,128,.24)}
+#auth .au-via button{flex:1;min-height:32px;border:0;border-radius:7px;background:transparent;color:#fff;font:500 14px var(--f-os);cursor:pointer}
+#auth .au-via button[aria-selected="true"]{background:rgba(255,255,255,.24);font-weight:600}
+#auth .au-code5{display:block;text-align:left;margin:0 0 12px;font:400 13px var(--f-os);color:rgba(235,235,245,.6)}
+#auth .au-code5 input{display:block;width:100%;box-sizing:border-box;margin-top:6px;height:46px;padding:0 12px;border-radius:12px;border:.5px solid rgba(255,255,255,.22);background:rgba(0,0,0,.28);color:#fff;font:400 15px var(--f-mono,monospace)}
 /* Settings fills the whole screen in the iOS background: status bar, the strip under the Dynamic Island, the home
    indicator, and on iPad the strip iOS leaves below the page (it shows the page background) */
 .screen[data-app="prefs"] .appwin,.screen[data-app="prefs"] .appwin>.nav,.screen[data-app="prefs"] .sbspace,.screen[data-app="prefs"] .homeind{background:var(--ios-bg)!important}
@@ -8354,9 +8439,9 @@ async function pushSubscribe(){const reg=await pushReg();if(!reg)throw new Error
   await pmPost("/api/efb/push/sub",{sub:sub.toJSON(),cats:pushCats(),...pushDndState()});return sub}
 /* Do Not Disturb goes to the server too, so pushes wait while it is on (Settings › Notifications) */
 const pushDndState=()=>({dnd:store.get("dnd",false)===true,dndFlight:store.get("dndFlight",true)!==false});
-async function pushDndSync(){if(!pushOn()||!pushCan()||!authOn())return;try{const reg=await navigator.serviceWorker.getRegistration("./"),sub=reg&&await reg.pushManager.getSubscription();if(sub)await pmPost("/api/efb/push/dnd",{endpoint:sub.endpoint,...pushDndState()})}catch(e){}}
+async function pushDndSync(){if(!pushOn()||!pushCan()||!authOn()||(typeof m5==="function"&&m5()))return;try{const reg=await navigator.serviceWorker.getRegistration("./"),sub=reg&&await reg.pushManager.getSubscription();if(sub)await pmPost("/api/efb/push/dnd",{endpoint:sub.endpoint,...pushDndState()})}catch(e){}}
 document.addEventListener("click",e=>{if(e.target.closest("[data-dnd],[data-dnd-flight]"))setTimeout(pushDndSync,50)});
-async function pushEnable(){PUSH.err="";
+async function pushEnable(){PUSH.err="";if((typeof m5==="function"&&m5())){PUSH.err="Push notifications are for Polaris pilots.";render();return}
   if(!pushCan()){PUSH.err=pushWhy();render();return}
   if(!authOn()){PUSH.err="Sign in with vAMSYS first.";render();return}
   /* straight from the tap: Safari only asks inside a user gesture */
@@ -8371,7 +8456,7 @@ async function pushDisable(quiet){store.set("push",false);PUSH.state="off";
     if(sub){const ep=sub.endpoint;await sub.unsubscribe().catch(()=>{});await pmPost("/api/efb/push/unsub",{endpoint:ep}).catch(()=>{})}}catch(e){}
   if(!quiet){render()}}
 /* on launch: renew the subscription on the server (and with the current choice of kinds) */
-function pushSync(){if(!pushOn()||!pushCan()||!authOn()||Notification.permission!=="granted")return;pushSubscribe().then(()=>{PUSH.state="on"}).catch(e=>{PUSH.state="err";PUSH.err=e.message})}
+function pushSync(){if(!pushOn()||!pushCan()||!authOn()||(typeof m5==="function"&&m5())||Notification.permission!=="granted")return;pushSubscribe().then(()=>{PUSH.state="on"}).catch(e=>{PUSH.state="err";PUSH.err=e.message})}
 queueMicrotask(()=>setTimeout(pushSync,2500));
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&pushOn()&&Date.now()-(pushSync._t||0)>6*3600e3){pushSync._t=Date.now();pushSync()}});
 /* the service worker tells an open EFB about a push (refresh) or a tapped notification (go there) */
@@ -8404,8 +8489,9 @@ const rsDay=t=>t?new Date(t).toLocaleDateString("en-GB",{weekday:"short",day:"nu
 const rsDur=ms=>{if(ms==null)return "—";const m=Math.round(ms/60e3);return Math.floor(m/60)+":"+String(m%60).padStart(2,"0")};
 const rsT=v=>Date.parse(v||"")||0;
 function rsLoad(force){if(!vam.url||!authOn()||RS.loading)return;if(!force&&Date.now()-RS.at<60000)return;RS.loading=true;const t0=Date.now();
-  Promise.allSettled([vamGet("/api/efb/bookings",15000),vamGet("/api/efb/crew",15000)]).then(([b,c])=>{
-    if(b.status==="fulfilled"){RS.list=(b.value&&b.value.bookings)||[];RS.err=null}else RS.err=b.reason&&b.reason.message||"Couldn’t load your bookings";
+  /* a MEDIUM5 pilot has no check-in (Jan 2027): their flights and roster only */
+  const w5=(typeof m5==="function"&&m5());Promise.allSettled([vamGet("/api/efb/bookings",15000),w5?Promise.resolve({checkin:null}):vamGet("/api/efb/crew",15000)]).then(([b,c])=>{
+    if(b.status==="fulfilled"){RS.list=(b.value&&b.value.bookings)||[];RS.roster=(b.value&&b.value.roster)||null;RS.err=null}else RS.err=b.reason&&b.reason.message||"Couldn’t load your bookings";
     if(c.status==="fulfilled"&&!(RS.ciAt>=t0)){RS.ci=c.value&&c.value.checkin||null;store.set("checkin",RS.ci)}})
     .finally(()=>{RS.loading=false;RS.at=Date.now();if(cur==="simbrief")render();else renderHome()})}
 setTimeout(()=>rsLoad(true),2500);
@@ -8417,13 +8503,14 @@ function rsCalFlight(){const now=Date.now(),ci=RS.ci;
   const n=(RS.list||[]).map(b=>({...b,std:rsT(b.departureTime),sta:rsT(b.arrivalTime)})).filter(b=>b.std&&b.std>now-3600e3).sort((a,b)=>a.std-b.std)[0];
   return n&&n.std-now<36*3600e3?{ci:false,f:n}:null}
 function rsDue(w){const f=w.f,now=Date.now();if(!f.std)return w.ci?"Checked in":"";
+  if(!w.ci&&(typeof m5==="function"&&m5()))return now<f.std?"Off-block in\u00a0"+rsDur(f.std-now):"STD\u00a0"+rsZ(f.std);
   if(!w.ci){const open=f.std-12*3600e3;return now<open?"Check-in\u00a0"+rsZ(open):"Check in now"}
   if(now<f.std)return "Off-block in\u00a0"+rsDur(f.std-now);if(f.sta&&now<f.sta)return "On-block\u00a0"+rsZ(f.sta);return "Arrived"}
 {const _d=dueText;dueText=function(){const w=rsCalFlight();return w?rsDue(w):_d.apply(this,arguments)}}
 function rsCalHtml(){const w=rsCalFlight();if(!w)return "";const f=w.f,x=O(),fu=ofp.fuel||{},d=f.std?new Date(f.std):new Date();
   const match=!ofp._sample&&S(x.o.icao_code)===f.from&&S(x.d.icao_code)===f.to,ac=[f.type,f.registration].filter(Boolean).map(esc).join(" · ")||"Aircraft";
   const alt=w.ci&&match?`<div class="ev alt"><b>${esc(S(x.ac.name)||S(x.ac.icaocode)||f.type)} · ${esc(S(x.ac.reg)||f.registration)}</b><span>Block fuel ${fmt(wtD(N(fu.plan_ramp)))} ${uWtUnit()} · Altn ${esc(S(x.a.icao_code)||"—")}</span></div>`
-    :`<div class="ev alt"><b>${ac}</b><span>${w.ci?(ofp._sample?"No SimBrief plan yet":"SimBrief plan doesn’t match"):"Check in from Download"}</span></div>`;
+    :`<div class="ev alt"><b>${ac}</b><span>${w.ci?(ofp._sample?"No SimBrief plan yet":"SimBrief plan doesn’t match"):(typeof m5==="function"&&m5())?"Plan it in SimBrief":"Check in from Download"}</span></div>`;
   return `<a class="w w-m w-cal" href="#calendar"><div class="cal-l"><span class="cal-d">${d.toLocaleDateString("en-US",{weekday:"long",timeZone:"UTC"}).toUpperCase()}</span><span class="cal-n">${d.getUTCDate()}</span><span class="cal-ex${w.ci?" ci":""}">${w.ci?"Checked in":"Booked"}</span><span class="cal-due" id="wDue">${esc(rsDue(w))}</span></div>
     <div class="cal-r"><div class="ev"><b>${esc(f.callsign||f.flight)} · ${esc(f.from)} → ${esc(f.to)}${ftTag(f.flight||f.callsign,f.from,f.to)}</b><span>STD ${rsZ(f.std)} · STA ${rsZ(f.sta)}${f.std&&f.sta?" · "+rsDur(f.sta-f.std):""}</span></div>${alt}</div></a>`}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)rsLoad()});
@@ -8453,7 +8540,7 @@ function rsWxHtml(icao,label){const w=RS.wx[icao]||{},a=RS.atis[icao]||{};rsWx(i
   return `<div class="rs-wx"><div class="rs-wxh"><span class="eyebrow">${label}</span><b>${esc(icao)}</b>${w.metar&&w.metar.cat?`<span class="pill ${RS_CAT[w.metar.cat]||""}">${esc(w.metar.cat)}</span>`:""}</div>
     ${w.metar?`<p class="rs-raw">${esc(w.metar.raw)}</p>`:`<p class="note">${w.loading||!w.at?"Loading weather…":esc(w.err||"No current METAR.")}</p>`}
     ${w.taf&&w.taf.raw?`<details class="rs-taf"><summary>TAF</summary><p class="rs-raw">${esc(w.taf.raw)}</p></details>`:""}${atis}</div>`}
-async function rsCheckin(id){if(RS.busy)return;RS.busy=id;render();
+async function rsCheckin(id){if(RS.busy||(typeof m5==="function"&&m5()))return;RS.busy=id;render();
   try{/* the plan's alternate goes along when the loaded plan is this flight, so the server can watch its weather too */
     const bk=(RS.list||[]).find(x=>String(x.id)===String(id)),px=O(),altn=bk&&!ofp._sample&&S(px.d.icao_code)===bk.to&&S(px.o.icao_code)===bk.from?S(px.a.icao_code):"";
     const j=await pmPost("/api/efb/crew/checkin",{bookingId:id,altn});RS.ciAt=Date.now();RS.ci=j.checkin;store.set("checkin",RS.ci);setTimeout(()=>ciOfpSync(true),400);
@@ -8510,16 +8597,16 @@ function ltProfile(pts){const n=pts.length;if(n<2)return "";let d=0;const D=[0];
     <circle class="lt-dot" cx="${X(D[iMax]).toFixed(1)}" cy="${Y(pts[iMax][2]||0).toFixed(1)}" r="4"/><text class="lt-lbl" x="${X(D[iMax]).toFixed(1)}" y="${(Y(pts[iMax][2]||0)-9).toFixed(1)}" text-anchor="middle">${pts[iMax][2]>=10000?"FL"+Math.round(pts[iMax][2]/100):pts[iMax][2]+" ft"}</text></svg>
     <div class="lt-leg"><span><i class="a"></i>Altitude</span>${gs?`<span><i class="g"></i>Ground speed (max ${Math.round(maxG)} kt)</span>`:""}<span>${Math.round(d)} NM flown</span></div>`}
 function ltHtml(id){const j=LT.data[id],err=LT.err[id];ltLoad(id);
-  const back=`<div class="lt-top"><button class="btn sm" data-ltback>‹ PIREPs</button></div>`;
+  const back=`<div class="lt-top"><button class="btn sm" data-ltback>‹ ${(typeof m5==="function"&&m5())?"Reports":"PIREPs"}</button></div>`;
   if(!j)return back+`<section class="card"><div class="empty">${err?esc(err):"Loading the flight…"}</div></section>`;
   const p=j.pirep||{},t=j.track,lr=p.landingRate!=null?Math.abs(p.landingRate):null,c=lr==null?"":lr<=200?"c-green":lr<=400?"c-amber":"c-red";
-  const pts=t&&t.pts||[],srcTxt=!t?"":t.src==="EFB"?"Track recorded by the Polaris EFB server from the vAMSYS flight map while you were checked in.":"Track from your vAMSYS position reports.";
+  const pts=t&&t.pts||[],srcTxt=!t?"":t.src==="EFB"?"Track recorded by the Polaris EFB server from the vAMSYS flight map while you were checked in.":t.src==="OneAOC"?"Track from your OneAOC flight report.":"Track from your vAMSYS position reports.";
   return back+`<section class="card feat">${cardH(esc(String(p.date||"").slice(0,10))+(p.status?" · "+esc(p.status):""),esc(p.flight)+" · "+esc(p.from)+" → "+esc(p.to))}
      <dl class="stats big"><div><dt>Block</dt><dd>${p.blockMinutes!=null?hm(p.blockMinutes):"—"}</dd></div><div><dt>Air</dt><dd>${p.flightMinutes!=null?hm(p.flightMinutes):"—"}</dd></div><div><dt>Landing</dt><dd class="${c}">${lr!=null?"−"+lr:"—"}</dd></div><div><dt>G</dt><dd>${p.landingG!=null?(+p.landingG).toFixed(2):"—"}</dd></div></dl>
      <dl class="stats"><div><dt>Aircraft</dt><dd>${esc(p.type||"—")} ${esc(p.registration||"")}</dd></div><div><dt>Distance</dt><dd>${p.distanceNm!=null?fmt(Math.round(p.distanceNm))+" NM":"—"}</dd></div><div><dt>Fuel</dt><dd>${p.fuelUsed!=null?fmt(Math.round(p.fuelUsed)):"—"}</dd></div><div><dt>Points</dt><dd>${p.points!=null?fmt(p.points):"—"}</dd></div></dl></section>
    ${pts.length>1?`<section class="card">${cardH("Flown track",esc(p.from)+" → "+esc(p.to))}<div class="lt-map" id="ltMap" data-for="${esc(String(id))}"></div><p class="lt-src">${srcTxt}</p></section>
    <section class="card">${cardH("Profile","Altitude over distance")}<div class="card-b">${ltProfile(pts)}</div></section>`
-   :`<section class="card">${cardH("Flown track","Not available")}<div class="empty">vAMSYS has no position reports for this flight.<br>Check in from Download before your next flight, and the EFB records the track while you fly.</div></section>`}
+   :`<section class="card">${cardH("Flown track","Not available")}<div class="empty">${(typeof m5==="function"&&m5())?"OneAOC has no track for this report.":"vAMSYS has no position reports for this flight.<br>Check in from Download before your next flight, and the EFB records the track while you fly."}</div></section>`}
    ${p.route?`<section class="card">${cardH("Route","Filed")}<div class="card-b"><p class="rs-raw">${esc(p.route)}</p></div></section>`:""}`}
 /* the map: a small MapLibre map with the vector style of the Map app */
 function ltMapMount(){const el=document.getElementById("ltMap");if(!el){if(LT.map){try{LT.map.remove()}catch(e){}LT.map=null;LT.mapFor=null}return}
@@ -9081,7 +9168,7 @@ function updMapNote(){const n=$("#mapNote");if(!n)return;n.hidden=true;mlStatus(
     if(ML.radar&&RADAR.path&&!RADAR.err)at.push('Radar <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>'+(RADAR.time?" "+tz2(RADAR.time):""));
     if(ML.sig&&SIG.list)at.push('SIGMET <a href="https://aviationweather.gov/" target="_blank" rel="noopener">AWC</a>');
     if(ML.apt&&MAP.z>=11&&Object.keys(TX.data).length)at.push('Airports © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)');a.innerHTML=at.join(" · ")}}
-V.map=()=>{const x=O(),{pts}=routePts();const L=[["apt","Taxiways"],["apts","Airports"],["wx","METAR"],["fir","FIR boundaries"],/* AERO */["aero","Aeronautical"],["oaip","openAIP airspace"],["cna","AIP airspace: China, Japan"],["radar","Radar"],["sig","SIGMET / AIRMET / CWA"],["traffic","Polaris traffic"],["vatsim","VATSIM traffic"],["vec","Detail map"]];
+V.map=()=>{const x=O(),{pts}=routePts();const L=[["apt","Taxiways"],["apts","Airports"],["wx","METAR"],["fir","FIR boundaries"],/* AERO */["aero","Aeronautical"],["oaip","openAIP airspace"],["cna","AIP airspace: China, Japan"],["radar","Radar"],["sig","SIGMET / AIRMET / CWA"],["traffic",coName()+" traffic"],["vatsim","VATSIM traffic"],["vec","Detail map"]];
   return `<div class="mapwrap"><svg id="mapBase" class="mapsvg mapbase" aria-hidden="true"></svg><canvas id="atcCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="sigCv" class="mapcv sigcv" aria-hidden="true"></canvas><canvas id="mapCv" class="mapcv" aria-hidden="true"></canvas><canvas id="atcTop" class="mapcv sigcv" aria-hidden="true"></canvas><svg id="mapSvg" class="mapsvg" role="img" aria-label="Route map"></svg>
    <div class="mapctl"><button class="btn ic" id="mlBtn" aria-label="Map layers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg></button><button class="btn ic" id="wxBtn" aria-label="Weather" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.5v1.3M3.9 6.2l.9.9M2.5 10.3h1.3M12.1 6.2l-.9.9"/><path d="M5.3 12.6A3.6 3.6 0 1 1 11.4 9"/><path d="M8.5 20h9a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6 1.3A2.9 2.9 0 0 0 8.5 20Z"/></svg></button><button class="btn ic" id="asBtn" aria-pressed="false" aria-label="Airport and charts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8.5l4 4v15H6z"/><path d="M14.5 2.5v4h4M9 11h6.5M9 14.5h6.5M9 18h4"/></svg></button><button class="btn ic" id="msBtn" data-x="1" aria-pressed="false" aria-label="Measure distance and course"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2"/></svg></button><button class="btn ic" id="reBtn" aria-pressed="false" aria-label="Edit route"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 19c2.5-1 3.5-4 6-4s3 2 5.5 1.2"/><circle cx="3.5" cy="19" r="1.4"/><path d="M14 9.5l5.5-5.5 2 2-5.5 5.5-2.6.6z"/></svg></button><button class="btn sep" id="mapIn" aria-label="Zoom in">+</button><button class="btn" id="mapOut" aria-label="Zoom out">−</button><button class="btn" id="mapFit" aria-label="Fit route">FIT</button><button class="btn" id="mapMe" aria-pressed="${MAP.follow||!!MAP._meFly}" aria-label="Follow my aircraft"${mapMine()?"":" disabled"}>ME</button></div>
    <div class="ovpanel" id="ovPanel" hidden></div><div class="ovbar" id="ovBar" hidden></div><section class="assheet" id="asSheet" aria-label="Airport" hidden></section>
@@ -9278,7 +9365,7 @@ const EYEBROW={
  checklist:x=>{const t=clType();return `${t.name} · ${t.ref||x.flight}`},
  map:x=>`${x.flight} · ${S(x.o.icao_code)} → ${S(x.d.icao_code)}`,
  timer:()=>"World clock · stopwatch · timer",
- logbook:()=>vamOn()?"vAMSYS · "+vam.user:"Pilot records",
+ logbook:()=>vamOn()?vaName()+" · "+vam.user:"Pilot records",
  simbrief:()=>"SimBrief · vAMSYS",
  convert:()=>"Calculator",
  prefs:()=>"Polaris EFB 2.0",
@@ -9616,7 +9703,7 @@ document.addEventListener("click",async e=>{
 document.addEventListener("submit",async e=>{const f=e.target;if(f.id!=="chForm")return;e.preventDefault();const inp=f.querySelector("input");const v=inp.value.trim().toUpperCase();if(!/^[A-Z0-9]{3,4}$/.test(v)){toast("Enter an airport code like KLAX");return}
   const ic=await aptResolve(v);if(!ic)return;CH.icao=ic;CH.sel=null;chDrop();render()});
 document.addEventListener("input",e=>{const t=e.target;
-  if(t.id==="chQ"){CH.q=t.value;const q=t.value.trim().toUpperCase();document.querySelectorAll(".chitem").forEach(b=>{b.hidden=!!q&&!b.dataset.chname.toUpperCase().includes(q)});return}
+  if(t.id==="chQ"){CH.q=t.value;const q=t.value.trim().toUpperCase();document.querySelectorAll(".chitem").forEach(b=>{b.hidden=!!q&&!b.dataset.chname.toUpperCase().includes(q);const row=b.closest&&b.closest(".chc-row");if(row)row.hidden=b.hidden});return}
   /* Dec 2026: typed in the unit shown (Settings › Units › Weight), kept in the plan's (as before when that is "auto") */
   if(t.dataset.fl!==undefined){const x=O(),key="fuel:"+x.id,l=store.get(key,{});const i=+t.dataset.fl;const val=wtP(parseFloat(t.value));if(isFinite(val))l[i]=val;else delete l[i];store.set(key,l);
     const plan=N(x.fixes[i].fuel_plan_onboard),c=$("#fd"+i);if(c){if(isFinite(val)&&plan!=null){const d=val-plan;c.textContent=(d>=0?"+":"")+fmt(wtD(d));c.className="num "+(d>=-100?"c-green":d>=-400?"c-amber":"c-red")}else{c.textContent="";c.className="num"}}}
@@ -10526,7 +10613,7 @@ async function docGc(){const L=docList(),cur=new Map(L.map(d=>[d.id,d.v]));
     if(!cur.has(x.id)||(x.ext==="jpg"&&cur.get(x.id)!==x.v))await c.delete(r)}}catch(e){}}
 
 /* ---- the list from the EFB server ---- */
-function docsLoad(force){if(typeof authOn!=="function"||!authOn()||!authSrv())return Promise.resolve();if(DOC.loading)return DOC.loading;
+function docsLoad(force){if(typeof authOn!=="function"||!authOn()||!authSrv()||(typeof m5==="function"&&m5()))return Promise.resolve();if(DOC.loading)return DOC.loading;
   if(!force&&DOC.list&&Date.now()-DOC.at<120000)return Promise.resolve();
   const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),20000);
   DOC.loading=fetch(authSrv()+"/api/efb/docs",{cache:"no-cache",signal:ac.signal}).then(r=>r.json().catch(()=>({})).then(j=>{if(!r.ok)throw new Error(j.error||"The EFB server answered HTTP "+r.status);return j}))
@@ -10644,16 +10731,16 @@ function dkFoot(){const t=dkFootText();
 function dkSide(){const x=O(),s=ofp._sample;
   return `<aside class="dk-side"><div class="dk-sl">
     <div class="dk-sec">This Flight</div><button type="button" class="dk-row${DOC.src==="flight"?" on":""}" data-dksrc="flight"><span class="dk-ri">${dkSvg("binder")}</span><span class="dk-rt"><b>${s?"Flight Plan":esc(x.flight)}</b><small>${s?"No plan loaded":"OFP · "+esc(S(x.o.icao_code))+" → "+esc(S(x.d.icao_code))}</small></span></button>
-    <div class="dk-sec">Drives</div><button type="button" class="dk-row${DOC.src==="polaris"?" on":""}" data-dksrc="polaris"><span class="dk-ri">${dkSvg("hdd")}</span><span class="dk-rt"><b>Polaris Airways</b><small>${dkDriveSub()}</small></span>${dkDriveMark()}</button>
+    ${(typeof m5==="function"&&m5())?"":`<div class="dk-sec">Drives</div><button type="button" class="dk-row${DOC.src==="polaris"?" on":""}" data-dksrc="polaris"><span class="dk-ri">${dkSvg("hdd")}</span><span class="dk-rt"><b>Polaris Airways</b><small>${dkDriveSub()}</small></span>${dkDriveMark()}</button>`}
   </div><div class="dk-foot" id="dkFoot">${dkFoot()}</div></aside>`}
-const dkSrcs=()=>`<div class="dk-srcs" role="tablist" aria-label="Documents"><button type="button" role="tab" data-dksrc="flight" aria-selected="${DOC.src==="flight"}">This Flight</button><button type="button" role="tab" data-dksrc="polaris" aria-selected="${DOC.src==="polaris"}">Polaris Airways</button></div>`;
+const dkSrcs=()=>(typeof m5==="function"&&m5())?"":`<div class="dk-srcs" role="tablist" aria-label="Documents"><button type="button" role="tab" data-dksrc="flight" aria-selected="${DOC.src==="flight"}">This Flight</button><button type="button" role="tab" data-dksrc="polaris" aria-selected="${DOC.src==="polaris"}">Polaris Airways</button></div>`;
 /* what Download All and the tick are about: the folder you are in, or the whole drive */
 const dkScope=()=>{const L=docList();return DOC.dir&&!DOC.q.trim()?L.filter(d=>(d.folder||"")===DOC.dir):L};
 /* the bar across the top, as in ForeFlight: the title, then list or covers, options, Edit, and the search */
 function dkTop(){const edit=DOC.src==="polaris"&&authOn()&&docList().some(d=>docHas(d)||docOld(d)),g=DOC.view==="grid";
   return `<div class="dk-top"><h2 class="dk-tt">Documents</h2><div class="dk-tr">
     <button type="button" class="dk-sq" data-dkview="${g?"list":"grid"}" aria-label="${g?"Show as a list":"Show the covers"}" title="${g?"List":"Covers"}">${dkSvg(g?"list":"grid")}</button>
-    <span class="dk-gw"><button type="button" class="dk-sq" data-dk="menu" aria-haspopup="menu" aria-expanded="${!!DOC.menu}" aria-label="Options">${dkSvg("gear")}</button>${DOC.menu?dkMenu():""}</span>
+    ${(typeof m5==="function"&&m5())?"":`<span class="dk-gw"><button type="button" class="dk-sq" data-dk="menu" aria-haspopup="menu" aria-expanded="${!!DOC.menu}" aria-label="Options">${dkSvg("gear")}</button>${DOC.menu?dkMenu():""}</span>`}
     ${edit?`<button type="button" class="dk-sq dk-sqt${DOC.edit?" on":""}" data-dk="edit" aria-pressed="${DOC.edit}">${DOC.edit?"Done":"Edit"}</button>`:""}
     <label class="dk-q">${dkSvg("search")}<input type="search" data-dkq placeholder="Search" value="${esc(DOC.q)}" autocomplete="off" spellcheck="false" aria-label="Search documents"></label></div></div>`}
 function dkMenu(){const L=docList(),need=L.filter(d=>!docHas(d)),mb=need.reduce((s,d)=>s+(+d.size||0),0),kept=L.filter(d=>docHas(d)||docOld(d)).length,on=authOn();
@@ -10694,7 +10781,7 @@ function dkDocs(items,withFolder,folders){const L=docList();let i=0;const cnt=f=
   return `<div class="dk-grid">${folders.map(f=>`<button type="button" class="dk-tile dk-ftile" data-dkdir="${esc(f)}" style="--i:${i++}"><span class="dk-cv dk-fcv">${dkSvg("folder","dk-fi")}<span class="dk-fn">${cnt(f)}</span>${fnew(f,true)}</span><span class="dk-cap"><b>${esc(f)}</b><small>${cnt(f)} item${cnt(f)===1?"":"s"}</small></span></button>`).join("")}`
     +items.map(d=>`<button type="button" class="dk-tile${ed(d)?" ed":""}" data-dkopen="${esc(d.id)}" style="--i:${i++}"><span class="dk-cv">${dkCover(d)}${dkNewTag(d,true)}${ed(d)?`<span class="dk-x" aria-label="Remove from this device">${dkSvg("minus")}</span>`:docStHtml(d)}</span><span class="dk-cap"><b>${esc(d.title)}</b><small>${esc([withFolder?d.folder:"",d.rev||(d.pages?d.pages+" pages":"")].filter(Boolean).join(" · "))}</small></span></button>`).join("")+`</div>`}
 const dkBody=()=>DOC.src==="polaris"?dkPolaris():dkFlight();
-V.docs=()=>{const fx=reduced()?"":DOC.fx;DOC.fx="";if(DOC.src==="polaris"&&DOC.list)docVisit();
+V.docs=()=>{if((typeof m5==="function"&&m5()))DOC.src="flight";const fx=reduced()?"":DOC.fx;DOC.fx="";if(DOC.src==="polaris"&&DOC.list)docVisit();
   return `<div class="dk${fx?" dkfx-"+fx:""}${DOC.edit?" editing":""}" id="dkRoot">${dkTop()}${dkSide()}<section class="dk-main">${dkSrcs()}${dkHead()}<div class="dk-body" id="dkBody">${dkBody()}</div></section></div>`};
 /* redraw without losing the place in the list, or the search box while typing */
 function docRender(){if(cur!=="docs")return;const b=$("#dkBody"),y=b?b.scrollTop:0,sl=document.querySelector(".dk-sl"),sy=sl?sl.scrollTop:0;render();const nb=$("#dkBody");if(nb)nb.scrollTop=y;const ns=document.querySelector(".dk-sl");if(ns)ns.scrollTop=sy}
@@ -10708,7 +10795,7 @@ const DOCP=new Set();let docPRaf=0;
 function docProg(id){if(id)DOCP.add(id);if(docPRaf)return;docPRaf=requestAnimationFrame(()=>{docPRaf=0;if(cur==="docs"){DOCP.forEach(i=>{const d=docFind(i);document.querySelectorAll(`[data-dkopen="${CSS.escape(i)}"] .dk-st`).forEach(el=>{el.outerHTML=docStHtml(d)})});docSideUpd()}DOCP.clear()})}
 /* the tab's badge: documents that came since the drive was last looked at */
 function docBadge(){const b=document.getElementById("ftabs");if(!b)return;const t=b.querySelector('[data-ft="docs"]');if(!t)return;const bd=t.querySelector(".ft-b");if(!bd)return;
-  const n=authOn()?docNewCount():0;bd.hidden=!n;bd.textContent=n?String(n):"";t.setAttribute("aria-label",n?`Documents, ${n} new`:"Documents")}
+  const n=authOn()&&!(typeof m5==="function"&&m5())?docNewCount():0;bd.hidden=!n;bd.textContent=n?String(n):"";t.setAttribute("aria-label",n?`Documents, ${n} new`:"Documents")}
 {const _s=ftSync;ftSync=function(){const r=_s.apply(this,arguments);try{docBadge()}catch(e){}return r}}
 
 document.addEventListener("click",e=>{if(cur!=="docs")return;
@@ -11102,7 +11189,7 @@ const MS_TYPE={telex:"TELEX",cpdlc:"CPDLC",progress:"PROGRESS",position:"POSITIO
 function msCpdlc(p){const m=String(p||"").match(/^\/data2\/(\d*)\/(\d*)\/([A-Z]*)\/([\s\S]*)$/i);if(!m)return{text:p,ra:""};return{text:m[4].replace(/@/g,""),ra:m[3].toUpperCase()}}
 /* every message, newest first: { k, src, t, title, body, from, ra } */
 function msAll(){const L=[];
-  for(const m of (MSG.aoc&&MSG.aoc.msgs)||[])L.push({k:"a:"+m.id,src:"aoc",t:m.t,title:m.title||"CREW MESSAGE",body:m.body||"",from:"POLARIS AOC",crew:m.to&&m.to.crew?m.to.cs||"":null,aid:m.id,need:!!m.need,acc:m.acc||0,rej:m.rej||0});
+  for(const m of (!(typeof m5==="function"&&m5())&&MSG.aoc&&MSG.aoc.msgs)||[])L.push({k:"a:"+m.id,src:"aoc",t:m.t,title:m.title||"CREW MESSAGE",body:m.body||"",from:"POLARIS AOC",crew:m.to&&m.to.crew?m.to.cs||"":null,aid:m.id,need:!!m.need,acc:m.acc||0,rej:m.rej||0});
   for(const m of MSG.hop){const ty=MS_TYPE[m.type]||String(m.type||"").toUpperCase(),c=m.type==="cpdlc"?msCpdlc(m.packet):{text:m.packet,ra:""};
     L.push({k:"h:"+m.k,src:"hop",t:m.t,title:ty+" "+m.from,body:c.text||"",from:m.from,ra:c.ra,type:m.type,id:m.id})}
   return L.sort((a,b)=>b.t-a.t)}
@@ -11119,7 +11206,7 @@ function msPick(){if(MSG.setup||MSG.dl||MSG.det||MSG.sel||msNarrow())return;cons
 
 /* ---- loading ---- */
 const msOff=()=>{try{return typeof apmOn==="function"&&apmOn()}catch(e){return false}};
-function msAocLoad(force){if(typeof authOn!=="function"||!authOn()||!authSrv()||MSG.busy.aoc||msOff())return;
+function msAocLoad(force){if(typeof authOn!=="function"||!authOn()||!authSrv()||MSG.busy.aoc||msOff()||(typeof m5==="function"&&m5()))return;
   if(!force&&Date.now()-MSG.at.aoc<(apPending().length?25000:cur==="messages"?45000:60000))return;MSG.busy.aoc=true;
   const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),15000),hd={Accept:"application/json"};if(MSG.etag&&MSG.aoc)hd["If-None-Match"]=MSG.etag;
   const cs=msCs();if(cs!==MSG.aocCs){MSG.aocCs=cs;delete hd["If-None-Match"]}
@@ -11172,7 +11259,7 @@ function msDl(){if(typeof dlLoad==="function")dlLoad();const ci=typeof RS!=="und
     <p class="ms-meta">FROM THE CONTROLLERS’ OWN INFORMATION ON VATSIM. DATALINK RUNS THROUGH HOPPIE ACARS: USE YOUR AIRCRAFT’S DATALINK WITH YOUR OWN LOGON CODE.</p></div>`}
 function msBox(){if(MSG.setup)return msSetup();if(MSG.dl)return msDl();const L=msAll(),m=L.find(x=>x.k===MSG.sel);
   if(!m){const signed=typeof authOn==="function"&&authOn();
-    return `<div class="ms-dh"><span class="ms-dt">AOC MSG DISPLAY</span></div><div class="ms-box ms-empty">${L.length?"SELECT A MESSAGE":"NO MESSAGES"}<small>${signed?(MSG.err.aoc?esc(MSG.err.aoc.toUpperCase()):"MESSAGES FROM POLARIS OPERATIONS AND HOPPIE ACARS ARRIVE HERE"):`<button type="button" class="ms-btn" data-ms="signin">SIGN IN</button>`}</small></div>`}
+    return `<div class="ms-dh"><span class="ms-dt">AOC MSG DISPLAY</span></div><div class="ms-box ms-empty">${L.length?"SELECT A MESSAGE":"NO MESSAGES"}<small>${signed?(MSG.err.aoc?esc(MSG.err.aoc.toUpperCase()):((typeof m5==="function"&&m5())?"HOPPIE ACARS MESSAGES ARRIVE HERE":"MESSAGES FROM POLARIS OPERATIONS AND HOPPIE ACARS ARRIVE HERE")):`<button type="button" class="ms-btn" data-ms="signin">SIGN IN</button>`}</small></div>`}
   const ra=m.ra&&!/^(N|NE)$/.test(m.ra)?`<p class="ms-ra">RESPONSE REQUIRED (${esc(m.ra)}): ANSWER IN THE AIRCRAFT</p>`:"";
   const meta=m.src==="aoc"?"POLARIS AOC"+(m.crew!=null?" · TO CREW "+m.crew:"")+" · "+msDay(m.t)+" "+msZ(m.t)+" · READ ONLY":"HOPPIE ACARS · FROM "+m.from+" · "+msDay(m.t)+" "+msZ(m.t)+(m.id?" · MSG "+m.id:"");
   return `<div class="ms-dh">${MSG.det?`<button type="button" class="ms-back" data-ms="back" aria-label="Back to messages">${msIco("back")}</button>`:""}<span class="ms-dt">${m.src==="aoc"?"AOC MSG DISPLAY":"ACARS MSG DISPLAY"}</span></div>
@@ -12654,7 +12741,7 @@ const wtLbl=F=>F?`PAX ${F.pax} · GSX boarded (plan ${F.planPax})`:"";
 function dispGot(j){if(!j||!RS.ci)return;if(j.dispErr)DISP.err=j.dispErr;if(j.disp===undefined){if(j.dispErr&&cur==="simbrief")render();return}
   RS.ci.disp=j.disp;store.set("checkin",RS.ci);if(cur==="simbrief")render()}
 function ciOfpSync(force){try{
-  const ci=RS.ci;if(!ci||!ci.bookingId||ofp._sample||typeof authOn!=="function"||!authOn()||!authSrv())return;
+  const ci=RS.ci;if(!ci||!ci.bookingId||ofp._sample||typeof authOn!=="function"||!authOn()||!authSrv()||(typeof m5==="function"&&m5()))return;
   /* by itself not later than an hour after STD once the plan has been checked; a flight late and never checked yet
      (checked in, or its plan loaded, after that), and a Check again the pilot asks for, still go: flights leave late,
      and the server checks a late one for when it can still leave */
@@ -13351,7 +13438,7 @@ const AS_INFO={
   timer:{c:"tools",s:"World clock, alarms and timers",d:"World clock with a day and night map, alarms that ring even when the EFB is closed, a stopwatch and timers.",f:["World clock","Alarms","Stopwatch and timers"]},
   music:{c:"tools",s:"Music for the flight",d:"A music player for the long cruise.",f:[]}};
 const AS_CAT=[["company","Company"],["plan","Flight Planning"],["wx","Weather & Charts"],["flight","In Flight"],["tools","Tools"]];
-const AS_LIST=()=>Object.keys(AS_INFO).filter(id=>APPS[id]);
+const AS_LIST=()=>Object.keys(AS_INFO).filter(id=>APPS[id]&&!(typeof m5Off==="function"&&m5Off(id)));
 /* the App Store sits with the tools, before Settings */
 {const put=(a)=>{if(a.includes("store"))return;const i=a.indexOf("prefs");a.splice(i<0?a.length:i,0,"store")};put(PAGE1);put(PAGE3);put(HL.def.pad.p1);put(HL.def.phone.p3)}
 
@@ -13362,7 +13449,8 @@ function asState(){if(ASX.st)return ASX.st;let s=store.get("appsInst",null);
   if(!s||!Array.isArray(s.list)){s={list:asUsedBefore()?Object.keys(APPS).filter(id=>id[0]!=="_"):AS_DEF.slice(),upd:1,first:true};store.set("appsInst",s)}
   ASX.st=s;return s}
 const asOk=id=>asHas(id);
-const asHas=id=>!APPS[id]||id[0]==="_"||AS_CORE.includes(id)||asState().list.includes(id);
+/* (MEDIUM5, Jan 2027: Mail, Photos and Operations are Polaris's own, never installed for a MEDIUM5 pilot) */
+const asHas=id=>!(typeof m5Off==="function"&&m5Off(id))&&(!APPS[id]||id[0]==="_"||AS_CORE.includes(id)||asState().list.includes(id));
 function asSet(list,fromServer,upd){const s=asState();s.list=[...new Set([...list.filter(id=>typeof id==="string"&&Object.hasOwn(APPS,id)&&APPS[id]),...AS_CORE])];s.upd=fromServer?upd:Date.now();delete s.first;store.set("appsInst",s);const rc=store.get("recents",null);if(Array.isArray(rc))store.set("recents",rc.filter(id=>s.list.includes(id)||!APPS[id]));if(!fromServer)asSyncSoon()}
 
 /* the Home Screen shows only installed apps; an iPhone with few apps keeps them on one page */
@@ -13389,7 +13477,7 @@ async function asSync(){if(ASX.syncing||!authOn()||!authSrv()||!navigator.onLine
 setTimeout(asSync,1800);document.addEventListener("visibilitychange",()=>{if(!document.hidden)asSync()});
 
 /* ---------- install and remove ---------- */
-function asGet(id,then){if(asHas(id)||ASX.busy[id])return;ASX.busy[id]=1;asBtnDraw(id);
+function asGet(id,then){if(asHas(id)||ASX.busy[id]||(typeof m5Off==="function"&&m5Off(id)))return;ASX.busy[id]=1;asBtnDraw(id);
   setTimeout(()=>{delete ASX.busy[id];const H=hlHidden();if(H.includes(id))store.set("homeHidden",H.filter(x=>x!==id));asSet([...asState().list,id]);ASX.fresh.add(id);
     try{navigator.vibrate&&navigator.vibrate(12)}catch(e){}asBtnDraw(id);if(then)then()},reduced()?0:1150)}
 function asRemove(id){if(AS_CORE.includes(id))return;asSet(asState().list.filter(x=>x!==id));toast(APPS[id].name+" removed. Get it again from the App Store.")}
@@ -13459,7 +13547,7 @@ document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest
 document.addEventListener("input",e=>{if(cur!=="store"||!e.target.matches("[data-asq]"))return;ASX.q=e.target.value;const w=$("#asRoot .asx-wrap"),p=e.target.selectionStart;if(w){w.innerHTML=asApps();const i=w.querySelector("[data-asq]");if(i){i.focus();try{i.setSelectionRange(p,p)}catch(x){}}}});
 
 /* ---------- an app that isn't installed: offer it instead of opening nothing ---------- */
-function asNeed(id){if(!APPS[id]||!AS_INFO[id])return;asNeedClose(true);const A=AS_INFO[id];
+function asNeed(id){if(!APPS[id]||!AS_INFO[id])return;if((typeof m5Off==="function"&&m5Off(id))){toast(APPS[id].name+" is for Polaris Airways pilots");return}asNeedClose(true);const A=AS_INFO[id];
   document.body.insertAdjacentHTML("beforeend",`<div class="asx-need" id="asNeed" role="dialog" aria-label="Get ${esc(APPS[id].name)}"><div class="asx-nshade" data-asneedx></div><div class="asx-ncard">${asIcon(id,"md")}<b>${esc(APPS[id].name)}</b><p>${esc(A.s)}. Get it from the App Store to open it.</p><div class="asx-nact"><button class="asx-nbtn" data-asneedx>Not Now</button><button class="asx-nbtn pri" data-asneed="${id}" data-asb="${id}">Get</button></div></div></div>`)}
 function asNeedClose(now){const n=$("#asNeed");if(!n)return;if(now||reduced()){n.remove();return}n.classList.add("out");setTimeout(()=>n.remove(),200)}
 /* links and icons pointing at an app that isn't installed */
@@ -13810,7 +13898,8 @@ const alNextLocal=a=>{if(alAnch(a))return +a.at>Date.now()?+a.at:null;const [h,m
 /* the server rings the closed EFB and keeps the list for the pilot's other devices: whenever something changes, the
    whole list and its tombstones go up (and, while push is on, this device's snoozes and timer), and the merged list that
    comes back is adopted */
-const alOn=()=>typeof synOn==="function"&&synOn();
+/* (a MEDIUM5 pilot's alarms stay on this device: the server keeps and rings Polaris pilots' only, Jan 2027) */
+const alOn=()=>typeof synOn==="function"&&synOn()&&!(typeof m5==="function"&&m5());
 const alUser=()=>(AUTH.tok&&AUTH.tok.u)||"";
 const alDev=()=>{let d=store.get("alDev","");if(!d){d="d"+Math.random().toString(36).slice(2,12);store.set("alDev",d)}return d};
 /* Whose are this device's alarms, snoozes and timer? alU: the pilot they were last synced for. Before this build there
@@ -14215,6 +14304,8 @@ queueMicrotask(()=>{if(typeof EYEBROW!=="undefined")EYEBROW.calendar=()=>"All ti
 
 const CAL={view:store.get("calView","month"),d:null,q:"",sel:null,add:null,src:Object.assign({roster:true,plan:true,events:true,vatsim:true,personal:true,tasks:true},store.get("calSrc",{})||{}),srcOpen:false,anim:0};
 const CAL_SRC=[["roster","Bookings","#30B0C7"],["plan","Flight Plan","#5E5CE6"],["events","Polaris Events","#AF52DE"],["vatsim","VATSIM Events","#2483C5"],["personal","Personal","#FF9F0A"],["tasks","Staff tasks","#34C759"]];
+/* MEDIUM5 (Jan 2027): the company events are MEDIUM5's, from OneAOC (read only) */
+Object.defineProperty(CAL_SRC.find(x=>x[0]==="events"),1,{get:()=>(typeof m5==="function"&&m5())?"MEDIUM5 Events":"Polaris Events",enumerable:true});
 /* Polaris's group events from vAMSYS (the same list as the website's Events page), read every 30 minutes while the
    Calendar is open. An event over several days shows on each of its days. */
 const CALEV={list:null,at:0,busy:false,pol:store.get("calPol",null),tasks:(store.get("calTasks",null)||{}).t||null,tdept:(store.get("calTasks",null)||{}).d||""};
@@ -14237,7 +14328,7 @@ function calExtra(v){let h="";const p=v.pol;
     if(p.to)h+=`<p class="dim">${p.to.crew?"For the "+esc(p.to.cs)+" crew":"For you and other pilots"}</p>`;
     if(CAL_REM[p.remind])h+=`<p class="dim">Reminder ${CAL_REM[p.remind]} before, by notification</p>`;
     if(p.body)h+=`<p class="cal-desc" style="white-space:pre-line">${esc(p.body)}</p>`;
-    h+=`<p class="dim">From Polaris Flight Operations</p>`}
+    h+=`<p class="dim">${p.src==="oneaoc"?"From MEDIUM5 (OneAOC)":"From Polaris Flight Operations"}</p>`}
   if(v.note)h+=`<p class="cal-desc" style="white-space:pre-line"><b>Polaris note</b><br>${esc(v.note)}</p>`;
   return h}
 {const _f=authForget;authForget=function(){const r=_f.apply(this,arguments);CALEV.pol=null;CALEV.list=null;CALEV.at=0;store.set("calPol",null);return r}}
@@ -18842,7 +18933,7 @@ function cxBarSet(bar,b){if(bar.hidden!==b.empty)bar.hidden=b.empty;if(bar.datas
   /* bring the chart in use into view, only when it changes (reading positions forces a layout) */
   const t=bar.querySelector(".pin-tab.now")||bar.querySelector(".pin-tab.on"),k=bar.id+"|"+(t?t.textContent:"");if(!t||CX.scrolled[bar.id]===k&&!fresh)return;CX.scrolled[bar.id]=k;
   requestAnimationFrame(()=>{try{if(t.isConnected&&(t.offsetLeft<bar.scrollLeft||t.offsetLeft+t.offsetWidth>bar.scrollLeft+bar.clientWidth))bar.scrollLeft=Math.max(0,t.offsetLeft-12)}catch(e){}})}
-pinUi=function(){CX.F=cxFlight();
+pinUi=function(){chPinsUi();CX.F=cxFlight();
   const wrap=document.querySelector(".mapwrap");
   if(wrap){let bar=wrap.querySelector("#pinBar");if(!bar){bar=document.createElement("div");bar.id="pinBar";bar.className="pinbar";wrap.appendChild(bar)}cxBarSet(bar,cxBar(null));cxWatch(bar)}
   const cv=document.getElementById("cvWrap");
@@ -18889,10 +18980,13 @@ document.addEventListener("click",e=>{const t=e.target;
   return head+out.filter(mine).concat(out.filter(r=>!mine(r))).join("")+tail}}
 /* the Charts app: the same marks on the cards */
 if(typeof chCards==="function"){const _cc=chCards;chCards=function(d,icao){const h=_cc.apply(this,arguments);CX.F=cxFlight();if(!CX.F.some(p=>p.icao===icao))return h;
-  const cards=[];const re=/<button class="chitem chc"[\s\S]*?<\/button>/g;let m;while((m=re.exec(h)))cards.push({s:m[0],i:m.index});if(!cards.length)return h;
   const mine=c=>{const q=c.match(/data-chpdf="([^"]*)"/);return!!(q&&cxInFlight(icao,q[1].replace(/&amp;/g,"&")))};
+  const mark=s=>mine(s)?s.replace("<small>",'<small><em class="chc-fl">This flight</em> '):s;
+  const rows=[];const rr=/<div class="chc-row"[^>]*>[\s\S]*?<\/div>/g;let rm;while((rm=rr.exec(h)))rows.push({s:rm[0],i:rm.index});
+  if(rows.length){const a=rows[0].i,b=rows[rows.length-1].i+rows[rows.length-1].s.length;if(h.slice(a,b)===rows.map(c=>c.s).join("")){const L=rows.map(c=>mark(c.s));return h.slice(0,a)+L.filter(mine).concat(L.filter(c=>!mine(c))).join("")+h.slice(b)}}
+  const cards=[];const re=/<button class="chitem chc"[\s\S]*?<\/button>/g;let m;while((m=re.exec(h)))cards.push({s:m[0],i:m.index});if(!cards.length)return h;
   const a=cards[0].i,b=cards[cards.length-1].i+cards[cards.length-1].s.length;if(h.slice(a,b)!==cards.map(c=>c.s).join(""))return h;
-  const L=cards.map(c=>mine(c.s)?c.s.replace("<small>",'<small><em class="chc-fl">This flight</em> '):c.s);
+  const L=cards.map(c=>mark(c.s));
   return h.slice(0,a)+L.filter(mine).concat(L.filter(c=>!mine(c))).join("")+h.slice(b)}}
 
 /* ---------- 4. the route strip ---------- */
@@ -19451,14 +19545,14 @@ document.addEventListener("change",e=>{const t=e.target;if(!t||!t.matches||!t.ma
    this Windows user's protected storage. The key is good only for sending the simulator's values and reading which
    plan is loaded; it is removed here (or under Paired simulator PCs, on any of the pilot's devices). Offered when
    Navdata starts with Windows: otherwise nothing would be running to send. */
-function nvCloudHtml(){if(typeof GX==="undefined"||!GX.bridge||!nvWin()||!XS||XS.st!=="open"||typeof XS.cloud!=="boolean")return "";
+function nvCloudHtml(){if(typeof GX==="undefined"||!GX.bridge||!nvWin()||!XS||XS.st!=="open"||typeof XS.cloud!=="boolean"||(typeof m5==="function"&&m5()))return "";
   const on=XS.cloud===true,signed=typeof authOn==="function"&&authOn(),can=on||(XS.auto===true&&signed);
   const note=on?"On: with no EFB open on this PC, Polaris Navdata itself sends the PFD, the landing rate, GSX, the block times and your flight’s procedures to your devices; and, even with the EFB open here, the procedures of any airport you open on one of them. It reads the simulator only for a plan you loaded in the last 24 hours, for an airport a device asks for, or while a device watches the PFD.":!signed?"Sign in to the EFB to choose this.":XS.auto!==true?"Turn on Start Polaris Navdata with Windows first: then it is always there to send.":"Off: your devices get the simulator while the EFB is open on this PC.";
   return `<label class="nv-asw nv-csw${can?"":" dis"}"><input type="checkbox" data-nvcloud${on?" checked":""}${can&&!XS.cloudBusy?"":" disabled"}><span></span><b>Send to my devices without the EFB open here</b></label><p class="nv-anote">${note}</p>`}
 var NVP={list:null,at:0,busy:false};
-function nvPairsLoad(force){if(!NVP||NVP.busy||typeof authOn!=="function"||!authOn()||(!force&&Date.now()-NVP.at<60000))return;NVP.busy=true;NVP.at=Date.now();
+function nvPairsLoad(force){if(!NVP||NVP.busy||typeof authOn!=="function"||!authOn()||(typeof m5==="function"&&m5())||(!force&&Date.now()-NVP.at<60000))return;NVP.busy=true;NVP.at=Date.now();
   fetch(authSrv()+"/api/efb/nav/pairs",{cache:"no-store"}).then(r=>r.ok?r.json():null).then(j=>{NVP.busy=false;if(j&&Array.isArray(j.pairs)){NVP.list=j.pairs;nvPaint(true)}}).catch(()=>{NVP.busy=false})}
-function nvPairsHtml(){if(typeof authOn!=="function"||!authOn())return "";nvPairsLoad();const L=(NVP&&NVP.list)||[];if(!L.length)return "";
+function nvPairsHtml(){if(typeof authOn!=="function"||!authOn()||(typeof m5==="function"&&m5()))return "";nvPairsLoad();const L=(NVP&&NVP.list)||[];if(!L.length)return "";
   const ago=t=>{const m=Math.round((Date.now()-t)/6e4);return m<60?"in the last hour":m<1440?Math.floor(m/60)+" h ago":Math.floor(m/1440)+" d ago"},day=t=>new Date(t).toLocaleDateString("en-US",{month:"short",day:"numeric"});
   return `<div class="nv-pairs"><small>Paired simulator PCs</small>${L.map(p=>`<div class="nv-pair"><span><b>${esc(p.name||"Simulator PC")}${XS&&XS.cloudKid===p.kid?" · this PC":""}</b><em>paired ${day(p.t)}${p.last?" · last sent "+ago(p.last):" · not used yet"}</em></span><button type="button" data-nvunpair="${esc(p.kid)}">Remove</button></div>`).join("")}</div>`}
 async function nvCloudSet(on){const w=XS.ws;if(!w||w.readyState!==1)return;XS.cloudBusy=true;XS.cloudAsk=on?"on":"off";nvPaint(true);
@@ -19486,7 +19580,7 @@ var NW_WAIT = 180000;
 /* this device has its own Polaris Navdata to ask (the simulator PC): no need to go through the server */
 function nwLocal() { return npBridgeOn() && NP.wsSt === "on"; }
 function nwAsk(ic) {
-  if (typeof authOn !== "function" || !authOn() || nwLocal()) return;
+  if (typeof authOn !== "function" || !authOn() || nwLocal() || (typeof m5==="function"&&m5())) return;
   const w = NW[ic]; if (w && (w.busy || (w.st === "ask" && Date.now() - w.at < NW_WAIT))) return;
   const x = NW[ic] = { st: "ask", at: Date.now(), busy: true };
   fetch(authSrv() + "/api/efb/nav/want", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ icao: ic }) })
@@ -19513,7 +19607,7 @@ function nwPoll(ic, x) {
 }
 /* the server's copy, as before; and when there is none, the simulator PC asked */
 npFromServer = function (ic) {
-  if (typeof authOn !== "function" || !authOn() || NP.loading["s" + ic]) return;
+  if (typeof authOn !== "function" || !authOn() || (typeof m5==="function"&&m5()) || NP.loading["s" + ic]) return;
   NP.srvAt = NP.srvAt || {}; if (Date.now() - (NP.srvAt[ic] || 0) < 60000) return; NP.srvAt[ic] = Date.now(); NP.loading["s" + ic] = true;
   fetch(authSrv() + "/api/efb/navproc?icao=" + encodeURIComponent(ic)).then(r => r.ok ? r.json() : { _st: r.status }).then(d => {
     NP.loading["s" + ic] = false;
@@ -20058,7 +20152,7 @@ async function oflRun(){if(OFL.busy||!oflCan())return;if(!navigator.onLine){toas
     if(B){apts.forEach(ic=>{L.push({u:B+"/api/efb/charts?icao="+encodeURIComponent(ic)},{u:B+"/api/efb/airport?icao="+encodeURIComponent(ic)},{u:B+"/api/efb/airport-layout?icao="+encodeURIComponent(ic)})});
       L.push({u:B+"/api/efb/apts?set=a"},{u:B+"/api/efb/apts?set=b"},{u:B+"/api/efb/fir"},{u:B+"/api/efb/fir?v=3"});
       if(typeof opUrl==="function"&&typeof odPdf==="function"&&odPdf())L.push({u:opUrl()})}
-    if(A&&authOn())apts.forEach(ic=>L.push({u:A+"/api/efb/navproc?icao="+encodeURIComponent(ic)}));
+    if(A&&authOn()&&!(typeof m5==="function"&&m5()))apts.forEach(ic=>L.push({u:A+"/api/efb/navproc?icao="+encodeURIComponent(ic)}));
     L.push({u:OFM+"/planet"});
     const R=await oflPool(c,L);if(!R[0]||!R[1])throw new Error("The EFB itself could not be saved");
     /* 2: what those lists point to: every chart, the fonts, the map tiles and their lettering */
@@ -21143,7 +21237,7 @@ const phoSize=n=>n>=1048576?(n/1048576).toFixed(1)+" MB":Math.max(1,Math.round(n
 const phoNet=e=>e&&e.message&&!/Failed to fetch|NetworkError|Load failed|network/i.test(e.message)?e.message:"Couldn’t reach the EFB server. Check the connection and try again.";
 
 /* ---------- the album ---------- */
-async function phoLoad(more){if(!authOn()||!phoSrv()){PHO.err="Sign in with vAMSYS to see the album.";if(cur==="photos")render();return}
+async function phoLoad(more){if((typeof m5==="function"&&m5()))return;if(!authOn()||!phoSrv()){PHO.err="Sign in with vAMSYS to see the album.";if(cur==="photos")render();return}
   if(more&&(PHO.busy||!PHO.next))return;const n=++PHO.seq;PHO.busy=true;PHO.more=!!more;if(cur==="photos"&&more)phoMoreUi();
   const q=new URLSearchParams();if(PHO.mine)q.set("mine","1");if(more)q.set("before",PHO.next);
   try{const r=await fetch(phoSrv()+"/api/efb/photos"+(q.toString()?"?"+q:""),{cache:"no-store"}),j=await r.json().catch(()=>({}));if(n!==PHO.seq)return;

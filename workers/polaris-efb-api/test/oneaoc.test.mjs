@@ -505,4 +505,67 @@ await test('KV failing while a MEDIUM5 sign-in is checked is 503 (never 401), as
   env.STORE.fail = false;
 });
 
+/* ================= the EFB (efb/app-*.js, the build efb/index.html names) ================= */
+/* one top-level statement of the app script, as the other EFB tests read them (gsx-client.test.mjs) */
+const EFB = new URL('../../../efb/', import.meta.url);
+const APP = readFileSync(new URL('index.html', EFB), 'utf8').match(/<script src="(app-[\d.]+\.js)"/)[1], ASRC = readFileSync(new URL(APP, EFB), 'utf8');
+function grab(start) {
+  const i = ASRC.indexOf('\n' + start) + 1; assert.ok(i > 0, 'not in ' + APP + ': ' + start);
+  let k = ASRC.indexOf('\n', i);
+  while (k >= 0 && k + 1 < ASRC.length && /[ \t}\])]/.test(ASRC[k + 1])) k = ASRC.indexOf('\n', k + 1);
+  return ASRC.slice(i, k < 0 ? ASRC.length : k) + ';';
+}
+const { default: vm } = await import('node:vm');
+function efbPage() {
+  const sb = { AUTH: { tok: null }, ofp: { _sample: false, params: {} }, APPS: { mail: {}, photos: {}, admin: {}, calendar: {}, flight: {}, logbook: {}, gsx: {}, wx: {} }, AS_CORE: ['prefs', 'store', 'flight'],
+    asState: () => ({ list: ['mail', 'photos', 'admin', 'calendar', 'logbook', 'gsx'] }), atob: (x) => Buffer.from(x, 'base64').toString('binary'), escape, decodeURIComponent };
+  vm.createContext(sb);
+  const code = ['function m5(', 'const M5_OFF=', 'const m5Off=', 'const vaName=', 'const authB64=', 'function authParse(', 'const lockDefault=', 'const AUTH_PATHS=', 'const AUTH_M5_PATHS=', 'const authPathOk=', 'const asHas=', 'function m5OfpIs('].map(grab).join('\n');
+  return { sb, f: vm.runInContext(code + '\n({ m5, m5Off, vaName, coName, authParse, lockDefault, authPathOk, asHas, m5OfpIs })', sb) };
+}
+await test('the EFB: the token says MEDIUM5 (src m5) or not; the passcode is the digits after M5-; the words follow the sign-in', () => {
+  const { sb, f } = efbPage();
+  const p5 = f.authParse(mint('M5-7001', 's1', { src: 'm5' })), pp = f.authParse(mint('PAW0006', 's1')), forged = f.authParse(mint('PAW0006', 's1', { src: 'x' }));
+  assert.equal(p5.src, 'm5'); assert.equal(p5.u, 'M5-7001'); assert.equal(pp.src, undefined, 'a Polaris token as before'); assert.equal(forged.src, undefined);
+  sb.AUTH.tok = p5; assert.ok(f.m5()); assert.equal(f.lockDefault(), '7001', 'not 57001'); assert.equal(f.vaName(), 'OneAOC'); assert.equal(f.coName(), 'MEDIUM5');
+  sb.AUTH.tok = pp; assert.ok(!f.m5()); assert.equal(f.lockDefault(), '0006'); assert.equal(f.vaName(), 'vAMSYS'); assert.equal(f.coName(), 'Polaris');
+  sb.AUTH.tok = null; assert.ok(!f.m5());
+});
+await test('the EFB: a MEDIUM5 sign-in rides on the live map and the fleet too; a Polaris one as before (not on them)', () => {
+  const { sb, f } = efbPage();
+  for (const [tok, want] of [[{ u: 'M5-7001', src: 'm5' }, true], [{ u: 'PAW0006' }, false]]) {
+    sb.AUTH.tok = tok;
+    assert.equal(f.authPathOk('/api/efb/live'), want); assert.equal(f.authPathOk('/api/efb/fleet'), want); assert.equal(f.authPathOk('/api/efb/live?x=1'), want);
+    for (const pth of ['/api/efb/pilot?username=x', '/api/efb/bookings', '/api/efb/pirep?id=m5:abc', '/api/efb/cal', '/auth/me']) assert.ok(f.authPathOk(pth), pth);
+    assert.ok(!f.authPathOk('/api/efb/livex') && !f.authPathOk('/api/efb/airport?icao=RCTP'));
+  }
+});
+await test('the EFB: Mail, Photos and Operations are not there for a MEDIUM5 pilot, whatever the installed list says; a Polaris pilot\'s apps as before', () => {
+  const { sb, f } = efbPage();
+  sb.AUTH.tok = { u: 'M5-7001', src: 'm5' };
+  assert.deepEqual(['mail', 'photos', 'admin', 'calendar', 'logbook', 'gsx', 'flight', 'wx'].map(f.asHas), [false, false, false, true, true, true, true, false]);
+  sb.AUTH.tok = { u: 'PAW0006' };
+  assert.deepEqual(['mail', 'photos', 'admin', 'calendar', 'logbook', 'gsx', 'flight', 'wx'].map(f.asHas), [true, true, true, true, true, true, true, false]);
+});
+await test('the EFB: the plan on the device against the OFP OneAOC has for the flight (yes, no, or cannot tell)', () => {
+  const { sb, f } = efbPage();
+  const b = { simbriefOfpId: '1700000001_FXOFP' };
+  sb.ofp.params = { request_id: '123456', time_generated: '1700000001' }; assert.equal(f.m5OfpIs(b), true);
+  sb.ofp.params = { request_id: '1700000001_FXOFP' }; assert.equal(f.m5OfpIs(b), true);
+  sb.ofp.params = { request_id: '999', time_generated: '1699990000' }; assert.equal(f.m5OfpIs(b), false);
+  sb.ofp.params = {}; assert.equal(f.m5OfpIs(b), null, 'a plan with no ids');
+  assert.equal(f.m5OfpIs({ simbriefOfpId: null }), null, 'no OFP in OneAOC');
+  sb.ofp = { _sample: true, params: {} }; assert.equal(f.m5OfpIs(b), null, 'no plan loaded');
+});
+await test('the EFB: Polaris-only calls are not made for a MEDIUM5 sign-in (the server would refuse them: 403)', () => {
+  const body = (start) => grab(start);
+  const safe = '(typeof m5==="function"&&m5())';
+  for (const [start, what] of [['function msAocLoad(', 'AOC messages'], ['function docsLoad(', 'Polaris documents'], ['function ciOfpSync(', 'the final loadsheet and dispatch check'],
+    ['const alOn=', 'Clock alarms on the server'], ['function npUpload(', 'Navdata procedures up'], ['function nvPairsLoad(', 'Navdata pairing'], ['async function phoLoad(', 'Photos'],
+    ['function pushSync(', 'push'], ['async function rsCheckin(', 'check-in'], ['function nvCloudHtml(', 'Navdata sending by itself'], ['function nvPairsHtml(', 'paired PCs']])
+    assert.ok(body(start).includes(safe), what + ' (' + start + ') not held back');
+  assert.ok(/mailLoad=function\(\)\{if\(!authOn\(\)\|\|\(typeof m5==="function"&&m5\(\)\)\)return;/.test(ASRC), 'Mail');
+  assert.ok(/w5\?Promise\.resolve\(\{checkin:null\}\):vamGet\("\/api\/efb\/crew",15000\)/.test(ASRC), 'bookings without /api/efb/crew');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);

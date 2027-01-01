@@ -80,7 +80,7 @@ const S = { keys: new Set(), used: new Set(), down: false, calls: [] };
 /** a new code in OneAOC's format (43 characters after oaoc_e_) */
 export const fxCode = () => 'oaoc_e_' + randomBytes(32).toString('base64url').slice(0, 43);
 export const fxState = S;
-export function fxReset() { S.keys.clear(); S.used.clear(); S.down = false; S.calls.length = 0; }
+export function fxReset() { S.keys.clear(); S.used.clear(); S.down = false; S.error = null; S.calls.length = 0; }
 /** a key as the fixture's exchange would issue it (for tests that skip the exchange) */
 export function fxKey() { const k = 'oaoc_p_fx_' + randomBytes(18).toString('base64url'); S.keys.add(k); return k; }
 
@@ -99,13 +99,16 @@ export async function fxFetch(input, init) {
   if (p === '/auth/exchange' && m === 'POST') {
     let b = {}; try { b = await req.json(); } catch (e) { b = {}; }
     if (!/^oaoc_e_[A-Za-z0-9_-]{43}$/.test(String(b.code || ''))) return J({ detail: [{ loc: ['body', 'code'], msg: 'string does not match regex', type: 'value_error' }] }, 422);
-    if (S.used.has(b.code)) return J({ detail: { code: 'GRANT_USED', message: 'This code has been used' } }, 400);
+    if (S.used.has(b.code)) return J({ error: { code: 'GRANT_USED', message: 'This code has been used' } }, 400);
     S.used.add(b.code);
     const k = fxKey();
     return J({ api_key: k, key_id: 'k-' + randomBytes(4).toString('hex'), expires_at: iso(Date.now() + 365 * 86400_000), scopes: ['read'] });
   }
   if (m !== 'GET') return J({ detail: 'Method Not Allowed' }, 405);
-  if (!S.keys.has(req.headers.get('X-API-Key') || '')) return J({ detail: { code: 'API_KEY_INVALID', message: 'Invalid API key' } }, 401);
+  const key = req.headers.get('X-API-Key');
+  if (!key) return J({ error: { code: 'UNAUTHORIZED', message: 'Missing API key' } }, 401);
+  if (!S.keys.has(key)) return J({ error: { code: 'API_KEY_INVALID', message: 'API 密钥无效、已过期或已撤销' } }, 401);
+  if (S.error) return J({ error: { code: S.error.code, message: 'Fixture error' } }, S.error.status);
   const st = u.searchParams.getAll('status');
   switch (p) {
     case '/auth/me': case '/me/profile': return J(FX.me);

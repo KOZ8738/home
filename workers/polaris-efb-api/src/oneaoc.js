@@ -28,8 +28,8 @@
    Vars:    ONEAOC_BASE (default https://fly.medium5va.org; local dev points it at a fixture server)
    Secrets: ONEAOC_SEAL_KEY (32 random bytes, base64 or base64url; other text is hashed to 32 bytes). Without it a
             MEDIUM5 sign-in is refused before the code is spent.
-   KV:      auth:m5k:<NUMBER> (the sealed key) and auth:m5:<NUMBER> (the record), both in auth.js */
-import { m5SignIn, m5EndAll, m5CredKey, m5LastExp, RecUnavailable } from './auth.js';
+   KV:      auth:m5:<NUMBER> (the record including the sealed key, in auth.js) */
+import { m5SignIn, m5EndAll, m5Cred, RecUnavailable } from './auth.js';
 
 export const M5_CODE = /^oaoc_e_[A-Za-z0-9_-]{43}$/;
 export const m5CodeOk = (c) => typeof c === 'string' && M5_CODE.test(c);
@@ -44,7 +44,7 @@ const KEY_GONE = new Set(['API_KEY_INVALID', 'API_KEY_REVOKED', 'API_KEY_EXPIRED
    said); code: OneAOC's own error code when it gave one; upstream: OneAOC's HTTP status */
 export class OneAocError extends Error {
   constructor(status, msg, code, upstream) { super(msg); this.status = status; this.code = code || ''; this.upstream = upstream || 0; this.source = 'oneaoc'; }
-  get keyGone() { return KEY_GONE.has(this.code); }
+  get keyGone() { return this.status === 401 && (KEY_GONE.has(this.code) || this.code === 'UNAUTHORIZED'); }
 }
 /** OneAOC's error code in an error answer, wherever it puts it ({detail: {code}}, {detail: "CODE"}, {code}, {error:
    {code}}, {error: "CODE"}, {error_code}), or '' */
@@ -70,7 +70,7 @@ async function oaFetch(env, path, { key, method = 'GET', body, params } = {}) {
   let j = null; try { j = text ? JSON.parse(text) : null; } catch (e) { j = null; }
   if (!r.ok) {
     const code = oaCode(j);
-    if (KEY_GONE.has(code)) throw new OneAocError(401, 'Your MEDIUM5 sign-in has ended (the authorization was removed in OneAOC). Sign in again with a new EFB code.', code, r.status);
+    if (key && (r.status === 401 && code === 'UNAUTHORIZED' || [400, 401].includes(r.status) && KEY_GONE.has(code))) throw new OneAocError(401, 'Your MEDIUM5 sign-in has ended (the authorization was removed in OneAOC). Sign in again with a new EFB code.', code, r.status);
     if (r.status === 429 || r.status >= 500) throw new OneAocError(503, 'MEDIUM5 (OneAOC) is not available just now', code, r.status);
     if (r.status === 404) throw new OneAocError(404, 'Not found on MEDIUM5 (OneAOC)', code, r.status);
     throw new OneAocError(502, 'MEDIUM5 (OneAOC) refused the request (HTTP ' + r.status + (code ? ' ' + code : '') + ')', code, r.status);
@@ -120,7 +120,7 @@ async function edgeKept(name, ttl, fn) {
   return v;
 }
 /** for tests: forget every kept answer */
-export function m5Forget() { mem.clear(); credMem.clear(); liveAt.t = 0; }
+export function m5Forget() { mem.clear(); liveAt.t = 0; }
 
 /* ---- the sealed key ---- */
 const te = new TextEncoder(), td = new TextDecoder();
@@ -138,46 +138,37 @@ async function sealKey(env) {
   sealMem = { raw, key };
   return key;
 }
-/** plain sealed for the pilot u: "g1.<iv>.<ciphertext>"; the username is the additional data, so a sealed key moved
+/** plain sealed for the pilot u: "g1.<iv>.<ciphertext>"; the username and pilot id are the additional data, so a sealed key moved
    to another pilot's place does not open */
-export async function m5Seal(env, u, plain) {
+export async function m5Seal(env, u, plain, pid) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode('m5:' + String(u).toUpperCase()) }, await sealKey(env), te.encode(plain));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode('m5:' + String(u).toUpperCase() + ':' + pid) }, await sealKey(env), te.encode(plain));
   return 'g1.' + b64u(iv) + '.' + b64u(ct);
 }
 /** the plain text, or null when it does not open (another key, another pilot, changed) */
-export async function m5Unseal(env, u, sealed) {
+export async function m5Unseal(env, u, sealed, pid) {
   const p = String(sealed || '').split('.'); if (p.length !== 3 || p[0] !== 'g1') return null;
   const key = await sealKey(env);
-  try { return td.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64u(p[1]), additionalData: te.encode('m5:' + String(u).toUpperCase()) }, key, unb64u(p[2]))); }
+  try { return td.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64u(p[1]), additionalData: te.encode('m5:' + String(u).toUpperCase() + ':' + pid) }, key, unb64u(p[2]))); }
   catch (e) { return null; }
 }
-const credMem = new Map(); // username -> { at, sealed, key }
-/* the signed-in pilot's OneAOC key (read from KV, opened, kept a minute in memory); none: 401, their sign-ins end */
+/* sessionOf has already read this sign-in and its sealed credential together. A miss is retryable. */
 async function credOf(env, me) {
-  const u = String(me.u).toUpperCase(), hit = credMem.get(u);
-  if (hit && Date.now() - hit.at < 60_000) return hit.key;
-  let v;
-  try { v = await env.STORE.get(m5CredKey(u), 'json'); } catch (e) { throw new RecUnavailable(e); }
-  const key = v && v.v ? await m5Unseal(env, u, v.v) : null;
-  if (!key) {
-    credMem.delete(u);
-    /* the key is gone or cannot be opened (the seal key changed): the pilot signs in again */
-    try { await m5EndAll(env, u); } catch (e) { /* the 401 still ends it on the device */ }
-    throw new OneAocError(401, 'Your MEDIUM5 sign-in has ended. Sign in again with a new EFB code.', 'NO_CREDENTIAL');
-  }
-  credMem.set(u, { at: Date.now(), key });
+  const ck = m5Cred(me);
+  if (!ck || !ck.v) throw new OneAocError(503, 'The OneAOC credential is not available yet');
+  const key = await m5Unseal(env, me.u, ck.v, me.pid);
+  if (!key) throw new OneAocError(401, 'Your MEDIUM5 sign-in has ended. Sign in again with a new EFB code.', 'UNREADABLE');
   return key;
 }
 
 /* ---- the code's exchange ---- */
 /** The pilot's OneAOC credential out of the answer of POST auth/exchange. OneAOC documents that answer only as "an
-   object" and it has not been seen yet, so it is looked for under the usual names, at the top or one level down
-   (data, result, credential, api_key, grant): { key, exp } (exp ms, 0 when not said), or null. Kept small so it is
-   easy to change once the real answer is known (test/oneaoc.test.mjs has the shapes it takes). */
+   object". Prefer a OneAOC-shaped key anywhere in it, then the usual fields. Never take back the submitted code.
+   Returns { key, exp } (exp ms, 0 when not said), or null. */
 const KEY_NAMES = ['api_key', 'apiKey', 'key', 'token', 'access_token', 'accessToken', 'secret', 'value'];
 const EXP_NAMES = ['expires_at', 'expiresAt', 'expires', 'expiry', 'valid_until', 'expires_in'];
-export function exchangeKey(j) {
+const fieldName = (n) => /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(n) && !/^oaoc_/i.test(n) ? n : '[other]';
+export function exchangeKey(j, submitted, used) {
   const okKey = (v) => typeof v === 'string' && v.length >= 16 && v.length <= 512 && !/\s/.test(v) && !/^oaoc_e_/.test(v);
   const expOf = (o) => {
     for (const n of EXP_NAMES) {
@@ -188,18 +179,23 @@ export function exchangeKey(j) {
     }
     return 0;
   };
-  const look = (o, depth) => {
-    if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
-    for (const n of KEY_NAMES) if (okKey(o[n])) return { key: o[n], exp: expOf(o) };
-    if (depth > 0) for (const n of ['data', 'result', 'credential', 'api_key', 'apiKey', 'key', 'grant', 'token']) {
-      const r = look(o[n], depth - 1); if (r) return { key: r.key, exp: r.exp || expOf(o) };
+  const found = (key, exp, name) => { if (used) used(fieldName(name)); return { key, exp }; };
+  const queue = [[{ response: j }, 0]];
+  let fallback;
+  for (const [o, parentExp] of queue) {
+    const exp = expOf(o) || parentExp;
+    for (const [n, v] of Object.entries(o)) {
+      if (v && typeof v === 'object') queue.push([v, exp]);
+      else if (typeof v === 'string' && v !== submitted && !/^oaoc_e_/.test(v) && /^oaoc_[a-z]_[A-Za-z0-9_-]+$/.test(v)) return found(v, exp, n);
     }
-    return null;
-  };
-  return look(j, 2);
+    if (!fallback) for (const n of KEY_NAMES) {
+      if (okKey(o[n]) && o[n] !== submitted) { fallback = [o[n], exp, n]; break; }
+    }
+  }
+  return fallback ? found(...fallback) : null;
 }
 /** the names (not the values) at the top of an answer, for the log when the key is not found in it */
-const shapeOf = (j) => (j && typeof j === 'object' ? Object.keys(j).slice(0, 20).map((k) => k + ':' + (Array.isArray(j[k]) ? 'array' : j[k] === null ? 'null' : typeof j[k])).join(',') : typeof j);
+const shapeOf = (j) => (j && typeof j === 'object' ? Object.keys(j).slice(0, 20).map((k) => fieldName(k) + ':' + (Array.isArray(j[k]) ? 'array' : j[k] === null ? 'null' : typeof j[k])).join(',') : typeof j);
 /** an active pilot (auth/me status): kept in one place, to change once OneAOC's own words are known */
 export const m5Active = (status) => /^(active|enabled|normal|ok|在职|在職|正常)$/i.test(String(status == null ? '' : status).trim());
 /** the EFB username of a OneAOC pilot: M5- and the Dimensionet number (letters and digits only), else the start of
@@ -235,29 +231,21 @@ export async function m5Exchange(req, env, deps) {
       if (e instanceof OneAocError && e.status !== 503) return out({ error: 'That code didn’t work: it may have been used already or run out (a code lasts 5 minutes). Make a new one in OneAOC and paste it here.' }, 400);
       throw e;
     }
-    const got = exchangeKey(x);
+    const got = exchangeKey(x, code, (name) => console.log('[m5 exchange] credential field', name));
     if (!got) { console.warn('[m5 exchange] no key in the answer:', shapeOf(x)); return out({ error: 'MEDIUM5 answered in a way the EFB server does not understand yet. Please tell Polaris staff.' }, 502); }
     const me = await oaFetch(env, '/auth/me', { key: got.key });
     const u = m5User(me);
-    if (!u || !me.id) return out({ error: 'OneAOC did not say which pilot this is. Please try again.' }, 502);
+    if (!u || !me.id || !/^[A-Za-z0-9_-]{1,64}$/.test(String(me.id))) return out({ error: 'OneAOC did not say which pilot this is. Please try again.' }, 502);
     if (!m5Active(me.status)) return out({ error: 'Your MEDIUM5 pilot account is not active, so it cannot use the EFB. Contact MEDIUM5 staff if you think this is a mistake.' }, 403);
     const rank = me.rank && typeof me.rank === 'object' ? me.rank : {};
     const who = { u, pid: String(me.id), name: String(me.display_name || '').slice(0, 40), rank: String(rank.name || rank.code || ''), cid: String(me.vatsim_cid || '').replace(/\D/g, '').slice(0, 9), base: String(me.base_icao || '').toUpperCase().slice(0, 4) };
-    /* the key, sealed, for as long as the pilot's sign-ins can last (and no longer than OneAOC says it does). The
-       record is read first: should keeping the sign-in fail after the key was written, the key is taken back only
-       when no other device of the pilot's is signed in with it */
-    const now = Date.now(), others = (await m5LastExp(env, u)) > now, sealed = await m5Seal(env, u, got.key), life = now + 30 * 86400_000;
-    const until = got.exp && got.exp > now ? Math.min(got.exp, life) : life;
-    await env.STORE.put(m5CredKey(u), JSON.stringify({ v: sealed, t: now, exp: got.exp || 0 }), { expirationTtl: Math.max(60, Math.ceil((until - now) / 1000)) });
-    credMem.delete(u);
-    let tok;
-    try { tok = await m5SignIn(env, who); }
-    catch (e) { if (!others) await env.STORE.delete(m5CredKey(u)).catch(() => {}); throw e; }
+    who.ck = { v: await m5Seal(env, u, got.key, who.pid), t: Date.now(), exp: got.exp || 0 };
+    const tok = await m5SignIn(env, who);
     return out({ token: tok.token }, 200);
   } catch (e) {
     if (e instanceof RecUnavailable) return out({ error: 'The EFB server could not keep your sign-in just now. Please try again in a moment.', retry: true }, 503);
     if (e instanceof OneAocError) return out({ error: e.message, ...(e.status === 503 ? { retry: true } : {}) }, e.status === 401 ? 400 : e.status);
-    console.warn('[m5 exchange]', e && e.message);
+    console.warn('[m5 exchange] failed');
     return out({ error: 'MEDIUM5 sign-in is not available right now' }, 500);
   }
 }
@@ -384,7 +372,7 @@ export function adaptEvents(j) {
 
 /* ---- the routes (index.js calls these for a MEDIUM5 sign-in: me.src === 'm5') ---- */
 const liveAt = { t: 0 };
-const pilotKey = (me, k) => 'm5:' + k + ':' + String(me.u).toUpperCase();
+const pilotKey = (me, k) => 'm5:' + k + ':' + String(me.u).toUpperCase() + ':' + me.pid;
 /** the pilot's profile, stats and latest reports */
 export async function m5Pilot(env, me) {
   const key = await credOf(env, me);
@@ -443,12 +431,14 @@ export async function m5Answer(env, me, fn, h, json) {
     if (e instanceof RecUnavailable) throw e;
     if (e instanceof OneAocError) {
       if (e.status === 401) {
-        if (e.keyGone) { credMem.delete(String(me.u).toUpperCase()); try { await m5EndAll(env, me.u); } catch (x) { console.warn('[m5] sign-out', x && x.message); } }
+        if (e.keyGone || e.code === 'UNREADABLE') {
+          try { await m5EndAll(env, me); } catch (x) { console.warn('[m5] sign-out failed'); }
+        }
         return json({ error: e.message, source: 'oneaoc', signedOut: true }, 401, h);
       }
       return json({ error: e.status === 503 ? 'MEDIUM5 is temporarily unavailable. What was loaded before stays on the EFB.' : e.message, source: 'oneaoc', ...(e.status === 503 ? { retry: true } : {}) }, e.status, { ...h, ...(e.status === 503 ? { 'Retry-After': '30' } : {}) });
     }
-    console.warn('[m5]', e && e.message);
+    console.warn('[m5] request failed');
     return json({ error: 'MEDIUM5 is temporarily unavailable', source: 'oneaoc', retry: true }, 503, h);
   }
 }

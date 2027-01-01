@@ -11,7 +11,8 @@
    and, only while a share is on, a point every 30 s for the track; else the Polaris flight with that callsign on
    vAMSYS / VATSIM (not for a MEDIUM5 pilot's share, va: 'm5': the simulator only; its page says MEDIUM5). Records: KV
    "sh:<t>" (the share) and "shu:<pilot>" (the pilot's one share), both gone when it ends. */
-import { sessionOf } from './auth.js';
+/* MEDIUM5 relays and shares are private to the pilot id even if the displayed number changes hands. */
+import { privateSession } from './auth.js';
 
 const tokOk = (t) => typeof t === 'string' && /^[A-Za-z0-9_-]{20,40}$/.test(t);
 const newTok = () => { const b = new Uint8Array(18); crypto.getRandomValues(b); return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -23,7 +24,7 @@ export async function shareRoute(req, url, env, h, deps) {
   const base = 'https://' + url.host;
   const path = url.pathname.replace(/\/+$/, '');
   if (path === '/api/efb/share') {
-    const me = await sessionOf(req, env, req.method !== 'GET');
+    const me = await privateSession(req, env, req.method !== 'GET');
     if (!me) return json({ error: 'Sign in first' }, 401);
     if (!env.STORE) return json({ error: 'Not set up on the server' }, 503);
     const cur = await env.STORE.get('shu:' + me.u);

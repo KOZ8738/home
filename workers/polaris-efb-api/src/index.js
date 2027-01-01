@@ -88,7 +88,7 @@
 import { liveFlights, PAW_APTS } from './live.js';
 import { siteRoute, siteLive, siteEvents } from './site.js';
 import { PRIVACY_HTML } from './privacy.js';
-import { authRoute, sessionOf, bearerInfo, linkSig, signedInPilots, signOutPilot, RecUnavailable } from './auth.js';
+import { authRoute, sessionOf, privateSession, bearerInfo, linkSig, signedInPilots, signOutPilot, RecUnavailable } from './auth.js';
 import { m5Exchange, m5Answer, m5Pilot, m5Bookings, m5Pirep, m5Live, m5Fleet, m5Cal } from './oneaoc.js';
 import { mailPublic, mailAttachment, mailAdmin, taskStaff, staffOfPilot } from './mail.js';
 import { board as taskBoard } from './tasks.js';
@@ -1947,7 +1947,7 @@ async function fetchAll(req, env, ctx) {
     if (/^\/api\/efb\/hoppie\/?$/.test(new URL(req.url).pathname)) return await hoppiePeek(req, env, h, await sessionOf(req, env));
     /* the apps each pilot installed from the EFB's App Store (see kb.js) */
     if (/^\/api\/efb\/apps\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env);
+      const me = await privateSession(req, env);
       return appsPublic(req, env, h, me);
     }
     /* each pilot's SIDs and STARs, read from their own simulator by Polaris Navdata on the simulator PC and kept here
@@ -1974,7 +1974,7 @@ async function fetchAll(req, env, ctx) {
     /* each pilot's pen marks on charts (see chartsx.js), one record per chart page "ICAO|CHART NAME|page": per pilot
        only, never shared, gone a year after the last change. An empty set of strokes deletes the record. */
     if (/^\/api\/efb\/chartnotes\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env), u = new URL(req.url);
+      const me = await privateSession(req, env), u = new URL(req.url);
       const res = (b, st = 200) => new Response(JSON.stringify(b), { status: st, headers: { ...h, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
       if (!me) return res({ error: 'Sign in first' }, 401);
       if (!env.STORE) return res({ error: 'Not set up on the server' }, 503);
@@ -2001,7 +2001,7 @@ async function fetchAll(req, env, ctx) {
     /* each pilot's own drawing on the Map (lines, pins, words; EFB Map › Draw): one record per pilot, only theirs,
        gone a year after the last change; an empty drawing deletes it */
     if (/^\/api\/efb\/mapnotes\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env);
+      const me = await privateSession(req, env);
       const res = (b, st = 200) => new Response(JSON.stringify(b), { status: st, headers: { ...h, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
       if (!me) return res({ error: 'Sign in first' }, 401);
       if (!env.STORE) return res({ error: 'Not set up on the server' }, 503);
@@ -2030,7 +2030,7 @@ async function fetchAll(req, env, ctx) {
     }
     /* each pilot's Weather settings (see kb.js): saved airports and units, on every device */
     if (/^\/api\/efb\/wx\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env);
+      const me = await privateSession(req, env);
       return wxPrefsPublic(req, env, h, me);
     }
     /* Photos: the pilots' shared album of simulator pictures (see photos.js). The list, uploads and deleting one's own
@@ -2048,7 +2048,7 @@ async function fetchAll(req, env, ctx) {
     }
     /* each pilot's kneeboard pages (see kb.js); only the pilot can read them */
     if (/^\/api\/efb\/kb\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env);
+      const me = await privateSession(req, env);
       return kbPublic(req, new URL(req.url), env, h, me);
     }
     /* Polaris Navdata on the pilot's simulator PC, sending without an EFB open there (see nav.js) */
@@ -2068,7 +2068,7 @@ async function fetchAll(req, env, ctx) {
     if (/^\/api\/efb\/pfd\/(ticket|ws)\/?$/.test(new URL(req.url).pathname)) { try { return await pfdRoute(req, new URL(req.url), env, h); } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, 500, h); } }
     /* Web Push and check-in (see crew.js) */
     if (/^\/api\/efb\/(push\/(key|sub|unsub|state|test|dnd)|crew(\/(checkin|checkout|alarms|ofp|release|sync|sync\/ofp))?|gsx)\/?$/.test(new URL(req.url).pathname)) {
-      const me = await sessionOf(req, env, req.method === 'POST');
+      const me = await privateSession(req, env, req.method === 'POST');
       return crewPublic(req, new URL(req.url), env, h, me, { bookings: (u) => bookingsRoute(env, u),
         /* the departure gate, sent after the answer (see stands.js) */
         checkedIn: (who, bk) => ctx.waitUntil(departureGate(env, { cs: bk.callsign || bk.flight, dep: bk.from, arr: bk.to, ac: bk.type, std: Date.parse(bk.departureTime || '') || 0, bid: bk.id, pilot: who.u, cid: who.c || '', name: who.n || '' }, standDeps(env, ctx)).catch((e) => console.warn('[depgate]', e && e.message))) });

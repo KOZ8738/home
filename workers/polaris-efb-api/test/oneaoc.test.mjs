@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { FX, fxFetch, fxCode, fxReset, fxState } from './oneaoc-fx.mjs';
-import { sessionOf, signedInPilots, isM5, m5CredKey, RecUnavailable } from '../src/auth.js';
+import { sessionOf, signedInPilots, isM5, RecUnavailable } from '../src/auth.js';
 import { m5CodeOk, exchangeKey, oaCode, m5Seal, m5Unseal, m5User, m5Active, m5Review, m5Id, m5Of, m5Forget, OneAocError,
   adaptPilot, adaptBookings, adaptPirep, adaptLive, adaptFleet, adaptEvents } from '../src/oneaoc.js';
 
@@ -74,7 +74,7 @@ const oaCalls = (p) => fxState.calls.filter((c) => !p || c.p === p).length;
 /* a MEDIUM5 pilot signed in through the real route: { env, token } */
 async function m5In(env) {
   const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() }));
-  assert.equal(r.status, 200, 'exchange: ' + (await r.clone().text()));
+  assert.equal(r.status, 200, 'exchange');
   return (await r.json()).token;
 }
 const fresh = () => { fxReset(); m5Forget(); VAM.calls.length = 0; };
@@ -105,14 +105,19 @@ await test('exchangeKey: the key under its usual names, at the top or one level 
 });
 
 await test('exchangeKey: nothing that is not a key (the code sent back, an id, short or spaced text, no object)', () => {
-  assert.equal(exchangeKey(null), null); assert.equal(exchangeKey('oaoc_p_' + 'K'.repeat(40)), null); assert.equal(exchangeKey([{ api_key: 'oaoc_p_' + 'K'.repeat(40) }]), null);
+  assert.equal(exchangeKey(null), null);
   assert.equal(exchangeKey({}), null);
   assert.equal(exchangeKey({ ok: true, key_id: 'k-123456789012345678' }), null, 'key_id is not the key');
   assert.equal(exchangeKey({ token: 'short' }), null);
   assert.equal(exchangeKey({ token: 'has a space in it 12345' }), null);
   assert.equal(exchangeKey({ token: 'oaoc_e_' + 'A'.repeat(43) }), null, 'the one-time code itself');
   assert.equal(exchangeKey({ api_key: 12345678901234567890 }), null);
-  assert.equal(exchangeKey({ a: { b: { c: { api_key: 'oaoc_p_' + 'K'.repeat(40) } } } }), null, 'not deeper than two levels');
+  const k = 'oaoc_p_' + 'K'.repeat(40), code = fxCode();
+  let field;
+  const picked = exchangeKey({ token: 'unrelated'.repeat(3), echo: code, nested: [{ a: { unexpected: k } }] }, code, (n) => { field = n; });
+  assert.ok(picked.key === k); assert.equal(field, 'unexpected');
+  assert.ok(exchangeKey(k).key === k);
+  assert.ok(exchangeKey({ access_token: 'opaque'.repeat(4) }).key === 'opaque'.repeat(4));
 });
 
 await test('oaCode: OneAOC\'s error code wherever the answer puts it', () => {
@@ -229,7 +234,7 @@ await test('m5: ids: OneAOC ids always carry m5:, vAMSYS ids (numbers) never rea
 });
 
 /* ================= sign-in ================= */
-await test('POST /auth/m5/exchange: the code for the EFB\'s own token (src m5); the record under auth:m5:, the key sealed under auth:m5k:', async () => {
+await test('POST /auth/m5/exchange: the code for the EFB\'s own token (src m5); one expiring auth:m5: record including the sealed key', async () => {
   fresh(); const env = mkEnv();
   const token = await m5In(env);
   assert.match(token, /^v1\./);
@@ -238,11 +243,14 @@ await test('POST /auth/m5/exchange: the code for the EFB\'s own token (src m5); 
   assert.ok(!JSON.stringify(pay).includes('oaoc_'), 'no OneAOC key or code in the token');
   assert.ok(env.STORE.m.has('auth:m5:7001') && !env.STORE.m.has('auth:p:M5-7001'), 'its own prefix');
   const rec = JSON.parse(env.STORE.m.get('auth:m5:7001')); assert.equal(rec.src, 'm5'); assert.equal(rec.base, 'RCTP'); assert.equal(rec.s.length, 1);
-  const cred = JSON.parse(env.STORE.m.get(m5CredKey('M5-7001')));
+  const cred = rec.ck;
   assert.match(cred.v, /^g1\./);
   const issued = [...fxState.keys][0];
-  assert.ok(!env.STORE.m.get(m5CredKey('M5-7001')).includes(issued) && !env.STORE.m.get('auth:m5:7001').includes(issued), 'never in the clear in KV');
-  const put = env.STORE.puts.find((p) => p.k === m5CredKey('M5-7001')); assert.ok(put.o.expirationTtl <= 30 * 86400 && put.o.expirationTtl > 29 * 86400, 'no longer than the sign-in');
+  assert.ok(!env.STORE.m.get('auth:m5:7001').includes(issued), 'never in the clear in KV');
+  const put = env.STORE.puts.find((p) => p.k === 'auth:m5:7001');
+  assert.equal(put.o.expirationTtl, 60 * 86400);
+  assert.ok(await m5Unseal(env, pay.u, cred.v, pay.pid) === issued);
+  assert.ok(await m5Unseal(env, pay.u, cred.v, 'another') === null);
   /* exactly the exchange and auth/me were asked, the exchange without a key */
   assert.deepEqual(fxState.calls.map((c) => c.m + ' ' + c.p + ' ' + c.key), ['POST /auth/exchange ', 'GET /auth/me yes']);
   const me = await wfetch(env, '/auth/me', bearer(token));
@@ -299,7 +307,7 @@ await test('exchange: the key, the code and the token never appear in a log or a
     const b = await wfetch(env, '/api/efb/bookings', bearer(token)); const bt = await b.text();
     assert.ok(!bt.includes('oaoc_'), 'not in the answer');
   } finally { console.warn = warn; console.log = log; }
-  const all = logs.join('\n');
+  const all = logs.join('\n'); assert.match(all, /credential field api_key/);
   assert.ok(!all.includes('oaoc_') && !all.includes(code) && !all.includes(token.split('.')[2]), 'not in the logs');
 });
 
@@ -357,7 +365,7 @@ await test('tokens: one from before (no src) still works; src m5 on a vAMSYS use
   const me = await (await wfetch(env, '/auth/me', bearer(old))).json(); assert.equal(me.source, 'vamsys'); assert.equal(me.pilot.username, 'PAW0006');
   assert.equal(await sessionOf(new Request('https://x/', bearer(mint('PAW0006', 's1', { src: 'm5' }))), env), null, 'src m5 on PAW0006');
   /* (a username no other test signs in: auth.js keeps records in memory for 30 s) */
-  env.STORE.m.set('auth:m5:7999', JSON.stringify({ u: 'M5-7999', s: [{ sid: 's2', t: Date.now(), exp: Date.now() + 86400_000 }] }));
+  env.STORE.m.set('auth:m5:7999', JSON.stringify({ u: 'M5-7999', pid: '6', s: [{ sid: 's2', t: Date.now(), exp: Date.now() + 86400_000 }] }));
   assert.equal(await sessionOf(new Request('https://x/', bearer(mint('M5-7999', 's2'))), env), null, 'M5- without src');
   assert.ok(await sessionOf(new Request('https://x/', bearer(mint('M5-7999', 's2', { src: 'm5' }))), env), 'with it');
   assert.equal(await sessionOf(new Request('https://x/', bearer(mint('M5-7999', 's9', { src: 'm5' }))), env), null, 'a sid the record does not list');
@@ -371,6 +379,56 @@ await test('m5: ids and vAMSYS ids never meet: a Polaris pilot\'s /api/efb/pirep
   assert.notEqual(ok.status, 404, 'a vAMSYS id as before'); assert.equal(oaCalls(), 0);
 });
 
+await test('a reused number never grants either pilot the other’s sign-in, cached profile, relay or notes', async () => {
+  fresh(); const env = mkEnv(), a = await m5In(env), original = { ...FX.me };
+  await wfetch(env, '/api/efb/pilot', bearer(a));
+  await wfetch(env, '/api/efb/mapnotes', postJson({ a: [{ p: [1, 2] }] }, a));
+  const k = 'auth:m5:7001', old = JSON.parse(env.STORE.m.get(k));
+  env.STORE.m.set(k, JSON.stringify({ ...old, extra: true }));
+  try {
+    Object.assign(FX.me, { id: 'different-pilot', display_name: 'Another Test' });
+    const b = await m5In(env), rec = JSON.parse(env.STORE.m.get(k));
+    assert.equal(rec.s.length, 1); assert.ok(!rec.extra);
+    assert.ok(env.PFD.calls.some((c) => c.id === 'PFD:M5-7001.' + original.id.toUpperCase() && c.body.all));
+    for (const path of ['/auth/me', '/api/efb/pilot', '/api/efb/bookings', '/api/efb/mapnotes']) {
+      assert.equal((await wfetch(env, path, bearer(a))).status, 401);
+    }
+    assert.equal((await wfetch(env, '/api/efb/mapnotes', bearer(b))).status, 404);
+    assert.equal((await (await wfetch(env, '/api/efb/pilot', bearer(b))).json()).pilot.name, FX.me.display_name);
+    rec.s.push(old.s[0]); env.STORE.m.set(k, JSON.stringify(rec));
+    assert.equal((await wfetch(env, '/auth/me', bearer(a))).status, 401, 'even with a matching sid');
+  } finally { Object.assign(FX.me, original); }
+});
+
+await test('a record or credential miss retries, a damaged seal ends all sign-ins', async () => {
+  fresh(); const env = mkEnv(), t = await m5In(env); await m5In(env);
+  const k = 'auth:m5:7001', rec = JSON.parse(env.STORE.m.get(k)), n = env.STORE.puts.length;
+  env.STORE.m.delete(k);
+  for (const missing of [true, false]) {
+    if (!missing) env.STORE.m.set(k, JSON.stringify({ ...rec, ck: undefined }));
+    const r = await wfetch(env, '/api/efb/bookings', bearer(t));
+    assert.equal(r.status, 503); assert.ok((await r.json()).retry);
+    assert.equal(env.STORE.puts.length, n);
+  }
+  env.STORE.m.set(k, JSON.stringify(rec));
+  assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t))).status, 200);
+  rec.ck.v += 'broken'; env.STORE.m.set(k, JSON.stringify(rec));
+  assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t))).status, 401);
+  const after = JSON.parse(env.STORE.m.get(k));
+  assert.ok(!after.ck && !after.s.length);
+  assert.equal(env.STORE.puts.at(-1).o.expirationTtl, 30 * 86400);
+});
+
+await test('keyed 401 ends access, scope errors and outages keep the sign-in', async () => {
+  for (const [status, code, expect] of [[401, 'UNAUTHORIZED', 401], [401, 'API_KEY_REVOKED', 401], [401, 'API_KEY_EXPIRED', 401],
+    [403, 'API_SCOPE_REQUIRED', 502], [403, 'API_KEY_INVALID', 502], [503, 'API_KEY_INVALID', 503]]) {
+    fresh(); const env = mkEnv(), t = await m5In(env);
+    fxState.error = { status, code };
+    assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t))).status, expect);
+    assert.equal(JSON.parse(env.STORE.m.get('auth:m5:7001')).s.length, expect === 401 ? 0 : 1);
+  }
+});
+
 await test('API_KEY_INVALID (the authorization removed in OneAOC): 401, every MEDIUM5 sign-in of the pilot ends, the sealed key is deleted', async () => {
   fresh(); const env = mkEnv(), t1 = await m5In(env), t2 = await m5In(env);
   assert.equal(JSON.parse(env.STORE.m.get('auth:m5:7001')).s.length, 2, 'two devices');
@@ -379,9 +437,9 @@ await test('API_KEY_INVALID (the authorization removed in OneAOC): 401, every ME
   const r = await wfetch(env, '/api/efb/bookings', bearer(t1));
   assert.equal(r.status, 401); const j = await r.json(); assert.equal(j.source, 'oneaoc'); assert.equal(j.signedOut, true);
   assert.equal(JSON.parse(env.STORE.m.get('auth:m5:7001')).s.length, 0, 'both devices');
-  assert.ok(!env.STORE.m.has(m5CredKey('M5-7001')), 'key gone');
+  assert.ok(!JSON.parse(env.STORE.m.get('auth:m5:7001')).ck, 'key gone');
   assert.equal((await wfetch(env, '/auth/me', bearer(t2))).status, 401, 'the other device is signed out too');
-  assert.ok(env.PFD.calls.some((c) => c.url === 'https://pfd/revoke' && c.body && c.body.all === true && c.id === 'PFD:M5-7001'), 'its backup PFD sockets closed');
+  assert.ok(env.PFD.calls.some((c) => c.url === 'https://pfd/revoke' && c.body && c.body.all === true && c.id === 'PFD:M5-7001.' + FX.me.id.toUpperCase()), 'its backup PFD sockets closed');
 });
 
 await test('503 and the last answer kept: OneAOC away within 10 minutes gives the last answer (stale: true), later 503 { source: oneaoc }', async () => {
@@ -403,10 +461,10 @@ await test('503 and the last answer kept: OneAOC away within 10 minutes gives th
 await test('signing out: one device of two keeps the key; the last one deletes it', async () => {
   fresh(); const env = mkEnv(), t1 = await m5In(env), t2 = await m5In(env);
   assert.equal((await wfetch(env, '/auth/logout', bearer(t1, { method: 'POST' }))).status, 200);
-  assert.ok(env.STORE.m.has(m5CredKey('M5-7001')), 'the other device still uses it');
+  assert.ok(JSON.parse(env.STORE.m.get('auth:m5:7001')).ck, 'the other device still uses it');
   assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t2))).status, 200);
   assert.equal((await wfetch(env, '/auth/logout', bearer(t2, { method: 'POST' }))).status, 200);
-  assert.ok(!env.STORE.m.has(m5CredKey('M5-7001')), 'gone with the last sign-in');
+  assert.ok(!JSON.parse(env.STORE.m.get('auth:m5:7001')).ck, 'gone with the last sign-in');
   assert.equal((await wfetch(env, '/api/efb/bookings', bearer(t2))).status, 401);
 });
 
@@ -470,7 +528,7 @@ await test('no leakage into /admin: after a MEDIUM5 pilot used everything, no KV
   const keys = [...env.STORE.m.keys()];
   for (const pre of ['auth:p:', 'np:', 'mail:', 'aoc:', 'cal:', 'docs:', 'doc:', 'stands:', 'ooo:', 'ci:', 'pm:', 'photos:', 'admin:', 'trk:'])
     assert.ok(!keys.some((k) => k.startsWith(pre)), 'no ' + pre + ' key: ' + keys.join(' '));
-  assert.ok(keys.every((k) => /^(auth:m5:7001|auth:m5k:7001|sh:[\w-]+|shu:M5-7001)$/.test(k)), 'only these: ' + keys.join(' '));
+  assert.ok(keys.every((k) => /^(auth:m5:7001|sh:[\w-]+|shu:M5-7001\.[A-Z0-9-]+)$/.test(k)), 'only these: ' + keys.join(' '));
   /* the Pilots tab's list (signedInPilots reads auth:p:) */
   assert.deepEqual(await signedInPilots(env), []);
   /* the crew object (check-ins ci, pushes, alarms, dispatch) never asked about this pilot; nor the mailbox, photos, ledger, cam */
@@ -493,7 +551,7 @@ await test('no leakage into /admin (the code): the crons and /admin\'s sources n
     assert.ok(!/oneaoc|m5Pilot|m5Live|m5Cal/.test(src(f)), f + ' mentions OneAOC');
   const oa = src('oneaoc.js'); const imports = [...oa.matchAll(/from '\.\/([\w-]+)\.js'/g)].map((m) => m[1]);
   assert.deepEqual(imports, ['auth'], 'oneaoc.js imports auth.js only');
-  assert.ok(!/STORE\.put\((?!m5CredKey)/.test(oa), 'the only KV write in oneaoc.js is the sealed key');
+  assert.ok(!/STORE\.put/.test(oa), 'oneaoc.js writes no KV itself');
   assert.ok(!/admin|OPS_PG/.test(src('auth.js').match(/export async function m5SignIn[\s\S]*?\n}/)[0]), 'm5SignIn writes only the pilot record');
 });
 

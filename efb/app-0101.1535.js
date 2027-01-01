@@ -247,9 +247,12 @@ function appIcon(id,dock,extra){const a=APPS[id];
   return `<a class="app ${extra||""}" href="#${id}" data-app="${id}" aria-label="${a.name}"${dock?` title="${a.name}"`:""}><span class="icon" style="background:${a.bg};color:${a.fg}"><svg viewBox="0 0 24 24" aria-hidden="true">${a.g}</svg>${badge(id)}</span>${dock?"":`<span class="lbl">${a.name}</span>`}</a>`}
 
 /* ---------- home screen ---------- */
+/* the status under the date on the flight widget. Dec 2026: no-break spaces (\u00a0) join "in" to the time and the dot to
+   the word before it, so a narrow widget splits it only as "En route ·" / "in 1140Z": never the time alone on a line, never
+   a line that starts with the dot */
 function dueText(){const tm=ofp.times||{};const now=Date.now()/1000,out=N(tm.sched_out),inn=N(tm.sched_in);if(!out)return"";
-  if(now<out){const m=Math.round((out-now)/60);return `Departs in ${Math.floor(m/60)}:${pad(m%60)}`}
-  if(inn&&now<inn)return "En route · in "+utcHM(inn);return "Arrived "+utcHM(inn||out)}
+  if(now<out){const m=Math.round((out-now)/60);return `Departs in\u00a0${Math.floor(m/60)}:${pad(m%60)}`}
+  if(inn&&now<inn)return "En route\u00a0· in\u00a0"+utcHM(inn);return "Arrived\u00a0"+utcHM(inn||out)}
 function clockFace(){let t="";for(let i=0;i<60;i++){const a=i*6*Math.PI/180,big=i%5===0,r1=big?41:43.5;t+=`<line x1="${50+Math.sin(a)*r1}" y1="${50-Math.cos(a)*r1}" x2="${50+Math.sin(a)*46}" y2="${50-Math.cos(a)*46}" stroke="${big?"var(--wg-ink)":"var(--wg-sub)"}" stroke-width="${big?1.3:.6}"/>`}
   for(let n=1;n<=12;n++){const a=n*30*Math.PI/180;t+=`<text x="${50+Math.sin(a)*34}" y="${50-Math.cos(a)*34+3.6}" text-anchor="middle" font-size="10" font-weight="500" fill="var(--wg-ink)" style="font-family:var(--f-os)">${n}</text>`}
   return `<svg viewBox="0 0 100 100" role="img" aria-label="UTC clock"><circle cx="50" cy="50" r="48" fill="var(--wg)"/>${t}<text x="50" y="69" text-anchor="middle" font-size="7.5" font-weight="600" fill="var(--wg-sub)" style="font-family:var(--f-os)">UTC</text>
@@ -3233,11 +3236,11 @@ const PIN_SVG='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3l6 6-3 
 /* one tap on × unpins; "Undo" stays for a few seconds in case it was the wrong tab */
 let PIN_UNDO=null;
 const pinUndoHtml=()=>PIN_UNDO?`<span class="pin-undo" role="status">Unpinned <b>${esc(pinShort(PIN_UNDO.p.name))}</b><button type="button" data-pinundo>Undo</button></span>`:"";
-function pinToggleSync(){document.querySelectorAll("[data-pin]").forEach(b=>{const on=pinHas(b.dataset.pinicao,b.dataset.pin);b.setAttribute("aria-pressed",String(on))})}
+function pinToggleSync(){document.querySelectorAll("[data-pin]").forEach(b=>{const on=pinHas(b.dataset.pinicao,b.dataset.pin);b.setAttribute("aria-pressed",String(on));b.setAttribute("aria-label",(on?"Unpin ":"Pin ")+(b.dataset.pinname||"chart"))});chPinSync()}
 function pinSave(){store.set("chPins",PINS.map(({icao,name,pdf,group,cycle})=>({icao,name,pdf,group,cycle})))}
 function pinToggle(c){const i=PINS.findIndex(p=>p.icao===c.icao&&p.pdf===c.pdf);if(i>=0)PINS.splice(i,1);else{PINS.push({icao:c.icao,name:c.name,pdf:c.pdf,group:c.group||"",cycle:c.cycle||""});if(PINS.length>24)PINS.shift()}
   pinSave();pinUi();
-  document.querySelectorAll("[data-pin]").forEach(b=>{const on=pinHas(b.dataset.pinicao,b.dataset.pin);b.setAttribute("aria-pressed",String(on));b.setAttribute("aria-label",(on?"Unpin ":"Pin ")+(b.dataset.pinname||"chart"))})}
+  document.querySelectorAll("[data-pin]").forEach(b=>{const on=pinHas(b.dataset.pinicao,b.dataset.pin);b.setAttribute("aria-pressed",String(on));b.setAttribute("aria-label",(on?"Unpin ":"Pin ")+(b.dataset.pinname||"chart"))});chPinSync()}
 async function pinResolve(p){let cyc=p.cycle,pdf=p.pdf;
   try{let d=CH.data[p.icao];if(!d){d=await vamGet("/api/efb/charts?icao="+encodeURIComponent(p.icao));CH.data[p.icao]=d}
     if(d&&d.cycle){cyc=d.cycle;const hit=(d.charts||[]).find(c=>c.pdf===p.pdf)||(d.charts||[]).find(c=>c.name===p.name);if(hit&&hit.pdf!==p.pdf){p.pdf=pdf=hit.pdf;pinSave()}if(p.cycle!==cyc){p.cycle=cyc;pinSave()}}}catch(e){}
@@ -3260,7 +3263,14 @@ function pinUi(){
   if(cv){let bar=cv.querySelector("#cvPins");if(!bar){bar=document.createElement("div");bar.id="cvPins";bar.className="cv-pins";cv.appendChild(bar)}
     bar.hidden=!PINS.length&&!PIN_UNDO;bar.innerHTML=(PINS.length?pinTabs(CV.sel,true):"")+pinUndoHtml();
     const b=cv.querySelector('[data-cv="pin"]');if(b&&CV.sel){const on=pinHas(CV.sel.icao,CV.sel.pdf);b.setAttribute("aria-pressed",String(on));b.textContent=on?"Pinned":"Pin"}
-    const t=bar.querySelector(".pin-tab.on");if(t&&t.scrollIntoView)try{t.scrollIntoView({block:"nearest",inline:"nearest"})}catch(e){}}}
+    const t=bar.querySelector(".pin-tab.on");if(t&&t.scrollIntoView)try{t.scrollIntoView({block:"nearest",inline:"nearest"})}catch(e){}}
+  chPinsUi()}
+/* the Charts tab's Pin button and its pinned strip stay with the same list as the map */
+function chPinSync(){const b=document.getElementById("chPin");if(!b||!CH.sel)return;const on=pinHas(CH.sel.icao||CH.icao,CH.sel.pdf);b.setAttribute("aria-pressed",String(on));b.textContent=on?"Pinned":"Pin"}
+function chPinsUi(){const panel=document.querySelector(".chpanel");if(!panel)return;
+  let bar=panel.querySelector("#chPins");if(!bar){bar=document.createElement("div");bar.id="chPins";bar.className="ch-pins";bar.setAttribute("role","toolbar");bar.setAttribute("aria-label","Pinned charts");panel.insertBefore(bar,panel.firstChild)}
+  else if(panel.firstElementChild!==bar)panel.insertBefore(bar,panel.firstChild);
+  const show=!!(PINS.length||PIN_UNDO);bar.hidden=!show;bar.innerHTML=(PINS.length?pinTabs(CH.sel,true):"")+pinUndoHtml();chPinSync()}
 /* a Pin button in the viewer's top bar, next to the others */
 {const _el=cvEl;cvEl=function(){const had=!!document.getElementById("cvWrap"),el=_el();if(!had){const n=el.querySelector('[data-cv="map"]');if(n)n.insertAdjacentHTML("beforebegin",'<button class="btn sm" data-cv="pin" aria-pressed="false">Pin</button>')}return el}}
 {const _u=cvUi;cvUi=function(){_u();pinUi()}}
@@ -3268,14 +3278,17 @@ function pinUi(){
 {const _ac=asCharts;asCharts=function(icao){return _ac(icao).replace(/<button class="as-chv" data-asview="([^"]*)" data-asname="([^"]*)" data-asgroup="([^"]*)"/g,(m,pdf,name)=>{const on=pinHas(icao,pdf);
   return`<button class="as-pin" type="button" data-pin="${pdf}" data-pinicao="${icao}" data-pinname="${name}" aria-pressed="${on}" aria-label="${on?"Unpin":"Pin"} ${name}">${PIN_SVG}</button>`+m})}}
 {const _rd=render;render=function(){const v=_rd.apply(this,arguments);pinUi();return v}}
-document.addEventListener("click",e=>{
+function pinClick(e){
+  const chp=e.target.closest&&e.target.closest("#chPin");if(chp){e.stopPropagation();const sel=CH.sel;if(!sel)return;const icao=sel.icao||CH.icao,d=CH.data[icao];
+    pinToggle({icao:sel.icao||icao,name:sel.name,pdf:sel.pdf,group:sel.group||"",cycle:sel.cycle||(d&&d.cycle)||""});return}
   const pb=e.target.closest("[data-pin]");if(pb){e.stopPropagation();const icao=pb.dataset.pinicao,d=CH.data[icao];const c=d&&(d.charts||[]).find(x=>x.pdf===pb.dataset.pin);
     pinToggle({icao,pdf:pb.dataset.pin,name:c?c.name:pb.dataset.pinname,group:c?(c.group||""):"",cycle:d?d.cycle:""});return}
   if(e.target.closest('[data-cv="pin"]')&&CV.sel){pinToggle(CV.sel);return}
   const x=e.target.closest("[data-pinx]");if(x){const i=+x.dataset.pinx,p=PINS[i];if(p){clearTimeout(PIN_UNDO&&PIN_UNDO.tm);PIN_UNDO={p,i,tm:setTimeout(()=>{PIN_UNDO=null;pinUi()},5000)};pinToggle(p)}return}
   if(e.target.closest("[data-pinundo]")&&PIN_UNDO){const u=PIN_UNDO;clearTimeout(u.tm);PIN_UNDO=null;if(!pinHas(u.p.icao,u.p.pdf)){PINS.splice(Math.min(u.i,PINS.length),0,u.p);pinSave()}pinToggleSync();pinUi();return}
   const mp=e.target.closest("[data-pinmap]");if(mp){const p=PINS[+mp.dataset.pinmap];if(p)pinMap(p);return}
-  const o=e.target.closest("[data-pinopen]");if(o){const p=PINS[+o.dataset.pinopen];if(p)pinView(p)}},true);
+  const o=e.target.closest("[data-pinopen]");if(o){const p=PINS[+o.dataset.pinopen];if(!p)return;if(o.closest("#chPins")){if(CV.open)cvClose();pinView(p)}else pinView(p)}}
+document.addEventListener("click",pinClick,true);
 
 {const _oc=ovClose;ovClose=function(){const v=_oc.apply(this,arguments);pinUi();return v}}
 {const _ou=ovUi;ovUi=function(){const v=_ou.apply(this,arguments);const b=document.querySelector("#pinBar");if(b&&PINS.length)b.querySelectorAll("[data-pinmap]").forEach(x=>{const p=PINS[+x.dataset.pinmap];x.setAttribute("aria-pressed",String(!!p&&pinOnMap(p)))});return v}}
@@ -3696,7 +3709,7 @@ function chLoad(icao,force){if(!vam.url||!icao)return;if(!force&&(CH.data[icao]|
 let pdfLib=null;function loadPdfJs(){if(pdfLib)return pdfLib;const add=src=>new Promise((res,rej)=>{const sc=document.createElement("script");sc.src=src;sc.onload=res;sc.onerror=()=>rej(new Error("Chart viewer couldn’t load"));document.head.appendChild(sc)});
   pdfLib=add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js").then(()=>add("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js")).then(()=>window.pdfjsLib).catch(e=>{pdfLib=null;throw e});return pdfLib}
 function chDrop(){if(typeof CHZ!=="undefined")CHZ.gen++;if(CH.task){try{CH.task.cancel()}catch(e){}CH.task=null}ovDocFree(CH.doc);CH.doc=null}
-async function chOpen(c,cycle){const sel=CH.sel={...c,cycle};chDrop();CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
+async function chOpen(c,cycle){const sel=CH.sel={...c,icao:c.icao||CH.icao,cycle};chDrop();CH.page=1;CH.pages=1;CH.zoom=1;CH.rot=+((store.get("chRot",{})||{})[c.pdf]||0);CH.pdfErr=null;CH.pdfLoading=true;render();
   try{const lib=await loadPdfJs();const url=vam.url.replace(/\/+$/,"")+"/api/efb/chart-pdf?cycle="+cycle+"&file="+encodeURIComponent(c.pdf);
     const doc=await lib.getDocument({url,isEvalSupported:false}).promise;if(CH.sel!==sel){ovDocFree(doc);return}CH.doc=doc;CH.pages=doc.numPages}
   catch(e){CH.pdfErr=/fetch|network|load/i.test(e.message||"")?"Couldn’t download this chart. Check the connection and try again, or open the PDF.":(e.message||"Chart couldn’t load")}
@@ -3787,11 +3800,11 @@ V.charts=()=>{const apts=chApts();if(!CH.icao)CH.icao=(apts[0]||[])[1]||"KSFO";c
   else if(d&&(d.notFound||!Array.isArray(d.charts)||!d.charts.length))list=`<div class="empty">No charts for ${esc(icao)} in the EFB. They come from the FAA for US airports, and from the official AIP for the airports of the ROC, Japan, China, Hong Kong and Macau, Singapore, South Korea, Malaysia, the United Kingdom, Ireland, Iceland, Norway, Sweden, Finland, Denmark (with the Faroe Islands and Greenland), Estonia, Latvia, the Netherlands, Belgium and Luxembourg, France, Spain, Portugal, Austria, the Czech Republic, Slovakia, Poland, Hungary, Romania, Serbia and Montenegro, Bosnia and Herzegovina, Albania, Kosovo, North Macedonia, Georgia and Armenia.</div>${chartLinks(icao)}`;
   else if(d){const q=CH.q.trim().toUpperCase();const groups={};d.charts.filter(c=>!q||c.name.toUpperCase().includes(q)).forEach(c=>{(groups[c.group]=groups[c.group]||[]).push(c)});
     list=chCards(d,icao)}
-  const sel=CH.sel;const pdfU=sel?sel.url||"https://aeronav.faa.gov/d-tpp/"+sel.cycle+"/"+sel.pdf:"";
-  const viewer=sel?`<div class="chtool"><div class="row"><button class="btn sm chback" id="chBack">‹ List</button><div><span class="eyebrow">${esc(icao)} · ${esc(sel.group||"Chart")}</span><h3>${esc(sel.name)}</h3></div></div><div class="row" style="gap:6px"><button class="btn sm" id="chOut" aria-label="Zoom out">−</button><button class="btn sm" id="chIn" aria-label="Zoom in">+</button><button class="btn sm" id="chFit">Fit</button><button class="btn sm chrot" id="chRot" aria-label="Rotate the chart a quarter turn" title="Rotate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5A8 8 0 1 1 17.2 5.6"/><path d="M20.5 3.5V8h-4.5"/></svg></button>${CH.pages>1?`<button class="btn sm" id="chPrev" aria-label="Previous page">‹</button><span class="mono">${CH.page}/${CH.pages}</span><button class="btn sm" id="chNext" aria-label="Next page">›</button>`:""}<button class="btn sm" id="chMap">On map</button><button class="btn sm" id="chInv" aria-pressed="${CH.invert}">Night</button><a class="btn sm" href="${esc(pdfU)}" target="_blank" rel="noopener">PDF ↗</a></div></div>
+  const sel=CH.sel;const on=!!(sel&&pinHas(sel.icao||icao,sel.pdf));const pdfU=sel?sel.url||"https://aeronav.faa.gov/d-tpp/"+sel.cycle+"/"+sel.pdf:"";
+  const viewer=sel?`<div class="chtool"><div class="row"><button class="btn sm chback" id="chBack">‹ List</button><div><span class="eyebrow">${esc(icao)} · ${esc(sel.group||"Chart")}</span><h3>${esc(sel.name)}</h3></div></div><div class="row" style="gap:6px"><button class="btn sm" id="chOut" aria-label="Zoom out">−</button><button class="btn sm" id="chIn" aria-label="Zoom in">+</button><button class="btn sm" id="chFit">Fit</button><button class="btn sm chrot" id="chRot" aria-label="Rotate the chart a quarter turn" title="Rotate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5A8 8 0 1 1 17.2 5.6"/><path d="M20.5 3.5V8h-4.5"/></svg></button>${CH.pages>1?`<button class="btn sm" id="chPrev" aria-label="Previous page">‹</button><span class="mono">${CH.page}/${CH.pages}</span><button class="btn sm" id="chNext" aria-label="Next page">›</button>`:""}<button class="btn sm" id="chPin" data-chpin aria-pressed="${on}">${on?"Pinned":"Pin"}</button><button class="btn sm" id="chMap">On map</button><button class="btn sm" id="chInv" aria-pressed="${CH.invert}">Night</button><a class="btn sm" href="${esc(pdfU)}" target="_blank" rel="noopener">PDF ↗</a></div></div>
      <div class="chview${CH.invert&&isDark()?" inv":""}" id="chView">${CH.pdfLoading?`<div class="chempty">Opening chart…</div>`:CH.pdfErr?`<div class="chempty">${esc(CH.pdfErr)}<br><a class="btn" style="margin-top:12px" href="${esc(pdfU)}" target="_blank" rel="noopener">Open the PDF ↗</a></div>`:`<canvas id="chCanvas"></canvas>`}</div>`
     :`<div class="chview"><div class="chempty">${ROSE_SVG.replace('class="rose"','')}<h3>Select a chart</h3><p class="note">The airport diagram is at the top of the list. ${d&&d.src==="ea"?`Charts are from ${esc(d.label||"the AIP")} (${esc(d.host||"eAIP")})${d.eff?", effective "+esc(d.eff):""}`:d&&(d.src==="jp"||d.src==="cn")?`Charts are from ${d.src==="cn"?"AIP China (CAAC)":"AIP Japan (JCAB)"}${d.eff?(d.pending?", in force from ":", effective ")+esc(d.eff):""}`:d&&d.src==="tw"?`Charts are from the CAA eAIP, ${esc(d.label||"AIP ROC")}${d.eff?", effective "+esc(d.eff):""}`:"Charts are FAA d-TPP"}, for flight simulation only.</p></div></div>`;
-  return `<div class="split chwrap${sel?" has-sel":""}"><aside class="side chlist">${head}${pick}<div class="sx"><input type="text" id="chQ" placeholder="Search charts" value="${esc(CH.q)}" aria-label="Search charts"></div>${list}</aside><div class="chpanel">${viewer}</div></div>`};
+  return `<div class="split chwrap${sel?" has-sel":""}"><aside class="side chlist">${head}${pick}<div class="sx"><input type="text" id="chQ" placeholder="Search charts" value="${esc(CH.q)}" aria-label="Search charts"></div>${list}</aside><div class="chpanel"><div id="chPins" class="ch-pins" role="toolbar" aria-label="Pinned charts"${PINS.length||PIN_UNDO?"":" hidden"}>${PINS.length?pinTabs(CH.sel,true):""}${pinUndoHtml()}</div>${viewer}</div></div>`};
 
 /* ===== Checklist ===== */
 let clMode=store.get("clMode","normal"),nnIdx=store.get("nnIdx",0);
@@ -4207,6 +4220,7 @@ V.prefs=()=>{const t=store.get("theme","auto"),log=store.get("log",[]),isl=store
   const S=S0(psec),alN=typeof AL==="function"?AL().name:"Polaris Airways";
   let main=`<button class="st-back" data-stback>${stI("back")}<span>Settings</span></button><section class="st-hero">${stIc(S[1],S[2])}<h2>${S[3]}</h2><p>${psec==="about"?esc(alN)+" electronic flight bag, for flight simulation only. Not for real-world navigation.":S[4]}</p></section>`;
   if(psec==="general"){
+    if(pwaOldInstall())main+=grp("Home Screen app",[r("Use the full screen","Polaris EFB was added to this iPhone’s Home Screen with an older setting, so iOS keeps a black status bar above it. To run under the status bar instead, remove Polaris EFB from the Home Screen, then open the EFB in Safari and add it again (Share › Add to Home Screen). You may need to sign in again.","")]);
     main+=UPD.build?grp("Software update",[r(`Polaris EFB build ${esc(UPD.build)}`,"A new version is ready. Updating reloads the EFB; your flight plan, settings and mail stay on this device.",`<b class="st-bd">1</b>`),act("data-upd-go","Update now")])
       :grp("Software update",[r(UPD.busy?"Checking for updates…":"Polaris EFB is up to date",`Build ${esc(EFB_BUILD||"—")}${UPD.at?" · checked "+ago(UPD.at):""}${UPD.err?" · "+esc(UPD.err):""}`,UPD.busy?`<span class="st-spin"></span>`:""),act("data-upd-check","Check for updates",false,UPD.busy)],"The EFB checks on its own every 10 minutes and when you come back to it.");
     main+=UPD_LOG.map(([d,items])=>grp(d===UPD_LOG[0][0]?"What’s new · "+d:d,items.map(x=>r(esc(x),"","")))).join("");
@@ -4369,8 +4383,8 @@ document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest
 
 /* ---- Wallpaper ----
    Five built-in wallpapers, drawn here (Polaris Dunes is index.html's own, in the colour theme's --wp colours), or the
-   pilot's own photo. Each gives the colours along its top and bottom edges, for Day and for Night: the status bar and the
-   strip iOS keeps below the Home Screen take them (--wpt / --wpb on <html>; see html.pwa-ios in index.html).
+   pilot's own photo. Each gives the colours along its top and bottom edges, for Day and for Night (--wpt / --wpb on <html>):
+   the Home Screen app's status bar takes the top one (see html.pwa-ios in index.html), a browser's page the bottom one.
    The photo is made smaller here (1920 px at most, JPEG at 0.82; smaller again if it is still large), the colours along
    its top and bottom read from the part the screen shows, and it is kept in IndexedDB (pefb_media › kv › "wallpaper"),
    never in localStorage. It is shown by an <img> with an object URL (let go when it is replaced or removed), never as
@@ -4508,9 +4522,13 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .wp-pick input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden}
 </style>`);
 
+/* Settings > General (Dec 2026): an iPhone Home Screen app added before the EFB asked for the translucent status bar
+   keeps the opaque one (iOS fixes the style when the app is added, WebKit 316008); it shows as no top inset at all with
+   the iPhone upright. Only removing it and adding it again changes that, so General says so, calmly. */
+function pwaOldInstall(){const f=window.__fit;return document.documentElement.classList.contains("pwa-ios")&&/iPhone|iPod/.test(navigator.userAgent)&&innerHeight>innerWidth&&!!f&&f.et===0}
 /* Settings > About: viewport, screen and safe-area figures as this device reports them */
 function devInfo(){const f=window.__fit,sa=navigator.standalone===true||(window.matchMedia&&matchMedia("(display-mode: standalone)").matches),vv=window.visualViewport;
-  return `build ${EFB_BUILD||"?"} · ${innerWidth}×${innerHeight} · screen ${screen.width}×${screen.height}`+(f?` · insets ${f.et}/${f.eb}`+(f.chin?` · strip ${f.chin}`:""):"")+(vv?` · view ${Math.round(vv.height)}@${Math.round(vv.offsetTop)}`:"")+` · scroll ${Math.round(scrollY)} · ${sa?"home-screen app":"browser"}`}
+  return `build ${EFB_BUILD||"?"} · ${innerWidth}×${innerHeight} · screen ${screen.width}×${screen.height}`+(f?` · insets ${f.et}/${f.eb} · layer ${f.app} · vh ${f.vh}`:"")+(vv?` · view ${Math.round(vv.height)}@${Math.round(vv.offsetTop)}`:"")+` · scroll ${Math.round(scrollY)} · ${sa?"home-screen app":"browser"}`}
 
 /* clear the loaded plan: a second tap within 3 seconds confirms, so it can't go by accident */
 document.addEventListener("click",e=>{const b=e.target.closest("#ofpClear");if(!b)return;
@@ -4532,8 +4550,9 @@ function chCards(d,icao){const all=d.charts.map((c,i)=>({c,i,k:chCatOf(c.group)}
   const pinned=c=>typeof PINS!=="undefined"&&PINS.some(p=>p.icao===icao&&p.pdf===c.pdf);
   const q=CH.q.trim().toUpperCase();
   const tiles=`<div class="chcats" role="tablist" aria-label="Chart categories">${CH_CAT.map(c=>`<button class="chcat" role="tab" style="--cc:${c.c}" data-chcat="${c.k}" aria-selected="${CH.cat===c.k}" title="${c.t}" aria-label="${c.t}, ${n[c.k]||0} charts"${n[c.k]?"":" disabled"}><b>${c.ab}</b><i>${n[c.k]||0}</i></button>`).join("")}</div>`;
-  const cards=all.map(({c,k})=>{const sel=!!(CH.sel&&CH.sel.pdf===c.pdf&&CH.sel.name===c.name);
-    return `<button class="chitem chc" style="--cc:${k.c}" data-cat="${k.k}" data-chpdf="${esc(c.pdf)}" data-chname="${esc(c.name)}" aria-pressed="${sel}"${q&&!c.name.toUpperCase().includes(q)?" hidden":""}><span class="chc-t"><b>${esc(c.name)}</b><small>${k.ab} · ${esc(c.group==="Other"?"Reference":c.group)}${c.changed?' <em>Changed</em>':""}</small></span>${pinned(c)?`<span class="chc-pin" title="Pinned">${CH_PINSVG}</span>`:""}</button>`}).join("");
+  const cards=all.map(({c,k})=>{const sel=!!(CH.sel&&CH.sel.pdf===c.pdf&&CH.sel.name===c.name);const pon=pinned(c);const hide=q&&!c.name.toUpperCase().includes(q);
+    const pinBtn=`<button type="button" class="chc-pinbtn" data-pin="${esc(c.pdf)}" data-pinicao="${esc(icao)}" data-pinname="${esc(c.name)}" aria-pressed="${pon}" aria-label="${esc((pon?"Unpin":"Pin")+" "+c.name)}">${CH_PINSVG}</button>`;
+    return `<div class="chc-row" data-cat="${k.k}"${hide?" hidden":""}><button class="chitem chc" style="--cc:${k.c}" data-cat="${k.k}" data-chpdf="${esc(c.pdf)}" data-chname="${esc(c.name)}" aria-pressed="${sel}"${hide?" hidden":""}><span class="chc-t"><b>${esc(c.name)}</b><small>${k.ab} · ${esc(c.group==="Other"?"Reference":c.group)}${c.changed?' <em>Changed</em>':""}</small></span></button>${pinBtn}</div>`}).join("");
   return `${tiles}<div class="chcards${q?" q":""}" data-cat="${CH.cat}">${cards}<div class="empty chc-none">No charts match.</div></div>`}
 document.addEventListener("click",e=>{const t=e.target.closest&&e.target.closest("[data-chcat]");if(!t||t.disabled)return;CH.cat=t.dataset.chcat;
   document.querySelectorAll("[data-chcat]").forEach(b=>b.setAttribute("aria-selected",b===t));const L=document.querySelector(".chcards");
@@ -4570,8 +4589,16 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .chc-t small{font:600 11.5px/1 var(--f-mono);letter-spacing:.05em;color:color-mix(in srgb,var(--cc) 75%,var(--ink));text-transform:uppercase}
 .chc-t em{font-style:normal;margin-left:6px;padding:2px 6px;border-radius:3px;background:color-mix(in srgb,var(--amber) 16%,transparent);color:var(--amber);letter-spacing:.03em}
 .chc-pin{flex:none;width:18px;height:18px;color:var(--label)}.chc-pin svg{width:100%;height:100%}
+.chc-row{display:flex;align-items:stretch;gap:6px}.chc-row>.chitem.chc{flex:1;min-width:0}
+.chcards:not(.q) .chc-row{display:none}
+.chcards:not(.q)[data-cat=apt] .chc-row[data-cat=apt],.chcards:not(.q)[data-cat=sid] .chc-row[data-cat=sid],.chcards:not(.q)[data-cat=star] .chc-row[data-cat=star],.chcards:not(.q)[data-cat=app] .chc-row[data-cat=app],.chcards:not(.q)[data-cat=ref] .chc-row[data-cat=ref]{display:flex}
+.chc-row[hidden],.chc-row:has(>.chitem.chc[hidden]){display:none!important}
+.chc-pinbtn{flex:none;align-self:stretch;display:grid;place-items:center;width:36px;min-width:36px;min-height:36px;padding:0;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--label);cursor:pointer}
+.chc-pinbtn svg{width:16px;height:16px}.chc-pinbtn[aria-pressed="true"]{color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,var(--panel));border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+.chcards.swap .chc-row{animation:chcIn .28s cubic-bezier(.2,.85,.25,1) both}
+@media (pointer:coarse){.chc-pinbtn{width:44px;min-width:44px;min-height:44px}}
 @media (max-width:560px){.chcats{gap:5px;padding:4px 12px 10px}.chcat{min-height:54px;padding:7px 7px}.chcat b{font-size:13px}.chcards{padding:2px 12px 18px}}
-@media (prefers-reduced-motion:reduce){.chcards.swap .chc{animation:none}}
+@media (prefers-reduced-motion:reduce){.chcards.swap .chc,.chcards.swap .chc-row{animation:none}}
 </style>`);
 
 /* ===== Weather in the iOS 18 style =====
@@ -8182,9 +8209,12 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-auth
 document.head.insertAdjacentHTML("beforeend",`<style>
 html.au-open body{overflow:hidden}
 #auth{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;color:#fff;font-family:var(--f-os);transition:opacity .35s ease,transform .35s ease}
-#auth{overflow:hidden;place-items:stretch;bottom:auto;height:100vh;height:100lvh;min-height:-webkit-fill-available}
+/* Dec 2026: the box is the viewport (inset:0), never a viewport-unit height (vh, lvh or WebKit's fill-available), which
+   ran past the bottom of a Safari tab with its toolbar showing and of an iPhone Home Screen app with the opaque status
+   bar; in the Home Screen app index.html pins it to body, the one full-screen layer (html.pwa-ios #auth) */
+#auth{overflow:hidden;place-items:stretch}
 /* opened from the home screen, iOS draws its own status bar on top: no second one, and room for it */
-html.au-sa .au-sb{display:none}html.au-sa .au-home{display:none}html.au-open,html.au-open body{background:linear-gradient(90deg,#0A1C26 0%,#091A23 45%,#0A1D26 60%,#0D2933 70%,#10343F 80%,#13404B 90%,#154954 100%)!important}html.au-sa .au-utc{top:calc(env(safe-area-inset-top,0px) + 14px)}
+html.au-sa .au-sb{display:none}html.au-sa .au-home{display:none}html.au-open,html.au-open body{background:#0A1C26 linear-gradient(90deg,#0A1C26 0%,#091A23 45%,#0A1D26 60%,#0D2933 70%,#10343F 80%,#13404B 90%,#154954 100%)!important}html.au-sa .au-utc{top:calc(env(safe-area-inset-top,0px) + 14px)}
 .au-utc{top:calc(env(safe-area-inset-top,0px) + 40px)}.au-home{bottom:calc(env(safe-area-inset-bottom,0px) + 8px)}.au-tap{bottom:calc(env(safe-area-inset-bottom,0px) + 40px)}
 .au-bg{position:absolute;inset:0;background:radial-gradient(90% 70% at 12% 0%,#1F5F6E 0%,transparent 60%),radial-gradient(80% 70% at 100% 100%,#174E5A 0%,transparent 55%),linear-gradient(160deg,#0D2F3A 0%,#0A1E29 55%,#08161E 100%)}
 .au-bg::after{content:"";position:absolute;inset:0;background:radial-gradient(60% 40% at 50% 45%,rgba(124,194,201,.10),transparent 70%)}
@@ -8406,8 +8436,8 @@ function rsCalFlight(){const now=Date.now(),ci=RS.ci;
   const n=(RS.list||[]).map(b=>({...b,std:rsT(b.departureTime),sta:rsT(b.arrivalTime)})).filter(b=>b.std&&b.std>now-3600e3).sort((a,b)=>a.std-b.std)[0];
   return n&&n.std-now<36*3600e3?{ci:false,f:n}:null}
 function rsDue(w){const f=w.f,now=Date.now();if(!f.std)return w.ci?"Checked in":"";
-  if(!w.ci){const open=f.std-12*3600e3;return now<open?"Check-in "+rsZ(open):"Check in now"}
-  if(now<f.std)return "Off-block in "+rsDur(f.std-now);if(f.sta&&now<f.sta)return "On-block "+rsZ(f.sta);return "Arrived"}
+  if(!w.ci){const open=f.std-12*3600e3;return now<open?"Check-in\u00a0"+rsZ(open):"Check in now"}
+  if(now<f.std)return "Off-block in\u00a0"+rsDur(f.std-now);if(f.sta&&now<f.sta)return "On-block\u00a0"+rsZ(f.sta);return "Arrived"}
 {const _d=dueText;dueText=function(){const w=rsCalFlight();return w?rsDue(w):_d.apply(this,arguments)}}
 function rsCalHtml(){const w=rsCalFlight();if(!w)return "";const f=w.f,x=O(),fu=ofp.fuel||{},d=f.std?new Date(f.std):new Date();
   const match=!ofp._sample&&S(x.o.icao_code)===f.from&&S(x.d.icao_code)===f.to,ac=[f.type,f.registration].filter(Boolean).map(esc).join(" · ")||"Aircraft";
@@ -9605,7 +9635,7 @@ document.addEventListener("click",async e=>{
 document.addEventListener("submit",async e=>{const f=e.target;if(f.id!=="chForm")return;e.preventDefault();const inp=f.querySelector("input");const v=inp.value.trim().toUpperCase();if(!/^[A-Z0-9]{3,4}$/.test(v)){toast("Enter an airport code like KLAX");return}
   const ic=await aptResolve(v);if(!ic)return;CH.icao=ic;CH.sel=null;chDrop();render()});
 document.addEventListener("input",e=>{const t=e.target;
-  if(t.id==="chQ"){CH.q=t.value;const q=t.value.trim().toUpperCase();document.querySelectorAll(".chitem").forEach(b=>{b.hidden=!!q&&!b.dataset.chname.toUpperCase().includes(q)});return}
+  if(t.id==="chQ"){CH.q=t.value;const q=t.value.trim().toUpperCase();document.querySelectorAll(".chitem").forEach(b=>{b.hidden=!!q&&!b.dataset.chname.toUpperCase().includes(q);const row=b.closest&&b.closest(".chc-row");if(row)row.hidden=b.hidden});return}
   /* Dec 2026: typed in the unit shown (Settings › Units › Weight), kept in the plan's (as before when that is "auto") */
   if(t.dataset.fl!==undefined){const x=O(),key="fuel:"+x.id,l=store.get(key,{});const i=+t.dataset.fl;const val=wtP(parseFloat(t.value));if(isFinite(val))l[i]=val;else delete l[i];store.set(key,l);
     const plan=N(x.fixes[i].fuel_plan_onboard),c=$("#fd"+i);if(c){if(isFinite(val)&&plan!=null){const d=val-plan;c.textContent=(d>=0?"+":"")+fmt(wtD(d));c.className="num "+(d>=-100?"c-green":d>=-400?"c-amber":"c-red")}else{c.textContent="";c.className="num"}}}
@@ -9662,50 +9692,24 @@ document.addEventListener("paste",e=>{if(e.target.id!=="sbPaste")return;setTimeo
   place(false);wake();window.addEventListener("hashchange",wake);
 })();
 
-/* iPhone / iPad home-screen web app.
-   Seen on a notch iPhone (iOS with the blurred status bar): the page is laid out in a viewport that
-   is short by the status-bar height, fixed-position content is pinned to the top of the screen and
-   is only drawn that far down, while normal-flow content may sit one status bar lower after a
-   relaunch. So the whole EFB is pinned as one fixed layer, and the strip iOS keeps below it only
-   ever shows the page background colour, which is matched to whatever sits at the bottom edge. */
+/* iPhone / iPad home-screen web app (Dec 2026: one layer, nothing guessed).
+   index.html makes body the one full-screen layer, min(100vh, 100% + the top inset) tall: that is the web view's own height
+   with the opaque status bar of an old install (100vh counts the status bar there, WebKit 316008), on iPadOS 26 (its
+   layout viewport is short by the top inset) and with the translucent status bar everywhere else; --sat / --sab come
+   straight from env(). Gone from here: the strip guessing (a class from the screen's height less innerHeight, which was
+   taken off the home-indicator inset) and the repaint of the page background along the bottom edge every 2.5 s; with the
+   layer as tall as the web view there is no strip. All this keeps is html.pwa-ios up to date (the script in <head> sets
+   it before the first paint) and the figures Settings › About shows: window.__fit = {w, h: the layout viewport; sw, sh:
+   the screen; et, eb: the top and bottom insets; vh: 100vh; app: the layer's own height}. */
 (function(){
   const ios=/iPhone|iPod|iPad/.test(navigator.userAgent)||(/Mac/.test(navigator.platform||"")&&navigator.maxTouchPoints>1);
   if(!ios)return;
   const sa=()=>navigator.standalone===true||(window.matchMedia&&matchMedia("(display-mode: standalone)").matches);
-  const pr=document.createElement("div");pr.style.cssText="position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)";document.body.appendChild(pr);
+  /* reads the insets (its padding) and 100vh (its height; content-box, as every other box here is border-box) */
+  const pr=document.createElement("div");pr.style.cssText="position:fixed;left:0;top:0;width:0;height:100vh;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);box-sizing:content-box";document.body.appendChild(pr);
   function fit(){const r=document.documentElement,on=sa();r.classList.toggle("pwa-ios",on);
-    if(!on){r.classList.remove("pwa-chin");["--sat","--sab"].forEach(v=>r.style.removeProperty(v));return}
-    const cs=getComputedStyle(pr),et=parseFloat(cs.paddingTop)||0,eb=parseFloat(cs.paddingBottom)||0;
-    const land=innerWidth>innerHeight,full=land?Math.min(screen.width,screen.height):Math.max(screen.width,screen.height);
-    /* strip below the page: the viewport is short of the screen by about a status bar. Seen with the
-       translucent status bar (then about the top inset) and on iPadOS with the black one (no inset reported,
-       still a strip). A bigger gap is the keyboard or Split View, not a strip. */
-    const gap=full-innerHeight,chin=gap>4&&gap<=Math.max(et+2,60)?gap:0;
-    r.classList.toggle("pwa-chin",chin>0);
-    r.style.setProperty("--sat",et+"px");r.style.setProperty("--sab",Math.max(0,eb-chin)+"px");
-    window.__fit={w:innerWidth,h:innerHeight,sw:screen.width,sh:screen.height,et,eb,chin};paint()}
-  /* the strip shows only the page background: give it the colours along the bottom edge of whatever is on screen,
-     sampled at five points from left to right (a gradient when they differ). Screens with their own rule
-     (lock screen, Settings) keep it; the map uses its water colour, since tiles are pictures. */
-  const solid=c=>c&&c!=="transparent"&&!/rgba\([^)]*,\s*0\)$/.test(c);
-  function colourAt(x){const y=innerHeight-1;let e=document.elementFromPoint(x,y);
-    if(e&&e.closest&&e.closest(".homeind")&&document.querySelector('.screen.in-app[data-app="map"]')){const w=getComputedStyle(document.documentElement).getPropertyValue("--map-water").trim()||getComputedStyle(document.documentElement).getPropertyValue("--map-sea").trim();if(w)return w}
-    if(e&&e.closest&&e.closest(".mapwrap")&&!e.closest(".pinbar,.mapinfo,.mapnote,.assheet,.radarbar,.gwxleg,.mapattr,.mapattr-i")){const w=getComputedStyle(document.documentElement).getPropertyValue("--map-water").trim();if(w)return w}
-    for(;e&&e!==document.documentElement;e=e.parentElement){const c=getComputedStyle(e).backgroundColor;if(solid(c))return c}
-    return getComputedStyle(document.body).backgroundColor}
-  let last="";
-  function paint(){const r=document.documentElement;
-    /* off, or on the home screen (its wallpaper has its own colour for the strip) */
-    if(!r.classList.contains("pwa-ios")||!document.querySelector(".screen.in-app")){if(last){r.style.removeProperty("background");document.body.style.removeProperty("background");last=""}return}
-    const ftS=document.querySelector(".screen.ft-on.in-app"),ftC=ftS&&getComputedStyle(ftS).getPropertyValue("--ft-bg").trim(),cs=ftC?[ftC]:[.04,.27,.5,.73,.96].map(f=>colourAt(f*innerWidth)),bg=cs.every(c=>c===cs[0])?cs[0]:"linear-gradient(90deg,"+cs.join(",")+")";
-    if(bg!==last){if(ftC){r.style.setProperty("background",bg,"important");document.body.style.setProperty("background",bg,"important")}else{r.style.background=bg;document.body.style.removeProperty("background")}last=bg}}
-  /* Dec 2026 (P1): sampled when something can change it (another app, a resize or turn: fit, the theme, coming back to
-     the front) and otherwise every 2.5 s while on screen; it ran every 0.8 s (five elementFromPoint and style reads) */
-  let pq=0;const paintSoon=()=>{if(pq)return;pq=requestAnimationFrame(()=>{pq=0;if(!document.hidden)paint()})};
-  setInterval(()=>{if(!document.hidden)paint()},2500);addEventListener("hashchange",()=>setTimeout(paint,120));
-  try{new MutationObserver(paintSoon).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme","class"]})}catch(e){}
-  try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>setTimeout(paint,60))}catch(e){}
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden)setTimeout(paint,60)});
+    const cs=getComputedStyle(pr);
+    window.__fit={w:innerWidth,h:innerHeight,sw:screen.width,sh:screen.height,et:parseFloat(cs.paddingTop)||0,eb:parseFloat(cs.paddingBottom)||0,vh:Math.round(parseFloat(cs.height)||0),app:Math.round(document.body.getBoundingClientRect().height)}}
   fit();addEventListener("resize",fit);addEventListener("pageshow",fit);addEventListener("orientationchange",()=>setTimeout(fit,250));
   if(window.visualViewport)visualViewport.addEventListener("resize",fit);
   /* after the keyboard closes iOS can leave the page panned; put it back */
@@ -9871,7 +9875,8 @@ const kbNight=()=>KB.night!=null?!!KB.night:isDark();
 const kbMine=p=>!p.del&&(!p.u||p.u===kbMe());
 const kbNow=()=>{const d=new Date();return pad(d.getUTCHours())+pad(d.getUTCMinutes())+"Z"};
 /* motion: a one-shot effect for the next draw (KB.fx), and short exits played before the view changes */
-const kbNarrow=()=>matchMedia("(max-width:820px)").matches;
+/* the same test as the narrow layout's @container screen (max-width:820px): the EFB's screen, not the window */
+const kbNarrow=()=>{const w=screenEl&&screenEl.clientWidth;return w?w<=820:matchMedia("(max-width:820px)").matches};
 function kbOut(cls,ms,fn){const r=document.getElementById("kbRoot");if(!r||reduced()){fn();render();return}if(r.dataset.out)return;r.dataset.out="1";r.classList.add(cls);setTimeout(()=>{fn();render()},ms)}
 function kbSheetClose(fn){const sh=document.querySelector(".kb-sheet"),sd=document.querySelector(".kb-shade");
   const done=()=>{KB.sheet=false;if(fn)fn();render()};if(!sh||reduced()){done();return}if(sh.classList.contains("closing"))return;sh.classList.add("closing");if(sd)sd.classList.add("closing");setTimeout(done,kbNarrow()?250:200)}
@@ -10398,15 +10403,18 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .kb.kbfx-menu .kb-menu{animation:kbMenuIn .3s cubic-bezier(.2,1.25,.4,1) both}.kb-menu.closing{animation:kbMenuOut .14s ease-in forwards}
 .kb.kbfx-menu .kb-menu button{animation:kbFade .25s ease-out both}
 .kb.kbfx-menu .kb-menu button:nth-child(2){animation-delay:30ms}.kb.kbfx-menu .kb-menu button:nth-child(3){animation-delay:60ms}.kb.kbfx-menu .kb-menu button:nth-child(4){animation-delay:90ms}.kb.kbfx-menu .kb-menu button:nth-child(5){animation-delay:120ms}
-@media (max-width:820px){.kb{grid-template-columns:1fr}.kb.has-page .kb-side{display:none}.kb:not(.has-page) .kb-main{display:none}
+/* narrow: one column, the page pushed in over the list. Dec 2026: by the EFB's own screen (the container), not the
+   browser window, so the desktop's iPad frame and Split View get the layout that fits them (kbNarrow() measures the same).
+   The motion's keyframes sit outside the container query, as names that are always defined. */
+@keyframes kbSheetUp{from{transform:translateY(100%)}}@keyframes kbSheetDown{to{transform:translateY(105%)}}
+@keyframes kbMainIn{from{transform:translateX(100%)}}@keyframes kbSideAway{to{transform:translateX(-28%);opacity:.5}}
+@keyframes kbMainOut{to{transform:translateX(100%)}}@keyframes kbSideBack{from{transform:translateX(-28%);opacity:.5}}
+@container screen (max-width:820px){.kb{grid-template-columns:1fr}.kb.has-page .kb-side{display:none}.kb:not(.has-page) .kb-main{display:none}
   .kb-back{display:flex}.kb-ti{font-size:18px}.kb-bar{padding:8px 10px 2px;flex-wrap:wrap}.kb-tools{padding:2px 10px 6px}.kb-hint{display:none}
   .kb-pill{font-size:13px;padding:7px 11px}.kb-tgrid{grid-template-columns:1fr}.kb-sheet{top:auto;bottom:0;transform:none;left:0;width:100%;border-radius:14px 14px 0 0;max-height:88%;padding-bottom:env(safe-area-inset-bottom)}
   .kb-grabber{display:block}.kb-shh{touch-action:none}
-  @keyframes kbSheetUp{from{transform:translateY(100%)}}@keyframes kbSheetDown{to{transform:translateY(105%)}}
   .kb.kbfx-sheet .kb-sheet{animation:kbSheetUp .48s cubic-bezier(.16,1,.3,1) both}.kb-sheet.closing{animation:kbSheetDown .25s cubic-bezier(.5,0,.9,.6) forwards}
   .kb.kbfx-sheet .kb-tc{animation-delay:calc(120ms + var(--i,0)*28ms)}
-  @keyframes kbMainIn{from{transform:translateX(100%)}}@keyframes kbSideAway{to{transform:translateX(-28%);opacity:.5}}
-  @keyframes kbMainOut{to{transform:translateX(100%)}}@keyframes kbSideBack{from{transform:translateX(-28%);opacity:.5}}
   .kb.kbfx-push .kb-side,.kb.popping .kb-side{display:flex;position:absolute;inset:0;z-index:0}
   .kb.kbfx-push .kb-side{animation:kbSideAway .42s cubic-bezier(.2,.8,.2,1) forwards}
   .kb.kbfx-push .kb-main{position:relative;z-index:1;animation:kbMainIn .42s cubic-bezier(.2,.8,.2,1) both;box-shadow:-10px 0 30px rgba(0,0,0,.14)}
@@ -12987,9 +12995,9 @@ document.head.insertAdjacentHTML("beforeend",`<style>
   .screen.ft-on.ft-on.ft-on.isl-on[data-app="map"] .mapwrap .ovbar{top:calc(max(54px,var(--mt)) + 64px)!important}
   .screen.isl-on[data-app="map"] .mapwrap .ovpanel{top:calc(max(54px,var(--mt)) + 54px)!important}}
 @media (pointer:fine) and (min-width:1100px) and (min-height:760px){
-  .screen.isl-on[data-app="map"] .mapwrap .cx-strip{top:var(--mt)!important}
-  .screen.ft-on.ft-on.ft-on.isl-on[data-app="map"] .mapwrap .ovbar{top:calc(var(--mt) + 64px)!important}
-  .screen.isl-on[data-app="map"] .mapwrap .ovpanel{top:calc(var(--mt) + 54px)!important}}
+  :where(html:not(.pwa-ios)) .screen.isl-on[data-app="map"] .mapwrap .cx-strip{top:var(--mt)!important}
+  :where(html:not(.pwa-ios)) .screen.ft-on.ft-on.ft-on.isl-on[data-app="map"] .mapwrap .ovbar{top:calc(var(--mt) + 64px)!important}
+  :where(html:not(.pwa-ios)) .screen.isl-on[data-app="map"] .mapwrap .ovpanel{top:calc(var(--mt) + 54px)!important}}
 .screen[data-app="map"] .mapwrap .cx-strip.cx-under:not([hidden]){display:flex!important}
 @container screen (max-width:640px){.screen[data-app="map"] .mapwrap .cx-strip{top:max(52px,var(--mt,52px))!important;max-width:calc(100% - 16px)!important}}
 @media (prefers-reduced-motion:reduce){.screen[data-app="map"] .mapwrap .cx-strip{transition:none}}
@@ -13031,6 +13039,12 @@ document.head.insertAdjacentHTML("beforeend",`<style>
   .screen.screen[data-app="map"] .mapwrap.mapwrap.mapwrap:is(.tb-as,.tb-nr,.tb-sel){--tbx:380px}
   .screen.screen[data-app="map"] .mapwrap.mapwrap.mapwrap.tb-fp{--tbx:360px}
   .screen.screen[data-app="map"] .mapwrap:is(.tb-as,.tb-nr,.tb-sel,.tb-fp) .mapctl{border-top-left-radius:0!important;border-bottom-left-radius:0!important;border-left:0!important}}
+/* Dec 2026: the floating Dynamic Island (top --sbh + 9px, 37px tall, in the middle) on an iPad held upright, an iPad mini
+   or a narrow window. The panel on the left (380 / 360 px) reaches under it while the Map is narrower than 1020 px, so
+   there the panel starts below it, 54 px down like the route strip (it is as specific as the top:0 above, and later).
+   The layers list opens beside the tool column, at the column's top (--tbc): never higher than that same line. */
+@container screen (min-width:641px) and (max-width:1019px){.screen.isl-on[data-app="map"] .mapwrap :is(.assheet,.nr-panel,.mapinfo,.fppanel){top:max(54px,var(--mt))!important}}
+@container screen (min-width:641px) and (max-width:811px){.screen.isl-on[data-app="map"] .mapwrap .maplayers{top:max(54px,var(--tbc,var(--tbt)))!important}}
 </style>`);
 
 /* ---------- Motion for every switch (Nov 2026) ----------
@@ -14670,6 +14684,8 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .cx-use{font:600 13px var(--f-os);padding:0 10px}
 .cx-dens{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-top:8px;font:500 13px var(--f-os);color:#AEAEB2}
 .cx .cx-dens input{width:64px!important;min-width:0;height:28px!important;margin:0;border:0!important;border-radius:8px!important;background:#2C2C2E!important;color:#fff!important;font:500 14px var(--f-os)!important;padding:0 8px!important;box-shadow:none!important}
+/* touch screens: 16px (index.html's rule at the top of the page, which the font shorthand above beat), or Safari zooms in on the field */
+@media (pointer:coarse){.cx .cx-dens input{font-size:16px!important}}
 .cx-dens small{color:#8E8E93;font-size:11.5px;margin-left:auto}
 .cx-keys{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .cx-k{aspect-ratio:1;border:0;border-radius:50%;background:#333335;color:#fff;font:400 32px var(--f-os);cursor:pointer;display:grid;place-items:center;transition:filter .12s,background .2s,color .2s;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
@@ -18845,7 +18861,7 @@ function cxBarSet(bar,b){if(bar.hidden!==b.empty)bar.hidden=b.empty;if(bar.datas
   /* bring the chart in use into view, only when it changes (reading positions forces a layout) */
   const t=bar.querySelector(".pin-tab.now")||bar.querySelector(".pin-tab.on"),k=bar.id+"|"+(t?t.textContent:"");if(!t||CX.scrolled[bar.id]===k&&!fresh)return;CX.scrolled[bar.id]=k;
   requestAnimationFrame(()=>{try{if(t.isConnected&&(t.offsetLeft<bar.scrollLeft||t.offsetLeft+t.offsetWidth>bar.scrollLeft+bar.clientWidth))bar.scrollLeft=Math.max(0,t.offsetLeft-12)}catch(e){}})}
-pinUi=function(){CX.F=cxFlight();
+pinUi=function(){chPinsUi();CX.F=cxFlight();
   const wrap=document.querySelector(".mapwrap");
   if(wrap){let bar=wrap.querySelector("#pinBar");if(!bar){bar=document.createElement("div");bar.id="pinBar";bar.className="pinbar";wrap.appendChild(bar)}cxBarSet(bar,cxBar(null));cxWatch(bar)}
   const cv=document.getElementById("cvWrap");
@@ -18892,10 +18908,13 @@ document.addEventListener("click",e=>{const t=e.target;
   return head+out.filter(mine).concat(out.filter(r=>!mine(r))).join("")+tail}}
 /* the Charts app: the same marks on the cards */
 if(typeof chCards==="function"){const _cc=chCards;chCards=function(d,icao){const h=_cc.apply(this,arguments);CX.F=cxFlight();if(!CX.F.some(p=>p.icao===icao))return h;
-  const cards=[];const re=/<button class="chitem chc"[\s\S]*?<\/button>/g;let m;while((m=re.exec(h)))cards.push({s:m[0],i:m.index});if(!cards.length)return h;
   const mine=c=>{const q=c.match(/data-chpdf="([^"]*)"/);return!!(q&&cxInFlight(icao,q[1].replace(/&amp;/g,"&")))};
+  const mark=s=>mine(s)?s.replace("<small>",'<small><em class="chc-fl">This flight</em> '):s;
+  const rows=[];const rr=/<div class="chc-row"[^>]*>[\s\S]*?<\/div>/g;let rm;while((rm=rr.exec(h)))rows.push({s:rm[0],i:rm.index});
+  if(rows.length){const a=rows[0].i,b=rows[rows.length-1].i+rows[rows.length-1].s.length;if(h.slice(a,b)===rows.map(c=>c.s).join("")){const L=rows.map(c=>mark(c.s));return h.slice(0,a)+L.filter(mine).concat(L.filter(c=>!mine(c))).join("")+h.slice(b)}}
+  const cards=[];const re=/<button class="chitem chc"[\s\S]*?<\/button>/g;let m;while((m=re.exec(h)))cards.push({s:m[0],i:m.index});if(!cards.length)return h;
   const a=cards[0].i,b=cards[cards.length-1].i+cards[cards.length-1].s.length;if(h.slice(a,b)!==cards.map(c=>c.s).join(""))return h;
-  const L=cards.map(c=>mine(c.s)?c.s.replace("<small>",'<small><em class="chc-fl">This flight</em> '):c.s);
+  const L=cards.map(c=>mark(c.s));
   return h.slice(0,a)+L.filter(mine).concat(L.filter(c=>!mine(c))).join("")+h.slice(b)}}
 
 /* ---------- 4. the route strip ---------- */
@@ -20805,7 +20824,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
  .screen.ft-on[data-app="map"] .mapwrap.pin-on>.mapattr-i{bottom:calc(var(--pinh,0px) + 8px)}
  .screen.ft-on[data-app="map"] .mapwrap.pin-on.attr-open>.mapattr{bottom:calc(var(--pinh,0px) + 40px)}
  .screen.ft-on[data-app="map"] .mapwrap.pin-on>.gwxleg{bottom:calc(var(--pinh,0px) + 8px)}
- .screen.ft-on[data-app="map"] .mapwrap.pin-on>.mapnote{bottom:calc(var(--pinh,0px) + 8px)!important}
 }
 </style>`);
 /* Dec 2026 (P2): the observers watch one map and one strip at a time: a node replaced (the page built again) or gone
@@ -21365,12 +21383,6 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 </style>`);
 
 })();
-
-document.head.insertAdjacentHTML("beforeend",`<style>
-/* iPad home-screen app with the strip below the page: the tab bar is the last thing on the page, right on the strip */
-html.pwa-chin .screen.ft-on .appwin>.homeind{display:none!important}
-html.pwa-chin .screen.ft-on .appwin{padding-bottom:0}
-</style>`);
 
 document.head.insertAdjacentHTML("beforeend",`<style>
 /* App Store › Polaris Navdata (nvdl.js) */

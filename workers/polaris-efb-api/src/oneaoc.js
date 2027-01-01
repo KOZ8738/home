@@ -164,11 +164,14 @@ async function credOf(env, me) {
 
 /* ---- the code's exchange ---- */
 /** The pilot's OneAOC credential out of the answer of POST auth/exchange. OneAOC documents that answer only as "an
-   object". Prefer the longest complete OneAOC key, breaking ties by field name, then try opaque keys. Never take back the submitted code.
+   object". Prefer the longest complete OneAOC key, breaking ties by field name, then the usual fields (any key shape).
+   Never take back the submitted code, a field that only names or shortens a key (its id, prefix, hash, a refresh
+   token), or a value that is the start of a longer one in the answer.
    Returns { key, exp } (exp ms, 0 when not said), or null. */
 const KEY_NAMES = ['api_key', 'apiKey', 'key', 'token', 'access_token', 'accessToken', 'secret', 'value'];
 const EXP_NAMES = ['expires_at', 'expiresAt', 'expires', 'expiry', 'valid_until', 'expires_in'];
 const fieldName = (n) => /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(n) && !/^oaoc_/i.test(n) ? n : '[other]';
+const notKeyName = (n) => /refresh|prefix|hash|hint|mask/i.test(n) || /(^|_)id$/i.test(n) || /[a-z]Id$/.test(n);
 export function exchangeKey(j, submitted, used) {
   const okKey = (v) => typeof v === 'string' && v.length >= 16 && v.length <= 512 && !/\s/.test(v) && !/^oaoc_e_/.test(v);
   const expOf = (o) => {
@@ -181,21 +184,30 @@ export function exchangeKey(j, submitted, used) {
     return 0;
   };
   const found = (key, exp, name) => { if (used) used(fieldName(name)); return { key, exp }; };
-  const queue = [[{ response: j }, 0]];
-  let best, fallback;
+  /* every object in the answer (breadth first, with the expiry said in it or above it) and the texts that could be a
+     key (a field that is never one cannot rule one out either) */
+  const objs = [], texts = [], queue = [[{ response: j }, 0]];
   for (const [o, parentExp] of queue) {
     const exp = expOf(o) || parentExp;
+    objs.push([o, exp]);
     for (const [n, v] of Object.entries(o)) {
       if (v && typeof v === 'object') queue.push([v, exp]);
-      else if (typeof v === 'string' && v !== submitted && v.length >= 32 && !/^oaoc_e_/.test(v) && /^oaoc_[a-z]_[A-Za-z0-9_-]+$/.test(v)) {
-        if (!best || v.length > best.key.length ||
-            (v.length === best.key.length && KEY_NAMES.includes(n) && !KEY_NAMES.includes(best.name))) {
-          best = { key: v, exp, name: n };
-        }
+      else if (typeof v === 'string' && !notKeyName(n)) texts.push(v);
+    }
+  }
+  const usable = (n, v) => typeof v === 'string' && v !== submitted && !/^oaoc_e_/.test(v) && !notKeyName(n) &&
+    !texts.some((w) => w.length > v.length && w.startsWith(v));
+  let best, fallback;
+  for (const [o, exp] of objs) {
+    for (const [n, v] of Object.entries(o)) {
+      if (!usable(n, v) || v.length < 32 || !/^oaoc_[a-z]_[A-Za-z0-9_-]+$/.test(v)) continue;
+      if (!best || v.length > best.key.length ||
+          (v.length === best.key.length && KEY_NAMES.includes(n) && !KEY_NAMES.includes(best.name))) {
+        best = { key: v, exp, name: n };
       }
     }
     if (!fallback) for (const n of KEY_NAMES) {
-      if (okKey(o[n]) && o[n] !== submitted && !/^oaoc_[a-z]_/.test(o[n])) { fallback = [o[n], exp, n]; break; }
+      if (okKey(o[n]) && usable(n, o[n])) { fallback = [o[n], exp, n]; break; }
     }
   }
   if (best) return found(best.key, best.exp, best.name);
@@ -244,7 +256,8 @@ export async function m5Exchange(req, env, deps) {
     let me;
     try { me = await oaFetch(env, '/auth/me', { key: got.key }); }
     catch (e) {
-      if (e.upstream !== 401) throw e;
+      /* a 401, or OneAOC's key-invalid codes however it sends them (oaFetch also takes them with a 400) */
+      if (!(e instanceof OneAocError) || (e.upstream !== 401 && !e.keyGone)) throw e;
       console.warn('[m5 exchange] auth/me refused credential field', field);
       return out({ error: 'The key OneAOC issued could not be used. Make a new EFB code and tell Polaris staff.' }, 400);
     }

@@ -123,16 +123,31 @@ await test('exchangeKey: nothing that is not a key (the code sent back, an id, s
 await test('exchange chooses a full key over a prefix, then length and familiar field names', () => {
   const prefix = 'oaoc_p_' + 'a'.repeat(12), value = prefix + 'b'.repeat(13), longer = value + 'c';
   assert.ok(exchangeKey({ prefix, value }).key === value);
-  assert.ok(exchangeKey({ token: prefix }) === null);
   assert.ok(exchangeKey({ value, nested: [{ other: longer }] }).key === longer);
   const preferred = prefix + 'd'.repeat(13);
   assert.ok(exchangeKey({ unknown: value, data: { key: preferred } }).key === preferred);
+  /* the start of a longer value is never the key, whatever its field or length */
+  const dotted = prefix + '.' + 'e'.repeat(30);
+  assert.ok(exchangeKey({ key: prefix, secret: dotted }).key === dotted);
+  /* nor a field that only names or shortens one */
+  const full = 'oaoc_p_' + 'F'.repeat(43);
+  assert.ok(exchangeKey({ access_token: 'oaoc_a_' + 'a'.repeat(43), refresh_token: 'oaoc_r_' + 'r'.repeat(60) }).key === 'oaoc_a_' + 'a'.repeat(43));
+  assert.ok(exchangeKey({ id: 'oaoc_k_' + 'i'.repeat(50), api_key: full }).key === full);
+  assert.ok(exchangeKey({ keyId: 'oaoc_k_' + 'i'.repeat(50), key_hash: 'oaoc_h_' + 'h'.repeat(64), token_hint: 'oaoc_p_' + 'F'.repeat(44), api_key: full }).key === full);
 });
 
-await test('a 401 on the first auth/me names the failing field privately and asks for a new code', async () => {
-  for (const code of ['API_KEY_INVALID', 'UNAUTHORIZED', 'OTHER']) {
+await test('exchange still takes a OneAOC key of any shape from the usual fields (short, dotted, padded)', () => {
+  for (const k of ['oaoc_p_' + 'A'.repeat(22), 'oaoc_p_abc.' + 'x'.repeat(40), 'oaoc_p_' + 'x'.repeat(42) + '=', 'oaoc_p_' + 'a'.repeat(12)]) {
+    let field;
+    const got = exchangeKey({ api_key: k, key_id: 'k-1', expires_at: '2028-01-01T00:00:00Z' }, fxCode(), (n) => { field = n; });
+    assert.ok(got && got.key === k && got.exp === Date.parse('2028-01-01T00:00:00Z')); assert.equal(field, 'api_key');
+  }
+});
+
+await test('a refused key on the first auth/me names the failing field privately and asks for a new code', async () => {
+  for (const [status, code] of [[401, 'API_KEY_INVALID'], [401, 'UNAUTHORIZED'], [401, 'OTHER'], [400, 'API_KEY_INVALID'], [400, 'API_KEY_EXPIRED']]) {
     fresh(); const env = mkEnv(), logs = [], warn = console.warn;
-    fxState.error = { status: 401, code };
+    fxState.error = { status, code };
     console.warn = (...args) => logs.push(args.join(' '));
     try {
       const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() }));

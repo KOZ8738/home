@@ -4249,8 +4249,8 @@ V.prefs=()=>{const t=store.get("theme","auto"),log=store.get("log",[]),isl=store
     main+=UPD_LOG.map(([d,items])=>grp(d===UPD_LOG[0][0]?"What’s new · "+d:d,items.map(x=>r(esc(x),"","")))).join("");
     main+=grp("",[`<button class="st-r st-pick" data-psec="about"><span class="st-l">About</span>${val("Version 2.0")}${stI("chev")}</button>`])}
   else if(psec==="notif"){const ntOk="Notification" in window,den=ntOk&&Notification.permission==="denied";
-    main+=grp("Do Not Disturb",[r("Do Not Disturb","Holds mail, message and update alerts, push notifications included, until you turn it off",sw("data-dnd",store.get("dnd",false)===true,"Do Not Disturb")),
-        r("During flight","Holds them while your flight is airborne, push notifications included, then tells you after landing. Checklist alerts and flight briefings still come through.",sw("data-dnd-flight",store.get("dndFlight",true)!==false,"Do Not Disturb during flight"))],
+    main+=grp("Do Not Disturb",[r("Do Not Disturb",(typeof m5==="function"&&m5())?"Holds message and update alerts until you turn it off":"Holds mail, message and update alerts, push notifications included, until you turn it off",sw("data-dnd",store.get("dnd",false)===true,"Do Not Disturb")),
+        r("During flight",(typeof m5==="function"&&m5())?"Holds them while your flight is airborne, then tells you after landing. Checklist alerts and flight briefings still come through.":"Holds them while your flight is airborne, push notifications included, then tells you after landing. Checklist alerts and flight briefings still come through.",sw("data-dnd-flight",store.get("dndFlight",true)!==false,"Do Not Disturb during flight"))],
         dndActive()?(store.get("dnd",false)===true?"Do Not Disturb is on.":"Your flight is airborne: alerts are being held.")+(DND.held.length?` ${DND.held.length} held so far.`:""):"Your flight is found through your "+((typeof m5==="function"&&m5())?"MEDIUM5 (OneAOC)":"vAMSYS")+" live flight, or your VATSIM CID in VATSIM.")
       +(typeof pushSettingsHtml==="function"&&!(typeof m5==="function"&&m5())?pushSettingsHtml({grp,r,sw,act}):"")
       +grp("Alert style",[r("Dynamic Island","Alerts open in the Dynamic Island. When it’s off, a short banner shows at the bottom instead.",sw("data-island",isl,"Dynamic Island"))])
@@ -10706,7 +10706,7 @@ const DK_MON=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV",
 /* a printed cover for each of the flight's papers */
 function dkPaper(k,x){const f=DKF[k]||["",k],t=N(ofp.times&&ofp.times.sched_out)||N(ofp.params&&ofp.params.time_generated),dt=t?new Date(t*1000):null,ac=S(x.ac.icaocode)||S(x.ac.name);
   const day=dt?pad(dt.getUTCDate())+" "+DK_MON[dt.getUTCMonth()]+" "+dt.getUTCFullYear():"";
-  return `<span class="dk-paper k-${k}"><span class="dk-ph">${dkSvg("star","dk-mk")}<b>POLARIS AIRWAYS</b></span><span class="dk-pk">${esc(f[0])}</span><span class="dk-pt">${esc(f[1])}</span>
+  return `<span class="dk-paper k-${k}"><span class="dk-ph">${dkSvg("star","dk-mk")}<b>${(typeof m5==="function"&&m5())?"MEDIUM5":"POLARIS AIRWAYS"}</b></span><span class="dk-pk">${esc(f[0])}</span><span class="dk-pt">${esc(f[1])}</span>
     <span class="dk-pi"><svg viewBox="0 0 24 24" aria-hidden="true">${FD_I[k]||""}</svg></span><span class="dk-pf"><b>${esc(x.flight)}</b><i>${esc(S(x.o.icao_code))} → ${esc(S(x.d.icao_code))}</i></span><span class="dk-pd">${esc([ac,day].filter(Boolean).join(" · "))}</span></span>`}
 /* a Polaris document: its first page once it has come; a plain cover until then */
 function dkCover(d){const u=docCov(d),k=d.id+":"+d.v;
@@ -13498,8 +13498,8 @@ function asToday(){const d=new Date(),day=d.toLocaleDateString("en-US",{weekday:
   const disc=`<div class="asx-sec"><h2 class="asx-h2">Discover something new</h2><button class="asx-link" data-asxtab="apps">All apps</button></div>${miss2.length?`<div class="asx-group">${miss2.map((id,i)=>asxRow(id,i)).join("")}</div>`:`<p class="asx-none">You have every app. Nice.</p>`}`;
   const partners=!AS_PARTNERS.length?"":`<div class="asx-sec"><h2 class="asx-h2">Today with our partners</h2><button class="asx-link" data-asxtab="partners">All partners</button></div><div class="asx-ptoday">${AS_PARTNERS.slice(0,2).map((p,i)=>asPartnerCard(p,i,true)).join("")}</div>`;
   return `<div class="asx-date">${day}</div><h1 class="asx-h1">Today</h1>${hero}
-  ${card("c-plan","Get started","Plan your first flight","Open Flight, download your plan and read it in Documents. Check in there too, and Polaris operations sends your gates and the final loadsheet.",`<div class="asx-feat">${asIcon("flight","md")}<span class="asx-rt"><b>Flight</b><small>${esc(AS_INFO.flight.s)}</small></span>${asBtn("flight")}</div><div class="asx-bund">${["calendar","checklist","wx"].map(id=>asIcon(id,"sm")).join("")}${miss.length?`<button class="asx-all" data-asall="calendar,checklist,wx">Get all ${miss.length}</button>`:`<span class="asx-ok">All on your Home Screen</span>`}</div>`,0)}
-  ${card("c-kb","Before departure","Calendar","Your vAMSYS bookings, the Polaris schedule and events, all in UTC, with reminders before each one.",`<div class="asx-feat">${asIcon("calendar","md")}<span class="asx-rt"><b>Calendar</b><small>${esc((AS_INFO.calendar||{}).s||"")}</small></span>${asBtn("calendar")}</div>`,1)}
+  ${card("c-plan","Get started","Plan your first flight",(typeof m5==="function"&&m5())?"Open Flight, see your OneAOC flights, then download your SimBrief plan and read it in Documents.":"Open Flight, download your plan and read it in Documents. Check in there too, and Polaris operations sends your gates and the final loadsheet.",`<div class="asx-feat">${asIcon("flight","md")}<span class="asx-rt"><b>Flight</b><small>${esc(AS_INFO.flight.s)}</small></span>${asBtn("flight")}</div><div class="asx-bund">${["calendar","checklist","wx"].map(id=>asIcon(id,"sm")).join("")}${miss.length?`<button class="asx-all" data-asall="calendar,checklist,wx">Get all ${miss.length}</button>`:`<span class="asx-ok">All on your Home Screen</span>`}</div>`,0)}
+  ${card("c-kb","Before departure","Calendar",(typeof m5==="function"&&m5())?"Your OneAOC flights and MEDIUM5 events, all in UTC, with reminders before each one.":"Your vAMSYS bookings, the Polaris schedule and events, all in UTC, with reminders before each one.",`<div class="asx-feat">${asIcon("calendar","md")}<span class="asx-rt"><b>Calendar</b><small>${esc((AS_INFO.calendar||{}).s||"")}</small></span>${asBtn("calendar")}</div>`,1)}
   ${nvCardHtml()}
   ${partners}
   ${card("c-ck","Collection","On the flight deck","The apps you reach for from pushback to parking.",`<div class="asx-list">${["checklist","wx","winter","logbook"].map((id,i)=>asxRow(id,i)).join("")}</div>`,2)}
@@ -21218,7 +21218,7 @@ if(typeof AS_INFO!=="undefined")AS_INFO.photos={c:"company",s:"Your simulator sh
 /* a pilot signing in for the first time starts with Photos too (Company apps), before Clock */
 if(typeof AS_DEF!=="undefined"&&!AS_DEF.includes("photos")){const i=AS_DEF.indexOf("timer");AS_DEF.splice(i<0?AS_DEF.length:i,0,"photos")}
 /* the App Store's Today: Photos is new */
-if(typeof asToday==="function"){const _t=asToday;asToday=function(){const h=_t.apply(this,arguments);if(!APPS.photos||typeof asIcon!=="function")return h;
+if(typeof asToday==="function"){const _t=asToday;asToday=function(){const h=_t.apply(this,arguments);if(!APPS.photos||typeof asIcon!=="function"||(typeof m5==="function"&&m5()))return h;
   return h.replace('<div class="asx-hero">',()=>`<div class="asx-hero"><button class="asx-hc h-pho" data-asdet="photos" style="--i:0"><span class="asx-hk">New</span><b>Photos</b><p>Share screenshots from your simulator with every Polaris pilot, and see theirs.</p><span class="asx-hf">${asIcon("photos","sm")}<span>Photos</span></span></button>`)}}
 /* edge to edge, as Calendar: the album scrolls inside, and the viewer covers the whole app */
 LAYOUT.photos="full";

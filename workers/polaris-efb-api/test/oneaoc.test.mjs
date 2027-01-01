@@ -567,5 +567,14 @@ await test('the EFB: Polaris-only calls are not made for a MEDIUM5 sign-in (the 
   assert.ok(/mailLoad=function\(\)\{if\(!authOn\(\)\|\|\(typeof m5==="function"&&m5\(\)\)\)return;/.test(ASRC), 'Mail');
   assert.ok(/w5\?Promise\.resolve\(\{checkin:null\}\):vamGet\("\/api\/efb\/crew",15000\)/.test(ASRC), 'bookings without /api/efb/crew');
 });
+await test('the EFB: what a MEDIUM5 pilot reads leaves out Polaris-only things (App Store Today, Do Not Disturb, the OFP cover)', () => {
+  const safe = '(typeof m5==="function"&&m5())';
+  assert.ok(ASRC.includes('if(!APPS.photos||typeof asIcon!=="function"||' + safe + ')return h;'), 'Today: no Photos card');
+  assert.ok(ASRC.includes('"Plan your first flight",' + safe + '?"Open Flight, see your OneAOC flights'), 'Today: Get started without check-in');
+  assert.ok(ASRC.includes('"Calendar",' + safe + '?"Your OneAOC flights and MEDIUM5 events'), 'Today: the Calendar card');
+  assert.ok(ASRC.includes('r("Do Not Disturb",' + safe + '?"Holds message and update alerts until you turn it off"'), 'Do Not Disturb: no mail or push');
+  assert.ok(ASRC.includes('r("During flight",' + safe + '?"Holds them while your flight is airborne, then tells'), 'During flight: no push');
+  assert.equal(ASRC.split('<b>${' + safe + '?"MEDIUM5":"POLARIS AIRWAYS"}</b>').length - 1, 2, 'a booking\'s and the OFP\'s cover say MEDIUM5');
+});
 
 console.log(`\n${passed} passed, ${failed} failed`);

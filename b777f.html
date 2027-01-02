@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- shared:head （自動產生，請改 site-config.json） -->
+    <title>777F 頂板模擬 | koz的主頁</title>
+    <meta name="description" content="可以操作的波音 777F 頂板簡化模擬：冷艙啟動、巡航和進場，含油門台燃油開關和 EICAS。" />
+    <meta name="theme-color" content="#e0e0e0" />
+    <link rel="canonical" href="https://koz8738.com/b777f.html" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="koz的主頁" />
+    <meta property="og:locale" content="zh_TW" />
+    <meta property="og:title" content="777F 頂板模擬 | koz的主頁" />
+    <meta property="og:description" content="可以操作的波音 777F 頂板簡化模擬：冷艙啟動、巡航和進場，含油門台燃油開關和 EICAS。" />
+    <meta property="og:url" content="https://koz8738.com/b777f.html" />
+    <meta property="og:image" content="https://koz8738.com/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="koz8738 的個人主頁：遊戲庫、攝影集與航班紀錄" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <script>document.documentElement.classList.add('js');try{var t=localStorage.getItem('theme');if(t!=='light'&&t!=='dark'){t=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.setAttribute('data-theme',t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=t==='dark'?'#181818':'#e0e0e0';}catch(e){}</script>
+    <!-- /shared:head -->
+    <link rel="preload" href="fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="style.css?v=f3a035b5">
+    <link rel="stylesheet" href="css/b777f.css?v=76a6f037">
+</head>
+<body>
+
+    <!-- shared:header （自動產生，請改 partials/ 底下的檔案） -->
+    <a class="skip-link" href="#main">跳到主要內容</a>
+
+    <!-- 上橫幅：浮動導覽列 -->
+    <header class="site-header">
+        <div class="nav-bar">
+            <a class="brand title-1" href="index.html">koz8738</a>
+            <nav class="nav-desktop" aria-label="主要導覽">
+                <ul class="nav-links">
+                    <li><a class="nav-link title-3" href="index.html">主頁</a></li>
+                    <li><a class="nav-link title-3" href="game.html">遊戲庫</a></li>
+                    <li><a class="nav-link title-3" href="photos.html">攝影集</a></li>
+                    <li><a class="nav-link title-3" href="flights.html">航班</a></li>
+                    <li><a class="nav-link title-3" href="a320.html">A320</a></li>
+                    <li><a class="nav-link title-3" href="b777f.html" aria-current="page">777F</a></li>
+                </ul>
+            </nav>
+            <button class="theme-toggle" type="button" aria-label="切換成深色模式"><i class="ph ph-moon" aria-hidden="true"></i><i class="ph ph-sun" aria-hidden="true"></i></button>
+            <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-panel" aria-label="開啟選單">
+                <span class="line"></span><span class="line"></span>
+            </button>
+        </div>
+    </header>
+
+    <nav class="nav-panel" id="nav-panel" aria-label="行動版選單" inert>
+        <ul class="nav-panel-links">
+            <li style="--i:0"><a class="title-1" href="index.html">主頁</a></li>
+            <li style="--i:1"><a class="title-1" href="game.html">遊戲庫</a></li>
+            <li style="--i:2"><a class="title-1" href="photos.html">攝影集</a></li>
+            <li style="--i:3"><a class="title-1" href="flights.html">航班</a></li>
+            <li style="--i:4"><a class="title-1" href="a320.html">A320</a></li>
+            <li style="--i:5"><a class="title-1" href="b777f.html" aria-current="page">777F</a></li>
+        </ul>
+    </nav>
+    <!-- /shared:header -->
+
+    <main class="page-main" id="main">
+        <div class="flights-wrap b7-wrap">
+
+            <div class="flights-head">
+                <div>
+                    <h1 class="heading-4 md-heading-3">777F 頂板</h1>
+                    <p class="page-sub body-3">可以操作的波音 777F 頂板簡化模擬。冷艙、巡航、進場都在這一頁，油門台的燃油開關在頂板正下方。</p>
+                </div>
+                <div class="b7-ctl">
+                    <fieldset class="filter-seg">
+                        <legend class="caption-1">情境</legend>
+                        <div class="seg-row">
+                            <label class="seg-opt"><input type="radio" name="scn" value="cold" checked><span class="chip caption-1">冷艙</span></label>
+                            <label class="seg-opt"><input type="radio" name="scn" value="cruise"><span class="chip caption-1">巡航</span></label>
+                            <label class="seg-opt"><input type="radio" name="scn" value="approach"><span class="chip caption-1">進場</span></label>
+                        </div>
+                    </fieldset>
+                    <fieldset class="filter-seg">
+                        <legend class="caption-1">模擬速度</legend>
+                        <div class="seg-row">
+                            <label class="seg-opt"><input type="radio" name="spd" value="1" checked><span class="chip caption-1">1×</span></label>
+                            <label class="seg-opt"><input type="radio" name="spd" value="4"><span class="chip caption-1">4×</span></label>
+                            <label class="seg-opt"><input type="radio" name="spd" value="10"><span class="chip caption-1">10×</span></label>
+                        </div>
+                    </fieldset>
+                    <fieldset class="filter-seg">
+                        <legend class="caption-1">聲音</legend>
+                        <div class="seg-row b7-snd" id="sndRow">
+                            <label class="seg-opt"><input type="radio" name="snd" value="on" checked><span class="chip caption-1">開</span></label>
+                            <label class="seg-opt"><input type="radio" name="snd" value="off"><span class="chip caption-1">關</span></label>
+                            <input class="b7-vol" id="sndVol" type="range" min="0" max="100" value="60" aria-label="音量">
+                        </div>
+                    </fieldset>
+                    <button class="btn btn-on-light caption-1" id="b7Reset" type="button">重置情境</button>
+                </div>
+            </div>
+
+            <div id="overhead"></div>
+            <p class="b7-hint caption-5">頂板是橫向的。手機上整塊可以左右滑。燈帽、旋鈕和撥桿點一下就動；START 會彈回 AUTO，APU 的 START 會彈回 ON。燃油開關在下方油門台，可以拖，也可以點 RUN 或 CUTOFF。沒電的時候燈和 EICAS 是暗的。</p>
+
+            <section class="b7-lower" aria-label="EICAS 與冷艙流程">
+                <div class="b7-bezel">
+                    <h2 class="sr-only">EICAS</h2>
+                    <div class="b7-mw" role="group" aria-label="主警告">
+                        <button class="b7-mw-b b7-mw-warn" id="mwWarn" type="button" aria-pressed="false"><span>MASTER</span><b>WARN</b></button>
+                        <button class="b7-mw-b b7-mw-caut" id="mwCaut" type="button" aria-pressed="false"><span>MASTER</span><b>CAUT</b></button>
+                    </div>
+                    <div class="b7-screen" id="b7Screen">
+                        <div class="b7-eng" id="b7Eng" aria-label="左右發動機"></div>
+                        <div class="b7-msg" id="b7Msg" aria-label="警告與注意"></div>
+                        <div class="b7-syn" id="b7Syn" aria-label="系統簡圖"></div>
+                    </div>
+                    <div class="b7-pages" id="b7Pages" role="group" aria-label="EICAS 簡圖"></div>
+                </div>
+                <div class="b7-card">
+                    <h2 class="title-4">冷艙流程</h2>
+                    <p class="caption-5 muted b7-steps-sub">做到的步驟會自動打勾，亮色的是下一步。</p>
+                    <ol class="b7-steps" id="b7Steps"></ol>
+                </div>
+            </section>
+
+            <p class="b7-disclaimer caption-5">這是依 777F 操作邏輯做的教學示意，不是飛機資料，不能用於訓練，也不是 FCOM。ADIRU 對準在 1 倍速大約 8 分鐘，APU 大約 60 秒，4 倍和 10 倍會再加快。沒有飛行模型，也沒有 MCP、PFD、ND、CDU。時間、油量和訊息都是簡化過的，不能拿來當操作依據。</p>
+        </div>
+    </main>
+
+    <div class="b7-toast" id="b7Toast" role="status" aria-live="polite"></div>
+
+    <!-- shared:footer （自動產生，請改 partials/ 底下的檔案） -->
+    <!-- 下橫幅 -->
+    <footer class="site-footer" id="find-me">
+        <div class="footer-inner reveal">
+            <p class="body-3"><strong>My Gmail：</strong> <a href="mailto:wlin38280@gmail.com">wlin38280@gmail.com</a></p>
+            <p class="body-3">
+                <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer">好東西</a>
+            </p>
+        </div>
+    </footer>
+
+    <!-- 初音回到頂部按鈕 -->
+    <button id="miku-btn" aria-label="回到頂部" type="button">
+        <img id="miku-img" src="avatar.webp" alt="" width="354" height="346" decoding="async">
+    </button>
+    <!-- /shared:footer -->
+
+    <script src="config.js?v=efa2ead6"></script>
+    <script src="site.js?v=a29b4eda"></script>
+    <script src="js/b777f-ui.js?v=0c9b2678"></script>
+    <script src="js/b777f-sys.js?v=519dae71"></script>
+    <script src="js/b777f-eicas.js?v=48aa6f6b"></script>
+    <script src="js/b777f.js?v=8e4959e4"></script>
+</body>
+</html>

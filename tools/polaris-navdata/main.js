@@ -9,6 +9,9 @@
    - Ground's GSX Pro controls, MSFS only ({ cmd:"gsx_act", action, index }: open GSX's menu, pick one of its entries,
      or ask for a service), only with the aircraft stationary on the ground (msfs.js, triggerGsx); hello says
      gsxControl
+   - the EFB's Launch app ({ cmd:"launch" }): start the programs the pilot flies with (vPilot, vAMSYS, and any they
+     add) on this PC. An address is https only and opens in the browser; a program is one .exe already on this PC,
+     started with no arguments and no shell (launch.js). The list stays on this PC. hello says launch
    The pilot chooses, on the EFB (Ground › Simulator PC), how it runs on this PC:
    - with the EFB (the default): on Windows it sets up a polaris-navdata: link, so the EFB on this PC can start it (one
      tap, the browser asking once), and it closes by itself 10 minutes after the last EFB on this PC went away;
@@ -54,14 +57,20 @@ const { ObsLink } = require('./obs');
 const { Desk } = require('./desk');
 const { Replay } = require('./replay');
 const { BlackBox } = require('./blackbox');
+const { Launch } = require('./launch');
 /* SimConnect is for MSFS on Windows; without it (another system, or a build without it) only X-Plane is read */
 let SC = null, ProcReader = null;
 try { SC = require('node-simconnect'); ({ ProcReader } = require('./navdata')); } catch (e) { SC = null; }
 
-const args = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+/* the polaris-navdata: link only starts this program. Windows puts the address after
+   --from-link, and a quote in that address must not become a flag (another port, another
+   folder, --dev, a cloud server). Flags this program itself put in front still apply. */
+const linkAt = rawArgs.indexOf('--from-link');
+const args = linkAt >= 0 ? rawArgs.slice(0, linkAt + 1) : rawArgs;
 const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
 /* (--as-version: the tests' stand-in for an older or newer Polaris Navdata) */
-const VERSION = opt('--as-version') || '1.9.0';
+const VERSION = opt('--as-version') || '1.10.0';
 const SAFE = args.includes('--safe'), STAY = args.includes('--stay'), FROM_LINK = args.includes('--from-link'), BG = args.includes('--background');
 /* (--no-msfs: for the tests, never connect to MSFS, even one running on this PC) */
 const NO_MSFS = args.includes('--no-msfs');
@@ -91,6 +100,8 @@ if (BG) {
   console.log('--- ' + new Date().toISOString() + ' started with Windows');
 }
 const log = (...a) => console.log(stamp(), ...a);
+/* the EFB's Launch app: programs on this PC (vPilot, vAMSYS, and any the pilot adds) */
+const LAUNCH = new Launch({ dir: LOG_DIR, log });
 /* one bad message (or a slip anywhere) is logged, and the program keeps running for the EFB */
 process.on('unhandledRejection', (e) => { try { log('Error (kept running):', (e && e.stack) || e); } catch (x) { /* no log */ } });
 process.on('uncaughtException', (e) => { try { log('Error (kept running):', (e && e.stack) || e); } catch (x) { /* no log */ } });
@@ -115,8 +126,8 @@ function hello() {
   return { cmd: 'hello', app: 'Polaris Navdata', v: VERSION, sim: !!S.handle || xpUp, simName: S.handle ? S.sim : xpUp ? XP.name() : '', safe: SAFE,
     msfs: !!S.handle, xp: XP.on, xpName: xpUp ? XP.name() : '', xpWait: XP.st === 'wait' ? XP.err : '', xpData: !!CIFP,
     live: liveSim, liveName: liveSim === 'msfs' ? S.sim : liveSim === 'xp' ? XP.name() : '', autostart: AUTO, bg: BG, cloud: CLOUD.on, cloudKid: CLOUD.kid, cloudErr: CLOUD.err, obs: obsHello(),
-    /* this Polaris Navdata takes gsx_act (MSFS's GSX Pro; whether MSFS is there now: msfs) */
-    gsxControl: true };
+    /* this Polaris Navdata takes gsx_act (MSFS's GSX Pro; whether MSFS is there now: msfs) and launch (the Launch app) */
+    gsxControl: true, launch: true };
 }
 /* OBS for the broadcast desk, as the EFB shows it (never the password itself: only whether one is kept) */
 function obsHello() { return { on: OBS.on, st: OBS.st, err: OBS.err, v: OBS.v, port: OBS.port, pw: !!OBS.pw, remote: OBSCFG.remote, desk: DESK.on }; }
@@ -316,11 +327,14 @@ async function autoSet(on) {
 }
 function registerLink() {
   if (!WIN || !fs.existsSync(MAIN_EXE)) return;
-  /* (the program itself, also from the copy: started from the EFB, it has its window) */
-  const exe = MAIN_EXE, K = 'HKCU\\Software\\Classes\\polaris-navdata', cmd = `"${exe}" --from-link "%1"`;
+  /* (the program itself, also from the copy: started from the EFB, it has its window).
+     The address is not an argument. An older command that still passes the address is
+     written again: matching only the front of it would leave the address in place. */
+  const exe = MAIN_EXE, K = 'HKCU\\Software\\Classes\\polaris-navdata', cmd = `"${exe}" --from-link`;
   (async () => {
     const now = await reg(['query', K + '\\shell\\open\\command', '/ve']);
-    if (now && now.includes(cmd)) return;
+    const line = String(now || '').split(/\r?\n/).map((s) => s.trim()).find((s) => /(^|\s)REG_SZ(\s|$)/.test(s)) || '';
+    if (line.replace(/^.*?REG_SZ\s+/, '').trim() === cmd) return;
     const ok = (await reg(['add', K, '/ve', '/d', 'URL:Polaris Navdata', '/f'])) !== null && (await reg(['add', K, '/v', 'URL Protocol', '/d', '', '/f'])) !== null
       && (await reg(['add', K + '\\DefaultIcon', '/ve', '/d', `"${exe}",0`, '/f'])) !== null && (await reg(['add', K + '\\shell\\open\\command', '/ve', '/d', cmd, '/f'])) !== null;
     log(ok ? 'Set up: the EFB on this PC can now start Polaris Navdata by itself (the browser asks once).' : 'Could not set up the polaris-navdata: link, so the EFB cannot start Polaris Navdata by itself: open it yourself.');
@@ -417,6 +431,8 @@ async function onMessage(ws, raw, send) {
   /* the pilot's choice on the EFB: start with Windows, or with the EFB */
   if (j.cmd === 'autostart') { const err = await autoSet(j.on === true); send({ cmd: 'autostart', ok: !err, on: AUTO, error: err }); tell(hello()); return; }
   if (j.cmd === 'quit') { shutdown(j.why === 'newer' ? 'A newer Polaris Navdata takes over: closing.' : 'Closed from the EFB.'); return; }
+  /* the Launch app: start a program on this PC, or change the list kept here. The answer is only to the page that asked. */
+  if (j.cmd === 'launch') { const r = await LAUNCH.handle(j); send({ cmd: 'launch', ...r, items: r.items || undefined }); return; }
   /* sending by itself: the key from the EFB (or none, to stop), and the EFB's settings for it */
   if (j.cmd === 'cloud') { const err = await CLOUD.set(j); send({ cmd: 'cloud', ok: !err, on: CLOUD.on, kid: CLOUD.kid, error: err }); return; }
   /* OBS for the broadcast desk: its port and password, and whether the desk may start and stop the stream */

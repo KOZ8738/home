@@ -223,8 +223,9 @@ function tooMany(ip) {
 export async function m5Exchange(req, env, deps) {
   const h = { ...deps.cors(req, env), 'Cache-Control': 'no-store' };
   const out = (b, s) => deps.json({ ...b, source: 'oneaoc' }, s, h);
+  let exchanged = false; // after a successful exchange, a retry needs a new one-time code
   try {
-    if (!env || !env.STORE) return out({ error: 'Sign-in is not available on the EFB server' }, 503);
+    if (!env || !env.STORE) return out({ error: 'Sign-in is not available on the EFB server', retry: true }, 503);
     if (!/^application\/json\b/i.test(req.headers.get('Content-Type') || '')) return out({ error: 'Send JSON' }, 415);
     const raw = await req.text(); if (raw.length > 2000) return out({ error: 'Too large' }, 413);
     let b; try { b = JSON.parse(raw); } catch (e) { return out({ error: 'Bad body' }, 400); }
@@ -239,6 +240,7 @@ export async function m5Exchange(req, env, deps) {
       if (e instanceof OneAocError && e.status !== 503) return out({ error: 'That code didn’t work: it may have been used already or run out (a code lasts 5 minutes). Make a new one in OneAOC and paste it here.' }, 400);
       throw e;
     }
+    exchanged = true;
     let field;
     const got = exchangeKey(x, code, (name) => { field = name; });
     if (!got) { console.warn('[m5 exchange] no key in the answer:', shapeOf(x)); return out({ error: 'MEDIUM5 answered in a way the EFB server does not understand yet. Please tell Polaris staff.' }, 502); }
@@ -246,9 +248,13 @@ export async function m5Exchange(req, env, deps) {
     try { me = await oaFetch(env, '/auth/me', { key: got.key }); }
     catch (e) {
       if (!(e instanceof OneAocError) || e.status === 503 || e.upstream < 400 || e.upstream >= 500) throw e;
-      console.warn('[m5 exchange] auth/me refused credential field', field, 'HTTP', e.upstream);
-      if (e.upstream === 403 && e.code === 'API_SCOPE_REQUIRED') throw e;
-      return out({ error: 'The key OneAOC issued could not be used. Make a new EFB code and tell Polaris staff.' }, 400);
+      const reason = 'HTTP ' + e.upstream + (e.code ? ' ' + e.code : '');
+      console.warn('[m5 exchange] auth/me refused credential field', field, reason);
+      if (e.upstream === 401 || KEY_GONE.has(e.code) || e.code === 'UNAUTHORIZED' ||
+          ([400, 422].includes(e.upstream) && (!e.code || e.code === 'VALIDATION_ERROR')))
+        return out({ error: 'The key OneAOC issued could not be used. Make a new EFB code and tell Polaris staff.' }, 400);
+      const help = e.upstream === 403 && e.code === 'API_SCOPE_REQUIRED' ? 'Tell Polaris staff.' : 'Contact MEDIUM5 or Polaris staff.';
+      return out({ error: 'OneAOC refused sign-in (' + reason + '). ' + help }, e.status);
     }
     console.log('[m5 exchange] credential field', field);
     const u = m5User(me);
@@ -260,7 +266,8 @@ export async function m5Exchange(req, env, deps) {
     const tok = await m5SignIn(env, who);
     return out({ token: tok.token }, 200);
   } catch (e) {
-    if (e instanceof RecUnavailable) return out({ error: 'The EFB server could not keep your sign-in just now. Please try again in a moment.', retry: true }, 503);
+    if (exchanged && (e instanceof RecUnavailable || (e instanceof OneAocError && e.status === 503)))
+      return out({ error: 'Sign-in is temporarily unavailable. Wait a minute, then make a new EFB code in OneAOC.' }, 503);
     if (e instanceof OneAocError) return out({ error: e.message, ...(e.status === 503 ? { retry: true } : {}) }, e.status === 401 ? 400 : e.status);
     console.warn('[m5 exchange] failed');
     return out({ error: 'MEDIUM5 sign-in is not available right now' }, 500);

@@ -163,24 +163,47 @@ await test('exchange fallback skips slugs, descriptions and credential metadata 
   assert.ok(exchangeKey({ data: { api_key: k }, unknown: k + 'x' }) === null);
 });
 
-await test('the first auth/me distinguishes scope and availability from a refused key', async () => {
-  for (const [status, code] of [[401, 'API_KEY_INVALID'], [401, 'UNAUTHORIZED'], [401, 'OTHER'], [400, 'API_KEY_INVALID'], [400, 'API_KEY_EXPIRED'],
-    [400, 'VALIDATION_ERROR'], [403, 'API_KEY_INVALID'], [403, 'API_SCOPE_REQUIRED'], [404, ''], [422, ''], [429, ''], [503, '']]) {
-    fresh(); const env = mkEnv(), logs = [], warn = console.warn;
-    fxState.error = { status, code };
+await test('the first auth/me reports credential, scope and account refusals with safe diagnostics', async () => {
+  for (const [status, code, expected] of [
+    [401, '', 400], [401, 'OTHER', 400], [400, 'API_KEY_EXPIRED', 400], [403, 'API_KEY_INVALID', 400],
+    [404, 'API_KEY_REVOKED', 400], [403, 'UNAUTHORIZED', 400], [400, '', 400], [422, '', 400],
+    [400, 'VALIDATION_ERROR', 400], [422, 'VALIDATION_ERROR', 400], [403, 'API_SCOPE_REQUIRED', 502],
+    [403, 'PILOT_SUSPENDED', 502], [403, '', 502], [404, '', 404], [404, 'PILOT_NOT_FOUND', 404],
+    [408, '', 502], [409, 'CONFLICT', 502], [400, 'PILOT_DISABLED', 502], [422, 'PILOT_DISABLED', 502],
+    [403, null, 502] // a credential echoed as an error code must never reach the log or the pilot
+  ]) {
+    fresh(); const env = mkEnv(), logs = [], warn = console.warn, submitted = fxCode();
+    fxState.error = { status, code: code ?? submitted };
     console.warn = (...args) => logs.push(args.join(' '));
     try {
-      const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() }));
+      const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: submitted }));
       const j = await r.json();
-      if (status === 429 || status === 503) {
-        assert.equal(r.status, 503); assert.equal(j.retry, true); assert.equal(logs.length, 0);
-      } else {
-        if (code === 'API_SCOPE_REQUIRED') { assert.equal(r.status, 502); assert.match(j.error, /API_SCOPE_REQUIRED/); }
-        else { assert.equal(r.status, 400); assert.ok(/key OneAOC issued.*new EFB code.*Polaris/.test(j.error) && !/removed|oaoc_/.test(j.error)); }
-        assert.ok(logs.length === 1 && logs[0] === '[m5 exchange] auth/me refused credential field api_key HTTP ' + status);
-      }
-      assert.ok(!env.STORE.m.has('auth:m5:7001'));
+      const reason = 'HTTP ' + status + (code ? ' ' + code : '');
+      const help = code === 'API_SCOPE_REQUIRED' ? 'Tell Polaris staff.' : 'Contact MEDIUM5 or Polaris staff.';
+      assert.equal(r.status, expected); assert.ok(!('retry' in j));
+      assert.ok(j.error === (expected === 400 ? 'The key OneAOC issued could not be used. Make a new EFB code and tell Polaris staff.' :
+        'OneAOC refused sign-in (' + reason + '). ' + help));
+      assert.ok(logs.length === 1 && logs[0] === '[m5 exchange] auth/me refused credential field api_key ' + reason);
+      assert.equal(env.STORE.puts.length, 0);
     } finally { console.warn = warn; }
+  }
+});
+
+await test('a spent code needs replacing after throttling, an upstream outage, timeout or a failed pilot record read', async () => {
+  for (const failure of [429, 500, 502, 503, 504, 'timeout', 'record']) {
+    fresh(); const env = mkEnv(), original = globalThis.fetch, code = fxCode();
+    if (failure === 'record') env.STORE.fail = true;
+    else if (failure === 'timeout') globalThis.fetch = async (input, init) => {
+      if (new URL(input).pathname.endsWith('/auth/me')) throw new DOMException('Timed out', 'AbortError');
+      return original(input, init);
+    };
+    else fxState.error = { status: failure };
+    try {
+      const r = await wfetch(env, '/auth/m5/exchange', postJson({ code })), j = await r.json();
+      assert.ok(fxState.used.has(code)); assert.equal(env.STORE.puts.length, 0);
+      assert.equal(r.status, 503); assert.ok(!('retry' in j));
+      assert.ok(j.error === 'Sign-in is temporarily unavailable. Wait a minute, then make a new EFB code in OneAOC.');
+    } finally { globalThis.fetch = original; }
   }
 });
 
@@ -340,9 +363,21 @@ await test('exchange: a code in the wrong format is refused before OneAOC is ask
 await test('exchange: no ONEAOC_SEAL_KEY: 503 and the code is not spent (OneAOC not asked)', async () => {
   fresh(); const env = mkEnv({ ONEAOC_SEAL_KEY: '' });
   const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() }));
-  assert.equal(r.status, 503); assert.match((await r.json()).error, /not set up/);
+  const j = await r.json(); assert.equal(r.status, 503); assert.equal(j.retry, true); assert.match(j.error, /not set up/);
   assert.equal(oaCalls(), 0);
-  assert.ok(![...env.STORE.m.keys()].some((k) => k.startsWith('auth:')));
+  assert.equal(env.STORE.puts.length, 0);
+});
+
+await test('an unavailable store or exchange returns a retryable 503 before the code is spent', async () => {
+  for (const missingStore of [true, false]) {
+    fresh(); const env = mkEnv(), store = env.STORE, code = fxCode();
+    if (missingStore) delete env.STORE; else fxState.down = true;
+    const r = await wfetch(env, '/auth/m5/exchange', postJson({ code })), j = await r.json();
+    assert.equal(r.status, 503); assert.equal(j.retry, true);
+    assert.ok(j.error === (missingStore ? 'Sign-in is not available on the EFB server' : 'MEDIUM5 (OneAOC) is not available just now'));
+    assert.equal(oaCalls('/auth/exchange'), missingStore ? 0 : 1);
+    assert.ok(!fxState.used.has(code)); assert.equal(store.puts.length, 0);
+  }
 });
 
 await test('exchange: a pilot who is not active is refused (403), nothing kept; an answer without a key: 502, only its field names logged', async () => {

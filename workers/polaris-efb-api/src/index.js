@@ -69,14 +69,27 @@
  *       over with the FOQA rules (foqa.js), and Polaris Cam's clips of what it found; /admin/api/reels on Replays (see reel.js)
  *   GET /privacy                        -> the EFB privacy policy (shown on the Login with vAMSYS consent screen)
  *   /auth/start, /auth/callback, /auth/me, /auth/logout -> pilot sign-in with vAMSYS (see auth.js)
+ *   POST /auth/m5/exchange {code}       -> MEDIUM5 pilots' sign-in with OneAOC's EFB one-time code (see oneaoc.js)
  *
- * Secrets (wrangler secret put ...): VAMSYS_CLIENT_ID, VAMSYS_CLIENT_SECRET
- * Vars (wrangler.toml): VAMSYS_SCOPE (default "ops:read"), ALLOWED_ORIGINS (comma list, or "*")
+ * MEDIUM5 pilots (Jan 2027; a sign-in whose token has src 'm5', see auth.js and oneaoc.js):
+ *   /api/efb/pilot, /bookings, /pirep, /live, /fleet, /cal answer from OneAOC (the pilot's own key; the live map is
+ *     MEDIUM5's flights only). Polaris pilots get vAMSYS as before: a request without a MEDIUM5 token is not touched.
+ *   Polaris only, 403 { error: 'Polaris only' } to a MEDIUM5 sign-in (POLARIS_ONLY): check-in and the dispatch
+ *     release (crew, crew/checkin|checkout|ofp|release|alarms), Mail, pilots' messages, AOC messages (Hoppie stays),
+ *     Documents, Photos, Polaris Navdata (nav/pair|pairs|unpair|want, navproc) and push notifications.
+ *   Everything else works for them as for anyone signed in: the SimBrief sync, Scratch Pad, the backup PFD, Share my
+ *     flight, Weather settings, chart and map notes, shared chart alignment (ovgeo, writes too), the China and Japan
+ *     AIP. Nothing of OneAOC's goes where /admin reads: no cron touches OneAOC, and MEDIUM5 records are not auth:p:.
+ *
+ * Secrets (wrangler secret put ...): VAMSYS_CLIENT_ID, VAMSYS_CLIENT_SECRET, ONEAOC_SEAL_KEY (MEDIUM5 sign-in)
+ * Vars (wrangler.toml): VAMSYS_SCOPE (default "ops:read"), ALLOWED_ORIGINS (comma list, or "*"),
+ *   ONEAOC_BASE (default https://fly.medium5va.org)
  */
 import { liveFlights, PAW_APTS } from './live.js';
 import { siteRoute, siteLive, siteEvents } from './site.js';
 import { PRIVACY_HTML } from './privacy.js';
-import { authRoute, sessionOf, linkSig, signedInPilots, signOutPilot, RecUnavailable } from './auth.js';
+import { authRoute, sessionOf, privateSession, isM5, bearerInfo, linkSig, signedInPilots, signOutPilot, RecUnavailable } from './auth.js';
+import { m5Exchange, m5Answer, m5Pilot, m5Bookings, m5Pirep, m5Live, m5Fleet, m5Cal } from './oneaoc.js';
 import { mailPublic, mailAttachment, mailAdmin, taskStaff, staffOfPilot } from './mail.js';
 import { board as taskBoard } from './tasks.js';
 import { taskDueCron } from './taskmail.js';
@@ -315,6 +328,8 @@ async function pirepPosreps(env, id) {
   return [];
 }
 async function pirepRoute(env, me, idRaw) {
+  /* a MEDIUM5 report's id ("m5:<OneAOC id>", Jan 2027) is never read as a vAMSYS one: its digits could be one */
+  if (/^m5:/i.test(String(idRaw || '').trim())) throw new HttpError(404, 'That PIREP is not one of your recent flights');
   const id = String(idRaw || '').replace(/\D/g, ''); if (!id) throw new HttpError(400, 'Which PIREP?');
   const p = await findPilot(env, me.u);
   const [ap, ac, list] = await Promise.all([airports(env).catch(() => new Map()), aircraftIndex(env).catch(() => new Map()),
@@ -886,6 +901,10 @@ function cors(req, env) {
   return { 'Access-Control-Allow-Origin': ok ? (allowed.includes('*') ? '*' : origin) : 'null', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Accept, If-None-Match, Authorization, Content-Type', 'Access-Control-Max-Age': '86400', 'Access-Control-Expose-Headers': 'ETag', Vary: 'Origin' };
 }
 const json = (body, status, headers) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers } });
+/* the routes a MEDIUM5 sign-in is refused (403 'Polaris only', Jan 2027): check-in and the dispatch release, Clock
+   alarms (rung by push), push itself, Mail, pilots' messages, AOC messages (Hoppie is not here), Documents, Photos
+   (the pictures by signed link carry no sign-in and are not refused), Polaris Navdata. See the top of this file. */
+export const POLARIS_ONLY = /^\/api\/efb\/(crew(\/(checkin|checkout|ofp|release|alarms))?|push\/(sub|unsub|state|test|dnd)|mail|mail-att|pm(\/state)?|aoc(\/ack)?|docs(\/ack)?|doc-file|doc-cover|photos(\/(del|i\/[A-Za-z0-9_-]{16}\/[ft]))?|nav\/(pair|pairs|unpair|want)|navproc)\/?$/;
 
 /* what is stored for the major airports (for the app list and for checking) */
 async function majorRoute(env) {
@@ -1765,7 +1784,10 @@ async function ovgeoRoute(req, url, env, h) {
     const icao = String(url.searchParams.get('icao') || '').toUpperCase(), name = url.searchParams.get('name') || '', page = +url.searchParams.get('page') || 1;
     if (!/^[A-Z0-9]{3,4}$/.test(icao) || !name) throw new HttpError(400, 'icao and name are required');
     const v = await kv.get(keyOf(icao, name, page), 'json').catch(() => null);
-    return json({ geo: ovgeoPub(v) }, 200, h);
+    /* The session only decides how to credit the editor. A public chart still loads during a KV outage. */
+    let viewer = null;
+    try { viewer = await sessionOf(req, env); } catch (e) { if (!(e instanceof RecUnavailable)) throw e; }
+    return json({ geo: ovgeoPub(v, viewer) }, 200, { ...h, Vary: 'Origin, Authorization' });
   }
   const origin = req.headers.get('Origin') || '', allowed = String(env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim());
   if (!allowed.includes(origin)) throw new HttpError(403, 'Not allowed');
@@ -1787,25 +1809,30 @@ async function ovgeoRoute(req, url, env, h) {
     const [back, ...rest] = old.prev;
     const v = { ...back, t: Date.now(), n: (old.n || 0) + 1, undoneBy: user, prev: rest };
     await kv.put(k, JSON.stringify(v));
-    return json({ ok: true, geo: ovgeoPub(v) }, 200, h);
+    return json({ ok: true, geo: ovgeoPub(v, sess) }, 200, h);
   }
   const num = (v) => typeof v === 'number' && isFinite(v);
   /* a line-up shared before prints were kept gets one, from a pilot who has the same chart open: nothing else changes */
   if (b.stamp) {
     if (old && !old.fp && fp && cy && num(g.lat) && num(g.lon) && Math.abs(old.lat - g.lat) < 1e-6 && Math.abs(old.lon - g.lon) < 1e-6) { old.fp = fp; old.cy = cy; await kv.put(k, JSON.stringify(old)); }
-    return json({ ok: true, geo: ovgeoPub(old) }, 200, h);
+    return json({ ok: true, geo: ovgeoPub(old, sess) }, 200, h);
   }
   if (!num(g.lat) || !num(g.lon) || !num(g.h) || !num(g.rot) || Math.abs(g.lat) > 85 || Math.abs(g.lon) > 180 || g.h < 300 || g.h > 800000) throw new HttpError(400, 'Alignment out of range');
   /* must be near the airport (a chart centre can sit off the field, but not far) */
   try { const a = await airportRoute(icao); const ap = a && a.airport; if (ap && isFinite(ap.lat)) { const d = Math.hypot(g.lat - ap.lat, (g.lon - ap.lon) * Math.cos(ap.lat * Math.PI / 180)) * 60; if (d > Math.max(60, g.h / 1852 * 1.5)) throw new HttpError(400, 'Alignment is too far from the airport'); } } catch (e) { if (e instanceof HttpError) throw e; }
-  if (old && Date.now() - (old.t || 0) < 5000 && old.by === user) return json({ ok: true, geo: ovgeoPub(old) }, 200, h);
+  if (old && Date.now() - (old.t || 0) < 5000 && old.by === user) return json({ ok: true, geo: ovgeoPub(old, sess) }, 200, h);
   const prev = old ? [snap(old), ...(Array.isArray(old.prev) ? old.prev : [])].slice(0, 5) : [];
   const v = { lat: +g.lat.toFixed(7), lon: +g.lon.toFixed(7), h: Math.round(g.h * 10) / 10, rot: Math.round((((g.rot % 360) + 360) % 360) * 100) / 100, t: Date.now(), n: ((old && old.n) || 0) + 1, by: user, prev, ...(cy ? { cy } : {}), ...(fp ? { fp } : {}) };
   await kv.put(k, JSON.stringify(v));
-  return json({ ok: true, geo: ovgeoPub(v) }, 200, h);
+  return json({ ok: true, geo: ovgeoPub(v, sess) }, 200, h);
 }
-/* what the EFB sees of a stored alignment: no history, just how many steps can be undone */
-function ovgeoPub(v) { return v ? { lat: v.lat, lon: v.lon, h: v.h, rot: v.rot, t: v.t || 0, n: v.n || 0, by: v.by || '', undo: Array.isArray(v.prev) ? v.prev.length : 0, cy: v.cy || '', fp: v.fp || null } : null; }
+/* what the EFB sees of a stored alignment: only the editor's airline across airlines, no history beyond the undo count */
+function ovgeoPub(v, viewer) {
+  if (!v) return null;
+  const m5 = isM5(v.by);
+  const by = !v.by ? '' : viewer && m5 === (viewer.src === 'm5') ? v.by : m5 ? 'MEDIUM5 pilot' : 'Polaris pilot';
+  return { lat: v.lat, lon: v.lon, h: v.h, rot: v.rot, t: v.t || 0, n: v.n || 0, by, undo: Array.isArray(v.prev) ? v.prev.length : 0, cy: v.cy || '', fp: v.fp || null };
+}
 /* a page print as the EFB sends it, checked and trimmed: page size, up to 80 symbols [x, y], 30 strips [x, y, length]
    and 80 words [text, x, y], in points */
 function ovFp(fp) {
@@ -1894,6 +1921,8 @@ async function fetchAll(req, env, ctx) {
     if (new URL(req.url).pathname.startsWith('/api/site/')) return siteRoute(req, new URL(req.url), siteDeps);
     /* pilot sign-in with vAMSYS (see auth.js) */
     if (new URL(req.url).pathname.startsWith('/auth/')) {
+      /* MEDIUM5: OneAOC's EFB one-time code for the EFB's sign-in (see oneaoc.js; its CORS preflight is authRoute's) */
+      if (new URL(req.url).pathname.replace(/\/+$/, '') === '/auth/m5/exchange' && req.method === 'POST') return m5Exchange(req, env, { cors, json });
       const display = async (e, u) => { const p = await findPilot(e, u), rk = await ranks(e).catch(() => new Map()), k = rk.get(p.rank_id); return { name: p.name || '', rank: (k && k.name) || '' }; };
       /* signing out takes that device's push subscription off too, when the EFB names it (only one of this pilot's) */
       const unsub = (u, endpoint) => crewCall(env, { op: 'unsub', u, endpoint });
@@ -1902,6 +1931,12 @@ async function fetchAll(req, env, ctx) {
     }
     const h = cors(req, env);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
+    /* Polaris's own features are not for MEDIUM5 pilots (Jan 2027): 403 before any of them is reached, so nothing of a
+       MEDIUM5 pilot's goes into check-ins, Mail, messages, AOC, Documents, Photos, Navdata or push */
+    if (POLARIS_ONLY.test(new URL(req.url).pathname) && req.headers.has('Authorization')) {
+      const bi = await bearerInfo(req, env);
+      if (bi && bi.src === 'm5') return json({ error: 'Polaris only' }, 403, h);
+    }
     if (new URL(req.url).pathname.replace(/\/+$/, '') === '/api/efb/ovgeo' && (req.method === 'GET' || req.method === 'POST')) { try { return await ovgeoRoute(req, new URL(req.url), env, h); } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, e.status || 500, h); } }
     /* Polaris flights online now: vAMSYS (ACARS) first, then PAW flights seen only on VATSIM; either source may be down */
     const pawLive = async () => {
@@ -1920,7 +1955,7 @@ async function fetchAll(req, env, ctx) {
     if (/^\/api\/efb\/hoppie\/?$/.test(new URL(req.url).pathname)) return await hoppiePeek(req, env, h, await sessionOf(req, env));
     /* the apps each pilot installed from the EFB's App Store (see kb.js) */
     if (/^\/api\/efb\/apps\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env);
+      const me = await privateSession(req, env);
       return appsPublic(req, env, h, me);
     }
     /* each pilot's SIDs and STARs, read from their own simulator by Polaris Navdata on the simulator PC and kept here
@@ -1947,7 +1982,7 @@ async function fetchAll(req, env, ctx) {
     /* each pilot's pen marks on charts (see chartsx.js), one record per chart page "ICAO|CHART NAME|page": per pilot
        only, never shared, gone a year after the last change. An empty set of strokes deletes the record. */
     if (/^\/api\/efb\/chartnotes\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env), u = new URL(req.url);
+      const me = await privateSession(req, env), u = new URL(req.url);
       const res = (b, st = 200) => new Response(JSON.stringify(b), { status: st, headers: { ...h, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
       if (!me) return res({ error: 'Sign in first' }, 401);
       if (!env.STORE) return res({ error: 'Not set up on the server' }, 503);
@@ -1974,7 +2009,7 @@ async function fetchAll(req, env, ctx) {
     /* each pilot's own drawing on the Map (lines, pins, words; EFB Map › Draw): one record per pilot, only theirs,
        gone a year after the last change; an empty drawing deletes it */
     if (/^\/api\/efb\/mapnotes\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env);
+      const me = await privateSession(req, env);
       const res = (b, st = 200) => new Response(JSON.stringify(b), { status: st, headers: { ...h, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
       if (!me) return res({ error: 'Sign in first' }, 401);
       if (!env.STORE) return res({ error: 'Not set up on the server' }, 503);
@@ -2003,7 +2038,7 @@ async function fetchAll(req, env, ctx) {
     }
     /* each pilot's Weather settings (see kb.js): saved airports and units, on every device */
     if (/^\/api\/efb\/wx\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env);
+      const me = await privateSession(req, env);
       return wxPrefsPublic(req, env, h, me);
     }
     /* Photos: the pilots' shared album of simulator pictures (see photos.js). The list, uploads and deleting one's own
@@ -2021,7 +2056,7 @@ async function fetchAll(req, env, ctx) {
     }
     /* each pilot's kneeboard pages (see kb.js); only the pilot can read them */
     if (/^\/api\/efb\/kb\/?$/.test(new URL(req.url).pathname) && req.method !== 'OPTIONS') {
-      const me = await sessionOf(req, env);
+      const me = await privateSession(req, env);
       return kbPublic(req, new URL(req.url), env, h, me);
     }
     /* Polaris Navdata on the pilot's simulator PC, sending without an EFB open there (see nav.js) */
@@ -2041,7 +2076,7 @@ async function fetchAll(req, env, ctx) {
     if (/^\/api\/efb\/pfd\/(ticket|ws)\/?$/.test(new URL(req.url).pathname)) { try { return await pfdRoute(req, new URL(req.url), env, h); } catch (e) { if (e instanceof RecUnavailable) throw e; return json({ error: e.message || 'Error' }, 500, h); } }
     /* Web Push and check-in (see crew.js) */
     if (/^\/api\/efb\/(push\/(key|sub|unsub|state|test|dnd)|crew(\/(checkin|checkout|alarms|ofp|release|sync|sync\/ofp))?|gsx)\/?$/.test(new URL(req.url).pathname)) {
-      const me = await sessionOf(req, env, req.method === 'POST');
+      const me = await privateSession(req, env, req.method === 'POST');
       return crewPublic(req, new URL(req.url), env, h, me, { bookings: (u) => bookingsRoute(env, u),
         /* the departure gate, sent after the answer (see stands.js) */
         checkedIn: (who, bk) => ctx.waitUntil(departureGate(env, { cs: bk.callsign || bk.flight, dep: bk.from, arr: bk.to, ac: bk.type, std: Date.parse(bk.departureTime || '') || 0, bid: bk.id, pilot: who.u, cid: who.c || '', name: who.n || '' }, standDeps(env, ctx)).catch((e) => console.warn('[depgate]', e && e.message))) });
@@ -2092,6 +2127,18 @@ async function fetchAll(req, env, ctx) {
     try {
       const ov = url.pathname.match(/^\/api\/efb\/oaip\/v\/(\d+)\/(\d+)\/(\d+)\.pbf$/);
       if (ov) return await oaipVector(ov, env, ctx, h);
+      /* a MEDIUM5 sign-in (Jan 2027): the pilot's own data, the live map, the fleet and the calendar come from OneAOC
+         (see oneaoc.js). Only a request that carries a MEDIUM5 token is looked at here: a Polaris pilot's (and one with
+         no token at all) goes on to vAMSYS below, exactly as before */
+      { const M5R = { '/api/efb/pilot': m5Pilot, '/api/efb/bookings': m5Bookings, '/api/efb/pirep': m5Pirep, '/api/efb/live': m5Live, '/api/efb/fleet': m5Fleet, '/api/efb/cal': m5Cal }, p = url.pathname.replace(/\/+$/, '');
+        if (M5R[p] && req.headers.has('Authorization')) {
+          const bi = await bearerInfo(req, env);
+          if (bi && bi.src === 'm5') {
+            const me = await sessionOf(req, env);
+            if (!me) return json({ error: 'Your MEDIUM5 sign-in has ended. Please sign in again.', source: 'oneaoc' }, 401, h);
+            return await m5Answer(env, me, () => M5R[p](env, me, url.searchParams.get('id')), { ...h, Vary: 'Origin, Authorization' }, json);
+          }
+        } }
       switch (url.pathname.replace(/\/+$/, '')) {
         case '/api/efb/health': return json({ ok: true, configured, openaip: Boolean(env.OPENAIP_API_KEY), updatedAt: new Date().toISOString() }, 200, h);
         /* a pilot's own profile, logbook and bookings: the signed-in pilot only */

@@ -23,7 +23,8 @@
    the pilot's relay, which keeps the ids it has let in for 90 s (longer than a ticket's 60 s) in memory and answers
    one seen again 401 before any socket is made. No KV write: an object that has been out of memory since forgets
    them, and the ticket's 60 s still hold. Polaris Navdata's tickets (wn) are used up in auth.js as before. */
-import { sessionOf, wsTicket, wsTicketOnce, navWsTicketInfo, pilotLive } from './auth.js';
+/* MEDIUM5 relays and shares are private to the pilot id even if the displayed number changes hands. */
+import { privateSession, wsTicket, wsTicketOnce, navWsTicketInfo, pilotLive } from './auth.js';
 const CHECK_MS = 60_000, FRESH_MS = 120_000, SIGNED_OUT = 4401, WT_KEEP_MS = 90_000, WT_MAX = 2000;
 
 export async function pfdRoute(req, url, env, h) {
@@ -31,7 +32,7 @@ export async function pfdRoute(req, url, env, h) {
   const path = url.pathname.replace(/\/+$/, '');
   if (path === '/api/efb/pfd/ticket') {
     if (req.method !== 'POST') return res({ error: 'Method not allowed' }, 405);
-    const me = await sessionOf(req, env);
+    const me = await privateSession(req, env);
     if (!me) return res({ error: 'Sign in first' }, 401);
     return res({ ticket: await wsTicket(env, me.u, me) });
   }

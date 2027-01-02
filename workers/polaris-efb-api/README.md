@@ -7,7 +7,7 @@ EFB 本體放在 `https://koz8738.com/efb/`，在這個網域上打開時會自�
 - FAA 和台灣 AIP 的航圖、機場滑行道圖、METAR/TAF、SIGMET、FIR 邊界、雷達、高空風
 - VATSIM 即時航班，和線上的管制員（`/api/efb/vatsim-atc`，見 `src/vatspy.js`）：從 callsign 對出每位管制員負責的區域——區域管制（CTR/FSS）用 VATSpy Data Project 的 FIR／UIR 邊界，進近（APP/DEP）用 SimAware TRACON Project 的範圍，沒有範圍的畫 30 NM 圓；DEL/GND/TWR 和 ATIS 標在機場上（D/G/T/A）。兩份資料都是 CC BY-SA 4.0。索引不在 Worker 裡建（約 200 ms CPU，Workers Free 方案每次請求只有 10 ms）：GitHub Action「VATSIM ATC index」每週一、以及 `src/vatspy.js` 改動時跑 `scripts/atc-index.mjs --put`，寫進 KV 的 `atc:v2:lk`、`atc:v2:geo:<id>`、`atc:v2:apt:<id>`（需要 `CLOUDFLARE_API_TOKEN` secret；也可以在自己電腦 `npx wrangler login` 後執行 `node workers/polaris-efb-api/scripts/atc-index.mjs --put`）。KV 還沒有索引時，這個端點回 503，EFB 顯示「ATC: not ready on the EFB server yet」。VATSIM 的資料檔每次更新只讀一次，航班、管制員、ATIS 和 datalink 清單都從同一份來
 - vAMSYS 的飛行員資料、預訂、機隊和在空中的航班
-- 飛行員登入（Login with vAMSYS）
+- 飛行員登入（Login with vAMSYS）；MEDIUM5 的飛行員用 OneAOC 的「EFB 一次性授權碼」登入（2027 年 1 月，見下面「MEDIUM5 飛行員」）
 - Polaris Mail 和給部門的訊息（Mail 和 AOC 都可以寄給全部、單一飛行員或整個機組，機組規則見 `crewTo` / `toMatch`，在 `src/crew.js`）
 - Polaris 公司文件（手冊、SOP、通告）：工作人員在後台上傳，飛行員在 EFB 的 Flight › Documents 看
 - AOC 訊息：工作人員在後台 Messages 分頁選「AOC」（或從 Live 航班卡片的 AOC 按鈕）發給全部、單一飛行員或整個機組（呼號加上機組成員，雙人機組兩位都收得到；正在飛這個呼號的 EFB 在 18 小時內也收得到），飛行員在 EFB 的 Flight › Messages 看（不能回覆）；同一頁也顯示 Hoppie ACARS 等著這個呼號的訊息（只用 type=peek 讀取，不會發送，也不會把訊息從 Hoppie 拿走，見 `src/aoc.js`）
@@ -63,6 +63,7 @@ repo 裡另外有一個 GitHub Actions 的部署流程（`.github/workflows/depl
 | `OPENAIP_API_KEY` | 建議 | openAIP 的空域圖層（`/api/efb/oaip/...`），以及官方 FIR 邊界（`/api/efb/fir`） | Map 的 openAIP 空域圖層讀不到；FIR 邊界只剩 VATSpy 的資料；`/api/efb/health` 的 `openaip` 會是 `false` |
 | `SESSION_KEY` | 建議 | 簽發飛行員的登入狀態，請用一串隨機字串（例如 `openssl rand -base64 32` 產生的） | 改用 `VAMSYS_CLIENT_SECRET` 推算出來的金鑰，所以換 vAMSYS 金鑰時所有人都會被登出；兩個都沒有時，會在 KV 裡自動產生一個 |
 | `ADMIN_EMAILS` | 建議 | `/admin` 的額外允許名單，多個信箱用逗號分隔 | 只靠 Cloudflare Access 的政策把關，任何通過 Access 的人都能進後台 |
+| `ONEAOC_SEAL_KEY` | MEDIUM5 登入要用 | 加密保存 MEDIUM5 飛行員的 OneAOC 金鑰（AES-256-GCM），請用 32 個隨機位元組的 base64 或 base64url（例如 `openssl rand -base64 32`） | MEDIUM5 登入一律回 503「not set up」，而且在 OneAOC 換碼之前就擋下，授權碼不會被用掉；Polaris 飛行員不受影響。換掉它時，所有 MEDIUM5 飛行員都要重新登入一次 |
 | `HEALTH_TOKEN` | 選用 | 讀 `GET /api/health/navdata`（Nav Data 每小時健康檢查的事件，見下面「Nav Data 健康檢查」）用的 Bearer token，請用一串隨機字串（例如 `openssl rand -base64 32` 產生的） | 這個網址一律回 503；健康檢查照樣每小時跑，結果照樣存在 KV |
 
 注意事項：
@@ -80,12 +81,13 @@ repo 裡另外有一個 GitHub Actions 的部署流程（`.github/workflows/depl
 | `ACCESS_TEAM_DOMAIN`、`ACCESS_AUD` | `/admin` 用的 Cloudflare Access 設定，在 Zero Trust → Access → Applications 裡查；任一個是空的，後台就保持鎖住 |
 | `VAMSYS_PILOT_CLIENT_ID` | 「Login with vAMSYS」用的 Pilot API Client ID。vAMSYS 那邊登記的 Redirect URL 是 `https://efb-api.koz8738.com/auth/callback` |
 | `EFB_URL` | 飛行員登入後，如果 EFB 沒指定要回到哪裡，就回到這個網址 |
+| `ONEAOC_BASE` | OneAOC 的網址，沒設時是 `https://fly.medium5va.org`（目前沒有寫在 `wrangler.toml`）；本機測試時用 `--var` 指到假的 OneAOC（見下面「MEDIUM5 飛行員」） |
 
 ## 資料存放
 
 | 綁定 | 類型 | 存什麼 |
 |---|---|---|
-| `STORE` | Workers KV | 航圖清單、機場滑行道圖、Polaris Mail 和附件、Polaris 公司文件、AOC 訊息、共享的航圖對位、FIR 邊界快取 |
+| `STORE` | Workers KV | 航圖清單、機場滑行道圖、Polaris Mail 和附件、Polaris 公司文件、AOC 訊息、共享的航圖對位、FIR 邊界快取；飛行員的登入紀錄（Polaris `auth:p:<帳號>`，MEDIUM5 `auth:m5:<號碼>`，內含加密的 OneAOC 金鑰） |
 | `PM` | Durable Object（`Mailbox`，`src/pm.js`） | 飛行員寫給部門的訊息，以及工作人員的回覆 |
 | `CREW` | Durable Object（`Crew`，`src/crew.js`） | 推播訂閱和 VAPID 金鑰、報到、提示通知、飛行中的航跡 |
 | `KB` | Durable Object（`Kneeboard`，`src/kb.js`） | 每個飛行員的 Kneeboard 頁面，在他自己的裝置之間同步；只有飛行員本人讀得到 |
@@ -115,6 +117,30 @@ repo 裡另外有一個 GitHub Actions 的部署流程（`.github/workflows/depl
 
 - 補抓美國大型機場的滑行道圖和本期 AIRAC 的航圖清單：只抓缺的或最舊的，每次最多 3 座。
 - 檢查已報到航班的目的地和備降場天氣：變差時推播給飛行員，回到 VFR/MVFR 時再通知一次。檢查時段是起飛前 3 小時到落地後 1 小時。
+
+## MEDIUM5 飛行員（OneAOC，`src/oneaoc.js`）
+
+2027 年 1 月第一階段。MEDIUM5 的飛行員在 EFB 登入畫面選 **MEDIUM5**，到 OneAOC 的「API 密钥 › EFB 一次性授权码」產生一組 `oaoc_e_…`（5 分鐘內有效、只能用一次），貼進 EFB。
+
+- Worker 收到後（`POST /auth/m5/exchange`）：先檢查格式和 `ONEAOC_SEAL_KEY`，再向 OneAOC `POST /api/v1/integrations/auth/exchange` 換成飛行員自己的金鑰，用它讀 `auth/me`（帳號要通過 `m5Active` 檢查），用帳號和 OneAOC 飛行員 ID（`pid`）作為 AES-GCM 附加驗證資料，把加密金鑰存進登入紀錄的 `ck` 欄位，發給 EFB 和 vAMSYS 登入一樣的 30 天 token（多一個 `src: 'm5'`）。裝置上只存這個 token，不存 OneAOC 的金鑰。
+- 帳號是 `M5-<Dimensionet 號碼>`，紀錄放在 `auth:m5:<號碼>`：不是 `auth:p:`，所以後台 Pilots 不會列出 MEDIUM5 飛行員。每次驗證登入也核對 `pid`。同一號碼換人時會重建紀錄並關閉前一人的 PFD，個人快取、同步、筆記和分享都按帳號及 `pid` 隔離。
+- 登入紀錄在最後一個登入結束後 30 天到期。若讓登入自然過期，加密金鑰隨紀錄到期刪除。每次換碼都會新增一筆 OneAOC 授權，伺服器只保留最新一把金鑰。EFB 登出不會撤銷 OneAOC 授權，要收回存取權，請到 OneAOC › API 密钥 › 有效授权 刪除所有 Polaris EFB 項目。
+- OneAOC 換碼成功時，Worker 優先使用最外層通過格式檢查的 `api_key`。其他回應形狀只採用符合 OneAOC 格式的候選值，略過識別碼、前綴、雜湊、提示、遮罩、舊金鑰與更新憑證所在的欄位及其子樹。候選值以較長者優先，同長時優先使用常見金鑰欄位。第一次讀 `auth/me` 被拒時，除限流外，4xx 只記憑證欄位名稱、HTTP 狀態及通過格式檢查的 OneAOC 錯誤代碼。401、金鑰失效或未授權，以及 400／422 未附代碼或回報 `VALIDATION_ERROR` 時，請飛行員產生新授權碼並通知 Polaris。其他拒絕會顯示上游 HTTP 狀態及可用的錯誤代碼；403 `API_SCOPE_REQUIRED` 請通知 Polaris，其餘請聯絡 MEDIUM5 或 Polaris。找不到金鑰時回 502，只記欄位名稱和型別。
+- 換碼成功後，若 OneAOC 回覆的資料無法辨識飛行員，EFB 回 502，提示授權碼已用過並請飛行員聯絡 Polaris。若 OneAOC 限流、服務中斷、請求逾時，或 EFB 暫時無法讀取或寫入登入紀錄，會回 503 並請飛行員等一分鐘，再到 OneAOC 產生新的 EFB 授權碼。只有換碼尚未成功時的 503 回應帶有 `retry: true`。
+- 對 OneAOC 只用 GET（唯一的 POST 是換碼），用飛行員自己的金鑰。EFB 讀的 `/api/efb/pilot`、`bookings`、`pirep`、`live`、`fleet`、`cal` 在 MEDIUM5 登入時改從 OneAOC 來，轉成 EFB 原本讀 vAMSYS 的格式；OneAOC 的 id 一律加 `m5:`，不會和 vAMSYS 的數字 id 混在一起。Live 地圖只有 MEDIUM5 的航班，每個 Cloudflare 機房共用一份（at most once per 30 s per Cloudflare location），依 `min_poll_seconds` 調整，最長 300 秒。同一個 isolate 會合併同時發出的請求。行事曆只有 OneAOC 的 events（唯讀，合併 upcoming 和 past，past 失敗時保留 upcoming，遇到 4xx、5xx 或逾時會暫停查詢 past 一小時，金鑰失效仍會登出）。報告最多取 5 頁，還有下一頁時總數和時數標示 ≥。最新 30 筆缺少航線時，最多補查 10 班，按飛行員快取。
+- OneAOC 連不上：10 分鐘內有上一份就回上一份（加 `stale: true`，Live 地圖 2 分鐘），沒有就回 503 `{ source: 'oneaoc' }`，EFB 保留已經載入的資料。KV 讀取失敗或登入紀錄缺少憑證時回 503。找不到登入紀錄時，簽發未滿 5 分鐘回 503，滿 5 分鐘回 401。憑證無法解密、OneAOC 明確拒絕金鑰（`API_KEY_INVALID`、`API_KEY_REVOKED`、`API_KEY_EXPIRED`）或帶金鑰的請求收到 401 `UNAUTHORIZED` 時，這位飛行員所有的 MEDIUM5 登入都結束，金鑰刪掉。最後一台裝置登出時金鑰也刪掉。
+- 只給 Polaris 的功能，MEDIUM5 的 token 一律回 403 `{ error: 'Polaris only' }`（`POLARIS_ONLY`，在 `src/index.js`）：報到和簽派放行、Clock 鬧鐘同步、推播、Polaris Mail、給部門的訊息、AOC 訊息（Hoppie 照常）、Polaris 文件、Photos、Polaris Navdata 配對和 Polaris Cam。SimBrief 同步、Kneeboard、Backup PFD、Share my flight、天氣設定、航圖和地圖筆記、航圖對位（ovgeo，也可以寫，跨航空公司、未登入或無法讀取登入紀錄時只顯示 Polaris pilot 或 MEDIUM5 pilot）、中國和日本 AIP 照常可用。
+- 後台讀的東西都碰不到 OneAOC：OneAOC 的資料只放在 Worker 記憶體（和 Live 地圖在 Cloudflare 各地的快取），不寫進 ops 快取、報到、AOC、訊息、Mail、Photos、Nav Data，cron 也不呼叫 OneAOC（`test/oneaoc.test.mjs` 有檢查）。
+
+本機測試（不連真的 OneAOC）：
+
+```
+node workers/polaris-efb-api/test/oneaoc-fx.mjs --port 8799      # 假的 OneAOC（資料全是編的）
+cd workers/polaris-efb-api
+npx wrangler@4 dev --ip 127.0.0.1 --port 8788 --persist-to <暫存資料夾> --var ONEAOC_BASE:http://127.0.0.1:8799
+```
+
+`.dev.vars` 要有 `ONEAOC_SEAL_KEY`（本機用的隨機值）。假的授權碼從 `http://127.0.0.1:8799/api/v1/integrations/__fx/code` 拿；`POST …/__fx/revoke` 模擬移除授權（`API_KEY_INVALID`），`…/__fx/down`、`…/__fx/up` 模擬 OneAOC 停機和恢復。不要用 8793 port。
 
 ## 後台的 Live 分頁（`admin-live/`）
 

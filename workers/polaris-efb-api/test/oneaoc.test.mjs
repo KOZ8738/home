@@ -100,7 +100,7 @@ await test('exchangeKey: the key under its usual names, at the top or one level 
   assert.deepEqual(exchangeKey({ api_key: { key: k, id: 'k-1' }, expires_at: new Date(t).toISOString() }), { key: k, exp: t }, 'an object under api_key, expiry beside it');
   assert.deepEqual(exchangeKey({ result: { credential: { secret: k } } }), { key: k, exp: 0 }, 'two levels down');
   const e = exchangeKey({ token: k, expires_in: 3600 }); assert.equal(e.key, k); assert.ok(Math.abs(e.exp - (Date.now() + 3600_000)) < 5000, 'expires_in seconds');
-  /* the fixture's guess */
+  /* the observed envelope, using synthetic values */
   assert.equal(exchangeKey({ api_key: k, key_id: 'k-1', expires_at: '2028-01-01T00:00:00Z', scopes: ['read'] }).key, k);
 });
 
@@ -117,7 +117,7 @@ await test('exchangeKey: nothing that is not a key (the code sent back, an id, s
   const picked = exchangeKey({ token: 'unrelated'.repeat(3), echo: code, nested: [{ a: { unexpected: k } }] }, code, (n) => { field = n; });
   assert.ok(picked.key === k); assert.equal(field, 'unexpected');
   assert.ok(exchangeKey(k).key === k);
-  assert.ok(exchangeKey({ access_token: 'opaque'.repeat(4) }).key === 'opaque'.repeat(4));
+  assert.equal(exchangeKey({ access_token: 'opaque'.repeat(4) }), null);
 });
 
 await test('exchange chooses a full key over a prefix, then length and familiar field names', () => {
@@ -144,17 +144,41 @@ await test('exchange still takes a OneAOC key of any shape from the usual fields
   }
 });
 
-await test('a refused key on the first auth/me names the failing field privately and asks for a new code', async () => {
-  for (const [status, code] of [[401, 'API_KEY_INVALID'], [401, 'UNAUTHORIZED'], [401, 'OTHER'], [400, 'API_KEY_INVALID'], [400, 'API_KEY_EXPIRED']]) {
+await test('exchange prefers the observed api_key and validates it before use', () => {
+  const k = 'oaoc_p_' + 'a'.repeat(20), longer = k + 'b'.repeat(30);
+  assert.ok(exchangeKey({ data: { token: longer }, api_key: k }).key === k);
+  for (const invalid of [fxCode(), k + '\n', k + ' x', k.slice(0, 15), k + 'x'.repeat(512), k.replace('oaoc_', 'other_')])
+    assert.ok(exchangeKey({ api_key: invalid }) === null);
+  assert.ok(exchangeKey({ api_key: k, data: { token: longer } }, k).key === longer);
+});
+
+await test('exchange fallback skips slugs, descriptions and credential metadata subtrees', () => {
+  const k = 'oaoc_p_' + 'a'.repeat(20) + '.', other = 'oaoc_r_' + 'b'.repeat(64), slug = 'polaris-efb-readonly';
+  for (const answer of [
+    { key: slug, data: { api_key: k } }, { value: slug, data: { api_key: k } }, { key: slug, secret: k },
+    { access: { token: k }, refresh: { token: other }, previous: { api_key: other } },
+    { key_hash: { value: other }, keyID: other, apiKeyID: other, data: { api_key: k } },
+    { masked_key: other, unmasked_key: k }, { data: { api_key: k }, label: k + ' (Polaris EFB)' }
+  ]) assert.ok(exchangeKey(answer)?.key === k);
+  assert.ok(exchangeKey({ data: { api_key: k }, unknown: k + 'x' }) === null);
+});
+
+await test('the first auth/me distinguishes scope and availability from a refused key', async () => {
+  for (const [status, code] of [[401, 'API_KEY_INVALID'], [401, 'UNAUTHORIZED'], [401, 'OTHER'], [400, 'API_KEY_INVALID'], [400, 'API_KEY_EXPIRED'],
+    [400, 'VALIDATION_ERROR'], [403, 'API_KEY_INVALID'], [403, 'API_SCOPE_REQUIRED'], [404, ''], [422, ''], [429, ''], [503, '']]) {
     fresh(); const env = mkEnv(), logs = [], warn = console.warn;
     fxState.error = { status, code };
     console.warn = (...args) => logs.push(args.join(' '));
     try {
       const r = await wfetch(env, '/auth/m5/exchange', postJson({ code: fxCode() }));
       const j = await r.json();
-      assert.equal(r.status, 400);
-      assert.ok(/key OneAOC issued.*new EFB code.*Polaris/.test(j.error) && !/removed|oaoc_/.test(j.error));
-      assert.ok(logs.length === 1 && logs[0] === '[m5 exchange] auth/me refused credential field api_key');
+      if (status === 429 || status === 503) {
+        assert.equal(r.status, 503); assert.equal(j.retry, true); assert.equal(logs.length, 0);
+      } else {
+        if (code === 'API_SCOPE_REQUIRED') { assert.equal(r.status, 502); assert.match(j.error, /API_SCOPE_REQUIRED/); }
+        else { assert.equal(r.status, 400); assert.ok(/key OneAOC issued.*new EFB code.*Polaris/.test(j.error) && !/removed|oaoc_/.test(j.error)); }
+        assert.ok(logs.length === 1 && logs[0] === '[m5 exchange] auth/me refused credential field api_key HTTP ' + status);
+      }
       assert.ok(!env.STORE.m.has('auth:m5:7001'));
     } finally { console.warn = warn; }
   }
@@ -223,7 +247,7 @@ await test('adaptBookings: the flights still to fly, soonest first, with m5: ids
   assert.deepEqual(j.bookings.map((b) => b.id), ['m5:' + FX.flights[0].id, 'm5:' + FX.flights[1].id], 'COMPLETED left out');
   const b = j.bookings[0];
   assert.equal(b.flight, 'MF101'); assert.equal(b.callsign, 'MFX101'); assert.equal(b.from, 'RCTP'); assert.equal(b.to, 'RJAA'); assert.equal(b.registration, 'B-FX01'); assert.equal(b.type, 'A21N');
-  assert.equal(b.departureTime, FX.flights[0].scheduled_dep_utc); assert.equal(b.route, 'PIMOL2A PIMOL A1 MOLKA'); assert.equal(b.simbriefOfpId, '1700000001_FXOFP'); assert.equal(b.src, 'oneaoc');
+  assert.equal(b.departureTime, FX.flights[0].scheduled_dep_utc); assert.equal(b.route, 'PIMOL2A PIMOL A1 MOLKA'); assert.equal(b.simbriefOfpId, FX.flights[0].simbrief_ofp_id); assert.equal(b.src, 'oneaoc');
   assert.equal(j.bookings[1].simbriefOfpId, null); assert.equal(j.bookings[1].route, null);
   assert.deepEqual(j.roster.legs.map((l) => [l.seq, l.flight, l.completed]), [[0, 'MF099', true], [1, 'MF101', false], [2, 'MF102', false]]);
   assert.match(j.roster.legs[0].id, /^m5:/);
@@ -774,6 +798,14 @@ await test('the EFB: Mail, Photos and Operations are not there for a MEDIUM5 pil
 });
 await test('the EFB: the plan on the device against the OFP OneAOC has for the flight (yes, no, or cannot tell)', () => {
   const { sb, f } = efbPage();
+  const id = FX.flights[0].simbrief_ofp_id, booking = { simbriefOfpId: id };
+  sb.ofp.params = { static_id: id }; assert.equal(f.m5OfpIs(booking), true);
+  for (const simbriefOfpId of [id.slice(0, 6), id.slice(0, -1), id.toLowerCase()])
+    assert.equal(f.m5OfpIs({ simbriefOfpId }), null);
+  for (const static_id of [id.replace('a', 'A'), id.slice(0, -1) + '1', id.slice(0, 6), id + '1']) {
+    sb.ofp.params = { static_id, request_id: id, xml_file: id }; assert.equal(f.m5OfpIs(booking), false);
+  }
+  sb.ofp.params = { request_id: id }; assert.equal(f.m5OfpIs(booking), null);
   const b = { simbriefOfpId: '1700000001_FXOFP' };
   sb.ofp.params = { request_id: '123456', time_generated: '1700000001' }; assert.equal(f.m5OfpIs(b), true);
   sb.ofp.params = { request_id: '1700000001_FXOFP' }; assert.equal(f.m5OfpIs(b), true);

@@ -23,7 +23,7 @@ export const FX = {
   flights: [
     { id: 'f0000001-aaaa-4bbb-8ccc-000000000001', callsign: 'MFX101', flight_number: 'MF101', pilot_id: ME_ID, schedule_id: null, roster_id: 'r0000001-aaaa-4bbb-8ccc-000000000001', dep_icao: 'RCTP', arr_icao: 'RJAA', actual_arr_icao: null,
       aircraft_id: 'a0000001-aaaa-4bbb-8ccc-000000000001', registration: 'B-FX01', aircraft_type_icao: 'A21N', dispatch_mode: 'roster', status: 'DISPATCHED', scheduled_dep_utc: iso(now + 2 * H), scheduled_arr_utc: iso(now + 5.5 * H),
-      actual_dep_utc: null, actual_arr_utc: null, simbrief_ofp_id: '1700000001_FXOFP', route_string: 'PIMOL2A PIMOL A1 MOLKA' },
+      actual_dep_utc: null, actual_arr_utc: null, simbrief_ofp_id: 'QWERTY_' + 'aB09'.repeat(8), route_string: 'PIMOL2A PIMOL A1 MOLKA' },
     { id: 'f0000002-aaaa-4bbb-8ccc-000000000002', callsign: 'MFX102', flight_number: 'MF102', pilot_id: ME_ID, schedule_id: null, roster_id: 'r0000001-aaaa-4bbb-8ccc-000000000001', dep_icao: 'RJAA', arr_icao: 'RCTP', actual_arr_icao: null,
       aircraft_id: 'a0000001-aaaa-4bbb-8ccc-000000000001', registration: 'B-FX01', aircraft_type_icao: 'A21N', dispatch_mode: 'roster', status: 'SCHEDULED', scheduled_dep_utc: iso(now + 8 * H), scheduled_arr_utc: iso(now + 12 * H),
       actual_dep_utc: null, actual_arr_utc: null, simbrief_ofp_id: '', route_string: '' },

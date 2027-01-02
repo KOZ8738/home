@@ -4031,7 +4031,10 @@ function dl3Book(b){const dt=b.departureTime?Date.parse(b.departureTime):0,url=r
    it (its simbrief_ofp_id against the plan's own ids: null when that cannot be told); and the pilot's current roster,
    each leg flown or not, under the flights */
 const M5_ST={SCHEDULED:"Scheduled",DISPATCHED:"Dispatched",IN_FLIGHT:"In flight",COMPLETED:"Completed",CANCELLED:"Cancelled"};
-function m5OfpIs(b){const id=String(b&&b.simbriefOfpId||"").trim();if(!/^\d{6,}(_[A-Za-z0-9]+)?$/.test(id)||ofp._sample)return null;const p=ofp.params||{};
+function m5OfpIs(b){if(ofp._sample)return null;const raw=b&&b.simbriefOfpId,p=ofp.params||{};
+  /* SimBrief static ids are user-chosen: only the complete, case-sensitive static_id identifies this booking. */
+  if(typeof raw==="string"&&/^[A-Z]{6}_[A-Za-z0-9]{32}$/.test(raw))return typeof p.static_id==="string"&&p.static_id.length?p.static_id===raw:null;
+  const id=String(raw||"").trim();if(!/^\d{6,}(_[A-Za-z0-9]+)?$/.test(id))return null;
   const ids=[p.request_id,p.static_id,p.sequence_id,p.time_generated].map(v=>String(v==null?"":v).trim()).filter(Boolean);if(!ids.length)return null;
   return ids.some(v=>v===id||id.split("_")[0]===v)||String(p.xml_file||"").includes(id)}
 function m5BkHtml(b){const st=String(b.status||""),ok=m5OfpIs(b);

@@ -163,17 +163,14 @@ async function credOf(env, me) {
 }
 
 /* ---- the code's exchange ---- */
-/** The pilot's OneAOC credential out of the answer of POST auth/exchange. OneAOC documents that answer only as "an
-   object". Prefer the longest complete OneAOC key, breaking ties by field name, then the usual fields (any key shape).
-   Never take back the submitted code, a field that only names or shortens a key (its id, prefix, hash, a refresh
-   token), or a value that is the start of a longer one in the answer.
-   Returns { key, exp } (exp ms, 0 when not said), or null. */
-const KEY_NAMES = ['api_key', 'apiKey', 'key', 'token', 'access_token', 'accessToken', 'secret', 'value'];
+/* Jan 2027: the observed exchange returns api_key at the top level. Other shapes are a fallback only. */
+const KEY_NAMES = ['api_key', 'apiKey', 'key', 'token', 'access_token', 'accessToken', 'secret', 'value', 'unmasked_key'];
 const EXP_NAMES = ['expires_at', 'expiresAt', 'expires', 'expiry', 'valid_until', 'expires_in'];
 const fieldName = (n) => /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(n) && !/^oaoc_/i.test(n) ? n : '[other]';
-const notKeyName = (n) => /refresh|prefix|hash|hint|mask/i.test(n) || /(^|_)id$/i.test(n) || /[a-z]Id$/.test(n);
+const notKeyName = (n) => /refresh|previous|prefix|hash|hint/i.test(n) || (n !== 'unmasked_key' && /mask/i.test(n)) || /(^|_)id$/i.test(n) || /[a-z]I[dD]$/.test(n);
 export function exchangeKey(j, submitted, used) {
-  const okKey = (v) => typeof v === 'string' && v.length >= 16 && v.length <= 512 && !/\s/.test(v) && !/^oaoc_e_/.test(v);
+  const okKey = (v) => typeof v === 'string' && v !== submitted && v.length >= 16 && v.length <= 512 &&
+    /^oaoc_[a-z]_[A-Za-z0-9_.=+/-]+$/.test(v) && !v.startsWith('oaoc_e_');
   const expOf = (o) => {
     for (const n of EXP_NAMES) {
       const v = o && o[n]; if (v == null || v === '') continue;
@@ -184,34 +181,26 @@ export function exchangeKey(j, submitted, used) {
     return 0;
   };
   const found = (key, exp, name) => { if (used) used(fieldName(name)); return { key, exp }; };
-  /* every object in the answer (breadth first, with the expiry said in it or above it) and the texts that could be a
-     key (a field that is never one cannot rule one out either) */
-  const objs = [], texts = [], queue = [[{ response: j }, 0]];
+  if (j && okKey(j.api_key)) return found(j.api_key, expOf(j), 'api_key');
+  /* Only compare credential candidates. Prefer the longer complete value, then a familiar field on a tie. */
+  let best;
+  const queue = [[{ response: j }, 0]], uncertain = [];
   for (const [o, parentExp] of queue) {
     const exp = expOf(o) || parentExp;
-    objs.push([o, exp]);
     for (const [n, v] of Object.entries(o)) {
-      if (v && typeof v === 'object') queue.push([v, exp]);
-      else if (typeof v === 'string' && !notKeyName(n)) texts.push(v);
-    }
-  }
-  const usable = (n, v) => typeof v === 'string' && v !== submitted && !/^oaoc_e_/.test(v) && !notKeyName(n) &&
-    !texts.some((w) => w.length > v.length && w.startsWith(v));
-  let best, fallback;
-  for (const [o, exp] of objs) {
-    for (const [n, v] of Object.entries(o)) {
-      if (!usable(n, v) || v.length < 32 || !/^oaoc_[a-z]_[A-Za-z0-9_-]+$/.test(v)) continue;
+      if (notKeyName(n)) continue; // refresh.token and previous.api_key describe a different credential
+      if (v && typeof v === 'object') { queue.push([v, exp]); continue; }
+      if (!okKey(v)) continue;
+      if (!KEY_NAMES.includes(n) && (v.length < 32 || /[.=+/]/.test(v))) { uncertain.push(v); continue; }
       if (!best || v.length > best.key.length ||
           (v.length === best.key.length && KEY_NAMES.includes(n) && !KEY_NAMES.includes(best.name))) {
         best = { key: v, exp, name: n };
       }
     }
-    if (!fallback) for (const n of KEY_NAMES) {
-      if (okKey(o[n]) && usable(n, o[n])) { fallback = [o[n], exp, n]; break; }
-    }
   }
-  if (best) return found(best.key, best.exp, best.name);
-  return fallback ? found(...fallback) : null;
+  /* An unfamiliar field can still show that the chosen value is only a prefix. */
+  if (!best || uncertain.some((v) => v.length > best.key.length && v.startsWith(best.key))) return null;
+  return found(best.key, best.exp, best.name);
 }
 /** the names (not the values) at the top of an answer, for the log when the key is not found in it */
 const shapeOf = (j) => (j && typeof j === 'object' ? Object.keys(j).slice(0, 20).map((k) => fieldName(k) + ':' + (Array.isArray(j[k]) ? 'array' : j[k] === null ? 'null' : typeof j[k])).join(',') : typeof j);
@@ -256,9 +245,9 @@ export async function m5Exchange(req, env, deps) {
     let me;
     try { me = await oaFetch(env, '/auth/me', { key: got.key }); }
     catch (e) {
-      /* a 401, or OneAOC's key-invalid codes however it sends them (oaFetch also takes them with a 400) */
-      if (!(e instanceof OneAocError) || (e.upstream !== 401 && !e.keyGone)) throw e;
-      console.warn('[m5 exchange] auth/me refused credential field', field);
+      if (!(e instanceof OneAocError) || e.status === 503 || e.upstream < 400 || e.upstream >= 500) throw e;
+      console.warn('[m5 exchange] auth/me refused credential field', field, 'HTTP', e.upstream);
+      if (e.upstream === 403 && e.code === 'API_SCOPE_REQUIRED') throw e;
       return out({ error: 'The key OneAOC issued could not be used. Make a new EFB code and tell Polaris staff.' }, 400);
     }
     console.log('[m5 exchange] credential field', field);

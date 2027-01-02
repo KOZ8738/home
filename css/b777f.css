@@ -169,8 +169,23 @@
     background: linear-gradient(#f2f4f6, #9aa3ab 55%, #6d767e);
 }
 .b7-guard.open .b7-cover {
-    top: -42px;
+    top: calc(100% + 6px);
     height: 40px;
+}
+.b7-guard.open.b7-swing-right .b7-cover {
+    top: 0;
+    left: calc(100% + 4px);
+    transform: none;
+    width: 44px;
+    height: 44px;
+}
+.b7-guard.open.b7-swing-left .b7-cover {
+    top: 0;
+    left: auto;
+    right: calc(100% + 4px);
+    transform: none;
+    width: 44px;
+    height: 44px;
 }
 
 /* 旋鈕 */
@@ -195,7 +210,7 @@
 .b7-knob-side { fill: url(#b7ChromeSide); }
 .b7-knob-top { fill: url(#b7Chrome); }
 .b7-knob-slot { fill: #1a1c1e; }
-.b7-dopt {
+.b7-stage .b7-dopt {
     position: absolute;
     transform: translate(-50%, -50%);
     min-width: 28px;
@@ -246,7 +261,7 @@
 }
 .b7-fire-h b { font-size: 11px; letter-spacing: 0.04em; }
 .b7-at.b7-fire-h.out { transform: translate(-50%, calc(-50% + 16px)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 10px 0 #2a0a0a; }
-.b7-turn {
+.b7-stage .b7-turn {
     width: 44px;
     height: 44px;
     border-radius: 50%;

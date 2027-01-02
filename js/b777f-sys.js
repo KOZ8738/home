@@ -286,7 +286,6 @@
         if (st.eng[1].s === 'run' && st.hyd.R < 400) caut.push({ t: 'HYD R PRESS' });
         if ((st.eng[0].s === 'run' || st.eng[1].s === 'run') && st.hyd.C < 400) caut.push({ t: 'HYD C PRESS' });
         if (!st.pb.autostart) caut.push({ t: 'AUTOSTART OFF' });
-        if (st.pb.crewOxy === false && sys.power()) caut.push({ t: 'CREW OXY OFF' });
         if (st.buses.extPri) memo.push({ t: 'EXT PWR PRI ON' });
         if (st.buses.extSec) memo.push({ t: 'EXT PWR SEC ON' });
         if (st.apu.s === 'start') memo.push({ t: 'APU START' });
@@ -412,7 +411,8 @@
 
         SIDE.forEach((s) => {
             const e = st.eng[s.i];
-            if ((e.s === 'run' || e.s === 'start' || e.s === 'valve') && st.sel[s.fuel] !== 'RUN' && !st.pb[s.fire]) {
+            // valve 代表啟動氣閥已開、還在等燃油開關。CUTOFF 時不要在這裡關閥。
+            if ((e.s === 'run' || e.s === 'start') && st.sel[s.fuel] !== 'RUN' && !st.pb[s.fire]) {
                 e.startValve = false;
                 e.s = e.n2 > 1 ? 'down' : 'off';
             }
@@ -671,7 +671,7 @@
 
     // ---------- 畫面 ----------
     const W = 1600;
-    const H = 1410;
+    const H = 1224;
 
     function resetGuards() {
         if (!built) return;
@@ -785,7 +785,7 @@
             w.lit = lit;
             refs.cap[id] = w;
             at(w.el, x, y);
-            if (opt && opt.guard) refs.guard[id] = U.guard(w, label.replace(/\n/g, ' '), opt.guard === 'metal', () => latched(id));
+            if (opt && opt.guard) refs.guard[id] = U.guard(w, label.replace(/\n/g, ' '), opt.guard === 'metal', () => latched(id), opt.swing);
             return w;
         }
         function addKnob(id, label, opts, angles, x, y, extra) {
@@ -808,35 +808,35 @@
             return a;
         }
 
-        panel(8, 8, 392, 224);
-        panel(408, 8, 760, 224);
-        panel(1176, 8, 416, 224);
-        panel(8, 240, 980, 320);
-        panel(996, 240, 596, 348);
-        panel(8, 596, 1584, 148);
-        panel(8, 752, 1008, 380);
-        panel(1024, 752, 568, 380);
-        panel(8, 1140, 760, 260);
-        panel(776, 1140, 220, 260);
-        panel(1004, 1140, 588, 260);
+        panel(8, 8, 392, 216);
+        panel(408, 8, 760, 216);
+        panel(1176, 8, 416, 216);
+        panel(8, 232, 980, 320);
+        panel(996, 232, 596, 320);
+        panel(8, 560, 1584, 112);
+        panel(8, 680, 1008, 316);
+        panel(1024, 680, 568, 316);
+        panel(8, 1004, 760, 212);
+        panel(776, 1004, 220, 212);
+        panel(1004, 1004, 588, 212);
 
-        // 左前：ADIRU、緊急燈、隨附人員安全帶和氧氣
-        ttl('ADIRU', 100, 28);
-        addKnob('adiru', '', ['OFF', 'ALIGN', 'NAV'], [-70, 0, 70], 100, 92);
+        // 左前：ADIRU、緊急燈、隨附人員安全帶和氧氣。讀數放在旋鈕旁，不蓋住安全帶撥桿。
+        ttl('ADIRU', 100, 20);
+        addKnob('adiru', '', ['OFF', 'ALIGN', 'NAV'], [-70, 0, 70], 100, 82);
         const lcdA = el('div', 'b7-lcd', '');
-        refs.lcd.adiru = at(lcdA, 100, 162);
-        ttl('ON BAT', 210, 52);
-        refs.lamp.onBat = ind('ON BAT', 210, 78);
-        ttl('EMER LIGHTS', 310, 28);
-        addKnob('emer', '', ['OFF', 'ARM', 'ON'], [-70, 0, 70], 310, 92);
-        addLever('seat', 'SEAT BELTS', ['OFF', 'ON'], 78, 186);
+        refs.lcd.adiru = at(lcdA, 196, 148);
+        ttl('ON BAT', 210, 36);
+        refs.lamp.onBat = ind('ON BAT', 210, 64);
+        ttl('EMER LIGHTS', 310, 20);
+        addKnob('emer', '', ['OFF', 'ARM', 'ON'], [-70, 0, 70], 310, 82);
+        addLever('seat', 'SEAT BELTS', ['OFF', 'ON'], 78, 176);
         const gCrew = el('div', 'b7-gauge');
         gCrew.append(el('span', 'b7-engr b7-gauge-l', 'CREW OXY'), el('b', '', '----'), el('i', '', 'PSI'));
-        refs.gauge.crew = at(gCrew, 200, 196);
-        cap('supOxy', 'SUPNR\nOXYGEN', 318, 196, null, ONW, (s) => [false, !!s.pb.supOxy], { guard: 'red' });
+        refs.gauge.crew = at(gCrew, 210, 188);
+        cap('supOxy', 'SUPNR\nOXYGEN', 318, 176, null, ONW, (s) => [false, !!s.pb.supOxy], { guard: 'red', swing: 'right' });
 
         // 中上火警
-        ttl('FIRE', 788, 26);
+        ttl('FIRE', 788, 22);
         function fireHandle(which, label, x, y) {
             const btn = el('button', 'b7-fire-h');
             btn.type = 'button';
@@ -851,27 +851,27 @@
             at(turn, x, y + 78);
             refs.fire[which] = { btn: btn, lamp: lamp, turn: turn };
         }
-        fireHandle('L', 'ENG L', 530, 108);
-        fireHandle('APU', 'APU', 760, 108);
-        fireHandle('R', 'ENG R', 990, 108);
-        cap('fireTest', 'TEST', 1120, 108, null, ['TEST', 'white'], (s) => [false, s.flash.fire > s.t]);
+        fireHandle('L', 'ENG L', 530, 92);
+        fireHandle('APU', 'APU', 760, 92);
+        fireHandle('R', 'ENG R', 990, 92);
+        cap('fireTest', 'TEST', 1110, 92, null, ['TEST', 'white'], (s) => [false, s.flash.fire > s.t]);
 
-        // 貨艙火警
-        ttl('CARGO FIRE', 1384, 26);
+        // 貨艙火警。DISCH 護蓋往右掀，不蓋住上面的 ARM。
+        ttl('CARGO FIRE', 1384, 22);
         [['MAIN', 1260], ['FWD', 1384], ['AFT', 1508]].forEach((pair) => {
             const z = pair[0];
             const x = pair[1];
-            cap('arm' + z, z, x, 108, ['FIRE', 'amber'], ['ARMED', 'white'], (s) => [s.flash.fire > s.t, s.cargo[z].arm]);
-            cap('disch' + z, 'DISCH', x, 186, null, ['DISCH', 'white'], (s) => [false, s.cargo[z].disch], { guard: 'red' });
+            cap('arm' + z, z, x, 90, ['FIRE', 'amber'], ['ARMED', 'white'], (s) => [s.flash.fire > s.t, s.cargo[z].arm]);
+            cap('disch' + z, 'DISCH', x, 166, null, ['DISCH', 'white'], (s) => [false, s.cargo[z].disch], { guard: 'red', swing: 'right' });
         });
 
         // 電氣
-        ttl('ELECTRICAL', 90, 258);
-        bar(48, 360, 860);
-        cap('bat', 'BATTERY', 70, 318, null, OFF, (s) => [false, !s.pb.bat]);
-        addKnob('stby', 'STBY PWR', ['AUTO', 'BAT'], [-50, 50], 230, 330);
-        cap('busTieL', 'L BUS TIE\nAUTO', 420, 318, null, ['ISLN', 'white'], (s) => [false, !s.pb.busTieL]);
-        cap('busTieR', 'R BUS TIE\nAUTO', 580, 318, null, ['ISLN', 'white'], (s) => [false, !s.pb.busTieR]);
+        ttl('ELECTRICAL', 90, 246);
+        bar(48, 364, 860);
+        cap('bat', 'BATTERY', 70, 300, null, OFF, (s) => [false, !s.pb.bat]);
+        addKnob('stby', 'STBY PWR', ['AUTO', 'BAT'], [-50, 50], 230, 300);
+        cap('busTieL', 'L BUS TIE\nAUTO', 420, 300, null, ['ISLN', 'white'], (s) => [false, !s.pb.busTieL]);
+        cap('busTieR', 'R BUS TIE\nAUTO', 580, 300, null, ['ISLN', 'white'], (s) => [false, !s.pb.busTieR]);
         function genLit(side) {
             return (s) => {
                 const on = s.pb[side === 'L' ? 'genContL' : 'genContR'];
@@ -880,20 +880,20 @@
                 return [on && n2 >= 50 && !gen, !on];
             };
         }
-        cap('genContL', 'L GEN\nCONT', 70, 430, F, OFF, genLit('L'));
-        cap('genContR', 'R GEN\nCONT', 220, 430, F, OFF, genLit('R'));
-        cap('backupL', 'L BACKUP\nGEN', 390, 430, F, OFF, (s) => [false, !s.pb.backupL]);
-        cap('backupR', 'R BACKUP\nGEN', 560, 430, F, OFF, (s) => [false, !s.pb.backupR]);
-        cap('apuGen', 'APU GEN', 740, 430, F, OFF, (s) => [s.pb.apuGen && s.apu.s === 'run' && !s.buses.apu, !s.pb.apuGen]);
-        cap('driveL', 'L DRIVE\nDISC', 70, 512, null, ['DISC', 'white'], (s) => [false, !!s.pb.driveL], { guard: 'metal' });
-        cap('driveR', 'R DRIVE\nDISC', 230, 512, null, ['DISC', 'white'], (s) => [false, !!s.pb.driveR], { guard: 'metal' });
-        cap('extPri', 'EXT PWR\nPRIMARY', 440, 512, ['AVAIL', 'white'], ONW, (s) => [s.extAvail && !s.pb.extPri, !!(s.pb.extPri && s.extAvail)]);
-        cap('extSec', 'EXT PWR\nSECONDARY', 620, 512, ['AVAIL', 'white'], ONW, (s) => [s.extAvail && !s.pb.extSec, !!(s.pb.extSec && s.extAvail)]);
-        cap('cabinUtil', 'CABIN\nUTILITY', 820, 512, null, OFF, (s) => [false, !s.pb.cabinUtil]);
+        cap('genContL', 'L GEN\nCONT', 70, 416, F, OFF, genLit('L'));
+        cap('genContR', 'R GEN\nCONT', 220, 416, F, OFF, genLit('R'));
+        cap('backupL', 'L BACKUP\nGEN', 390, 416, F, OFF, (s) => [false, !s.pb.backupL]);
+        cap('backupR', 'R BACKUP\nGEN', 560, 416, F, OFF, (s) => [false, !s.pb.backupR]);
+        cap('apuGen', 'APU GEN', 740, 416, F, OFF, (s) => [s.pb.apuGen && s.apu.s === 'run' && !s.buses.apu, !s.pb.apuGen]);
+        cap('driveL', 'L DRIVE\nDISC', 70, 500, null, ['DISC', 'white'], (s) => [false, !!s.pb.driveL], { guard: 'metal', swing: 'right' });
+        cap('driveR', 'R DRIVE\nDISC', 230, 500, null, ['DISC', 'white'], (s) => [false, !!s.pb.driveR], { guard: 'metal', swing: 'right' });
+        cap('extPri', 'EXT PWR\nPRIMARY', 440, 500, ['AVAIL', 'white'], ONW, (s) => [s.extAvail && !s.pb.extPri, !!(s.pb.extPri && s.extAvail)]);
+        cap('extSec', 'EXT PWR\nSECONDARY', 620, 500, ['AVAIL', 'white'], ONW, (s) => [s.extAvail && !s.pb.extSec, !!(s.pb.extSec && s.extAvail)]);
+        cap('cabinUtil', 'CABIN\nUTILITY', 820, 500, null, OFF, (s) => [false, !s.pb.cabinUtil]);
 
-        // 液壓
-        ttl('HYDRAULIC', 1088, 258);
-        bar(1060, 400, 480);
+        // 液壓。RAT 護蓋往左掀，不蓋住上面的 R ELEC DEMAND。
+        ttl('HYDRAULIC', 1088, 246);
+        bar(1044, 352, 500);
         function engHyd(id, engi, psiKey) {
             return (s) => {
                 const on = s.pb[id];
@@ -907,25 +907,25 @@
                 return [on && s.buses.main && s.hyd[psiKey] < 200, !on];
             };
         }
-        cap('hydEngL', 'L ENG\nPUMP', 1088, 360, F, OFF, engHyd('hydEngL', 0, 'L'));
-        cap('hydC1', 'C1 ELEC\nPRIMARY', 1248, 360, F, OFF, elecHyd('hydC1', 'C'));
-        cap('hydC2', 'C2 ELEC\nPRIMARY', 1408, 360, F, OFF, elecHyd('hydC2', 'C'));
-        cap('hydEngR', 'R ENG\nPUMP', 1548, 360, F, OFF, engHyd('hydEngR', 1, 'R'));
-        cap('hydElecL', 'L ELEC\nDEMAND', 1088, 448, F, OFF, elecHyd('hydElecL', 'L'));
-        cap('hydAir1', 'C1 AIR\nDEMAND', 1248, 448, F, OFF, (s) => {
+        cap('hydEngL', 'L ENG\nPUMP', 1088, 304, F, OFF, engHyd('hydEngL', 0, 'L'));
+        cap('hydC1', 'C1 ELEC\nPRIMARY', 1248, 304, F, OFF, elecHyd('hydC1', 'C'));
+        cap('hydC2', 'C2 ELEC\nPRIMARY', 1408, 304, F, OFF, elecHyd('hydC2', 'C'));
+        cap('hydEngR', 'R ENG\nPUMP', 1532, 304, F, OFF, engHyd('hydEngR', 1, 'R'));
+        cap('hydElecL', 'L ELEC\nDEMAND', 1088, 404, F, OFF, elecHyd('hydElecL', 'L'));
+        cap('hydAir1', 'C1 AIR\nDEMAND', 1248, 404, F, OFF, (s) => {
             const bleed = s.bleed.L >= 20 || s.bleed.R >= 20;
             return [s.pb.hydAir1 && bleed && s.hyd.C < 200, !s.pb.hydAir1];
         });
-        cap('hydAir2', 'C2 AIR\nDEMAND', 1408, 448, F, OFF, (s) => {
+        cap('hydAir2', 'C2 AIR\nDEMAND', 1408, 404, F, OFF, (s) => {
             const bleed = s.bleed.L >= 20 || s.bleed.R >= 20;
             return [s.pb.hydAir2 && bleed && s.hyd.C < 200, !s.pb.hydAir2];
         });
-        cap('hydElecR', 'R ELEC\nDEMAND', 1548, 448, F, OFF, elecHyd('hydElecR', 'R'));
-        cap('ratMan', 'RAT', 1548, 536, null, ONW, (s) => [false, !!s.ratOut], { guard: 'red' });
+        cap('hydElecR', 'R ELEC\nDEMAND', 1532, 404, F, OFF, elecHyd('hydElecR', 'R'));
+        cap('ratMan', 'RAT', 1532, 490, null, ONW, (s) => [false, !!s.ratOut], { guard: 'red', swing: 'left' });
 
-        // 燃油
-        ttl('FUEL', 70, 614);
-        bar(40, 676, 1480);
+        // 燃油。放油嘴護蓋往右掀，並收在面板裡。
+        ttl('FUEL', 70, 574);
+        bar(40, 626, 1480);
         function mainPump(id, side) {
             return (s) => {
                 const on = s.pb[id];
@@ -941,81 +941,80 @@
                 return [on && !run, !on];
             };
         }
-        cap('pumpLFwd', 'L FWD', 80, 676, F, OFF, mainPump('pumpLFwd', 'L'));
-        cap('pumpLAft', 'L AFT', 230, 676, F, OFF, mainPump('pumpLAft', 'L'));
-        cap('pumpCL', 'CTR L\nOVRD', 400, 676, F, OFF, ctrPump('pumpCL'));
-        cap('xfeed1', 'X FEED\nFWD', 570, 676, null, ONW, (s) => [false, !!s.pb.xfeed1]);
-        cap('xfeed2', 'X FEED\nAFT', 740, 676, null, ONW, (s) => [false, !!s.pb.xfeed2]);
-        cap('pumpCR', 'CTR R\nOVRD', 910, 676, F, OFF, ctrPump('pumpCR'));
-        cap('pumpRFwd', 'R FWD', 1080, 676, F, OFF, mainPump('pumpRFwd', 'R'));
-        cap('pumpRAft', 'R AFT', 1230, 676, F, OFF, mainPump('pumpRAft', 'R'));
-        cap('jettL', 'L JETT\nNOZZLE', 1390, 676, null, ONW, (s) => [false, !!s.pb.jettL], { guard: 'red' });
-        cap('jettR', 'R JETT\nNOZZLE', 1530, 676, null, ONW, (s) => [false, !!s.pb.jettR], { guard: 'red' });
+        cap('pumpLFwd', 'L FWD', 80, 626, F, OFF, mainPump('pumpLFwd', 'L'));
+        cap('pumpLAft', 'L AFT', 230, 626, F, OFF, mainPump('pumpLAft', 'L'));
+        cap('pumpCL', 'CTR L\nOVRD', 400, 626, F, OFF, ctrPump('pumpCL'));
+        cap('xfeed1', 'X FEED\nFWD', 570, 626, null, ONW, (s) => [false, !!s.pb.xfeed1]);
+        cap('xfeed2', 'X FEED\nAFT', 740, 626, null, ONW, (s) => [false, !!s.pb.xfeed2]);
+        cap('pumpCR', 'CTR R\nOVRD', 910, 626, F, OFF, ctrPump('pumpCR'));
+        cap('pumpRFwd', 'R FWD', 1080, 626, F, OFF, mainPump('pumpRFwd', 'R'));
+        cap('pumpRAft', 'R AFT', 1230, 626, F, OFF, mainPump('pumpRAft', 'R'));
+        cap('jettL', 'L JETT\nNOZZLE', 1360, 626, null, ONW, (s) => [false, !!s.pb.jettL], { guard: 'red', swing: 'right' });
+        cap('jettR', 'R JETT\nNOZZLE', 1496, 626, null, ONW, (s) => [false, !!s.pb.jettR], { guard: 'red', swing: 'right' });
 
         // 空氣、貨艙溫度和增壓。旋鈕在上，燈帽分兩列，避免疊在一起。
-        ttl('AIR CONDITIONING', 130, 770);
-        ttl('CARGO TEMP', 250, 794);
-        addKnob('cargoMain', 'MAIN', ['COLD', 'NORM', 'WARM'], [-60, 0, 60], 160, 868);
-        addKnob('cargoFwd', 'FWD', ['COLD', 'NORM', 'WARM'], [-60, 0, 60], 310, 868);
-        addKnob('cargoAft', 'AFT', ['COLD', 'NORM', 'WARM'], [-60, 0, 60], 460, 868);
-        addKnob('ldg', 'LDG ALT', ['0', '1000', '2000', '4000', '8000'], [-80, -40, 0, 40, 80], 680, 868);
+        ttl('AIR CONDITIONING', 140, 694);
+        addKnob('cargoMain', 'MAIN', ['COLD', 'NORM', 'WARM'], [-60, 0, 60], 160, 762);
+        addKnob('cargoFwd', 'FWD', ['COLD', 'NORM', 'WARM'], [-60, 0, 60], 310, 762);
+        addKnob('cargoAft', 'AFT', ['COLD', 'NORM', 'WARM'], [-60, 0, 60], 460, 762);
+        addKnob('ldg', 'LDG ALT', ['0', '1000', '2000', '4000', '8000'], [-80, -40, 0, 40, 80], 700, 762);
         const lcdL = el('div', 'b7-lcd', '');
-        refs.lcd.ldg = at(lcdL, 860, 868);
-        cap('packL', 'L PACK\nAUTO', 80, 1000, F, OFF, (s) => [false, !s.pb.packL]);
-        cap('packR', 'R PACK\nAUTO', 200, 1000, F, OFF, (s) => [false, !s.pb.packR]);
-        cap('isolL', 'L ISOL\nAUTO', 320, 1000, null, OFF, (s) => [false, !s.pb.isolL]);
-        cap('isolR', 'R ISOL\nAUTO', 440, 1000, null, OFF, (s) => [false, !s.pb.isolR]);
-        cap('recirc', 'RECIRC', 580, 1000, null, OFF, (s) => [false, !s.pb.recirc]);
-        cap('eqCool', 'EQUIP\nCOOL', 720, 1000, null, ['OVRD', 'white'], (s) => [false, !s.pb.eqCool]);
-        cap('bleedL', 'L ENG\nBLEED', 80, 1080, F, OFF, (s) => [s.pb.bleedL && s.pb.fireL, !s.pb.bleedL]);
-        cap('bleedR', 'R ENG\nBLEED', 200, 1080, F, OFF, (s) => [s.pb.bleedR && s.pb.fireR, !s.pb.bleedR]);
-        cap('apuBleed', 'APU\nBLEED', 320, 1080, null, ONW, (s) => [false, !!s.pb.apuBleed]);
-        cap('pressAuto', 'PRESS\nAUTO', 460, 1080, null, ['MAN', 'white'], (s) => [false, !s.pb.pressAuto]);
-        cap('ofvF', 'FWD\nOFV', 600, 1080, null, ['MAN', 'white'], (s) => [false, !s.pb.ofvF]);
-        cap('ofvA', 'AFT\nOFV', 740, 1080, null, ['MAN', 'white'], (s) => [false, !s.pb.ofvA]);
+        refs.lcd.ldg = at(lcdL, 820, 762);
+        cap('packL', 'L PACK\nAUTO', 80, 864, F, OFF, (s) => [false, !s.pb.packL]);
+        cap('packR', 'R PACK\nAUTO', 200, 864, F, OFF, (s) => [false, !s.pb.packR]);
+        cap('isolL', 'L ISOL\nAUTO', 320, 864, null, OFF, (s) => [false, !s.pb.isolL]);
+        cap('isolR', 'R ISOL\nAUTO', 440, 864, null, OFF, (s) => [false, !s.pb.isolR]);
+        cap('recirc', 'RECIRC', 580, 864, null, OFF, (s) => [false, !s.pb.recirc]);
+        cap('eqCool', 'EQUIP\nCOOL', 720, 864, null, ['OVRD', 'white'], (s) => [false, !s.pb.eqCool]);
+        cap('bleedL', 'L ENG\nBLEED', 80, 948, F, OFF, (s) => [s.pb.bleedL && s.pb.fireL, !s.pb.bleedL]);
+        cap('bleedR', 'R ENG\nBLEED', 200, 948, F, OFF, (s) => [s.pb.bleedR && s.pb.fireR, !s.pb.bleedR]);
+        cap('apuBleed', 'APU\nBLEED', 320, 948, null, ONW, (s) => [false, !!s.pb.apuBleed]);
+        cap('pressAuto', 'PRESS\nAUTO', 460, 948, null, ['MAN', 'white'], (s) => [false, !s.pb.pressAuto]);
+        cap('ofvF', 'FWD\nOFV', 600, 948, null, ['MAN', 'white'], (s) => [false, !s.pb.ofvF]);
+        cap('ofvA', 'AFT\nOFV', 740, 948, null, ['MAN', 'white'], (s) => [false, !s.pb.ofvA]);
 
-        // 防冰和窗熱
-        ttl('ANTI-ICE', 1160, 770);
-        cap('wingAi', 'WING\nAUTO', 1140, 860, F, OFF, (s) => [false, !s.pb.wingAi]);
-        cap('engAiL', 'L ENG\nAUTO', 1300, 860, F, OFF, (s) => [false, !s.pb.engAiL]);
-        cap('engAiR', 'R ENG\nAUTO', 1460, 860, F, OFF, (s) => [false, !s.pb.engAiR]);
-        ttl('WINDOW HEAT', 1280, 980);
-        cap('winLF', 'L FWD', 1120, 1060, null, OFF, (s) => [false, !s.pb.winLF]);
-        cap('winLS', 'L SIDE', 1260, 1060, null, OFF, (s) => [false, !s.pb.winLS]);
-        cap('winRF', 'R FWD', 1400, 1060, null, OFF, (s) => [false, !s.pb.winRF]);
-        cap('winRS', 'R SIDE', 1540, 1060, null, OFF, (s) => [false, !s.pb.winRS]);
+        // 防冰和窗熱，跟空調的旋鈕列、燈帽列對齊。
+        ttl('ANTI-ICE', 1160, 694);
+        cap('wingAi', 'WING\nAUTO', 1140, 762, F, OFF, (s) => [false, !s.pb.wingAi]);
+        cap('engAiL', 'L ENG\nAUTO', 1300, 762, F, OFF, (s) => [false, !s.pb.engAiL]);
+        cap('engAiR', 'R ENG\nAUTO', 1460, 762, F, OFF, (s) => [false, !s.pb.engAiR]);
+        ttl('WINDOW HEAT', 1280, 876);
+        cap('winLF', 'L FWD', 1120, 948, null, OFF, (s) => [false, !s.pb.winLF]);
+        cap('winLS', 'L SIDE', 1260, 948, null, OFF, (s) => [false, !s.pb.winLS]);
+        cap('winRF', 'R FWD', 1400, 948, null, OFF, (s) => [false, !s.pb.winRF]);
+        cap('winRS', 'R SIDE', 1536, 948, null, OFF, (s) => [false, !s.pb.winRS]);
 
         // 燈光、APU、發動機
-        ttl('EXTERIOR LIGHTS', 120, 1158);
-        addLever('landN', 'NOSE', ['OFF', 'ON'], 70, 1220);
-        addLever('landL', 'LEFT LDG', ['OFF', 'ON'], 190, 1220);
-        addLever('landR', 'RIGHT LDG', ['OFF', 'ON'], 310, 1220);
-        addLever('taxi', 'TAXI', ['OFF', 'ON'], 430, 1220);
-        addLever('turnL', 'TURN L', ['OFF', 'ON'], 550, 1220);
-        addLever('turnR', 'TURN R', ['OFF', 'ON'], 670, 1220);
-        addLever('beacon', 'BEACON', ['OFF', 'ON'], 70, 1320);
-        addLever('strobe', 'STROBE', ['OFF', 'ON'], 190, 1320);
-        addLever('pos', 'POSITION', ['OFF', 'ON'], 310, 1320);
-        addLever('logo', 'LOGO', ['OFF', 'ON'], 430, 1320);
-        addLever('wingLt', 'WING', ['OFF', 'ON'], 550, 1320);
-        addLever('wheel', 'WHEEL WELL', ['OFF', 'ON'], 670, 1320);
+        ttl('EXTERIOR LIGHTS', 120, 1018);
+        addLever('landN', 'NOSE', ['OFF', 'ON'], 70, 1074);
+        addLever('landL', 'LEFT LDG', ['OFF', 'ON'], 190, 1074);
+        addLever('landR', 'RIGHT LDG', ['OFF', 'ON'], 310, 1074);
+        addLever('taxi', 'TAXI', ['OFF', 'ON'], 430, 1074);
+        addLever('turnL', 'TURN L', ['OFF', 'ON'], 550, 1074);
+        addLever('turnR', 'TURN R', ['OFF', 'ON'], 670, 1074);
+        addLever('beacon', 'BEACON', ['OFF', 'ON'], 70, 1158);
+        addLever('strobe', 'STROBE', ['OFF', 'ON'], 190, 1158);
+        addLever('pos', 'POSITION', ['OFF', 'ON'], 310, 1158);
+        addLever('logo', 'LOGO', ['OFF', 'ON'], 430, 1158);
+        addLever('wingLt', 'WING', ['OFF', 'ON'], 550, 1158);
+        addLever('wheel', 'WHEEL WELL', ['OFF', 'ON'], 670, 1158);
         Object.keys(LIGHTS).forEach((id) => {
             refs.light[id] = refs.lever[id];
             delete refs.lever[id];
         });
 
-        ttl('APU', 886, 1158);
-        addKnob('apu', '', ['OFF', 'ON', 'START'], [-70, 0, 70], 886, 1236);
-        refs.lamp.apu = ind('AVAIL', 886, 1348);
+        ttl('APU', 886, 1018);
+        addKnob('apu', '', ['OFF', 'ON', 'START'], [-70, 0, 70], 886, 1086);
+        refs.lamp.apu = ind('AVAIL', 886, 1170);
 
-        ttl('ENGINE', 1120, 1158);
-        addKnob('eecL', 'L EEC', ['NORM', 'ALTN'], [-50, 50], 1108, 1236);
-        addKnob('eecR', 'R EEC', ['NORM', 'ALTN'], [-50, 50], 1248, 1236);
-        addKnob('startL', 'L START', ['START', 'AUTO', 'CON'], [-70, 0, 70], 1396, 1236, { spring: 'START' });
-        addKnob('startR', 'R START', ['START', 'AUTO', 'CON'], [-70, 0, 70], 1520, 1236, { spring: 'START' });
-        cap('autostart', 'AUTOSTART', 1108, 1348, null, OFF, (s) => [false, !s.pb.autostart]);
-        refs.lamp.svL = ind('VALVE', 1396, 1348);
-        refs.lamp.svR = ind('VALVE', 1520, 1348);
+        ttl('ENGINE', 1120, 1018);
+        addKnob('eecL', 'L EEC', ['NORM', 'ALTN'], [-50, 50], 1108, 1086);
+        addKnob('eecR', 'R EEC', ['NORM', 'ALTN'], [-50, 50], 1248, 1086);
+        addKnob('startL', 'L START', ['START', 'AUTO', 'CON'], [-70, 0, 70], 1396, 1086, { spring: 'START' });
+        addKnob('startR', 'R START', ['START', 'AUTO', 'CON'], [-70, 0, 70], 1524, 1086, { spring: 'START' });
+        cap('autostart', 'AUTOSTART', 1108, 1178, null, OFF, (s) => [false, !s.pb.autostart]);
+        refs.lamp.svL = ind('VALVE', 1396, 1178);
+        refs.lamp.svR = ind('VALVE', 1524, 1178);
 
         const ped = el('div', 'b7-ped');
         ped.setAttribute('role', 'group');

@@ -62,8 +62,8 @@
     }
 
     // 護蓋：先掀開才按得到底下的燈帽。metal 用金屬蓋，否則是紅色蓋。
-    function guard(widget, label, metal, refuseClose) {
-        const g = el('div', 'b7-guard' + (metal ? ' metal' : ''));
+    function guard(widget, label, metal, refuseClose, swing) {
+        const g = el('div', 'b7-guard' + (metal ? ' metal' : '') + (swing ? ' b7-swing-' + swing : ''));
         const cover = el('button', 'b7-cover');
         cover.type = 'button';
         const setOpen = (o) => {

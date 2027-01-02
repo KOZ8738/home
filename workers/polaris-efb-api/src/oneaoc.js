@@ -258,7 +258,7 @@ export async function m5Exchange(req, env, deps) {
     }
     console.log('[m5 exchange] credential field', field);
     const u = m5User(me);
-    if (!u || !me.id || !/^[A-Za-z0-9_-]{1,64}$/.test(String(me.id))) return out({ error: 'OneAOC did not say which pilot this is. Please try again.' }, 502);
+    if (!u || !me.id || !/^[A-Za-z0-9_-]{1,64}$/.test(String(me.id))) return out({ error: 'OneAOC did not identify your pilot account. This EFB code has been used. Please contact Polaris staff.' }, 502);
     if (!m5Active(me.status)) return out({ error: 'Your MEDIUM5 pilot account is not active, so it cannot use the EFB. Contact MEDIUM5 staff if you think this is a mistake.' }, 403);
     const rank = me.rank && typeof me.rank === 'object' ? me.rank : {};
     const who = { u, pid: String(me.id), name: String(me.display_name || '').slice(0, 40), rank: String(rank.name || rank.code || ''), cid: String(me.vatsim_cid || '').replace(/\D/g, '').slice(0, 9), base: String(me.base_icao || '').toUpperCase().slice(0, 4) };

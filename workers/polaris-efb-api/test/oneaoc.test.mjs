@@ -380,6 +380,51 @@ await test('an unavailable store or exchange returns a retryable 503 before the 
   }
 });
 
+/* Both failures come after OneAOC accepts the code. Compare complete outputs without printing any values on failure. */
+async function checkSpentFailure(env, code, status, message) {
+  const { log, warn, error } = console, logs = [];
+  console.log = console.warn = console.error = (...args) => logs.push(args);
+  try {
+    const r = await wfetch(env, '/auth/m5/exchange', postJson({ code })), j = await r.json();
+    assert.equal(r.status, status); assert.ok(j.error === message && j.source === 'oneaoc');
+    assert.ok(Object.keys(j).sort().join(',') === 'error,source');
+    assert.ok(logs.length === 1 && logs[0].length === 2 && logs[0][0] === '[m5 exchange] credential field' && logs[0][1] === 'api_key');
+    assert.ok(fxState.used.has(code)); assert.deepEqual(fxState.calls.map(c => c.p), ['/auth/exchange', '/auth/me']);
+    assert.equal(env.STORE.puts.length, 0); assert.equal(env.STORE.m.size, 0);
+  } finally { Object.assign(console, { log, warn, error }); }
+}
+
+await test('exchange: a 200 without a usable pilot directs the pilot to Polaris after the code is spent', async () => {
+  const pilot = FX.me;
+  try {
+    for (const identity of [{ id: undefined }, { id: 'invalid id' }, { dimensionet_number: '', id: '---' }]) {
+      fresh(); FX.me = { ...pilot, ...identity };
+      await checkSpentFailure(mkEnv(), fxCode(), 502, 'OneAOC did not identify your pilot account. This EFB code has been used. Please contact Polaris staff.');
+    }
+  } finally { FX.me = pilot; }
+});
+
+await test('exchange: a failed pilot record write after auth/me needs a new code and keeps storage details private', async () => {
+  fresh(); const env = mkEnv(), code = fxCode(); let attempts = 0;
+  env.STORE.put = async () => { attempts++; throw new Error('synthetic storage failure ' + code); };
+  await checkSpentFailure(env, code, 503, 'Sign-in is temporarily unavailable. Wait a minute, then make a new EFB code in OneAOC.');
+  assert.equal(attempts, 1);
+});
+
+await test('a failed Polaris logout write keeps the persisted session and storage details stay out of the shared handler', async () => {
+  fresh(); const env = mkEnv(), u = 'PAW7027', t = mint(u, 's1'), logs = [], warn = console.warn;
+  recPut(env, u, ['s1']);
+  env.STORE.put = async () => { throw new Error('synthetic storage failure ' + t); };
+  console.warn = (...args) => logs.push(args.join(' '));
+  try {
+    const r = await wfetch(env, '/auth/logout', postJson({}, t)), j = await r.json();
+    assert.equal(r.status, 503); assert.equal(j.retry, true);
+    assert.ok(!JSON.stringify(j).includes(t) && !JSON.stringify(j).includes('synthetic storage failure'));
+    assert.ok(logs.length === 1 && !logs[0].includes(t) && !logs[0].includes('synthetic storage failure'));
+    assert.equal((await sessionOf(new Request('https://x/', bearer(t)), env))?.u, u);
+  } finally { console.warn = warn; }
+});
+
 await test('exchange: a pilot who is not active is refused (403), nothing kept; an answer without a key: 502, only its field names logged', async () => {
   fresh(); const env = mkEnv(), was = FX.me.status;
   FX.me.status = 'suspended';

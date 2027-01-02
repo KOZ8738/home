@@ -126,9 +126,8 @@ const recKey = (u) => { const k = String(u).toUpperCase(); return isM5(k) ? 'aut
 /** how long a MEDIUM5 pilot's record is kept after the last sign-in in it runs out (or after the last one ends) */
 export const M5_KEEP_MS = 30 * 86400_000;
 const recMem = new Map(); // username -> { at, rec }
-/** the store could not be read just now (not the same as no record): the caller answers 503, and nothing is decided.
-   status 503: a route that answers an error with its status answers this one so (index.js answers it so for all). */
-export class RecUnavailable extends Error { constructor(e) { super('The pilot record could not be read just now' + (e && e.message ? ' (' + e.message + ')' : '')); this.unavailable = true; this.status = 503; } }
+/** A pilot record could not be read or written. Routes may log the message, so keep storage details out of it. */
+export class RecUnavailable extends Error { constructor(e) { super('The pilot record is temporarily unavailable', { cause: e }); this.unavailable = true; this.status = 503; } }
 /* the pilot's record, or null when there is none; throws RecUnavailable when KV fails (a failure is never kept) */
 async function loadRec(env, u, fresh) {
   const k = String(u).toUpperCase(), hit = recMem.get(k);
@@ -140,14 +139,18 @@ async function loadRec(env, u, fresh) {
 }
 async function writeRec(env, rec) {
   rec.s = (rec.s || []).filter((x) => x.exp > Date.now());
+  let options;
   if (isM5(rec.u)) {
     /* a MEDIUM5 record (Jan 2027): no sign-in left, no OneAOC credential; the record goes 30 days after its last
        sign-in runs out, or 30 days after the last one ended */
     if (!rec.s.length) delete rec.ck;
     const until = Math.max(Date.now(), ...rec.s.map((x) => +x.exp || 0)) + M5_KEEP_MS;
-    await env.STORE.put(recKey(rec.u), JSON.stringify(rec), { expirationTtl: Math.ceil((until - Date.now()) / 1000) });
-  } else await env.STORE.put(recKey(rec.u), JSON.stringify(rec));
-  recMem.set(String(rec.u).toUpperCase(), { at: Date.now(), rec });
+    options = { expirationTtl: Math.ceil((until - Date.now()) / 1000) };
+  }
+  const k = String(rec.u).toUpperCase(), value = JSON.stringify(rec);
+  try { await env.STORE.put(recKey(k), value, options); }
+  catch (e) { recMem.delete(k); throw new RecUnavailable(e); } // a caller may have edited the cached record in place
+  recMem.set(k, { at: Date.now(), rec });
 }
 
 /* ---- Polaris Navdata on the pilot's simulator PC (see nav.js) ----
@@ -156,7 +159,7 @@ async function writeRec(env, rec) {
    EFB, and staff signing the pilot out removes them all. Record: nk: [{ kid, name, t }], 4 at most; when each was
    last used is under its own key (auth:nkl:<kid>), so using a key never rewrites the record (a read-modify-write
    there could bring back a key just removed, or drop a sign-in just added, on another device).
-   These throw RecUnavailable when the record cannot be read (the caller answers 503). */
+   These throw RecUnavailable when the record cannot be read or written (the caller answers 503). */
 const NAV_MS = 2 * 365 * 86400_000, NAV_FRESH_MS = 120_000;
 const nklKey = (kid) => 'auth:nkl:' + kid;
 const nklMem = new Map(); // kid -> when it was last noted (written, or read back) by this copy of the Worker
@@ -291,7 +294,7 @@ export async function bearerInfo(req, env) {
    and the EFB's own token comes back, as after Login with vAMSYS. A record of another OneAOC pilot under the same
    name (pid not theirs) is not taken over: it is replaced, with none of its sign-ins, and its sockets are closed.
    who: { u: "M5-<NUMBER>", pid, name, rank, cid, base, ck: { v, t, exp } }. Throws RecUnavailable when the record
-   cannot be read. */
+   cannot be read or written. */
 export async function m5SignIn(env, who) {
   const u = String(who && who.u || '').toUpperCase(); if (!isM5(u)) throw new Error('not a MEDIUM5 username');
   const pid = String(who.pid || ''); if (!/^[A-Za-z0-9_-]{1,64}$/.test(pid)) throw new Error('no OneAOC pilot id');

@@ -611,7 +611,9 @@ function mapCanvas(){const cv=$("#mapCv"),el=$("#mapSvg");if(!cv||!el)return;con
     /* ramps: many airports map only the stand aprons, so pave a band around every lead-in line and stand */
     if(z>=13){g.strokeStyle=C.apron;g.fillStyle=C.apron;g.lineCap="round";g.lineJoin="round";g.lineWidth=Math.max(4,58*k);g.beginPath();let n=0;m.stands.forEach(o=>{if(o.l&&vis(o.l)){trace(o.l);n++}});if(n)g.stroke();
       const r=Math.max(2,30*k);g.beginPath();m.stands.forEach(o=>{if(o.l)return;const x=X(o.p[0]),y=Y(o.p[1]);if(x<-r||y<-r||x>w+r||y>h+r)return;g.moveTo(x+r,y);g.arc(x,y,r,0,6.2832)});g.fill()}
-    const groups=new Map();m.twy.forEach(t=>{if(!vis(t.l))return;const W=Math.max(2,t.w*k),key=W.toFixed(1);if(!groups.has(key))groups.set(key,{W,ls:[]});groups.get(key).ls.push(t.l)});
+    /* Zoomed out, a 23 m taxiway is only a few pixels and the apron between neighbouring ones looks gone.
+       Draw each strip at least 78 m wide, holding that thickness on screen while zooming in, until the true width is wider. */
+    const groups=new Map();m.twy.forEach(t=>{if(!vis(t.l))return;const fade=z<13?0:78*(z<=15?1:Math.pow(2,15-z))*k,W=Math.max(2,t.w*k,fade),key=W.toFixed(1);if(!groups.has(key))groups.set(key,{W,ls:[]});groups.get(key).ls.push(t.l)});
     g.lineCap="round";g.lineJoin="round";groups.forEach(G=>{g.strokeStyle=C.pave;g.lineWidth=G.W;g.beginPath();G.ls.forEach(trace);g.stroke()});
     /* runways: white edge, dark surface, dashed centreline */
     fillAll(m.rwyArea,C.rwy);g.lineCap="butt";g.lineJoin="miter";
@@ -8699,10 +8701,18 @@ function aptLayerSvg(d,P,k,z,w,h,fits){const Q=q=>{let lo=q[0];while(lo-MAP.c.lo
       if(x1>-60&&x0<w+60&&y1>-40&&y0<h+40){let nm=String(d.airport.name||"").trim();if(nm.length>30)nm=nm.slice(0,29)+"…";const bw=Math.max(ic.length*7.6,nm.length*5.7)+4,bh=nm?25:14,fa=typeof rmOn==="function"&&rmOn()?RM.fade:1;
         lab+=lblAdd({id:"apt:"+ic,pri:LBL_P.apt-.2,must:true,k:"apt",x:cx,y:cy,w:bw,h:bh,c:[[-bw/2,y1-cy+3],[-bw/2,y0-cy-3-bh],[x1-cx+5,-bh/2],[x0-cx-5-bw,-bh/2]],
           draw:(X0,Y0)=>{const X=(X0+bw/2).toFixed(1);return `<text class="lbl-apt"${fa<1?` style="opacity:${fa}"`:""} x="${X}" y="${(Y0+11.5).toFixed(1)}" text-anchor="middle">${esc(ic)}${nm?`<tspan class="lbl-aptn" x="${X}" dy="12">${esc(nm)}</tspan>`:""}</text>`}})}}}}
-  if(z>=13.5)d.taxiways.filter(t=>t.ref).sort((a,b)=>b.pts.length-a.pts.length).forEach(t=>{const pts=t.pts.map(Q);let best=null,bl=0,tot=0;for(let i=1;i<pts.length;i++){const L=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);tot+=L;if(L>bl){bl=L;best=[(pts[i][0]+pts[i-1][0])/2,(pts[i][1]+pts[i-1][1])/2]}}
-    if(!best||tot<40)return;const [x,y]=best;if(x<0||y<0||x>w||y>h)return;const wd=String(t.ref).length*7.5+10;
-    /* LBL: through the placer, after the runway numbers */
-    lab+=lblAdd({id:"tw:"+ic+":"+t.ref+":"+Math.round(t.pts[0][0]*1e4)+","+Math.round(t.pts[0][1]*1e4),pri:LBL_P.twy,k:"tw",x,y,w:wd,h:18,c:[[-wd/2,-9]],draw:(x0,y0)=>`<g class="tx-tlab"><rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${wd}" height="18" rx="2"/><text x="${(x0+wd/2).toFixed(1)}" y="${(y0+13.5).toFixed(1)}" text-anchor="middle">${esc(t.ref)}</text></g>`})});
+  /* The name goes on the part of the taxiway that is on the screen. It used to sit only on the longest
+     segment, and only when the whole taxiway was 40 px, so zooming out (or looking at the other end) dropped it. */
+  if(z>=13.5){const placed=new Map();d.taxiways.filter(t=>t.ref).sort((a,b)=>b.pts.length-a.pts.length).forEach(t=>{const ref=String(t.ref),pts=t.pts.map(Q),src=t.pts,mids=[];let visL=0;
+    const clip=(ax,ay,bx,by)=>{let t0=0,t1=1,dx=bx-ax,dy=by-ay;const pv=[-dx,dx,-dy,dy],qv=[ax-8,(w-8)-ax,ay-8,(h-8)-ay];
+      for(let k=0;k<4;k++){if(pv[k]===0){if(qv[k]<0)return null}else{const r=qv[k]/pv[k];if(pv[k]<0){if(r>t1)return null;if(r>t0)t0=r}else{if(r<t0)return null;if(r<t1)t1=r}}}
+      const u=(t0+t1)/2;return [ax+u*dx,ay+u*dy,Math.hypot(dx,dy)*(t1-t0)]};
+    for(let i=1;i<pts.length;i++){const ax=pts[i-1][0],ay=pts[i-1][1],bx=pts[i][0],by=pts[i][1];if((ax<-80&&bx<-80)||(ax>w+80&&bx>w+80)||(ay<-80&&by<-80)||(ay>h+80&&by>h+80))continue;
+      const c=clip(ax,ay,bx,by);if(!c||!(c[2]>0))continue;visL+=c[2];mids.push({x:c[0],y:c[1],L:c[2],gx:(src[i-1][0]+src[i][0])/2,gy:(src[i-1][1]+src[i][1])/2})}
+    const wd=ref.length*7.5+10;if(!mids.length||visL<Math.max(18,wd*.45))return;mids.sort((a,b)=>b.L-a.L);const prev=placed.get(ref)||(placed.set(ref,[]),placed.get(ref));const spots=[];
+    for(const m of mids){if(prev.some(p=>Math.hypot(p[0]-m.x,p[1]-m.y)<220))continue;spots.push(m);prev.push([m.x,m.y]);if(spots.length>=3)break}
+    /* LBL: through the placer, after the runway numbers. A second and third spot if the first is taken. */
+    spots.forEach((m,i)=>{lab+=lblAdd({id:"tw:"+ic+":"+ref+":"+m.gx.toFixed(4)+","+m.gy.toFixed(4),pri:LBL_P.twy+i*.12,k:"tw",x:m.x,y:m.y,w:wd,h:18,c:[[-wd/2,-9],[-wd/2,-26],[-wd/2,8]],draw:(x0,y0)=>`<g class="tx-tlab"><rect x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${wd}" height="18" rx="2"/><text x="${(x0+wd/2).toFixed(1)}" y="${(y0+13.5).toFixed(1)}" text-anchor="middle">${esc(ref)}</text></g>`})})})};
   return{base:s,labels:lab}}
 
 /* LBL: one screen-space placer for the map's own labels (SVG text and the SIGMET / ATC canvases).
@@ -19368,8 +19378,13 @@ body.cx-split main{width:50vw;max-width:50vw}
 body.cx-split .isl-wrap{left:25%}body.cx-split .cx-sug{left:25%}
 </style>`);
 
+/* Launch is registered before the first paint, so a new pilot's installed list includes it.
+   The view itself is filled in further down; a #launch open before that waits for it. */
+APPS.launch={name:"Launch",bg:"linear-gradient(160deg,#1A6772,#0E3D45)",fg:"#fff",g:'<path d="M5 19.5l3.2-6.2M19 19.5l-3.2-6.2"/><path d="M12 3.2c2.4 2.6 3.5 5.4 3.5 8.4 0 2-.5 3.6-1.4 4.7H9.9c-.9-1.1-1.4-2.7-1.4-4.7 0-3 1.1-5.8 3.5-8.4z"/><path d="M12 8.2v3"/><circle cx="12" cy="13.4" r=".7" fill="currentColor" stroke="none"/>'};
+if(typeof AS_INFO!=="undefined")AS_INFO.launch={c:"tools",s:"Start the programs you fly with",d:"Start vPilot, open vAMSYS, and any other program you add, from one button on the simulator PC. Polaris Navdata starts them there. Nothing is sent to the EFB server.",f:["Start all in one tap","vPilot and vAMSYS","Add a program that is already on this PC"]};
+if(typeof AS_DEF!=="undefined"&&!AS_DEF.includes("launch")){const i=AS_DEF.indexOf("prefs");AS_DEF.splice(i<0?AS_DEF.length:i,0,"launch")}
 /* start: an address of a page that moved (#roster from a push, an old #perf or #load bookmark) goes where route() sends it */
-(function(){let h=location.hash.slice(1);if(/^(taxi|perf|descent|load|_?navlog|_?oooi|ofp|roster)$/.test(h))setTimeout(route,0);if(h==="flight"){h=ftLast();try{history.replaceState(null,"","#"+h)}catch(e){}}if(Object.hasOwn(APPS,h)&&APPS[h]||isFl(h)){cur=h;win.hidden=false;screenEl.classList.add("in-app");$("#home").inert=true;appChrome(h);root.style.setProperty("--sbg","var(--bar)")}else root.style.setProperty("--sbg","var(--wp0)");
+(function(){let h=location.hash.slice(1);if(/^(taxi|perf|descent|load|_?navlog|_?oooi|ofp|roster)$/.test(h))setTimeout(route,0);if(h==="flight"){h=ftLast();try{history.replaceState(null,"","#"+h)}catch(e){}}if((Object.hasOwn(APPS,h)&&APPS[h]||isFl(h))&&(h!=="launch"||typeof V.launch==="function")){cur=h;win.hidden=false;screenEl.classList.add("in-app");$("#home").inert=true;appChrome(h);root.style.setProperty("--sbg","var(--bar)")}else root.style.setProperty("--sbg","var(--wp0)");
   render();tick();setInterval(tick,1000)})();
 /* ===== The simulator on this PC, through Polaris Navdata =====
    Polaris Navdata reads the simulator on this PC and hands its live values to the EFB on ws://localhost:2050 (NP_PORT),
@@ -21459,6 +21474,130 @@ document.head.insertAdjacentHTML("beforeend",`<style>
 .h-pho{background:radial-gradient(120% 90% at 85% 10%,#FFD27A 0,transparent 55%),linear-gradient(150deg,#F2625A,#B8429A 55%,#4B2FAF)}
 @media (max-width:600px){.pho-grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}.pho-h1{font-size:26px}.pho-add span{display:none}.pho-add{padding:0 12px}}
 @media (prefers-reduced-motion:reduce){.pho-t,.pho-v,.pho-sw,.pho-sheet,.pho-skel i{animation:none}.pho-t img{transition:none}}
+</style>`);
+
+/* ===== Launch: start the other programs for the flight (vPilot, vAMSYS, and any the pilot adds) =====
+   The page cannot start a program by itself. On the simulator PC it asks Polaris Navdata, over its own
+   connection to ws://localhost:2050, and Navdata starts an .exe with no arguments and no shell, or opens
+   an https address. The list stays on that PC. Anywhere else, an address opens here and a program waits
+   for the simulator PC. Nothing here is sent to the EFB server. */
+EYEBROW.launch=()=>lnWin()?"vPilot · vAMSYS":"Opens addresses here";
+
+const LN={ws:null,st:"off",launch:false,items:null,key:"",busy:false,hold:0,rt:0,bt:0,poll:0};
+function lnWin(){return /Windows/i.test(navigator.userAgent)}
+function lnFile(s){const t=String(s||"");return /[\\/]/.test(t)?"":t.slice(0,80)}
+function lnIdOk(id){return typeof id==="string"&&/^[a-z0-9]{1,20}$/.test(id)}
+function lnRows(items){return (Array.isArray(items)?items:[]).filter(r=>r&&lnIdOk(r.id)&&typeof r.name==="string").map(r=>({
+  id:r.id,name:String(r.name).replace(/[\u0000-\u001f\u007f]/g,"").trim().slice(0,40),kind:r.kind==="url"?"url":"exe",
+  on:r.on!==false,found:!!r.found,running:!!r.running,file:lnFile(r.file),url:r.kind==="url"?(safeHttps(r.url)||""):"",
+  detail:String(r.detail||"").replace(/[\u0000-\u001f\u007f]/g,"").trim().slice(0,80),custom:!!r.custom}))}
+function lnItems(){if(LN.items)return LN.items;return [
+  {id:"vpilot",name:"vPilot",kind:"exe",on:true,found:false,running:false,file:"",url:"",detail:lnWin()?(LN.st==="connecting"?"Looking on this PC":"Starts on this PC once Polaris Navdata is open"):"Starts on the simulator PC",custom:false},
+  {id:"vamsys",name:"vAMSYS",kind:"url",on:true,found:true,running:false,file:"",url:"https://vamsys.io/",detail:"Opens in the browser",custom:false}]}
+function lnStatus(){
+  if(!lnWin())return "Not the simulator PC. An address opens in this browser. A program starts on the Windows PC that runs the simulator.";
+  if(LN.st==="connecting")return "Connecting to Polaris Navdata…";
+  if(LN.st==="open"&&LN.launch)return "Ready on this PC.";
+  if(LN.st==="open")return "This Polaris Navdata can’t start programs yet. It needs 1.10.0 or later.";
+  return "Polaris Navdata isn’t open on this PC."}
+function lnKey(items){return lnStatus()+"|"+items.map(r=>[r.id,r.on,r.found,r.running,r.kind,r.file,r.url,r.detail,r.custom].join("\t")).join("\n")}
+function lnPlace(){const put=a=>{if(!a||a.includes("launch"))return;const i=a.indexOf("prefs");a.splice(i<0?a.length:i,0,"launch")};
+  if(typeof HL!=="undefined"&&HL.def){if(HL.def.pad&&HL.def.pad.p1)put(HL.def.pad.p1);if(HL.def.phone&&HL.def.phone.p3)put(HL.def.phone.p3)}
+  if(typeof PAGE1!=="undefined")put(PAGE1);if(typeof PAGE3!=="undefined")put(PAGE3)}
+function lnSend(o){const w=LN.ws;if(LN.launch!==true||!w||w.readyState!==1)return false;try{w.send(JSON.stringify(Object.assign({cmd:"launch"},o)));return true}catch(e){return false}}
+function lnBusy(on){LN.busy=!!on;clearTimeout(LN.bt);if(on)LN.bt=setTimeout(()=>{LN.busy=false},8000)}
+function lnOpen(url){const h=safeHttps(url);if(!h){toast("That address can’t be opened.");return}window.open(h,"_blank","noopener")}
+function lnApply(items){const rows=lnRows(items),k=lnKey(rows),same=k===LN.key&&!!LN.items;LN.items=rows;LN.key=k;return !same}
+/* a redraw replaces the whole view, so a path the pilot is still typing has to be put back */
+function lnKeep(){const f=document.querySelector(".ln-add");if(!f||!f.elements)return null;const n=f.elements.name,t=f.elements.target,a=document.activeElement;
+  return {name:n?n.value:"",target:t?t.value:"",focus:a===n?"name":a===t?"target":"",ns:n?n.selectionStart:null,ne:n?n.selectionEnd:null,ts:t?t.selectionStart:null,te:t?t.selectionEnd:null}}
+function lnRest(k){if(!k)return;const f=document.querySelector(".ln-add");if(!f||!f.elements)return;const n=f.elements.name,t=f.elements.target;
+  if(n)n.value=k.name;if(t)t.value=k.target;const el=k.focus==="name"?n:k.focus==="target"?t:null;if(!el)return;try{el.focus()}catch(e){}try{el.setSelectionRange(k.focus==="name"?k.ns:k.ts,k.focus==="name"?k.ne:k.te)}catch(e){}}
+function lnPaint(){const k=lnKeep();render();lnRest(k)}
+function lnReply(j){lnBusy(false);const changed=Array.isArray(j.items)&&lnApply(j.items);
+  if(j.op==="list"){if(changed&&cur==="launch")lnPaint();return}
+  if(j.ok===false){toast(j.error||"It didn’t start.");if(j.op==="add"){if(changed&&cur==="launch")lnPaint();return}}
+  else if(j.op==="start"){const n=Array.isArray(j.started)?j.started.length:0;if(j.error)toast(j.error);else if(n)toast(n===1?"Started.":"Started "+n+".");else if(j.already)toast("Already running.")}
+  else if(j.op==="add")toast("Added.");
+  else if(j.op==="remove")toast("Removed.");
+  if(cur==="launch"){if(j.op==="add")render();else lnPaint()}}
+function lnConnect(){if(!lnWin()||cur!=="launch")return;if(LN.ws&&(LN.ws.readyState===0||LN.ws.readyState===1))return;if(LN.hold&&Date.now()<LN.hold)return;let w;
+  try{w=new WebSocket("ws://localhost:"+NP_PORT)}catch(e){LN.st="off";LN.launch=false;LN.hold=Date.now()+3000;lnRetry();return}
+  LN.ws=w;LN.st="connecting";
+  /* stay on Connecting until hello. An open socket is not yet a Navdata that can start programs. */
+  w.onopen=()=>{if(LN.ws!==w)return;LN.hold=0};
+  w.onmessage=e=>{if(LN.ws!==w)return;let j;try{j=JSON.parse(e.data)}catch(_){return}if(!j||typeof j!=="object"||Array.isArray(j))return;
+    if(j.cmd==="hello"){const was=LN.launch,st=LN.st;LN.launch=j.launch===true;LN.st="open";
+      if(LN.launch!==true){LN.items=null;LN.key=""}
+      if(cur==="launch"&&(was!==LN.launch||st!=="open"))render();
+      if(LN.launch&&cur==="launch"&&(was!==true||!LN.items))lnSend({op:"list"});return}
+    if(j.cmd==="launch")lnReply(j)};
+  w.onerror=()=>{};
+  w.onclose=()=>{if(LN.ws!==w)return;LN.ws=null;const was=LN.st;LN.st="off";LN.launch=false;LN.items=null;LN.key="";lnBusy(false);LN.hold=Date.now()+3000;lnRetry();if(cur==="launch"&&was!=="off")render()}}
+function lnRetry(){clearTimeout(LN.rt);if(cur!=="launch"||!lnWin())return;LN.rt=setTimeout(()=>{if(cur==="launch")lnConnect()},3000)}
+function lnStop(){clearTimeout(LN.rt);clearTimeout(LN.bt);LN.hold=0;const w=LN.ws;LN.ws=null;LN.st="off";LN.launch=false;LN.busy=false;LN.items=null;LN.key="";if(w){w.onmessage=null;w.onclose=null;try{w.close()}catch(e){}}}
+function lnFallback(id){const rows=id?lnItems().filter(r=>r.id===id):lnItems().filter(r=>r.on);let exe=false;
+  for(const r of rows){if(r.kind==="url"&&r.url)lnOpen(r.url);else if(r.kind==="exe")exe=true}
+  if(!exe)return;
+  if(!lnWin()){toast("Programs start on the simulator PC.");return}
+  if(LN.st==="connecting"){toast("Connecting to Polaris Navdata…");return}
+  if(LN.st==="open"&&LN.launch!==true){toast("This Polaris Navdata can’t start programs yet. It needs 1.10.0 or later.");return}
+  if(typeof nvStart==="function"&&LN.st!=="open"){nvStart();return}
+  toast("Programs start on the simulator PC.")}
+function lnGo(id){if(LN.launch===true){if(LN.busy)return;const sent=id?lnSend({op:"start",id:id}):lnSend({op:"start",all:true});if(sent){lnBusy(true);return}}lnFallback(id)}
+function lnRow(r){const sub=[r.detail,r.file].filter(Boolean).join(" · ");
+  return `<div class="ln-row"><button type="button" class="ln-sw" role="switch" aria-checked="${r.on?"true":"false"}" aria-label="${esc("Include "+r.name+" in Start all")}" data-ln="on" data-id="${esc(r.id)}"${LN.launch?"":" disabled"}></button>
+    <div class="ln-nm"><b>${esc(r.name)}</b>${sub?`<small>${esc(sub)}</small>`:""}</div>
+    ${r.custom&&LN.launch?`<button type="button" class="ln-x" data-ln="remove" data-id="${esc(r.id)}">Remove</button>`:""}
+    <button type="button" class="ln-go" data-ln="go" data-id="${esc(r.id)}">${r.kind==="url"?"Open":"Start"}</button></div>`}
+V.launch=()=>{lnConnect();const rows=lnItems(),add=LN.launch?`<form class="ln-add"><label>Name<input name="name" type="text" maxlength="40" autocomplete="off" required></label>
+      <label>Program or address<input name="target" type="text" maxlength="240" autocomplete="off" spellcheck="false" placeholder="C:\\Path\\Program.exe or https://" required></label>
+      <button type="submit">Add</button></form>`:"";
+  return `<div class="ln"><section class="card ln-hero"><div class="ln-hd"><b>Programs for this flight</b><p class="ln-st" role="status">${esc(lnStatus())}</p></div>
+      <button type="button" class="ln-all" data-ln="all">Start all</button></section>
+    <section class="card ln-list">${rows.map(lnRow).join("")}${add}</section>
+    <p class="ln-foot">Navdata starts them on this PC. Nothing is sent to the EFB server. An address opens in the browser; a program has to be an .exe already on this PC.</p></div>`};
+{const _lnRoute=route;route=function(){const prev=cur;const r=_lnRoute.apply(this,arguments);if(prev==="launch"&&cur!=="launch")lnStop();if(cur==="launch")lnConnect();return r}}
+/* hashchange was bound to route before this wrapper existed, so leaving #launch that way never closed the socket */
+window.addEventListener("hashchange",()=>{if(cur!=="launch")lnStop();else lnConnect()});
+document.addEventListener("click",e=>{if(cur!=="launch")return;const t=e.target.closest&&e.target.closest("[data-ln]");if(!t)return;const act=t.dataset.ln,id=t.dataset.id||"";
+  if((act==="go"||act==="on"||act==="remove")&&!lnIdOk(id))return;
+  if(act==="all"){lnGo("");return}
+  if(act==="go"){lnGo(id);return}
+  if(act==="on"){if(LN.launch!==true||LN.busy)return;const row=lnItems().find(x=>x.id===id);if(!row)return;if(lnSend({op:"on",id:id,on:!row.on}))lnBusy(true);return}
+  if(act==="remove"){if(LN.launch!==true||LN.busy)return;if(lnSend({op:"remove",id:id}))lnBusy(true)}});
+document.addEventListener("submit",e=>{const f=e.target;if(!f||!f.classList||!f.classList.contains("ln-add"))return;e.preventDefault();if(LN.launch!==true||LN.busy)return;
+  const name=String(f.elements.name.value||"").trim().slice(0,40),target=String(f.elements.target.value||"").trim().slice(0,240);
+  if(!name||!target){toast("Enter a name and a program or an address.");return}
+  if(lnSend({op:"add",name:name,target:target}))lnBusy(true)});
+document.addEventListener("visibilitychange",()=>{if(document.hidden||cur!=="launch")return;if(LN.st==="open"&&LN.launch){if(!LN.busy)lnSend({op:"list"})}else lnConnect()});
+LN.poll=setInterval(()=>{if(document.hidden||cur!=="launch"||LN.busy||LN.launch!==true||!LN.ws||LN.ws.readyState!==1)return;lnSend({op:"list"})},4000);
+queueMicrotask(()=>{lnPlace();if(location.hash==="#launch")route();else if(!cur)renderHome()});
+document.head.insertAdjacentHTML("beforeend",`<style>
+.ln{display:flex;flex-direction:column;gap:14px;padding:4px 0 28px;font-family:var(--f-os);color:var(--ink)}
+.ln-hero{display:flex;align-items:center;gap:16px;padding:16px 16px 16px 18px}
+.ln-hd{min-width:0;flex:1}.ln-hd b{display:block;font:600 18px/1.25 var(--f-os)}
+.ln-st{margin:4px 0 0;color:var(--label);font:400 14px/1.4 var(--f-os)}
+.ln-all,.ln-go,.ln-add button{border:0;border-radius:4px;background:#1A6772;color:#fff;font:600 15px var(--f-os);cursor:pointer}
+.ln-all{height:40px;padding:0 18px;flex:none}.ln-all:active,.ln-go:active{transform:scale(.98)}
+.ln-row{display:flex;align-items:center;gap:12px;padding:12px 14px;border-top:1px solid var(--line)}
+.ln-row:first-child{border-top:0}
+.ln-nm{flex:1;min-width:0}.ln-nm b{display:block;font:600 16px var(--f-os);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln-nm small{display:block;margin-top:2px;color:var(--label);font:400 13px/1.35 var(--f-os);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln-go{height:36px;padding:0 14px;font-size:14px}
+.ln-x{border:0;background:none;color:var(--label);font:500 13px var(--f-os);cursor:pointer;padding:8px}
+.ln-sw{width:44px;height:26px;border:0;border-radius:13px;background:rgba(120,120,128,.32);position:relative;cursor:pointer;flex:none;padding:0}
+.ln-sw::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .2s}
+.ln-sw[aria-checked="true"]{background:#30D158}.ln-sw[aria-checked="true"]::after{transform:translateX(18px)}
+.ln-sw:disabled{opacity:.45;cursor:default}.ln-sw:focus-visible{outline:2px solid #1A6772;outline-offset:2px}
+.ln-add{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:14px;border-top:1px solid var(--line)}
+.ln-add label{display:flex;flex-direction:column;gap:4px;flex:1 1 200px;font:500 12px var(--f-os);color:var(--label)}
+.ln-add input{font:400 16px/1.3 var(--f-os);color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:8px 10px;min-height:40px;width:100%;box-sizing:border-box}
+.ln-add input:focus{outline:none;border-color:#1A6772;box-shadow:0 0 0 3px rgba(26,103,114,.2)}
+.ln-add button{height:40px;padding:0 16px}
+.ln-foot{margin:0;color:var(--label);font:400 13px/1.45 var(--f-os)}
+@media (max-width:640px){.ln-hero{flex-wrap:wrap}.ln-all{width:100%}}
+@media (prefers-reduced-motion:reduce){.ln-sw::after{transition:none}}
 </style>`);
 
 })();
